@@ -9,10 +9,33 @@ use exact_plan::page::PLATFORMS;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+fn look(node: &Node) -> Option<&Expr> {
+    let Node::Element { tag, attrs, .. } = node else {
+        return None;
+    };
+    if tag != "text" {
+        return None;
+    }
+    let mut value = &attrs.iter().find(|a| a.name == ROW_LOOK)?.value;
+    while let Expr::Typed(inner, ..) = value {
+        value = inner;
+    }
+    Some(value)
+}
+
+fn prominence(node: &Node) -> Option<&str> {
+    let Expr::Str(value, _) = look(node)? else {
+        return None;
+    };
+    match value.as_str() {
+        "count" | "standard" | "increased" | "decreased" => Some(value),
+        _ => None,
+    }
+}
+
 /// The text that `Count` draws.
 pub(crate) fn text(node: &Node) -> bool {
-    matches!(node, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == ROW_LOOK
-        && matches!(&a.value, Expr::Str(look, _) if look == "count")))
+    prominence(node).is_some()
 }
 
 /// Whether `node` is a count, or a condition or `match` between one and nothing.
@@ -44,11 +67,26 @@ pub(super) fn cut(span: Span) -> [Attr; 3] {
 /// A count (`is`) as the badge that `host` draws in its sidebar, for a host that has one. Its
 /// height is in the `em` of its digits, so it grows with the text size.
 pub(super) fn badge(node: &Node, host: Option<&str>) -> Option<Node> {
+    if !matches!(node, Node::Element { .. }) {
+        if !is(node) {
+            return None;
+        }
+        let mut choice = node.clone();
+        let mut changed = false;
+        for part in choice.child_lists_mut().flatten() {
+            if let Some(arm) = badge(part, host) {
+                *part = arm;
+                changed = true;
+            }
+        }
+        return changed.then_some(choice);
+    }
     // The digits' size, the badge's height, its padding, and its ink and fill.
-    let (size, height, padding, ink, fill) = match host? {
+    let (size, height, padding, ink, fill) = match (host, prominence(node)?) {
+        (_, "decreased") => return None,
         // The `.indicator` of libadwaita's AdwViewSwitcherSidebar. Its fill is the row's text
         // colour at 40 %, which is 80 % black in a light window.
-        "linux" => (
+        (Some("linux"), _) => (
             "0.8333em",
             "1.6em",
             6.0,
@@ -56,26 +94,23 @@ pub(super) fn badge(node: &Node, host: Option<&str>) -> Option<Node> {
             "light-dark(rgb(0 0 6 / 0.32), rgb(255 255 255 / 0.4))",
         ),
         // WinUI's InfoBadge has digits of 11 and a height of 16 beside a title of any size.
-        "windows" => (
+        (Some("windows"), _) => (
             "0.6875rem",
             "1.4545em",
             4.0,
             "AccentColorText",
             "AccentColor",
         ),
+        (Some("ios"), "increased") => ("0.8824em", "1.3333em", 5.0, "#ffffff", "-exact-system-red"),
+        (Some("macos"), "increased") => {
+            ("0.8462em", "1.5455em", 5.0, "#ffffff", "-exact-system-red")
+        }
+        (_, "increased") => ("0.875em", "1.5em", 5.0, "AccentColorText", "AccentColor"),
         _ => return None,
     };
-    if !is(node) {
-        return None;
-    }
     let mut badge = node.clone();
     let Node::Element { attrs, span, .. } = &mut badge else {
-        for part in badge.child_lists_mut().flatten() {
-            if let Some(arm) = self::badge(part, host) {
-                *part = arm;
-            }
-        }
-        return Some(badge);
+        return None;
     };
     let at = *span;
     attrs.retain(|a| a.name != "color");
@@ -106,13 +141,32 @@ pub(super) fn badge(node: &Node, host: Option<&str>) -> Option<Node> {
 /// `exactPage().platform` counts only on the hosts that show it. Without a `host` the place
 /// must be right on each of them.
 pub(crate) fn refusals(ex: &Expanded, file: &File, host: Option<&str>) -> Vec<LowerError> {
-    if !Node::walk(&ex.root.view).any(text) {
+    if !Node::walk(&ex.root.view).any(|node| look(node).is_some()) {
         return Vec::new();
     }
     let hosts = host.as_ref().map_or(&PLATFORMS[..], std::slice::from_ref);
     let mut out: Vec<LowerError> = Vec::new();
     for host in hosts {
         let view = platform_view(file, &ex.root, host, &PLATFORMS);
+        for node in Node::walk(&view) {
+            let Node::Element { instance, .. } = node else {
+                continue;
+            };
+            let Some(value) = look(node) else { continue };
+            if matches!(value, Expr::Str(..))
+                || ex.instances[*instance as usize].component != "Count"
+            {
+                continue;
+            }
+            let span = value.span();
+            if !out.iter().any(|error| error.span == span) {
+                out.push(LowerError {
+                    id: "lower-count",
+                    message: "Write Count prominence as a literal, `\"increased\"` or `\"decreased\"`, or omit it. To change it, choose between calls with `if`.".into(),
+                    span,
+                });
+            }
+        }
         let mut found = BTreeMap::new();
         walk(&view, At::Page, &file.styles, &mut found);
         for (instance, placed) in found {

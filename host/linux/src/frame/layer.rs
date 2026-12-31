@@ -44,6 +44,10 @@ impl Frame {
         let mut frame = Self::new(0, 0, 0);
         (frame.width, frame.height) = (size.w as u32, size.h as u32);
         frame.pixels = vec![0; size.w as usize * size.h as usize];
+        #[cfg(feature = "drawn-tiles")]
+        {
+            frame.drawn = super::Drawn::new(frame.width, frame.height);
+        }
         frame
     }
 
@@ -51,9 +55,16 @@ impl Frame {
     pub(crate) fn ink(&self) -> Option<Rect> {
         let width = self.width.max(1) as usize;
         let rows = || self.pixels.chunks(width);
-        let shows = |row: &[u32]| row.iter().any(|&word| word != 0);
-        let top = rows().position(shows)?;
-        let bottom = rows().rposition(shows)? + 1;
+        // The layer of one small box has as many pixels as the frame around it, or more.
+        #[cfg(feature = "drawn-tiles")]
+        let drawn = |row: usize| self.drawn.touches(row);
+        #[cfg(not(feature = "drawn-tiles"))]
+        let drawn = |_: usize| true;
+        let ink = |row: &[u32]| row[0] != 0 || row.iter().fold(0, |bits, word| bits | word) != 0;
+        let shows = |(at, row): &(usize, &[u32])| drawn(*at) && ink(row);
+        let mut inked = rows().enumerate();
+        let (top, _) = inked.find(shows)?;
+        let bottom = inked.rfind(shows).map_or(top, |(last, _)| last) + 1;
         let (mut left, mut right) = (width, 0);
         for row in rows().take(bottom).skip(top) {
             left = row[..left].iter().position(|&n| n != 0).unwrap_or(left);
@@ -74,6 +85,27 @@ impl Frame {
         let (mut x, mut y) = (start(from.0), start(from.1));
         let step = (fixed(step.0), fixed(step.1));
         let (width, height) = (i64::from(self.width), i64::from(self.height));
+        // A translated row keeps the same two weights. If its entire footprint
+        // fits, take the two slices once, including the last right-hand tap.
+        let (left, top) = (x >> 32, y >> 32);
+        let end = left + row.len() as i64;
+        if step == (1 << 32, 0) && left >= 0 && end < width && top >= 0 && top + 1 < height {
+            let (right, below) = ((x >> 24 & 255) as u32, (y >> 24 & 255) as u32);
+            let line = |at: i64| {
+                let start = (at * width + left) as usize;
+                &self.pixels[start..=start + row.len()]
+            };
+            let (a, b) = (line(top), line(top + 1));
+            if right == 0 && below == 0 {
+                row.copy_from_slice(&a[..row.len()]);
+            } else {
+                for (i, word) in row.iter_mut().enumerate() {
+                    let sample = |line: &[u32]| mix(line[i], line[i + 1], right);
+                    *word = mix(sample(a), sample(b), below);
+                }
+            }
+            return;
+        }
         for word in row {
             let (left, top) = (x >> 32, y >> 32);
             let at = |x: i64, y: i64| {

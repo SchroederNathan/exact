@@ -3,10 +3,10 @@
 
 use super::check_admit::rel_display;
 use contract::CompileSession;
-use contract_syntax::UndecidedPlatform;
-use exact_diag::{ids, Applicability, Diagnostic, Fix, Range, Severity};
+use exact_diag::{ids, Applicability, Diagnostic, Fix, Range, Related, Severity};
 use exact_op::{Outcome, Request};
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Add to each refusal in an alternative that stayed what its condition waits for.
@@ -15,37 +15,35 @@ pub(super) fn explain(
     session: &mut CompileSession,
     findings: &mut [Diagnostic],
 ) {
-    let mut refused: Vec<_> = (findings.iter_mut())
-        .filter(|d| d.severity == Severity::Error && d.range.is_some())
-        .collect();
-    if refused.is_empty() {
+    let indexed = findings.iter().enumerate();
+    let mut refused = indexed
+        .filter(|(_, d)| d.severity == Severity::Error && d.range.is_some())
+        .peekable();
+    if refused.peek().is_none() {
         return;
     }
-    let Ok(undecided) = session.undecided_platform(path, host) else {
+    let Ok(arms) = session.undecided_platform(path, host) else {
         return;
     };
-    for undecided in undecided {
-        let UndecidedPlatform {
-            condition,
-            input,
-            reason,
-            advice,
-            kept,
-        } = undecided;
-        let start = |range: &Range| (rel_display(cwd, &range.file), range.start);
-        let kept: Vec<_> = kept.iter().map(start).collect();
-        for d in &mut refused {
-            let related = d.related.iter().map(|r| &r.range);
-            if d.range
-                .iter()
-                .chain(related)
-                .any(|r| kept.contains(&start(r)))
-            {
-                let line = condition.line;
-                let note = format!("Every alternative of the condition on line {line} is checked, because {reason}. {advice}");
-                let range = shown(cwd, &input);
-                d.related.push(exact_diag::Related { range, note });
-            }
+    if arms.is_empty() {
+        return;
+    }
+    let start = |r: &Range| (r.start, rel_display(cwd, &r.file));
+    let mut by_start = BTreeMap::<_, BTreeSet<_>>::new();
+    for (i, d) in refused {
+        for r in d.range.iter().chain(d.related.iter().map(|r| &r.range)) {
+            by_start.entry(start(r)).or_default().insert(i);
+        }
+    }
+    for arm in arms {
+        let matches = arm.kept.iter().filter_map(|r| by_start.get(&start(r)));
+        let (line, reason, advice) = (arm.condition.line, arm.reason, arm.advice);
+        for i in matches.flatten().copied().collect::<BTreeSet<_>>() {
+            let note = format!("Every alternative of the condition on line {line} is checked, because {reason}. {advice}");
+            let range = shown(cwd, &arm.input);
+            // A later condition can keep the input this note points to.
+            by_start.entry(start(&range)).or_default().insert(i);
+            findings[i].related.push(Related { range, note });
         }
     }
 }

@@ -49,20 +49,10 @@ pub(crate) fn types(
         let key = serde_json::json!(name);
         writeln!(harness, "const check{i}: Source<{key}> = app[{key}]; const shape{i}: true = null as unknown as Shape<typeof app[{key}], TypeScriptSources[{key}]>;").unwrap();
     }
-    let mut config = serde_json::json!({
-        "compilerOptions": {
-            "target": "ES2020", "module": "ESNext", "moduleResolution": "bundler", "strict": true,
-            "allowImportingTsExtensions": true,
-            "noEmit": true, "skipLibCheck": true, "lib": [
-                "ES2020", "ES2021.String", "ES2022.Array", "ES2022.Object", "ES2022.String",
-                "ES2023.Array", "DOM"
-            ]
-        },
-        "files": [req.entry_file, "app.contract.d.ts", "__exact_check.ts"]
-    });
-    if let Some(condition) = work.package_condition.get() {
-        config["compilerOptions"]["customConditions"] = serde_json::json!([condition]);
-    }
+    let config = config(
+        work,
+        &[req.entry_file, "app.contract.d.ts", "__exact_check.ts"],
+    );
     let small = work.small(req.contract_dts.len(), harness.len());
     fs::write(stage.join("__exact_check.ts"), harness)?;
     fs::write(stage.join("__exact_tsconfig.json"), config.to_string())?;
@@ -145,7 +135,26 @@ pub(crate) fn types(
     tool_digest(if bun { "bun" } else { "tsc" }, checker, output)
 }
 
-fn is_bun(checker: &Path) -> bool {
+/// The options of every check, for the staged `files`.
+pub(super) fn config(work: &crate::snapshot::CheckerWork, files: &[&str]) -> serde_json::Value {
+    let mut config = serde_json::json!({
+        "compilerOptions": {
+            "target": "ES2020", "module": "ESNext", "moduleResolution": "bundler", "strict": true,
+            "allowImportingTsExtensions": true,
+            "noEmit": true, "skipLibCheck": true, "lib": [
+                "ES2020", "ES2021.String", "ES2022.Array", "ES2022.Object", "ES2022.String",
+                "ES2023.Array", "DOM"
+            ]
+        },
+        "files": files
+    });
+    if let Some(condition) = work.package_condition.get() {
+        config["compilerOptions"]["customConditions"] = serde_json::json!([condition]);
+    }
+    config
+}
+
+pub(super) fn is_bun(checker: &Path) -> bool {
     checker
         .file_stem()
         .is_some_and(|name| name.eq_ignore_ascii_case("bun"))
@@ -189,7 +198,7 @@ pub(super) fn find(spec: &Path) -> Result<PathBuf, BuildError> {
     })
 }
 
-fn checker_refusal(code: &'static str, reason: &str) -> BuildError {
+pub(super) fn checker_refusal(code: &'static str, reason: &str) -> BuildError {
     BuildError::new(
         code,
         format!("{reason}; correct `{CHECKER_ENV}`, or unset it to use the pinned `tsc`"),
@@ -246,8 +255,12 @@ fn diagnostic<'a>(
         };
         let file = resolved.strip_prefix(stage).expect("staged checker input");
         // The package is no file of the app, and only the `convex` below it varies.
-        if file.strip_prefix("node_modules") == Ok(Path::new("@exact/convex.ts")) {
-            messages.push(format!("@exact/convex({line},{col}) TS{message}"));
+        let package = file.with_extension("");
+        let package = package.strip_prefix("node_modules").ok();
+        if let Some(id) =
+            (package.and_then(Path::to_str)).filter(|id| crate::local::written(id).is_some())
+        {
+            messages.push(format!("{id}({line},{col}) TS{message}"));
             misfit = true;
             continue;
         }
@@ -261,7 +274,7 @@ fn diagnostic<'a>(
                     || message.contains("AsyncGenerator<")
             }) {
                 messages.push(format!(
-                    "Check `{name}`. Only dataActor sources used exclusively for resources without pages can return an async iterator. Yield its declared shape or return one result."
+                    "Check `{name}`. Only dataActor sources used exclusively for resources without pages can return an async iterator. On Linux, Windows and the web, an app.ts that reads a module's stream can also yield values for resources without `pages` or `for`. Yield its declared shape or return one result."
                 ));
             }
             let (line, col) = export_position(source, name.map(String::as_str));

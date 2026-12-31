@@ -28,7 +28,7 @@ public final class ExactSduiBridge implements AutoCloseable {
 
     private static final String ARTIFACT_CSP =
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-            + "img-src 'none'; font-src data:; connect-src 'none'; frame-src 'none'; "
+            + "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; "
             + "object-src 'none'; base-uri 'none'; form-action 'none'";
 
     private long handle;

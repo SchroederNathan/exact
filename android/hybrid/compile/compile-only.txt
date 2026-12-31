@@ -1,4 +1,5 @@
 AccessSetsStubKt.class
+AnimationStartStubKt.class
 AppCodeStubKt.class
 AppDownloadStubKt.class
 AppHttpStubKt.class
@@ -49,6 +50,7 @@ FieldCommandsStubKt.class
 FieldDecorationsStubKt.class
 FieldLengthStubKt.class
 FieldSchemeStubKt.class
+FieldToolbarStubKt.class
 FileDropsStubKt.class
 FileFoldersStubKt.class
 FilePickerStubKt.class
@@ -56,6 +58,7 @@ FocusGroupsStubKt.class
 FocusPairsStubKt.class
 FocusStopsStubKt.class
 FrameCountsStubKt.class
+FrameFormsStubKt.class
 FullSizeSheetsStubKt.class
 GrowingFieldStubKt.class
 HapticsStubKt.class
@@ -77,6 +80,9 @@ LaunchQueueStubKt.class
 LaunchingApplicationStubKt.class
 LayerPlacesStubKt.class
 LayoutPanStubKt.class
+LibraryHttpStubKt.class
+LibraryServicesStubKt.class
+LibrarySocketsStubKt.class
 LineRoomStubKt.class
 LinkRoleStubKt.class
 ListRevealsStubKt.class
@@ -99,6 +105,7 @@ PageKeyframesStubKt.class
 PinchesStubKt.class
 PlaybackLevelStubKt.class
 PlayerReportsStubKt.class
+PointerFactsStubKt.class
 PointerInputStubKt.class
 PointersStubKt.class
 PopoverAnchorStubKt.class

@@ -113,6 +113,8 @@ extension ExglWire {
     let bytes: Range<Int>
     let light: UInt32
     let dark: UInt32
+    /// The lines that it has besides those of its run.
+    var decorations: UInt8 = 0
   }
 
   /// The glyphs of a run by their ink. The wire joins neighbours that differ only in the dark colour.
@@ -169,7 +171,8 @@ extension ExglWire {
                 $0.baseAddress! + part.glyphs.lowerBound, part.glyphs.count, ctx)
             }
           }
-          guard run.decorations != 0 else { continue }
+          let decorations = run.decorations | (part.ink?.decorations ?? 0)
+          guard decorations != 0 else { continue }
           var left = CGFloat.greatestFiniteMagnitude
           var right = -CGFloat.greatestFiniteMagnitude
           for i in part.glyphs {
@@ -186,8 +189,8 @@ extension ExglWire {
             ctx.fill(
               CGRect(x: left, y: y - thickness * 0.5, width: right - left, height: thickness))
           }
-          if run.decorations & decoUnderline != 0 { rule(baseline - max(1.8, size * 0.12)) }
-          if run.decorations & decoLineThrough != 0 { rule(baseline + size * 0.30) }
+          if decorations & decoUnderline != 0 { rule(baseline - max(1.8, size * 0.12)) }
+          if decorations & decoLineThrough != 0 { rule(baseline + size * 0.30) }
         }
       }
     }

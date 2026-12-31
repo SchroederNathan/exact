@@ -56,7 +56,16 @@ fn bar_flags(columns: Option<&dyn exact_core::scene_delta::columns::Set>) -> u32
         flags |= pair(PropId::VisibilityPriority, "low", "high") << 21;
     }
     if cfg!(any(not(exact_core_product), exact_bar_placement)) {
-        flags |= pair(PropId::ToolbarPlacement, "pinned-trailing", "overflow") << 23;
+        let placement = columns.and_then(|c| c.get(PropId::ToolbarPlacement as u16));
+        if let Some(Value::Str(s)) = placement {
+            flags |= s.with_str(|word| match word {
+                "pinned-trailing" => 1 << 23,
+                "overflow" => 2 << 23,
+                "center" => 3 << 23,
+                "title-menu" => 1 << 28,
+                _ => 0,
+            });
+        }
     }
     flags
 }

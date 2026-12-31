@@ -17,6 +17,13 @@ pub(super) struct Kept {
     pub(super) opaque: bool,
 }
 
+impl Kept {
+    /// Whether a frame has made its texture.
+    pub(super) fn is_made(&self) -> bool {
+        !matches!(self.new, Some(New::Bytes(_, 0) | New::Lent))
+    }
+}
+
 /// The pixels of a picture that has no texture yet, or not all of one.
 enum New {
     /// To be written, and how many rows were.
@@ -33,9 +40,9 @@ impl Renderer {
     pub fn give(&mut self, key: RasterKey, pixels: Bytes) {
         assert_eq!(
             pixels.len() as u64,
-            key.size.map(u64::from).iter().product::<u64>() * 4
+            key.pixels() as u64 * key.depth() as u64
         );
-        let opaque = is_opaque(pixels.as_chunks::<4>().0);
+        let opaque = !key.is_mask() && (pixels.opaque || is_opaque(pixels.as_chunks::<4>().0));
         self.add_picture(key, New::Bytes(pixels, 0), opaque);
     }
 
@@ -131,8 +138,32 @@ impl Renderer {
         self.pictures.keys().map(RasterKey::pixels).sum()
     }
 
+    /// Whether it has a picture, or makes it itself.
     pub(crate) fn has(&self, key: &RasterKey) -> bool {
-        self.pictures.contains_key(key)
+        self.pictures.contains_key(key) || self.washes.contains_key(key)
+    }
+
+    /// Makes a picture that is a [`Wash`], unless it is here.
+    pub(crate) fn make_wash(&mut self, key: &RasterKey) {
+        if !self.pictures.contains_key(key)
+            && let Some(wash) = self.washes.get(key)
+        {
+            let pixels = wash.pixels();
+            self.give(*key, pixels);
+        }
+    }
+
+    /// Makes those that show on a screen.
+    pub(crate) fn make_shown(&mut self, screen: [f32; 2], placed: &[Placed]) {
+        if self.washes.is_empty() {
+            return;
+        }
+        let shown = self.chunks.iter();
+        let shown = shown.filter(|chunk| chunk.shown(screen, placed).is_some());
+        let keys: Vec<_> = shown.filter_map(Chunk::picture).collect();
+        for key in &keys {
+            self.make_wash(key);
+        }
     }
 
     /// A frame that writes a part of the pictures given since the last frame, or none when all are
@@ -166,10 +197,16 @@ impl Renderer {
         let bytes: usize = new
             .iter()
             .filter(|(_, key)| written(key))
-            .map(|(_, key)| key.pixels() as usize * 4)
+            .map(|(_, key)| key.pixels() as usize * key.depth())
             .sum();
         // What the rest of the frame writes fits too, so that the pictures are not copied again.
-        frame.bytes.reserve_exact(bytes.min(most) + REST);
+        let room = frame.bytes.len() + bytes.min(most) + REST;
+        if frame.bytes.capacity() < room {
+            // Memory that grows is copied with all that it has room for.
+            let mut larger = Vec::with_capacity(room);
+            larger.extend_from_slice(&frame.bytes);
+            frame.bytes = larger;
+        }
         let end = most.saturating_add(frame.bytes.len());
         for (index, key) in new {
             let kept = self.pictures.get_mut(&key).expect("a new picture");
@@ -183,7 +220,11 @@ impl Renderer {
                 None => continue,
             };
             let [width, height] = key.size;
-            let row = width as usize * 4;
+            let row = width as usize * key.depth();
+            let format = match key.is_mask() {
+                true => Format::R8Unorm,
+                false => Format::Rgba8Unorm,
+            };
             let room = (end - frame.bytes.len()) / row;
             let rows = room.max(usize::from(frame.bytes.is_empty()));
             let to = height.min(from.saturating_add(rows.try_into().unwrap_or(height)));
@@ -199,16 +240,9 @@ impl Renderer {
                     height: to - from,
                 };
                 let texture = Handle::new(index, 1);
-                let write = Command::WriteTexture(texture, region, bytes, width * 4, 0);
+                let write = Command::WriteTexture(texture, region, bytes, row as u32, 0);
                 if from == 0 {
-                    self.create_texture(
-                        frame,
-                        index,
-                        key.size,
-                        Format::Rgba8Unorm,
-                        WRITTEN,
-                        Some(write),
-                    );
+                    self.create_texture(frame, index, key.size, format, WRITTEN, Some(write));
                 } else {
                     frame.commands.push(write);
                 }

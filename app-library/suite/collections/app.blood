@@ -1,0 +1,36 @@
+// Typed Blood 0.0.28 suite program for `collections` (LLP 1279 D2, D6).
+namespace app
+
+pub const EXACT_SOURCES: str = "normalize, summarize, tagNote"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn normalize(mut app: App, call: exact.Call, draft: str) needs { exact.Host } {
+    let clean = draft.trim()
+    if clean == "bad" {
+        exact.fail(call, "E_REFUSED", "bad note")
+        return
+    }
+    exact_types.answer_normalize(call, "note:${clean}")
+}
+
+pub fn summarize(mut app: App, call: exact.Call, chosen: str) needs { exact.Host } {
+    if chosen == "" {
+        exact_types.answer_summarize(call, "none")
+        return
+    }
+    exact_types.answer_summarize(call, "picked:${chosen}")
+}
+
+pub fn tagNote(mut app: App, call: exact.Call, note: exact_types.Note) needs { exact.Host } {
+    exact_types.answer_tagNote(call, exact_types.Note {
+        id: "${note.id}",
+        title: "${note.title}-ok",
+    })
+}

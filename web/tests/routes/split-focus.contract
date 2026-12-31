@@ -13,6 +13,9 @@ component App:
     saved = saved + 1
   action next:
     nav = push(nav, "/next")
+  action startDraft:
+    if filter == "reply":
+      focus(`reply-${top(nav).id}`)
   action submit:
     nav = push(nav, top(nav).name == "detail" ? "/sheet" : "/detail")
   view:
@@ -22,15 +25,19 @@ component App:
       for visit in stack(nav) key=visit.id:
         if visit.name == "home":
           column navigationKey=`${visit.id}` position="absolute" inset=0 testId="list":
-            input autofocus=(saved == 0 || filter != "off") value=filter input=edit submit=submit blur=save aria-label="Filter"
+            input autofocus=((saved == 0 || filter != "off") && (filter != "route" || top(nav).name == "home")) value=filter input=edit submit=submit blur=save aria-label="Filter"
             text `${saved}` testId="saved"
         if visit.name == "detail":
           column navigationKey=`${visit.id}` position="absolute" inset=0 testId="detail":
-            input autofocus=(filter == "edit") aria-label="Draft"
+            if filter == "route":
+              input autofocus=true submit=next blur=save aria-label="Draft"
+            else:
+              input autofocus=(filter == "edit" || filter == "reply" || filter == "hidden") visibility=(filter == "hidden" ? "hidden" : "visible") focus=startDraft aria-label="Draft"
+            input id=`reply-${visit.id}` aria-label="Reply"
             button "Next" press=next
         if visit.name == "next":
           column navigationKey=`${visit.id}` position="absolute" inset=0 testId="next":
-            text "Next"
+            input autofocus=(filter == "route") aria-label="Next field"
         if visit.name == "sheet":
           column navigationKey=`${visit.id}` navigationPresentation="modal" position="absolute" inset=0 testId="sheet":
             text "Sheet"

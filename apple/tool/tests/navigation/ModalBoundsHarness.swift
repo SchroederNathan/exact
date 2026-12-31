@@ -120,7 +120,37 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         host.modalEntryController(info).view.backgroundColor = .systemGroupedBackground
         let attached = syncInspector(host, snap.entries)
         check(attached == info.visit && !split.isCollapsed, "missing initial inspector")
+        let firstPanel = host.controllers[info.visit]
+        check(
+          split.minimumInspectorColumnWidth == 260 && split.maximumInspectorColumnWidth == 420
+            && firstPanel?.navigationController?.view.bounds.width == 320, "inspector column width")
+        split.preferredInspectorColumnWidth = 360
+        split.view.layoutIfNeeded()
+        check(firstPanel?.navigationController?.view.bounds.width == 360, "inspector resize")
+        var narrow = info
+        narrow.route = 4
+        narrow.visit = 4
+        snap.entries = [gallery, detail, narrow]
+        host.entryByNode[20] = narrow
+        check(
+          syncInspector(host, snap.entries) == narrow.visit
+            && split.minimumInspectorColumnWidth == 200 && split.maximumInspectorColumnWidth == 250
+            && host.controllers[narrow.visit]?.navigationController?.view.bounds.width == 220,
+          "narrow inspector range")
+        snap.entries = [gallery, detail]
+        host.entryByNode[20] = nil
+        _ = syncInspector(host, snap.entries)
+        check(mountedInspector(host) == nil, "inspector did not close")
+        info.visit = 5
+        snap.entries = [gallery, detail, info]
+        host.entryByNode[20] = info
+        host.modalEntryController(info).view.backgroundColor = .systemGroupedBackground
         let panel = host.controllers[info.visit]
+        check(
+          syncInspector(host, snap.entries) == info.visit
+            && split.minimumInspectorColumnWidth == 260 && split.maximumInspectorColumnWidth == 420
+            && panel?.navigationController?.view.bounds.width == 360,
+          "inspector resize lost on reopen")
         var pending = info
         pending.modal_group = sheet.modal_group
         check(
@@ -190,6 +220,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           expanded && nav.viewControllers == stack && host.controllers[info.visit] === panel
             && panel?.view.window === window && host.posts == 0,
           "lost detail or inspector on expansion")
+        check(
+          panel?.navigationController?.view.bounds.width == 360,
+          "inspector resize lost on expansion")
         checkOrder()
         checkMaterial()
         await host.checkInspectorTransfer(info, check) { await waitUntil($0) }
@@ -323,6 +356,34 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             page.view.subviews.first === sibling && page.view.subviews.last === body,
             "misplaced content on " + direction)
         }
+        host.reportedColumns = [initial, CGRect(x: 140, y: 0, width: 900, height: 700)]
+        columns.layoutColumns(host, outlet: 100)
+        func currentSplit() -> DetailSplit {
+          let nav = columns.nav(outlet: 100, column: 1)!
+          let split = columnContainer(nav) as! DetailSplit
+          split.traitOverrides.horizontalSizeClass = .regular
+          split.view.layoutIfNeeded()
+          return split
+        }
+        let before = currentSplit()
+        check(before.showInfo(info), "missing inspector before fold")
+        before.preferredInspectorColumnWidth = 340
+        before.view.layoutIfNeeded()
+        check(before.panel.view.bounds.width == 340, "resize before fold")
+        collapse([home, compactDetail])
+        check(before.parent == nil, "fold retained the split")
+        installColumns()
+        let after = currentSplit()
+        check(after.showInfo(info) && after.panel.view.bounds.width == 340, "resize lost on fold")
+        after.clear()
+        // A declined presentation can leave a loaded panel with its previous bounds.
+        after.panel.view.bounds.size.width = 310
+        after.entry = info
+        after.clear()
+        check(after.showInfo(info) && after.panel.view.bounds.width == 340, "saved detached width")
+        after.clear()
+        host.reportedColumns = [initial, other]
+        columns.layoutColumns(host, outlet: 100)
         check(editor.becomeFirstResponder(), "editor did not focus")
         editor.setMarkedText("xyz", selectedRange: NSRange(location: 1, length: 1))
         checkEditor("initial focus")

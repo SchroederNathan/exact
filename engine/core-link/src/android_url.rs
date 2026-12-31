@@ -1,4 +1,3 @@
-use exact_kernel_style::generated::NodeType;
 use exact_plan::Plan;
 use serde_json::Value;
 use std::path::Path;
@@ -23,11 +22,10 @@ pub fn android_open_url(
     };
     let refuse = |reason: &str| (key, reason.to_owned());
     let manifest = super::native::app_manifest(&app.join("app.json")).map_err(|e| (key, e))?;
-    let canvas = NodeType::Canvas as u8;
     let worlds = manifest["worlds"]
         .as_object()
         .is_some_and(|w| !w.is_empty());
-    if origin || worlds || plan.nodes.iter().any(|node| node.node_type == canvas) {
+    if origin || worlds {
         let reason = "openURL, share and showFile require the standalone Android hybrid host.";
         return Err(refuse(reason));
     }

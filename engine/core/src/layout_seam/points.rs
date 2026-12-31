@@ -80,7 +80,6 @@ pub struct OwnedTextRun {
     pub decorations: u8,
     pub language: crate::style_ir::Language,
     /// Points before and after the text, which the padding of the elements around it adds.
-    #[cfg(exact_run_room)]
     pub room: [f32; 2],
     /// The size in 1/64 px and the line height it was authored with, for a paragraph that shrinks.
     #[cfg(exact_text_fit)]
@@ -105,6 +104,18 @@ impl OwnedTextRun {
 #[cfg(exact_text_fit)]
 pub(super) fn shrunk_size(units: i32, to: i32, from: i32) -> i32 {
     (i64::from(units) * i64::from(to) / i64::from(from.max(1))) as i32
+}
+
+/// Whether `text` is empty once its white space collapses, all of it at the start of a line
+/// (CSS Text 3 §4.1.2). A no-break space does not collapse.
+pub fn collapses(text: &str, white_space: u8) -> bool {
+    let kept = match white_space {
+        // `pre-wrap` and `pre`, then `pre-line`.
+        1 | 4 => !text.is_empty(),
+        3 => text.contains('\n'),
+        _ => false,
+    };
+    !kept && text.trim_ascii().is_empty()
 }
 
 /// What a point-space host measures: the text, its resolved style and the offered width,
@@ -201,10 +212,12 @@ impl PlatformText {
         let displayed: &[alloc::string::String] = &[];
         #[cfg(exact_run_room)]
         let displayed = if runs.iter().any(|r| r.room != [0.; 2]) {
+            let no_words = runs.iter().all(|r| collapses(&r.text, r.whitespace));
             let shown = |(i, r): (usize, &OwnedTextRun)| {
                 let text = displayed.get(i).unwrap_or(&r.text);
-                if r.room == [0.; 2] || text.is_empty() {
-                    text.clone()
+                let text = if no_words { "" } else { text };
+                if r.room == [0.; 2] || text.is_empty() && !no_words {
+                    text.into()
                 } else {
                     runs::with_room(r.room, text)
                 }
@@ -245,7 +258,7 @@ impl PlatformText {
             heap.extend(runs.iter().enumerate().map(|(i, r)| span(r, &displayed, i)));
             &heap
         };
-        let p = (self.0)(&TextRequest {
+        let mut p = (self.0)(&TextRequest {
             text,
             runs: run_spans,
             size: size.points(),
@@ -269,6 +282,11 @@ impl PlatformText {
             #[cfg(exact_host_appkit)]
             control: None,
         });
+        // A negative letter spacing can be larger than the letters it follows. NaN and the
+        // infinities stay refused.
+        if (f32::MIN..0.).contains(&p[0]) {
+            p[0] = 0.;
+        }
         if p[2] > p[1] {
             return Err(CoreFault::OutOfBounds);
         }

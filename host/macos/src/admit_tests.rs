@@ -510,3 +510,31 @@ fn companion_url_results_need_a_standalone_mac_app() {
         );
     }
 }
+
+#[test]
+fn origin_refuses_inspector_widths() {
+    let source = r#"routes nav:
+  home "/" split:
+    detail "/detail":
+      info "/info" inspector width=320
+component App:
+  view:
+    text "Home"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let sheet = contract::compile(&source.replace(" split:", ":")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    admit_plan(&plan, dir.path(), false).unwrap();
+    let results = [false, true]
+        .map(|account| check_macos_product(&plan, dir.path(), None, true, account, true, false));
+    for result in results {
+        let errors = result.unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.key.as_deref() == Some("table.route_inspector_widths")),
+            "{errors:?}"
+        );
+    }
+    check_macos_product(&sheet, dir.path(), None, true, false, true, false).unwrap();
+}

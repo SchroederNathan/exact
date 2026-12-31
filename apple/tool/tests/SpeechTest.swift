@@ -1,23 +1,17 @@
 import AVFoundation
 import Speech
 
-@MainActor class ExactModule {
-  let context = Permissions()
-  func destroy() {}
-}
-@MainActor final class Permissions {
+extension ExactModule {
   enum Grant { case microphone }
-  var limit = Duration.seconds(60)
   func request(_: Grant, for _: CallContext) async throws -> Bool { true }
 }
-struct CallContext {}
+struct MicrophoneTranscript: Sendable {
+  let source: String
+  let text: String
+}
+struct LocalSpeech_SpeechAvailabilityArgs { let locale: String }
 struct LocalSpeech_StartListeningArgs { let locale = "ja-JP" }
 struct LocalSpeech_StopListeningArgs {}
-enum ModuleCallError: Error {
-  case busy(resource: String)
-  case declaredRefusal(reason: String)
-}
-
 @MainActor final class AVAudioEngine {
   var running = false
   let inputNode = Input()
@@ -39,7 +33,12 @@ final class SFSpeechAudioBufferRecognitionRequest {
   var requiresOnDeviceRecognition = false
   var shouldReportPartialResults = false
   var ended = false
-  func append(_: AVAudioPCMBuffer) {}
+  var samples = [Float]()
+  func append(_ buffer: AVAudioPCMBuffer) {
+    precondition(buffer.format.channelCount == 1)
+    samples += UnsafeBufferPointer(
+      start: buffer.floatChannelData![0], count: Int(buffer.frameLength))
+  }
   func endAudio() { ended = true }
 }
 struct Words {
@@ -59,14 +58,17 @@ struct Words {
   func cancel() { cancelled = true }
 }
 @MainActor struct SFSpeechRecognizer {
-  init?(locale: Locale) {}
+  init?(locale: Locale) { if locale.identifier == "tlh" { return nil } }
   let isAvailable = true
   let supportsOnDeviceRecognition = true
+  nonisolated static let permission = TaskLocal<SFSpeechRecognizerAuthorizationStatus>(
+    wrappedValue: .authorized)
   nonisolated static func requestAuthorization(
     _ reply: @escaping (SFSpeechRecognizerAuthorizationStatus) -> Void
   ) {
     nonisolated(unsafe) let reply = reply
-    DispatchQueue.global().async { reply(.authorized) }
+    let answer = permission.get()
+    DispatchQueue.global().async { reply(answer) }
   }
   func recognitionTask(
     with request: SFSpeechAudioBufferRecognitionRequest,
@@ -81,10 +83,15 @@ extension SpeechModule {
   var take: SFSpeechRecognitionTask? { recognition }
 }
 
-@main struct SpeechTest {
+struct SpeechTest {
   @MainActor static func main() async throws {
     let module = SpeechModule()
     let context = CallContext()
+    for (locale, expected) in [("ja-JP", "available"), ("tlh", "unavailable")] {
+      let answer = try await module.speechAvailability(
+        context: context, args: .init(locale: locale))
+      precondition(answer == expected)
+    }
     func start() async throws -> SFSpeechRecognitionTask {
       let started = try await module.startListening(context: context, args: .init())
       precondition(started && !module.take!.request.ended)
@@ -109,8 +116,11 @@ extension SpeechModule {
     }
     let error = CocoaError(.featureUnsupported)
 
+    var events = module.microphoneTranscript(context: context).makeAsyncIterator()
     var take = try await start()
     take.send(Words(formattedString: "東京"), nil)
+    let live = await events.next()!
+    precondition(live.source == "microphone" && live.text == "東京")
     var words = await stop(take)
     let again = Task { try await module.stopListening(context: context, args: .init()) }
     let early = try? await start()

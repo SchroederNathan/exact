@@ -90,6 +90,7 @@ internal inline fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Fl
 internal inline fun SceneState.describeAtoms(info: AccessibilityNodeInfo, node: SceneNode) {}
 internal inline fun SceneState.spokenPills(node: SceneNode): CharSequence? = null
 internal inline fun SceneState.atomNamed(node: SceneNode, action: Int): Pair<SceneNode, Atom>? = null
+internal inline fun Spanned.pillEditRange(start: Int, end: Int): Pair<Int, Int>? = null
 internal inline fun PillEditText.pressNamedPill(action: Int) = false
 internal inline val SceneNode.atomTables: Pair<String, String>? get() = null
 internal inline fun ExactFieldHost.syncPills(binding: ExactFieldHost.FieldBinding) {}

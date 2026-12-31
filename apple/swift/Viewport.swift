@@ -128,7 +128,11 @@ import UIKit
         #if NAV_CHROME
           // UIKit can host a large title inside its list while it extends under the bar.
           // Let the bar place the title again when the list moves below it.
-          if previous.minY != newValue.minY, let host = insetOwner, let id = UInt32(exactly: tag),
+          // Its page can move instead, and only the height of the list changes.
+          if previous.minY != newValue.minY
+            || previous.height != newValue.height
+              && superview?.convert(CGPoint.zero, to: insetOwner).y ?? 0 > 0,
+            let host = insetOwner, let id = UInt32(exactly: tag),
             let route = host.scrollInsets.routes[id] ?? nil, let entry = host.entryByNode[route],
             let controller = host.controllers[entry.visit],
             let bar = controller.navigationController?.navigationBar,

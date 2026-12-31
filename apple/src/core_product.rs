@@ -58,12 +58,9 @@ const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 #[cfg(all(exact_core_product, not(exact_apple_world), exact_core_dynamic))]
 const LINKS: exact_core_plan::Links = {
     let mac = cfg!(exact_host_appkit);
-    let mut links = exact_core_link::apple_window(mac, cfg!(exact_canvas_images))
+    let links = exact_core_link::apple_window(mac, cfg!(exact_canvas_images))
         .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
         .with_wakelock(cfg!(exact_wakelock));
-    if mac {
-        links.columns = Some(exact_core_link::STATUS_COLUMNS);
-    }
     // The full text engine attaches its shaper to a driver of its own.
     #[cfg(feature = "tier2-text")]
     let links = exact_core_plan::Links {
@@ -74,14 +71,18 @@ const LINKS: exact_core_plan::Links = {
 };
 #[cfg(any(not(exact_core_product), exact_apple_world))]
 pub(super) const LINKS: exact_core_plan::Links = {
+    #[cfg(all(
+        exact_core_product,
+        any(exact_field_decorations, exact_inline_atoms, exact_check_update)
+    ))]
+    let app: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
     #[cfg(all(exact_core_product, any(exact_field_decorations, exact_inline_atoms)))]
-    let columns = {
-        let app: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
-        app.columns
-    };
+    let columns = app.columns;
     #[cfg(not(all(exact_core_product, any(exact_field_decorations, exact_inline_atoms))))]
     let columns = None;
     let links = drawing_links(cfg!(any(exact_orientationlock, test)), columns);
+    #[cfg(all(exact_core_product, exact_check_update))]
+    let links = drawing_delivery_links(links, app);
     // Hostless tests take the sound operations without a player.
     #[cfg(not(exact_core_product))]
     let links = {
@@ -102,11 +103,13 @@ const fn drawing_links(
     orientationlock: bool,
     columns: Option<&'static exact_core_plan::ColumnLink>,
 ) -> exact_core_plan::Links {
-    let mut links = exact_core_link::dynamic_window(COLUMN, true)
+    // The engine has vertical text only when the app's generated links select it.
+    let vertical = exact_core_engine::vertical_text_bit(1) != 0;
+    let mut links = exact_core_link::drawing_window(COLUMN, vertical)
         .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
         .with_wakelock(cfg!(any(exact_wakelock, test)))
         .with_orientationlock(orientationlock);
-    // The GPU session uses dynamic links, but only the app knows its named text styles.
+    // A drawing's generated columns also carry the app's named text styles.
     if columns.is_some() {
         links.columns = columns;
     }
@@ -118,20 +121,74 @@ const fn drawing_links(
 fn drawing_keeps_the_apps_text_columns_and_orientation_reader() {
     use exact_core_plan::{COLUMNS, ORIENTATIONLOCK};
     let plain = drawing_links(false, None);
-    assert!(plain.columns.is_some());
+    let plan = contract::compile(
+        r#"component App:
+  state open = true
+  view:
+    text "Badge" visibility=(open ? "visible" : "hidden")
+"#,
+    )
+    .unwrap();
+    Admission::new(&plan, plain.in_column(Column::Ios)).unwrap();
+    assert!(plain.columns.unwrap().projects_visibility());
     assert_eq!(plain.property_mask & ORIENTATIONLOCK, 0);
     let app = drawing_links(true, Some(&const { COLUMNS.with_visibility() }));
     assert!(app.columns.unwrap().visibility);
     assert_ne!(app.property_mask & ORIENTATIONLOCK, 0);
 }
 
+#[cfg(all(test, not(exact_core_product), target_os = "macos"))]
+#[test]
+fn drawing_update_keeps_the_session_selection_and_the_products_kinds() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Badge\"\n").unwrap();
+    let drawing = drawing_links(false, None);
+    let product = exact_core_plan::Links {
+        decoder: drawing.decoder.with_kinds("node.View"),
+        ..drawing
+    };
+    let links = drawing_delivery_links(drawing, product).in_column(COLUMN);
+    Admission::new(&plan, drawing.in_column(COLUMN)).unwrap();
+    let error = links
+        .admit_update::<SESSION_DATA, SESSION_SELECTION>(
+            exact_core_plan::AdmissionHost::AppKit,
+            &plan,
+        )
+        .err()
+        .unwrap();
+    assert!(error.contains("node.Text"), "{error}");
+    assert!(Admission::new(&plan, links)
+        .err()
+        .unwrap()
+        .contains("node.Text"));
+    assert_eq!((SESSION_DATA, SESSION_SELECTION), (true, u32::MAX));
+}
+
+#[cfg(any(test, all(exact_apple_world, exact_check_update)))]
+const fn drawing_delivery_links(
+    drawing: exact_core_plan::Links,
+    product: exact_core_plan::Links,
+) -> exact_core_plan::Links {
+    exact_core_plan::Links {
+        decoder: drawing.decoder.with_kinds_from(product.decoder),
+        ..drawing
+    }
+}
+
+const FULL_SESSION: bool = cfg!(any(not(exact_core_product), exact_apple_world));
+const SESSION_DATA: bool = FULL_SESSION || LINKS.data.is_some();
+const SESSION_SELECTION: u32 = if FULL_SESSION {
+    u32::MAX
+} else {
+    LINKS.selection()
+};
+
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
 pub(super) type Interim = exact_core_engine::CoreEngine<
-    { LINKS.data.is_some() },
+    SESSION_DATA,
     { exact_core_engine::edits(&LINKS) },
     { exact_core_engine::routes(&LINKS) },
-    { LINKS.selection() },
+    SESSION_SELECTION,
 >;
 #[cfg(any(not(exact_core_product), exact_apple_world))]
 pub(super) type Interim = exact_core_engine::CoreEngine;
@@ -150,10 +207,7 @@ pub(super) const COLUMN: Column = if cfg!(any(
     Column::Web
 };
 
-#[cfg(all(exact_core_product, not(exact_apple_world)))]
-type Admission = Admitted<{ LINKS.data.is_some() }, { LINKS.selection() }>;
-#[cfg(any(not(exact_core_product), exact_apple_world))]
-type Admission = Admitted<true, { u32::MAX }>;
+type Admission = Admitted<SESSION_DATA, SESSION_SELECTION>;
 
 type AdmissionResult = Result<Admission, String>;
 
@@ -396,7 +450,16 @@ pub unsafe extern "C" fn exact_apple_check_update(
         }
         let bytes = core::slice::from_raw_parts(bytes, len);
         let input = decode::<INSPECTION_TABLES>(bytes, false)?;
-        let admitted = Admission::new(input, LINKS.in_column(COLUMN))?;
+        let links = LINKS.in_column(COLUMN);
+        if cfg!(exact_check_update) {
+            return links
+                .admit_update::<SESSION_DATA, SESSION_SELECTION>(
+                    exact_core_plan::AdmissionHost::AppKit,
+                    input.plan(),
+                )
+                .map(drop);
+        }
+        let admitted = Admission::new(input, links)?;
         // A canvas uses the same archive for every plan. Its Swift host selects the views.
         if count != 0 {
             let own = core::slice::from_raw_parts(kinds, count);
@@ -582,6 +645,52 @@ pub const PAGE_LINKED: bool = match LINKS.data {
 #[path = "utc_offset.rs"]
 mod local;
 
+#[cfg(any(test, all(exact_preview_clock, exact_wall_clock)))]
+fn preview_seconds(epoch: f64) -> i64 {
+    (epoch / 1000.).floor() as i64
+}
+
+#[test]
+fn preview_offset_uses_the_second_containing_the_instant() {
+    assert_eq!(preview_seconds(-86_400_000.), -86_400);
+    assert_eq!(preview_seconds(-0.5), -1);
+    #[cfg(unix)]
+    assert!(local::utc_offset(preview_seconds(-0.5))
+        .unwrap()
+        .is_finite());
+    assert_eq!(preview_seconds(999.5), 0);
+}
+
+#[cfg(any(test, all(exact_preview_clock, exact_wall_clock)))]
+fn parse_preview_clock(value: &str) -> Result<Option<f64>, &'static str> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| exact_core_plan::live_time::instant(*v))
+        .map(Some)
+        .ok_or("invalid preview.now")
+}
+
+#[test]
+fn preview_clock_reads_contract_dates() {
+    assert_eq!(parse_preview_clock("-1\n"), Ok(Some(-1.)));
+    assert_eq!(parse_preview_clock("1e30"), Err("invalid preview.now"));
+}
+
+#[cfg(all(exact_preview_clock, exact_wall_clock))]
+fn preview_clock() -> Result<Option<f64>, &'static str> {
+    let executable = std::env::current_exe().map_err(|_| "cannot locate preview executable")?;
+    let root = executable.parent().ok_or("cannot locate preview bundle")?;
+    #[cfg(target_os = "macos")]
+    let root = root.join("../Resources");
+    match std::fs::read_to_string(root.join("preview.now")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("cannot read preview.now"),
+        Ok(value) => parse_preview_clock(&value),
+    }
+}
+
 #[cfg(any(exact_wall_clock, all(test, unix)))]
 pub fn wall_clock(
     facts: &mut exact_core_plan::host_facts::HostFacts,
@@ -594,9 +703,19 @@ pub fn wall_clock(
         }
         now.assume_init()
     };
-    let seconds =
-        u64::try_from(now.tv_sec).map_err(|_| "the system date precedes the Unix epoch")?;
+    if now.tv_sec < 0 {
+        return Err("the system date precedes the Unix epoch");
+    }
+    let seconds = i64::from(now.tv_sec);
     let epoch = seconds as f64 * 1_000. + now.tv_nsec as f64 / 1_000_000.;
+    #[cfg(all(exact_preview_clock, exact_wall_clock))]
+    let (epoch, seconds) = {
+        facts.preview_now = preview_clock()?;
+        match facts.preview_now {
+            Some(date) => (date, preview_seconds(date)),
+            None => (epoch, seconds),
+        }
+    };
     let offset = local::utc_offset(seconds)?;
     #[cfg(target_vendor = "apple")]
     {

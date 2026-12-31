@@ -1,5 +1,5 @@
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const APP: &str = r#"routes nav:
   home "/"
@@ -25,6 +25,8 @@ component App:
     waiting = waiting + 1
   action mute:
     muted = !muted
+  action attach:
+    showPicker("docs")
   view:
     column:
       button -exact-menu="status" aria-label="Sessions" title=`${waiting} waiting` popovertarget="tools" press=show disabled=off testId="item":
@@ -35,6 +37,8 @@ component App:
         button "Mute" press=mute popovertarget="tools" popovertargetaction="hide" aria-checked=muted
         button "More" press=more popovertarget="tools" popovertargetaction="hide" disabled=muted
         button "Other" press=other popovertarget="tools" popovertargetaction="hide"
+        button "Attach" press=attach popovertarget="tools" popovertargetaction="hide"
+      input id="docs" type="file" display="none" aria-label="Document"
       image "assets/dot.png" width=16 height=16
       text `Tried ${tried}`
       text `Back ${page.restores} ${page.visibilityState}`
@@ -224,8 +228,10 @@ impl Panel {
 fn on_gtk<T: Send + 'static>(run: impl Fn(&Window) -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     glib::MainContext::default().invoke(move || {
-        let window = Window::list_toplevels().into_iter().next();
-        if let Some(window) = window.and_downcast::<Window>() {
+        // A dialog that has closed can still be in the list.
+        let all = Window::list_toplevels().into_iter();
+        let mut all = all.filter_map(|w| w.downcast::<Window>().ok());
+        if let Some(window) = all.find(|w| !w.is_modal()) {
             let _ = tx.send(run(&window));
         }
     });
@@ -275,10 +281,16 @@ fn windows() -> usize {
 /// Set in a process that launches the app again, to its `--url` or to nothing.
 const AGAIN: &str = "EXACT_TRAY_AGAIN";
 
-/// The URL that this process was launched with.
+/// The argument of an app that the login starts.
+const LOGIN: &str = "--exact-login";
+
+/// How this process was launched: with a URL, by the login or with nothing.
 fn entry() -> LaunchUrl {
     let args = std::env::var_os(AGAIN).filter(|args| !args.is_empty());
-    let args = args.map_or(vec![], |path| vec!["--url".into(), path]);
+    let args = args.map_or(vec![], |arg| match arg == LOGIN {
+        true => vec![arg],
+        false => vec!["--url".into(), arg],
+    });
     LaunchUrl::split(&args).unwrap().0
 }
 
@@ -350,6 +362,7 @@ fn operate(context: &glib::MainContext) {
     rows(&panel);
     icon(&panel);
     disabled(&panel);
+    attach(&panel);
     returns(&mut panel);
     late_answer(&mut panel);
     second_window(&panel);
@@ -359,7 +372,16 @@ fn operate(context: &glib::MainContext) {
 
 fn rows(panel: &Panel) {
     let labels = panel.menu().into_iter().map(|row| row.1);
-    let written = ["Show __window", "", "Mute", "More", "Other", "", "Quit"];
+    let written = [
+        "Show __window",
+        "",
+        "Mute",
+        "More",
+        "Other",
+        "Attach",
+        "",
+        "Quit",
+    ];
     assert!(labels.eq(written));
     panel.put_away();
     let before = panel.menu();
@@ -398,6 +420,211 @@ fn disabled(panel: &Panel) {
     panel.until("Quit alone", |p| p.menu().len() == 1);
     press("Off");
     panel.until("the rows", |p| p.menu() == rows);
+}
+
+/// A choice in the panel opens the file dialog on the window, which comes back for it.
+fn attach(panel: &Panel) {
+    let dialog = |close: bool| {
+        let (tx, rx) = mpsc::channel();
+        glib::MainContext::default().invoke(move || {
+            let all = Window::list_toplevels().into_iter();
+            let all = all.filter_map(|w| w.downcast::<Window>().ok());
+            // GTK reads the folder until the dialog has no busy cursor.
+            let open = |w: &Window| w.title().is_some_and(|t| t == "Document") && w.is_visible();
+            let dialog = all.filter(open).find(|w| w.cursor().is_none());
+            let shown = dialog.as_ref().and_then(|w| w.transient_for());
+            let _ = tx.send(shown.map(|parent| parent.is_visible() && !minimized(&parent)));
+            dialog.filter(|_| close).inspect(|w| w.close());
+        });
+        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    for minimizes in [false, true] {
+        if minimizes {
+            minimize(panel);
+        } else {
+            panel.put_away();
+            panel.window(false);
+        }
+        panel.click("Attach");
+        panel.until("the file dialog on the window", |_| {
+            dialog(false) == Some(true)
+        });
+        dialog(true);
+        panel.until("the end of the dialog", |_| dialog(false).is_none());
+        panel.rest();
+        panel.window(true);
+    }
+}
+
+fn minimized(window: &Window) -> bool {
+    let surface = window.surface().and_downcast::<gdk::Toplevel>();
+    surface.is_some_and(|s| s.state().contains(gdk::ToplevelState::MINIMIZED))
+}
+
+/// The choices of this menu for a control that can open, with the title of its dialog, and for others.
+const PICKERS: &str = r##"component App:
+  state here = true
+  action pick(id: string):
+    showPicker(id)
+  action once:
+    here = false
+    showPicker("day")
+  action ask:
+    showModal("ask")
+  action over:
+    close("ask")
+  action inside:
+    showModal("ask")
+    showPicker("within")
+  action after:
+    close("ask")
+    showPicker("day")
+  action away:
+    hideWindow()
+  action leave:
+    close()
+  view:
+    column:
+      button -exact-menu="status" aria-label="Pickers" popovertarget="tools":
+        image "symbol:star-fill" width=16 height=16
+      column id="tools" popover="auto" role="menu" position="absolute":
+        if here:
+          button "once" press=once popovertarget="tools" popovertargetaction="hide"
+        button "day" press=pick("day") popovertarget="tools" popovertargetaction="hide"
+        button "tint" press=pick("tint") popovertarget="tools" popovertargetaction="hide"
+        button "fixed" press=pick("fixed") popovertarget="tools" popovertargetaction="hide"
+        button "unseen" press=pick("unseen") popovertarget="tools" popovertargetaction="hide"
+        button "file" press=pick("file") popovertarget="tools" popovertargetaction="hide"
+        button "ask" press=ask popovertarget="tools" popovertargetaction="hide"
+        button "inside" press=inside popovertarget="tools" popovertargetaction="hide"
+        button "after" press=after popovertarget="tools" popovertargetaction="hide"
+        button "over" press=over popovertarget="tools" popovertargetaction="hide"
+        button "Leave" press=leave popovertarget="tools" popovertargetaction="hide"
+      button "Hide" press=away
+      input id="day" type="date" aria-label="Day"
+      input id="tint" type="color" value="#336699" aria-label="Tint"
+      input id="fixed" type="date" readonly=true aria-label="Fixed"
+      column visibility="hidden":
+        input id="unseen" type="color" value="#336699" aria-label="Unseen"
+        input id="file" type="file" aria-label="File"
+      dialog id="ask" aria-label="Ask":
+        input id="within" type="date" aria-label="Within"
+"##;
+
+/// The rows that open a dialog, and its title. `inside` leaves a page dialog open for `after`.
+const CHOICES: [(&str, &str); 5] = [
+    ("day", "Choose date"),
+    ("tint", "Pick a Color"),
+    ("file", "File"),
+    ("inside", "Choose date"),
+    ("after", "Choose date"),
+];
+
+fn choose(context: &glib::MainContext) {
+    let mut panel = Panel::new(context);
+    panel.open();
+    // A transient window that is ready to close.
+    let dialog = |close: bool| {
+        on_gtk(move |_| {
+            let all = Window::list_toplevels().into_iter();
+            let mut all = all.filter_map(|w| w.downcast::<Window>().ok());
+            let open = |w: &Window| w.is_visible() && w.transient_for().is_some();
+            let dialog = all.find(|w| open(w) && w.cursor().is_none())?;
+            if close {
+                dialog.close();
+            }
+            dialog.title().map(String::from)
+        })
+    };
+    let shown = || {
+        on_gtk(|_| {
+            let all = Window::list_toplevels().into_iter();
+            all.filter(|w| w.is_visible()).count()
+        })
+    };
+    for (row, title) in [
+        ("day", "Choose date"),
+        ("tint", "Pick a Color"),
+        ("file", "File"),
+    ] {
+        for minimizes in [false, true] {
+            if minimizes {
+                minimize(&panel);
+            } else {
+                panel.until("hidden window", |_| !hide());
+                panel.until("no window", |_| shown() == 0);
+            }
+            panel.click(row);
+            panel.until(row, |_| dialog(false).as_deref() == Some(title));
+            dialog(true);
+            panel.until("the end of the dialog", |_| shown() == 1);
+            panel.rest();
+        }
+    }
+    panel.until("hidden window", |_| !hide());
+    panel.until("no window", |_| shown() == 0);
+    // This choice removes its own row.
+    panel.click("once");
+    panel.until("once", |_| dialog(false).as_deref() == Some("Choose date"));
+    dialog(true);
+    panel.until("the end of the dialog", |_| shown() == 1);
+    panel.rest();
+    panel.until("hidden window", |_| !hide());
+    panel.until("no window", |_| shown() == 0);
+    let mut raised = vec![];
+    // The last one is behind a dialog.
+    for row in ["fixed", "unseen", "day"] {
+        if row == "day" {
+            panel.click("ask");
+        }
+        panel.click(row);
+        panel.rest();
+        if shown() > 0 {
+            raised.push(row);
+            panel.click("over");
+            panel.rest();
+            panel.until("hidden window", |_| !hide());
+            panel.until("no window", |_| shown() == 0);
+        }
+    }
+    panel.click("Leave");
+    assert!(raised.is_empty(), "raised for {raised:?}");
+}
+
+#[test]
+#[ignore = "requires an X11 display with xdotool and a session bus"]
+fn a_choice_raises_the_window_exactly_for_a_picker_that_opens() {
+    let plan = contract::compile(PICKERS).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let app = api::describe(root.path(), &plan, false).unwrap();
+    with_panel(choose, || {
+        windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
+    });
+}
+
+#[cfg(feature = "origin")]
+#[test]
+#[ignore = "requires an X11 display with xdotool and a session bus"]
+fn a_choice_raises_a_collection_exactly_for_a_picker_that_opens() {
+    let notes =
+        "type Note = {\n  id: string,\n}\ncollection notes: Note key id origin:\n  order (id)\n";
+    let list = "      list virtualized=true height=96 estimated-item-height=48:\n        for note in notes:\n          text note.id height=48\n";
+    let source = format!("{notes}{PICKERS}{list}");
+    let root = tempfile::tempdir().unwrap();
+    let (app, envelope) = origin::tests::compiled(root.path(), &source);
+    with_panel(choose, || {
+        show_collection(root.path(), app, envelope, LaunchUrl::default(), |_| ()).unwrap();
+    });
+}
+
+/// Unmap the window as a window manager does, which these displays lack.
+fn minimize(panel: &Panel) {
+    let title = on_gtk(|w| w.title().unwrap());
+    let status = std::process::Command::new("xdotool")
+        .args(["search", "--onlyvisible", "--name", &title, "windowunmap"])
+        .status();
+    assert!(status.unwrap().success());
+    panel.until("the minimized window", |_| on_gtk(minimized));
 }
 
 fn returns(panel: &mut Panel) {
@@ -475,7 +702,10 @@ fn with_panel(operate: impl FnOnce(&glib::MainContext) + Send + 'static, run: im
     run();
     panel.join().unwrap();
     // The next launch opens a window of its own.
-    assert!(Launches::first(false).unwrap().unwrap().is_some());
+    assert!(Launches::first(&LaunchUrl::default())
+        .unwrap()
+        .unwrap()
+        .is_some());
 }
 
 #[test]
@@ -745,6 +975,8 @@ component Notebook:
   action blink:
     hideWindow()
     focus()
+  action attach:
+    showPicker("docs")
   action leave:
     close()
   view:
@@ -754,6 +986,8 @@ component Notebook:
       column id="tools" popover="auto" role="menu" position="absolute":
         button "Add" press=add popovertarget="tools" popovertargetaction="hide"
         button "Leave" press=leave popovertarget="tools" popovertargetaction="hide"
+        button "Attach" press=attach popovertarget="tools" popovertargetaction="hide"
+      input id="docs" type="file" display="none" aria-label="Document"
       text (pending(notes) ? "Reading" : `Added ${added}`)
       button "Hide" press=away
       button "Blink" press=blink
@@ -761,6 +995,11 @@ component Notebook:
         for note in notes:
           text note.title height=48
 "#;
+
+// Its app copies nothing, so its presenter links no clipboard.
+#[cfg(all(feature = "login-item", not(feature = "clipboard")))]
+#[path = "tray_tests/login.rs"]
+pub(in crate::desktop) mod login;
 
 #[cfg(feature = "origin")]
 #[test]
@@ -800,6 +1039,11 @@ fn seeded_a_collection_has_a_status_item() {
         send(Action::Press(target(&added, "Blink").unwrap()));
         asked(Ask::Hide);
         asked(Ask::Show);
+        send(Action::Status(era, row(2).node, row(2).generation));
+        asked(Ask::Show);
+        let opens = |f: &Frame| f.unshown.iter().any(|input| input.opens);
+        let opened = wait_for(input, pages, opens);
+        send(Action::Presented(opened.receipt.id));
         send(Action::Status(era, row(1).node, row(1).generation));
         wait_for(input, pages, |f| f.closes);
     });
@@ -823,6 +1067,7 @@ fn operate_collection(context: &glib::MainContext) {
     panel.window(true);
     panel.until("the note", |_| on_gtk(|w| says(w, "Added 1")));
     panel.open();
+    attach(&panel);
     panel.put_away();
     panel.click("Leave");
 }
@@ -856,7 +1101,7 @@ fn show_collection(
             font,
             channels,
             false,
-            #[cfg(any(feature = "script", feature = "providers"))]
+            #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
             None,
         )
     })

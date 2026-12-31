@@ -11,8 +11,8 @@ pub(super) fn shown(fit: u32) -> exact_painted::Picture {
         kind: 0,
         source: "photo".into(),
         fit,
-        tinted: false,
-        extend: 0,
+        tint: None,
+        stand_in: None,
     }
 }
 
@@ -110,6 +110,110 @@ fn only_the_edges_of_a_box_show_under_an_opaque_picture() {
     assert_eq!(draws(255), [1, 0, 1]);
 }
 
+/// One pixel each of an opaque, a half clear and a clear red, in a box of that size.
+pub fn tinted(tint: [u32; 2]) -> (Drawing, Picture) {
+    let photo = photo(
+        [3, 1],
+        [255, 128, 0].map(|alpha| [255, 0, 0, alpha]).concat(),
+    );
+    let mut drawing = image((4., 4., 3., 1.), 1);
+    drawing.figure = Some(Box::new(Figure::Picture(exact_painted::Picture {
+        tint: Some(tint),
+        ..shown(1)
+    })));
+    (drawing, photo)
+}
+
+#[test]
+fn a_tint_is_drawn_as_opaque_as_the_picture_is() {
+    let (drawing, photo) = tinted([0x0000ffff, 0x00ff0080]);
+    let known = having(&photo);
+    for (scheme, tint) in [
+        (Scheme::Light, [0, 0, 255, 255]),
+        (Scheme::Dark, [0, 255, 0, 128]),
+    ] {
+        let vectors = Vectors::default();
+        let page = lower(&[drawing.clone()], &[], &known, &vectors, scheme, 1.).unwrap();
+        assert_eq!(page.images[0].tint, Some(tint));
+        let mut host = Host::new();
+        host.show(&page, 0);
+        let size = Size {
+            width: 64,
+            height: 64,
+        };
+        let [key] = host.renderer.wanted(size, |_| [0; 2])[..] else {
+            panic!("not one picture");
+        };
+        // How clear each pixel is, in one byte.
+        let raster = key.resample(&photo);
+        assert_eq!(*raster, [0, 127, 255]);
+        assert_eq!(*key.take(photo.clone()), *raster);
+        host.renderer.give(key, raster);
+        let frame = host.draw(0);
+        let is_mask = |command: &Command| {
+            let Command::CreateTexture(_, made) = command else {
+                return false;
+            };
+            made.format == Format::R8Unorm
+                && made.size
+                    == Size {
+                        width: 3,
+                        height: 1,
+                    }
+        };
+        assert_eq!(count(&frame, is_mask), 1);
+        assert_eq!(drawn(&frame), [(0, 1)]);
+    }
+}
+
+#[test]
+fn a_picture_stands_in_for_another_until_that_is_there_and_has_come() {
+    let drawing = Drawing {
+        node: 7,
+        figure: Some(Box::new(Figure::Picture(exact_painted::Picture {
+            source: "own".into(),
+            stand_in: Some("other".into()),
+            ..shown(1)
+        }))),
+        ..image((4., 4., 3., 1.), 1)
+    };
+    let mut known = Pictures::default();
+    let comes = [Look::played(7, Other::Arrival(1.))];
+    let page = |known: &Pictures, looks: &[Look]| {
+        let manner = Manner {
+            scheme: Scheme::Light,
+            scale: 1.,
+            by: [0.; 2],
+            looks,
+            lines: &[],
+            colours: Default::default(),
+        };
+        let list = std::slice::from_ref(&drawing);
+        crate::lower_rest(list, &[], known, &Vectors::default(), manner).0
+    };
+    let parts = |page: &Page| {
+        let lacks: Vec<_> = page.lacks.iter().map(|lack| lack.source.clone()).collect();
+        let shown: Vec<_> = page.images.iter().map(|image| image.key.picture).collect();
+        (lacks, shown)
+    };
+    let both = vec!["own".to_string(), "other".to_string()];
+    assert_eq!(parts(&page(&known, &[])), (both, vec![]));
+    let other = known.insert("other", [3, 1]);
+    let only = (vec!["own".to_string()], vec![other]);
+    assert_eq!(parts(&page(&known, &[])), only);
+    assert_eq!(parts(&page(&known, &comes)), only);
+    let own = known.insert("own", [3, 1]);
+    assert_eq!(parts(&page(&known, &[])), (vec![], vec![own]));
+    let coming = page(&known, &comes);
+    assert_eq!(parts(&coming), (vec![], vec![other, own]));
+    let fades = |by: f32| coming.clone().turned(|_| by).fades;
+    let [Fade { items, opacity, .. }] = &fades(0.4)[..] else {
+        panic!("the picture does not fade in");
+    };
+    assert_eq!((items.clone(), *opacity), (1..2, 102));
+    assert_eq!(fades(1.), []);
+}
+
 #[test]
 fn a_picture_at_its_own_size_keeps_its_pixels() {
     let pixels: Vec<u8> = (0..6 * 5)
@@ -138,15 +242,17 @@ fn enlarge(own: &[[u8; 4]], [width, _]: [u32; 2], by: &Enlarged, x: u32, y: u32)
 #[test]
 fn the_shader_enlarges_a_picture_as_the_processor_does() {
     let noise = |at: u32| (at.wrapping_mul(2_654_435_761) >> 13).to_le_bytes();
-    let photo = photo([61, 83], (0..61 * 83).flat_map(noise).collect());
+    let photo = photo([131, 151], (0..131 * 151).flat_map(noise).collect());
     let known = having(&photo);
     let mut checked = 0;
-    // The last box is of the picture's own shape.
+    // The third box is of the picture's own shape, and the last two are little larger than the picture.
     for ([left, top], [width, height], fit) in [
         ([0., 0.], [301., 299.], 1),
         ([0.25, 7.5], [200.5, 170.25], 3),
+        ([5., 5.], [262., 302.], 2),
         ([3.75, 0.5], [122.4, 333.3], 3),
-        ([5., 5.], [122., 166.], 2),
+        ([5., 5.], [134.2, 154.7], 3),
+        ([0.3, 0.6], [132.5, 152.2], 1),
     ] {
         let page = lower(
             &[image((left, top, width, height), fit)],
@@ -180,13 +286,12 @@ fn the_shader_enlarges_a_picture_as_the_processor_does() {
 }
 
 #[test]
-fn only_a_picture_that_fills_a_much_larger_box_is_enlarged() {
-    let photo = halves(100, 100);
-    let shown = |size: f32, fit: u32| {
+fn only_a_picture_that_fills_a_larger_box_is_enlarged() {
+    let shown = |photo: &Picture, size: f32, fit: u32| {
         let page = lower(
             &[image((0., 0., size, size * 1.1), fit)],
             &[],
-            &having(&photo),
+            &having(photo),
             &Vectors::default(),
             Scheme::Light,
             1.,
@@ -198,12 +303,15 @@ fn only_a_picture_that_fills_a_much_larger_box_is_enlarged() {
         let image = page.images[index as usize];
         (image.enlarged.is_some(), image.key.size)
     };
-    assert_eq!(shown(200., 3), (true, [100, 100]));
+    let photo = halves(100, 100);
+    assert_eq!(shown(&photo, 130., 3), (true, [100, 100]));
     // As large as two of it, but with room beside it.
-    assert_eq!(shown(200., 2), (false, [200, 220]));
-    // Too little to gain, and its own size.
-    assert_eq!(shown(120., 3), (false, [120, 132]));
-    assert_eq!(shown(200., 4), (false, [200, 220]));
+    assert_eq!(shown(&photo, 200., 2), (false, [200, 220]));
+    // Too little to gain.
+    assert_eq!(shown(&photo, 120., 3), (false, [120, 132]));
+    assert_eq!(shown(&photo, 200., 4), (false, [200, 220]));
+    // As large as the box.
+    assert_eq!(shown(&halves(200, 220), 200., 3), (false, [200, 220]));
 }
 
 #[test]
@@ -325,7 +433,7 @@ fn album(count: usize) -> Page {
 }
 
 /// Gives the pictures wanted at this position, and says how wide each is.
-pub fn give(host: &mut Host, scrolled: i32) -> Vec<u32> {
+pub(super) fn give(host: &mut Host, scrolled: i32) -> Vec<u32> {
     let size = Size {
         width: 64,
         height: 64,
@@ -552,4 +660,60 @@ fn enlarged_reduced_provider_raster() {
         [at(49), at(50), at(149), at(150)],
         [CLEAR, RED, BLUE, CLEAR]
     );
+}
+
+#[cfg(feature = "reduced-pictures")]
+#[test]
+fn a_picture_that_the_host_draws_is_never_enlarged() {
+    let mut pictures = Pictures::default();
+    pictures.insert("photo", [100, 50]);
+    pictures.reduced("photo", [i32::MAX as u32; 2]);
+    let shown = image((0., 0., 900., 700.), 1);
+    let light = Scheme::Light;
+    let page = lower(&[shown], &[], &pictures, &Vectors::default(), light, 1.);
+    let drawn = page.unwrap().images[0];
+    assert!(drawn.enlarged.is_none());
+    assert_eq!(drawn.key.picture_size(), [900., 700.]);
+}
+
+#[test]
+fn a_large_picture_has_a_raster_for_each_part_of_its_box() {
+    let photo = photo([6, 4], (0..96u8).map(|nth| nth.wrapping_mul(37)).collect());
+    let shape = Shape {
+        edges: [3.25, 1.5, 40.5, 33.25],
+        corners: Corners {
+            x: [4., 0., 6., 5.],
+            y: [3., 0., 6., 5.],
+        },
+    };
+    for fit in [Fit::Fill, Fit::Contain, Fit::Cover] {
+        let whole = RasterKey::new(0, photo.size, fit, &shape, 2.);
+        assert_eq!(whole.pieces(&shape, 38), [(whole, shape)]);
+        let pixels = whole.resample(&photo);
+        let pieces = whole.pieces(&shape, 16);
+        assert_eq!(pieces.len(), 3 * 3);
+        let corners = |of: fn(&Corners) -> [f32; 4]| -> Vec<f32> {
+            let mut radii: Vec<_> = pieces
+                .iter()
+                .flat_map(|(_, piece)| of(&piece.corners))
+                .collect();
+            radii.retain(|radius| *radius > 0.);
+            radii
+        };
+        assert_eq!(corners(|corners| corners.x), [4., 5., 6.]);
+        assert_eq!(corners(|corners| corners.y), [3., 5., 6.]);
+        let mut covered = 0.;
+        for (key, piece) in &pieces {
+            let [left, top, right, bottom] = piece.edges;
+            covered += (right - left) * (bottom - top);
+            let from = [left.floor() as usize - 3, top.floor() as usize - 1];
+            let part = key.resample(&photo);
+            for (nth, pixel) in part.as_chunks::<4>().0.iter().enumerate() {
+                let [x, y] = [nth % key.size[0] as usize, nth / key.size[0] as usize];
+                let at = (from[1] + y) * whole.size[0] as usize + from[0] + x;
+                assert_eq!(*pixel, pixels.as_chunks::<4>().0[at], "{fit:?} at {x}, {y}");
+            }
+        }
+        assert_eq!(covered, (40.5 - 3.25) * (33.25 - 1.5));
+    }
 }

@@ -8,6 +8,7 @@ public class KeyEvent {
     public static final int META_META_ON = 0x10000;
     public static final int META_CAPS_LOCK_ON = 0x100000;
     public static final int META_NUM_LOCK_ON = 0x200000;
+    public static final int META_SCROLL_LOCK_ON = 0x400000;
     public static final int ACTION_DOWN = 0;
     public static final int ACTION_UP = 1;
     public static final int KEYCODE_BACK = 4;

@@ -50,7 +50,7 @@ fn operations(plan: &Plan) -> String {
     entries.collect::<Vec<_>>().join(",")
 }
 
-pub(crate) fn runtime(plan: &Plan, reached: &[u32], root_only: bool) -> Result<String, String> {
+pub(crate) fn runtime(plan: &Plan, reached: &[u32]) -> Result<String, String> {
     let mut values = Vec::new();
     let mut expose = |name, ty, expr: String| -> Result<(), String> {
         let key = quote(plan.str(name));
@@ -73,12 +73,7 @@ pub(crate) fn runtime(plan: &Plan, reached: &[u32], root_only: bool) -> Result<S
     let derives = plan.facts.derive_functions.borrow();
     for (id, d) in plan.derives.iter().enumerate() {
         if d.owner.is_none() && !d.unsettled && derives.contains_key(&(id as u32)) {
-            let key = if root_only {
-                id.to_string()
-            } else {
-                format!("'{id}|'")
-            };
-            expose(d.name, d.ty, format!("deriveCache.get({key})?.value"))?;
+            expose(d.name, d.ty, format!("deriveCache.get('d|{id}|')?.value"))?;
         }
     }
     for (i, r) in plan.resources.iter().enumerate() {

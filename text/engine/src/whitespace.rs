@@ -51,21 +51,26 @@ async fn text_flow(
         }
     }
     let s = items.text();
+    let collapse = !s.is_empty() && collapses(styles[0].white_space);
+    // Count UTF-8 leading bytes even across chunk boundaries. Shrinking a
+    // byte-sized cell buffer can copy the entire paragraph in one poll.
+    let mut cells = 0;
     let mut dropped = 0;
-    if !s.is_empty() && collapses(styles[0].white_space) {
-        let mut prev_space = false;
-        for chunk in s.as_bytes().chunks(256) {
-            charge_chunk!(work, chunk.len());
-            for &b in chunk {
+    let mut prev_space = false;
+    for chunk in s.as_bytes().chunks(256) {
+        charge_chunk!(work, chunk.len());
+        for &b in chunk {
+            cells += usize::from(b & 0xc0 != 0x80);
+            if collapse {
                 dropped += usize::from(prev_space && b == b' ');
                 prev_space = b == b' ';
             }
         }
     }
     Some(if dropped == 0 {
-        Flow::from_plain_text_steps(s, work).await
+        Flow::from_plain_text_steps(s, cells, work).await
     } else {
-        Flow::from_collapsed_spaces_steps(s, s.len() - dropped, work).await
+        Flow::from_collapsed_spaces_steps(s, s.len() - dropped, cells - dropped, work).await
     })
 }
 

@@ -3,6 +3,7 @@ package exact.local.speech
 import android.Manifest.permission.RECORD_AUDIO
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -21,9 +22,18 @@ private fun ExactModuleContext.speech() = service(Speech::class.java) {
     Speech(service(ExactMicrophone::class.java) { ExactMicrophone() })
 }
 
+private fun onDevice(context: Context) =
+    Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+
+suspend fun speechAvailability(context: ExactModuleContext, locale: String, processLocally: Boolean?): String {
+    val app = context.androidContext ?: return "unavailable"
+    val available = onDevice(app) || processLocally != true && SpeechRecognizer.isRecognitionAvailable(app)
+    return if (available) "available" else "unavailable"
+}
+
 // A present call and its permission reply both run on the main looper.
-suspend fun startListening(context: ExactModuleContext, locale: String): Boolean {
-    return context.speech().start(context, locale)
+suspend fun startListening(context: ExactModuleContext, locale: String, processLocally: Boolean?): Boolean {
+    return context.speech().start(context, locale, processLocally == true)
 }
 
 suspend fun stopListening(context: ExactModuleContext): String {
@@ -38,14 +48,14 @@ private class Speech(private val input: ExactMicrophone) : AutoCloseable {
     private var words = ""
     private val stops = mutableListOf<Continuation<String>>()
 
-    suspend fun start(context: ExactModuleContext, locale: String): Boolean {
+    suspend fun start(context: ExactModuleContext, locale: String, processLocally: Boolean): Boolean {
         val activity = context.androidContext as? Activity ?: return false
         if (pending != null || current != null || !input.acquire(this)) return false
         pending = context
         words = ""
         try {
-            val local = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
-            if (!local && !SpeechRecognizer.isRecognitionAvailable(activity)) return false
+            val local = onDevice(activity)
+            if (!local && (processLocally || !SpeechRecognizer.isRecognitionAvailable(activity))) return false
             if (!context.requestPermission(RECORD_AUDIO) || pending !== context ||
                 context.androidContext == null || !context.resumed) return false
 

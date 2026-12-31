@@ -183,18 +183,25 @@ pub fn check_open_patterns(plan: &Plan) -> Result<bool, exact_location::Refusal>
             required: p.required,
         });
     }
+    let mut listed = BTreeSet::new();
     let patterns: Vec<_> = plan
         .routes
         .iter()
         .zip(&params)
-        .filter(|(r, _)| !r.notfound && plan.str(r.pages) != exact_plan::STATIC_PAGES)
-        .map(|(r, params)| loc::PathPattern {
-            name: plan.str(r.name),
-            pattern: plan.str(r.pattern),
-            params,
+        .filter(|(r, _)| !r.notfound)
+        .map(|(r, params)| {
+            let name = plan.str(r.name);
+            if plan.str(r.pages) == exact_plan::STATIC_PAGES {
+                listed.insert(name);
+            }
+            loc::PathPattern {
+                name,
+                pattern: plan.str(r.pattern),
+                params,
+            }
         })
         .collect();
-    loc::check_path_patterns(&patterns)
+    loc::check_path_patterns_with_pages(&patterns, &listed)
 }
 
 fn with_buf<T: Copy, const N: usize, R>(

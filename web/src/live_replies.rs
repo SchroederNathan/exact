@@ -107,6 +107,10 @@ impl Replies {
         self.atoms || self.handles() || self.fonts
     }
 
+    pub fn styled_markdown(&self) -> bool {
+        self.markdown_editor && (self.styled || self.upgrades())
+    }
+
     pub fn upgrade_row(&self) -> String {
         let rows = [
             (self.atoms, "row.atoms"),
@@ -548,6 +552,7 @@ fn styled_editor(plan: &Plan) -> String {
     let sections = [
         ("beforeinput", proposes),
         ("press", replies.field_press),
+        ("hosted", plan.facts.route_options.hosted),
         ("task", replies.markdown_editor),
         ("atoms", replies.atoms),
         ("fonts", replies.fonts),
@@ -647,36 +652,36 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
                 }
             }
             if !replies.markdown_editor && replies.sites.is_empty() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/plain.wasm"))
+                exact_web_readers::plain()
             } else if read && replies.handles() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/handles-read.wasm"))
+                exact_web_readers::handles_read()
             } else if read && moves {
-                include_bytes!(concat!(env!("OUT_DIR"), "/moves-read.wasm"))
+                exact_web_readers::moves_read()
             } else if read {
-                include_bytes!(concat!(env!("OUT_DIR"), "/editor-read.wasm"))
+                exact_web_readers::editor_read()
             } else if replies.atoms && replies.handles() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/atom-handles.wasm"))
+                exact_web_readers::atom_handles()
             } else if replies.handles() {
-                include_bytes!(concat!(env!("OUT_DIR"), "/handles.wasm"))
+                exact_web_readers::handles()
             } else if replies.atoms && moves {
-                include_bytes!(concat!(env!("OUT_DIR"), "/atom-moves.wasm"))
+                exact_web_readers::atom_moves()
             } else if replies.atoms {
-                include_bytes!(concat!(env!("OUT_DIR"), "/atoms.wasm"))
+                exact_web_readers::atoms()
             } else if moves {
-                include_bytes!(concat!(env!("OUT_DIR"), "/moves.wasm"))
+                exact_web_readers::moves()
             } else {
-                include_bytes!(concat!(env!("OUT_DIR"), "/editor.wasm"))
+                exact_web_readers::editor()
             }
         } else if formats && read {
-            include_bytes!(concat!(env!("OUT_DIR"), "/editor-read.wasm"))
+            exact_web_readers::editor_read()
         } else if formats {
-            include_bytes!(concat!(env!("OUT_DIR"), "/links.wasm"))
+            exact_web_readers::links()
         } else if read {
-            include_bytes!(concat!(env!("OUT_DIR"), "/read-atoms.wasm"))
+            exact_web_readers::read_atoms()
         } else if mapped {
-            include_bytes!(concat!(env!("OUT_DIR"), "/mapped.wasm"))
+            exact_web_readers::mapped()
         } else {
-            include_bytes!(concat!(env!("OUT_DIR"), "/reader.wasm"))
+            exact_web_readers::reader()
         };
         let colors = if read || replies.atoms {
             theme_colors(plan)

@@ -2,6 +2,7 @@
 //! because each test binary links the whole compiler.
 mod geometry_observers;
 mod hidden_views;
+mod kept_window;
 mod motion_admission;
 mod page_zoom;
 mod popover_commands;
@@ -17,18 +18,21 @@ fn only_bound_lists_link_selection_and_mouse_modifiers() {
     let config = exact_macos::MacosAppConfig::defaults_for("List");
     for bind in [
         "",
-        " keep-mounted=[1]",
+        r#" keep-mounted=["B"]"#,
         " bind=selected",
         " bind=selected delete=ask",
+        " bind=selected press=open",
     ] {
         let plan = contract::compile(&format!(
             r#"component App:
-  state selected: number[] = []
+  state selected: string[] = []
+  action open(e: ListActionEvent):
+    selected = e.keys
   action ask:
     selected = []
   view:
     list virtualized=true{bind} height=120:
-      for i in [0, 1, 2] key=i:
+      for i in ["A", "B", "C"] key=i:
         button "Select" height=40
 "#
         ))
@@ -43,8 +47,19 @@ fn only_bound_lists_link_selection_and_mouse_modifiers() {
             args.iter().any(|a| a.contains("exact_list_selection")),
             bound
         );
+        let primary = bind.contains("press=open");
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_list_primary")),
+            primary
+        );
         let (_, swift) = emit_links(&selected);
-        assert!(swift.contains(&format!("let macMouseValues: Bool = {bound}")));
+        assert!(swift.contains(&format!("let macListPrimary: Bool = {primary}")));
+        // Only a row needs the selection modifiers. Other controls still use plain presses.
+        assert!(swift.contains("let macMouseValues: Bool = false"));
+        assert_eq!(
+            swift.contains("let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue"),
+            bound
+        );
         // The rows already have a selected state, so `delete` links no more than its menu item.
         assert_eq!(swift.contains("let macChoiceMask"), bound);
         let deletes = bind.contains("delete");

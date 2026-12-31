@@ -39,13 +39,10 @@ impl Hooks {
             "else if(n._change){n._edit=(n._edit||0)+1;p.edit=n._edit;controlOffer(n,p);}",
         );
         // The edit that starts the page's script reaches its own handler afterwards.
-        let opening_edit = if self.change {
-            "r._ed?.target===n&&(r._ed.type==='input'||r._ed.type==='change'&&n._change)"
-        } else {
-            "r._ed?.target===n&&r._ed.type==='input'"
-        };
-        let opened = optional(self.starts_late, || format!("||{opening_edit}"));
-        let drop_opened = optional(self.starts_late, || {
+        let opening_edit = self.hears_opening_edit();
+        let late = self.starts_late || self.pauses;
+        let opened = optional(late, || format!("||{opening_edit}"));
+        let drop_opened = optional(late, || {
             format!("if({opening_edit})picks.delete(t.n);else ")
         });
         let bound_val = pick(self.unbound_text, "value!==undefined&&");

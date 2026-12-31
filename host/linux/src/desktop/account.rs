@@ -29,6 +29,8 @@ use exact_origin_state::time::{launching_with, Launch, WallPoll};
 use exact_secrets::LeasedBackend;
 use gtk4::gio::{prelude::CancellableExt, Cancellable};
 pub use product::run as run_product;
+#[cfg(feature = "app-code")]
+pub use product::run_app_code;
 #[cfg(feature = "providers")]
 pub(super) use product::run_linked as run_linked_product;
 #[cfg(feature = "script")]
@@ -95,23 +97,129 @@ fn profile(reply: Reply, subject: &str) -> Reply {
 struct Answers {
     #[cfg(feature = "script")]
     script: Option<(exact_plan::Plan, Vec<u8>)>,
-    /// The packages that the program links. They also run app.ts.
+    /// Compiled app code (`app.rs` / `app.c`), re-opened fresh on each login generation.
+    #[cfg(feature = "app-code")]
+    app_code: Option<(exact_plan::Plan, std::path::PathBuf, [u8; 32], bool)>,
+    /// The packages that the program links. They also run app.ts and compiled app code.
     #[cfg(feature = "providers")]
     services: Option<crate::providers::Services>,
+}
+
+#[cfg(feature = "app-code")]
+struct AccountAppCode {
+    plan: exact_plan::Plan,
+    path: std::path::PathBuf,
+    digest: [u8; 32],
+    http: bool,
+    #[cfg(feature = "app-code-direct")]
+    module: Option<Vec<u8>>,
+    active: Option<(u64, script::CollectionCalls<DoorCapability>)>,
+}
+
+#[cfg(feature = "app-code")]
+impl AccountAppCode {
+    fn dispatch(
+        &mut self,
+        generation: u64,
+        calls: Vec<exact_engine_api::Call<DoorCapability>>,
+        input: &Sender<Action>,
+    ) -> Result<(), String> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(id, _)| *id != generation)
+        {
+            self.active = None;
+        }
+        if calls.is_empty() {
+            return Ok(());
+        }
+        if self.active.is_none() {
+            let app_code = crate::app_code::AppCode::open_file(
+                &self.path,
+                Some(self.digest),
+                &self.plan,
+                self.http,
+            )?;
+            #[cfg(feature = "app-code-direct")]
+            let carrier: Box<dyn crate::Calls + Send> = if let Some(module) = &self.module {
+                Box::new(crate::app_code::ScriptWithAppCode::open(
+                    app_code,
+                    self.plan.clone(),
+                    module.clone(),
+                    (),
+                )?)
+            } else {
+                Box::new(app_code)
+            };
+            #[cfg(not(feature = "app-code-direct"))]
+            let carrier: Box<dyn crate::Calls + Send> = Box::new(app_code);
+            self.active = Some((
+                generation,
+                script::CollectionCalls::app_code(carrier, input.clone()),
+            ));
+        }
+        if let Some((_, current)) = &mut self.active {
+            current.dispatch(calls, |_| false, |_| None);
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self, generation: u64, deliver: impl FnMut(DoorCapability, Reply)) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(id, _)| *id != generation)
+        {
+            self.active = None;
+        }
+        if let Some((_, calls)) = &mut self.active {
+            calls.drain(deliver);
+        }
+    }
 }
 
 impl Answers {
     #[cfg_attr(not(feature = "providers"), allow(unused_variables))]
     fn open(self, input: &Sender<Action>) -> Result<Calls, String> {
         #[cfg(feature = "providers")]
-        #[cfg_attr(not(feature = "script"), allow(unused_mut))]
+        #[cfg_attr(not(any(feature = "script", feature = "app-code")), allow(unused_mut))]
         if let Some(mut services) = self.services {
+            #[cfg(feature = "app-code")]
+            if let Some((plan, path, digest, http)) = self.app_code {
+                let app_code =
+                    crate::app_code::AppCode::open_file(&path, Some(digest), &plan, http)?;
+                #[cfg(feature = "script")]
+                if let Some((_, module)) = self.script {
+                    #[cfg(feature = "app-code-direct")]
+                    services.run_script_with_libraries(&plan, module, app_code.libraries())?;
+                    #[cfg(not(feature = "app-code-direct"))]
+                    services.run_script(&plan, module)?;
+                }
+                services.run_app_code(app_code);
+                let calls = linked::Linked::new(services, input.clone());
+                return Ok(Calls::Linked(Box::new(calls)));
+            }
             #[cfg(feature = "script")]
             if let Some((plan, module)) = self.script {
                 services.run_script(&plan, module)?;
             }
             let calls = linked::Linked::new(services, input.clone());
             return Ok(Calls::Linked(Box::new(calls)));
+        }
+        #[cfg(feature = "app-code")]
+        if let Some((plan, path, digest, http)) = self.app_code {
+            #[cfg(feature = "app-code-direct")]
+            let module = self.script.map(|(_, module)| module);
+            return Ok(Calls::AppCode(Box::new(AccountAppCode {
+                plan,
+                path,
+                digest,
+                http,
+                #[cfg(feature = "app-code-direct")]
+                module,
+                active: None,
+            })));
         }
         #[cfg(feature = "script")]
         if let Some((plan, module)) = self.script {
@@ -125,6 +233,8 @@ enum Calls {
     None,
     #[cfg(feature = "script")]
     Script(script::AccountCalls<DoorCapability>),
+    #[cfg(feature = "app-code")]
+    AppCode(Box<AccountAppCode>),
     #[cfg(feature = "providers")]
     Linked(Box<linked::Linked>),
 }
@@ -179,7 +289,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         #[cfg_attr(not(feature = "providers"), allow(unused_variables))] cancelled: Vec<Ticket>,
         #[cfg_attr(not(feature = "providers"), allow(unused_variables))] withheld: bool,
     ) -> Result<(), String> {
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         {
             let generation = self.door.generation();
             // Dispatching a credentialed request can retire the same batch.
@@ -188,6 +298,8 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         match &mut self.calls {
             #[cfg(feature = "script")]
             Calls::Script(calls) => calls.dispatch(self.door.generation(), work, &self.input),
+            #[cfg(feature = "app-code")]
+            Calls::AppCode(calls) => calls.dispatch(self.door.generation(), work, &self.input)?,
             #[cfg(feature = "providers")]
             Calls::Linked(calls) => calls.dispatch(&mut self.door, work, cancelled, withheld),
             Calls::None if !work.is_empty() => return Err("Unsupported account source".into()),
@@ -213,6 +325,13 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             Calls::Script(calls) => calls.drain(|capability, reply| {
                 self.door.deliver(&capability, reply);
             }),
+            #[cfg(feature = "app-code")]
+            Calls::AppCode(calls) => {
+                let generation = self.door.generation();
+                calls.drain(generation, |capability, reply| {
+                    self.door.deliver(&capability, reply);
+                });
+            }
             #[cfg(feature = "providers")]
             Calls::Linked(calls) => calls.receive(&mut self.door),
             Calls::None => {}

@@ -193,7 +193,7 @@ fn seeded_a_link_of_a_document_runs_its_action_and_spends_the_veto() {
   action follow(e: FrameNavigation):
     preventDefault()
     if e.destination != "https://example.invalid/skip":
-      link = `${e.destination} from ${e.url}`
+      link = `${e.navigationType} ${e.destination} from ${e.url}`
   view:
     column:
       text link
@@ -209,26 +209,32 @@ fn seeded_a_link_of_a_document_runs_its_action_and_spends_the_veto() {
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let (label, page) = (root.children[0], root.children[1]);
     let (target, site, source) = engine.webview_grant(page).unwrap();
-    for (source, name, changes) in [
-        ("data:text/html,Old", "old", false),
-        (&*source, "skip", false),
-        (&*source, "one", true),
-        (&*source, "two", true),
+    for (source, name, form, changes) in [
+        ("data:text/html,Old", "old", false, false),
+        (&*source, "skip", false, false),
+        (&*source, "one", false, true),
+        (&*source, "two", true, true),
     ] {
         let link = format!("https://example.invalid/{name}");
+        let told = if form {
+            format!("form\n{link}")
+        } else {
+            link.clone()
+        };
         engine
             .webview_told(
                 (12, target, site, source),
                 exact_plan::EventKind::Navigate,
                 [false; 3],
-                ["about:blank", &link, "", "", ""],
+                ["about:blank", &told, "", "", ""],
             )
             .unwrap();
         assert!(!engine.take_prevented(), "the veto of {name} is left");
         if changes {
             let shown = received(&mut engine, &mut scene);
             assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
-            let expected = format!("{link} from about:blank");
+            let kind = if form { "form" } else { "push" };
+            let expected = format!("{kind} {link} from about:blank");
             assert_eq!(scene.row::<Text>(label).unwrap().1, expected);
         }
     }

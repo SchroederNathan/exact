@@ -42,11 +42,18 @@ component App:
         "DetectedFaces",
         r#"detectFaces(image="app:/data/photo.jpg")"#,
     );
-    for (app, reads, crops) in [
-        (visitor, true, true),
-        (detect, true, false),
-        (crop, false, true),
-        (root.join("apps/hello"), false, false),
+    let resize = fixture(
+        "resize",
+        "resizeImage, ResizedImage",
+        "ResizedImage",
+        r#"resizeImage(image="app:/data/photo.jpg", maxBytes=2000000)"#,
+    );
+    for (app, reads, crops, resizes) in [
+        (visitor, true, true, false),
+        (detect, true, false, false),
+        (crop, false, true, false),
+        (resize, false, false, true),
+        (root.join("apps/hello"), false, false, false),
     ] {
         let out = dir
             .path()
@@ -55,7 +62,7 @@ component App:
         let offline = !(reads && crops);
         crate::native_views::stage_or_check(&android_plan(&app), &app, Some(&out), None, offline)
             .unwrap();
-        if reads || crops {
+        if reads || crops || resizes {
             let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
             assert_eq!(manifest.contains("face.internal.FaceRegistrar"), reads);
             assert_eq!(manifest.contains("android.permission.INTERNET"), !offline);
@@ -67,6 +74,7 @@ component App:
             let bindings = std::fs::read_to_string(out.join("bindings_0.kt")).unwrap();
             assert!(bindings.contains("cropImage"));
         }
+        assert_eq!(out.join("Resize.kt").is_file(), resizes);
         assert_eq!(out.join("Faces.kt").is_file(), reads);
         assert_eq!(out.join("jni/libface_detector_v2_jni.so").is_file(), reads);
     }

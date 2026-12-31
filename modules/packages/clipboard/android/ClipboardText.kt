@@ -9,13 +9,13 @@ import android.os.Build
  * larger one fails inside the system call.
  * https://developer.android.com/reference/android/os/TransactionTooLargeException
  */
-private const val MAX_CLIP_BYTES = 1_000_000
+internal const val MAX_CLIP_BYTES = 1_000_000
 
 /**
  * Android 10 parcels UTF-16. Later versions parcel what JNI's `GetStringUTFLength` counts: two bytes
  * for NUL and four for a surrogate pair. A text from Rust has no surrogate without its partner.
  */
-private fun sentBytes(text: CharSequence?): Int {
+internal fun sentBytes(text: CharSequence?): Int {
     if (text == null) return 0
     if (text.length > MAX_CLIP_BYTES) return MAX_CLIP_BYTES + 1
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return text.length * 2

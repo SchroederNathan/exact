@@ -399,6 +399,8 @@ pub(crate) struct Hooks {
     pub(crate) picks: bool,
     /// An edit can start the page's script (`tx_lazy::can_start_late`).
     starts_late: bool,
+    /// An edit can end a pause of the start.
+    pauses: bool,
     pub(crate) text_node: Option<u32>,
     textarea: bool,
     managed_textarea: bool,
@@ -449,7 +451,8 @@ pub(crate) struct Hooks {
 }
 
 pub(crate) fn activate(plan: &Plan, page: &mut crate::projection::Page) -> Result<(), String> {
-    if let Some(hooks) = &page.control_hooks {
+    if let Some(hooks) = &mut page.control_hooks {
+        hooks.pauses = page.boot.paused;
         let activation = hooks.activation()?;
         let continuing = if page.rebind_controls
             || hooks.continuation && hooks.ordinary && hooks.activates_early()
@@ -782,6 +785,23 @@ impl Hooks {
         })
     }
 
+    /// Whether the control `n` hears the edit that starts the page after its adoption, or the
+    /// `change` that follows it.
+    fn hears_opening_edit(&self) -> &'static str {
+        if self.change {
+            "r._ed?.target===n&&(r._ed.type==='input'||r._ed.type==='change'&&n._change)"
+        } else {
+            "r._ed?.target===n&&r._ed.type==='input'"
+        }
+    }
+
+    /// Leaves the edit that ends a pause to its own event.
+    fn skip_opening_edit(&self) -> String {
+        optional(self.pauses, || {
+            format!("if({})return;", self.hears_opening_edit())
+        })
+    }
+
     /// Delivers the start of a composition that began before the page was ready.
     fn early_start(&self) -> &'static str {
         pick(self.starts, "n._begin?.();")
@@ -795,8 +815,8 @@ impl Hooks {
         format!(
             "n.oninput=e=>{{{reader}{observed}\
              if(n.composing&&!e.isComposing)return finish(e);\
-             const end=n._ending;n._ending=null;if(end!=null&&n.value===end)return;\
-             return controlRun(n,e,n._input);}};"
+             const p=controlRead(n),end=n._ending;n._ending=null;if(end!=null&&p.value===end)return;\
+             return controlRun(n,e,n._input,p);}};"
         )
     }
 
@@ -1342,7 +1362,7 @@ impl Hooks {
             ));
         }
         if self.change && self.routed {
-            hooks.listeners.push_str(&format!("function controlInside(n,run){{if(n._offer)run(n);for(const c of n.querySelectorAll('{targets}'))if(c._offer)run(c);}}"));
+            hooks.listeners.push_str(&format!("function controlInside(n,run){{if(n._offer)run(n);if(controlOffers.size)for(const c of n.querySelectorAll('{targets}'))if(c._offer)run(c);}}"));
         }
         hooks
     }

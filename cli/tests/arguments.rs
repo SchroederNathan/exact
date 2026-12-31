@@ -166,7 +166,8 @@ fn release_verbs_report_an_unknown_profile_as_usage() {
         assert_eq!(envelope["verdict"], "usage", "{envelope}");
         let finding = &envelope["findings"][0];
         assert_eq!(finding["id"], "cli.argument-malformed");
-        assert_eq!(finding["actual"], "Preview");
+        // Profiles are read in lower case.
+        assert_eq!(finding["actual"], "preview");
         assert!(finding["message"].as_str().unwrap().contains("app-store"));
     }
 }
@@ -722,10 +723,18 @@ fn seeded_windows_drives_and_compares_the_rust_meter() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     fs::create_dir(app.join("src")).unwrap();
-    for path in ["src/lib.rs", "src/bar.wgsl"] {
-        fs::copy(source.join(path), app.join(path)).unwrap();
-    }
+    fs::copy(source.join("src/bar.wgsl"), app.join("src/bar.wgsl")).unwrap();
     let read = |name: &str| fs::read_to_string(source.join(name)).unwrap();
+    let meter = read("src/lib.rs").replace(
+        "Input::Pinch(p) => {",
+        r#"Input::Edit(Edit::Commit(text)) if text == "手" => { let _ = cx.send("edit"); }
+            Input::Key(k) if k.down && k.modifiers.control && k.code == "KeyZ" => {
+                let _ = cx.send("undo");
+            }
+            Input::Pointer(p) if p.phase == Phase::Move => { let _ = cx.send("move"); }
+            Input::Pinch(p) => {"#,
+    );
+    fs::write(app.join("src/lib.rs"), meter).unwrap();
     let cargo = read("Cargo.toml")
         .replace(r#"workspace = "../../game""#, "")
         .replace(
@@ -741,6 +750,14 @@ fn seeded_windows_drives_and_compares_the_rust_meter() {
     fs::write(app.join("app.json"), manifest.to_string()).unwrap();
     let view = read("app.contract")
         .replace(r#"width="100%""#, "width=320")
+        .replace("canvas surface=", r#"canvas inputmode="text" surface="#)
+        .replace("state taps = 0", "state taps = 0\n  state last = \"\"")
+        .replace("taps = taps + 1", "taps = taps + 1\n    last = message")
+        .replace(
+            "text failure",
+            r#"text last testId="last"
+      text failure"#,
+        )
         .replace("row gap=12:", r#"row gap=12 testId="buttons":"#);
     fs::write(app.join("app.contract"), view).unwrap();
     let file = dir.path().join("meter.test.contract");
@@ -750,6 +767,16 @@ fn seeded_windows_drives_and_compares_the_rust_meter() {
   tap "meter"
   expect text "taps" == "Taps 1"
   expect text "buttons" == "Low High"
+test "edit and move":
+  type "meter" "手"
+  expect focused "meter"
+  expect text "last" == "edit"
+  type "meter" key "Control" down
+  type "meter" key "z"
+  type "meter" key "Control" up
+  expect text "last" == "undo"
+  tap "meter" drag 24 -8 from 12 16 mouse
+  expect text "last" == "move"
 test "missed surface":
   tap "high"
   expect text "level" == "Level 0.75"
@@ -784,7 +811,7 @@ test "one pixel":
     );
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("5 tests, 3 failed")
+        text.contains("6 tests, 3 failed")
             && text.contains("missed surface")
             && text.contains("Taps 0")
             && !text.contains("same picture")
@@ -863,15 +890,18 @@ fn seeded_windows_screenshot_has_the_native_field_until_it_closes() {
         r##"component App:
   state open = true
   state words = "Hi"
+  action edit(next: string):
+    words = next
   action close:
     open = false
   view:
     column background-color="#ffffff":
       box width=200 height=40 testId="stage":
         if open:
-          input value=words width=200 height=40 aria-label="Words" testId="field"
+          input value=words input=edit submit=close width=200 height=40 aria-label="Words" testId="field"
       box width=200 height=40 testId="blank"
-      button "Close" press=close testId="close"
+      button "Close" press=close disabled=(!open) testId="close"
+      text (words == "" ? "Empty" : words) testId="echo"
       text (open ? "Open" : "Closed") testId="status"
 "##,
     )
@@ -879,11 +909,30 @@ fn seeded_windows_screenshot_has_the_native_field_until_it_closes() {
     std::fs::write(
         app.join("app.test.contract"),
         r#"test "closed":
-  tap "field"
-  tap "close"
+  expect enabled "close"
+  type "field" "Ink"
+  expect focused "field"
+  expect text "echo" == "Ink"
+  type "field" key "Enter"
+  expect disabled "close"
   expect text "status" == "Closed"
   remember screenshot "blank" at 0 0 size 200 32 as blank
   expect screenshot "stage" at 0 0 size 200 32 matches blank
+test "drag the selection":
+  type "field" "Ink"
+  tap "field"
+  tap "field" drag 180 0 from 2 16 mouse
+  type "field" key "Backspace"
+  expect text "echo" == "Empty"
+test "drag before focus":
+  tap "field" drag 180 0 from 2 16 mouse
+  type "field" key "Backspace"
+  expect text "echo" == "Empty"
+test "release after submit":
+  tap "field"
+  type "field" key "Enter" down
+  expect text "status" == "Closed"
+  type "field" key "Enter" up
 test "still open":
   tap "field"
   remember screenshot "blank" at 0 0 size 200 32 as blank
@@ -905,7 +954,7 @@ test "outside":
     );
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("3 tests, 2 failed")
+        text.contains("6 tests, 2 failed")
             && text.contains("still open")
             && text.contains("Keep the whole screenshot region")
             && !text.contains("unknown"),

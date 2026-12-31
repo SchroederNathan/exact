@@ -39,12 +39,20 @@ impl Admission {
         !*changing && captured == version.load(std::sync::atomic::Ordering::Acquire) && send()
     }
 
-    /// Called after each successful display turn, including an unchanged frame.
-    /// Refuse new commands while draining earlier input for a due update and
-    /// through the local tick which presents that update.
-    pub fn next(&self, state: &mut State, idle: impl FnOnce() -> bool) -> Option<AudioEvent> {
+    /// Keep commands out until every player has checked the same display turn.
+    pub fn turn(&self) -> Turn<'_> {
         let mut changing = self.changing.lock().unwrap();
-        *changing = state.due();
+        *changing = false;
+        Turn(changing)
+    }
+}
+
+pub struct Turn<'a>(std::sync::MutexGuard<'a, bool>);
+
+impl Turn<'_> {
+    /// A due update keeps commands out through the tick that presents it.
+    pub fn next(&mut self, state: &mut State, idle: impl FnOnce() -> bool) -> Option<AudioEvent> {
+        *self.0 |= state.due();
         state.take_event(idle())
     }
 }
@@ -188,6 +196,12 @@ pub struct State {
     pub track: Option<AudioTrack>,
     pub load: u64,
     event: Option<AudioEvent>,
+    transitions: VecDeque<AudioEvent>,
+    running: bool,
+    first_frame: Option<i64>,
+    pub seekable: bool,
+    pub awaiting_frame: bool,
+    pub timed: bool,
     latest: Clock,
     sent: Clock,
     seeks: Seeks,
@@ -203,6 +217,10 @@ pub struct State {
     pub minimized: bool,
     /// The size of the video's box in pixels.
     pub room: (u32, u32),
+    #[cfg(feature = "video-feed")]
+    pub fit: u32,
+    #[cfg(feature = "video-feed")]
+    pub best: bool,
     picture: Option<display::Picture>,
     pub target: Target,
     pub clear_picture: bool,
@@ -227,6 +245,21 @@ impl State {
     pub fn playback(&self, load: u64) -> Option<(bool, Option<f64>, bool)> {
         let track = self.track.as_ref()?;
         (load == self.load && !self.finished).then_some((track.paused, self.volume, self.validated))
+    }
+
+    /// The box that limits the renditions of a stream.
+    #[cfg(feature = "video-feed")]
+    pub fn bounds(&self) -> exact_linux_api::videos::rendition::Room {
+        exact_linux_api::videos::rendition::Room {
+            size: self.room,
+            fit: self.fit,
+        }
+    }
+
+    /// How much faster than at its own speed the clip needs its data, at least 1.
+    #[cfg(feature = "video-feed")]
+    pub fn speed(&self) -> f64 {
+        self.rate.unwrap_or(1.).max(1.)
     }
 
     pub fn request_rate(&mut self, next: Option<f64>) -> bool {
@@ -284,6 +317,10 @@ impl State {
             self.settled = false;
             self.finished = false;
             self.event = None;
+            self.transitions.clear();
+            self.first_frame = None;
+            self.running = false;
+            self.awaiting_frame = false;
             self.latest = Clock::default();
             self.sent = Clock::default();
             self.seeks = Seeks::default();
@@ -369,6 +406,91 @@ impl State {
             && self.seeks.started.is_none()
     }
 
+    /// Report the accepted transport state. A clock replacement for a loop
+    /// or a jump between parts leaves the transport running.
+    pub fn running(&mut self, load: u64, running: bool) -> bool {
+        if !self.timed
+            || !self.video
+            || self.load != load
+            || self.finished
+            || self.running == running
+        {
+            return false;
+        }
+        self.running = running;
+        self.awaiting_frame = running;
+        if self.minimized {
+            self.transitions
+                .retain(|event| matches!(event, AudioEvent::Seeked));
+        }
+        self.transitions.push_back(if running {
+            AudioEvent::Play
+        } else {
+            AudioEvent::Pause
+        });
+        true
+    }
+
+    /// A decoder can deliver its first frame inside Play or Resume.
+    /// Publish the frame only if the call succeeds. None skips a stale
+    /// or unvalidated load. Otherwise the result says whether to wake.
+    pub fn start<E>(
+        shared: &std::sync::Mutex<Self>,
+        load: u64,
+        resume: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Option<bool>, E> {
+        let armed = {
+            let mut state = shared.lock().unwrap();
+            if state.load != load || state.finished || state.video && !state.validated {
+                return Ok(None);
+            }
+            let armed = state.timed && state.video && !state.running;
+            if armed {
+                state.awaiting_frame = true;
+            }
+            armed
+        };
+        let result = resume();
+        let mut state = shared.lock().unwrap();
+        if state.load != load || state.finished {
+            return result.map(|_| None);
+        }
+        if armed {
+            state.awaiting_frame = false;
+            let frame = state.first_frame.take();
+            result?;
+            state.running(load, true);
+            if let Some(ticks) = frame {
+                state.playing(load, ticks);
+            }
+            return Ok(Some(!state.minimized));
+        }
+        result.map(|_| Some(false))
+    }
+
+    pub fn seeked(&mut self) {
+        if self.timed && self.video && self.seekable {
+            if self.minimized {
+                self.transitions
+                    .retain(|event| !matches!(event, AudioEvent::Seeked));
+            }
+            self.transitions.push_back(AudioEvent::Seeked);
+        }
+    }
+
+    pub fn playing(&mut self, load: u64, ticks: i64) -> bool {
+        if self.load != load || !std::mem::take(&mut self.awaiting_frame) {
+            return false;
+        }
+        if !self.running {
+            self.first_frame = Some(ticks);
+            return false;
+        }
+        self.transitions
+            .push_back(AudioEvent::Playing(ticks.max(0) as f64 / SECOND as f64));
+        !self.minimized
+    }
+
     /// The decoder has another frame. Returns whether the worker needs a paused copy.
     pub fn arrived(&mut self, load: u64) -> bool {
         if self.load != load {
@@ -415,7 +537,12 @@ impl State {
     }
 
     pub fn take_frame(&mut self, key: &str) -> Option<display::Picture> {
-        if self.track.as_ref()?.source != key {
+        let track = self.track.as_ref()?;
+        #[cfg(feature = "video-feed")]
+        if key.starts_with("\0video/") && display::paint::video_key(track) == key {
+            return self.picture.take();
+        }
+        if track.source != key {
             return None;
         }
         self.picture.take()
@@ -450,8 +577,14 @@ impl State {
         }
     }
 
-    pub fn part_seek(&mut self) -> Option<i64> {
-        self.seeks.targets.pop_front()
+    /// The initial currentTime places the first frame. A queued fastSeek
+    /// is an explicit request even when it names that same frame.
+    pub fn part_seek(&mut self, first: bool, changed: Option<i64>) -> (Option<i64>, bool) {
+        let queued = self.seeks.targets.pop_front();
+        (
+            queued.or(changed),
+            queued.is_some() || !first && changed.is_some(),
+        )
     }
 
     pub fn attached(&mut self, load: u64, start: i64) {
@@ -463,7 +596,10 @@ impl State {
         }
     }
 
-    pub fn jump(&mut self, ticks: i64, stop: bool) {
+    pub fn part_jump(&mut self, ticks: i64, stop: bool, seek: bool) {
+        if seek {
+            self.seeked();
+        }
         self.seeks.epoch += 1;
         self.frames = 0;
         self.picture = None;
@@ -505,6 +641,7 @@ impl State {
         }
         self.latest.position = ticks.max(0) / SECOND;
         self.seeks.landed = true;
+        self.seeked();
         true
     }
 
@@ -529,7 +666,8 @@ impl State {
         if self.finished || self.minimized {
             return self.finished && self.event.is_some();
         }
-        self.event.is_some()
+        !self.transitions.is_empty()
+            || self.event.is_some()
             || self.boundaries != 0
             || self.sent.duration != self.latest.duration
             || !self.resting
@@ -540,10 +678,16 @@ impl State {
 
     pub fn take_event(&mut self, idle: bool) -> Option<AudioEvent> {
         if self.finished {
-            return self.event.take();
+            if !idle && !self.transitions.is_empty() {
+                return None;
+            }
+            return self.transitions.pop_front().or_else(|| self.event.take());
         }
         if !idle || !self.due() {
             return None;
+        }
+        if let Some(event) = self.transitions.pop_front() {
+            return Some(event);
         }
         if self.event.is_some() {
             return self.event.take();
@@ -566,7 +710,7 @@ impl State {
 
     /// The clip has ended or failed. Returns whether the worker has to finish it.
     pub fn stop(&mut self, load: u64, event: AudioEvent) -> bool {
-        if self.load != load || self.finished {
+        if self.load != load || self.finished || self.stopped.is_some() {
             return false;
         }
         // Bounds can arrive after MediaOpened. The timeline owns the end
@@ -602,6 +746,13 @@ impl State {
             return false;
         }
         self.readers = None;
+        if matches!(event, AudioEvent::Ended) {
+            self.running(load, false);
+        } else if matches!(event, AudioEvent::Error) {
+            self.transitions.clear();
+            self.first_frame = None;
+        }
+        self.awaiting_frame = false;
         self.finished = true;
         self.seeks = Seeks::default();
         self.event = Some(event);

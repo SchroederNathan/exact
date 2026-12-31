@@ -114,6 +114,13 @@ pub fn uses_safe_alignment(p: &Plan) -> bool {
     })
 }
 
+/// Whether a text can have `hyphens="auto"`.
+pub fn divides_words(p: &Plan) -> bool {
+    p.bindings
+        .unique_iter()
+        .any(|b| b.is_style(crate::vocab::StyleId::Hyphens) && may_supply(p, &b, |s| s == "auto"))
+}
+
 /// Only external destinations need the URL launcher.
 pub fn plan_uses_hrefs(p: &Plan) -> bool {
     let external = |s: &str| !s.is_empty() && (!s.starts_with('/') || s.starts_with("//"));

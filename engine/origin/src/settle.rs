@@ -2,8 +2,8 @@
 use super::*;
 
 impl Collecting {
-    /// Wait to start a subscription whose first sample can write to the collection.
-    #[cfg(feature = "app-modules")]
+    /// Whether a write is refused because no window of the collection has been published. Start a
+    /// subscription whose first sample can write only after that.
     pub fn collection_opening(&self) -> bool {
         self.state().is_some_and(|state| state.opening())
     }

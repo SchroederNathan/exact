@@ -29,6 +29,7 @@ admission! {
         // Each has a row in tests/awaited.tsv that says what the current engine does
         // with it beyond holding its value.
         Virtualized,
+        EstimatedItemWidth,
         InitialItemCount,
         ReachMargin,
         // Screen requests stay refused unless the target links their respective consumers.
@@ -48,13 +49,14 @@ admission! {
         TypeSelect,
         // Only the Apple hosts turn them off.
         WritingSuggestions,
+        WritingTools,
         KeyboardContext,
         KeyboardAccessory,
         // Android wraps an `input` (`lookup_for`).
         TextAxis,
     }
     native_readers {
-        (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Maxlength, Multiple, Spellcheck, SmartQuotes, SmartDashes, SmartInsertDelete, TextReplacement, WritingSuggestions, KeyboardContext, KeyboardAccessory]),
+        (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Maxlength, Multiple, Spellcheck, SmartQuotes, SmartDashes, SmartInsertDelete, TextReplacement, WritingSuggestions, WritingTools, KeyboardContext, KeyboardAccessory]),
         (2, [ViewportFit, StatusBarStyle, SystemBarsHidden, DeferredGestureEdges, ScrollInsetAdjustment, ScrollIndicatorAdjustment, ScrollContentInset, ScrollVerticalIndicatorInsets, ScrollHorizontalIndicatorInsets, LayoutMargins, DirectionalLayoutMargins, PreservesSuperviewLayoutMargins, InsetsLayoutMarginsFromSafeArea, RespectsSystemMinimumLayoutMargins]),
         (8, [DisabledStyled]),
         (16, [Closedby, NavigationDetent, NavigationGrabber]),
@@ -280,6 +282,7 @@ admission! {
         ("style.line_clamp", Style(P::LINE_CLAMP)),
         ("style.white_space", Style(P::WHITE_SPACE)),
         ("style.fit", Style(P::TEXT_FIT)),
+        ("style.view_that_fits", Style(P::VIEW_THAT_FITS)),
         ("style.font_variant_caps", Style(P::FONT_VARIANT_CAPS)),
         ("style.symbol_variant", Style(P::SYMBOL_VARIANT)),
         ("style.allows_tightening", Style(P::ALLOWS_TIGHTENING)),
@@ -356,6 +359,7 @@ admission! {
         ("table.route_windows", Metadata),
         ("table.route_handoffs", Metadata),
         ("table.route_inspectors", Metadata),
+        ("table.route_inspector_widths", Metadata),
         ("table.route_sheet_sizes", Metadata),
         ("table.route_results", Metadata),
         ("table.route_sheet_placements", Metadata),
@@ -515,6 +519,7 @@ admission! {
     lists {
         ("node.List", Node(LayoutKind::Scroll)),
         ("prop.virtualized", Metadata),
+        ("prop.estimatedItemWidth", Metadata),
         ("prop.initialItemCount", Metadata),
         ("prop.reachMargin", Metadata),
         ("prop.keepMounted", Metadata),

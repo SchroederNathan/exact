@@ -1,0 +1,15 @@
+component App:
+  resource counter = readCounter() as shape string else empty()
+  mutation bumpOneOut as shape string
+  mutation bumpAllOut as shape string
+  action doBumpOne:
+    send bumpOneOut = bumpOne()
+  action doBumpAll:
+    send bumpAllOut = bumpAll()
+  view:
+    column:
+      text counter testId="counter"
+      text match bumpOneOut { case some(v) => v, case none => "none" } testId="bump-one-out"
+      text match bumpAllOut { case some(v) => v, case none => "none" } testId="bump-all-out"
+      button "BumpOne" press=doBumpOne testId="bump-one"
+      button "BumpAll" press=doBumpAll testId="bump-all"

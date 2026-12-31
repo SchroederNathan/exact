@@ -32,7 +32,7 @@
   watchMotion(host, id, animation, track, reattaching())
 }
 
-@MainActor func macExitResult(_ host: SessionView, _ id: UInt32) -> () -> Void {
-  let finish = exitMotionResult(host, id)
-  return { DispatchQueue.main.async { finish() } }
+@MainActor func macExitResult(_ host: SessionView, _ id: UInt32) -> (Bool) -> Void {
+  let finish = MotionResults.of(host).group(id).start()
+  return { completed in DispatchQueue.main.async { finish(completed) } }
 }

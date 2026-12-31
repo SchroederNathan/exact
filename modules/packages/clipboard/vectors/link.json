@@ -1,5 +1,16 @@
 [
   {
+    "name": "only the scheme and a nonempty rest are required",
+    "url": "https://",
+    "title": "a\u0001b\u007f",
+    "html": "<a href=\"https://\">a\u0001b\u007f</a>"
+  },
+  {
+    "name": "a mail scheme needs an address",
+    "url": "mailto:",
+    "error": "INVALID_URL"
+  },
+  {
     "name": "an address alone",
     "url": "https://exact.example/a?b=1&c=2",
     "html": null

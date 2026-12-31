@@ -13,13 +13,20 @@ component App:
         outlet
 component Home:
   view:
-    text "Home"
+    scroll height=180 overflow="auto" testId="home-scroll":
+      text "Home" height=900 min-height=900
 component Shelf:
+  action open:
+    nav = push(nav, "/book")
   view:
-    text "Shelf"
+    column:
+      button "Open" press=open
+      scroll height=180 overflow="auto" testId="shelf-scroll":
+        text "Shelf" height=900 min-height=900
 component Book:
   view:
-    text "Book"
+    scroll height=180 overflow="auto" testId="book-scroll":
+      text "Book" height=900 min-height=900
 component Missing:
   props:
     url: string

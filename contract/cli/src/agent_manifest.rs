@@ -674,14 +674,9 @@ fn type_schema<const INPUT: bool>(plan: &Plan, ty: TypesId, face: Option<&Value>
     let row = &plan.types[ty.0 as usize];
     let mut obj = Map::new();
     if let Some(f) = face {
-        if let Some(title) = f.get("title").and_then(Value::as_str) {
-            if !title.is_empty() {
-                obj.insert("title".into(), Value::String(title.to_string()));
-            }
-        }
-        if let Some(desc) = f.get("description").and_then(Value::as_str) {
-            if !desc.is_empty() {
-                obj.insert("description".into(), Value::String(desc.to_string()));
+        for key in ["title", "description", "prompt"] {
+            if let Some(text) = f.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                obj.insert(key.into(), Value::String(text.to_owned()));
             }
         }
     }

@@ -30,6 +30,17 @@ struct Abi {
     event: Vec<NamedConst>,
     work: Vec<NamedConst>,
     value_tag: Vec<NamedConst>,
+    #[serde(default)]
+    sub_enum: Vec<SubEnumGroup>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubEnumGroup {
+    rust_mod: String,
+    js_prefix: String,
+    kt_prefix: String,
+    item: Vec<NamedConst>,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +372,26 @@ fn emit(table: &Table) -> String {
         }
         out.push_str("];\n");
     }
+
+    out.push_str("\npub const ABI_SUB_ENUMS: &[AbiSubEnum] = &[\n");
+    for group in &table.abi.sub_enum {
+        writeln!(
+            out,
+            "    AbiSubEnum {{ rust_mod: {:?}, js_prefix: {:?}, kt_prefix: {:?}, items: &[",
+            group.rust_mod, group.js_prefix, group.kt_prefix
+        )
+        .unwrap();
+        for c in &group.item {
+            writeln!(
+                out,
+                "        AbiConst {{ name: {:?}, c_name: {:?}, value: {}, doc: {:?} }},",
+                c.name, c.c_name, c.value, c.doc
+            )
+            .unwrap();
+        }
+        out.push_str("    ] },\n");
+    }
+    out.push_str("];\n");
 
     // Host enum
     out.push_str(

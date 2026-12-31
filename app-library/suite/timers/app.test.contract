@@ -1,0 +1,13 @@
+test "timers, timeout, clock, and random follow the test clock":
+  tap "wait"
+  expect tree has "delayed-pending"
+  clock +100
+  expect tree has "delayed-pending"
+  clock +200
+  expect text "delayed" == "slept:250"
+  tap "race"
+  clock +60
+  expect text "raced" == "timed-out"
+  tap "clock"
+  clock +20
+  expect text "clocked" == "clock-ok"

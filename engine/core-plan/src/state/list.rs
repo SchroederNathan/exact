@@ -102,6 +102,8 @@ pub(crate) struct List {
     /// Last accepted position in host coordinates, including leading padding.
     /// Preparing a new anchor or padding must not move this reading.
     observed_offset: f64,
+    /// The measured end of a jump, in the reporting revision’s coordinates.
+    jump_range: Option<Rc<JumpRange>>,
     /// Cumulative displacement of the reading row across keyed edits and measurements. The
     /// presenter may skip intermediate edits or place the same frame twice.
     anchor_shift: f64,
@@ -130,6 +132,13 @@ pub(crate) struct List {
     #[cfg(test)]
     whole_invalidations: u64,
 }
+
+struct JumpRange {
+    revision: u64,
+    limit: f64,
+    end: f64,
+}
+
 /// Measurements keep their body's readers after scrolling offscreen. Each row
 /// contributes only while its measurement is valid, in the current key order.
 #[derive(Clone, Default)]
@@ -587,6 +596,7 @@ impl List {
             offset: 0.,
             quiet_origin: None,
             observed_offset: 0.,
+            jump_range: None,
             anchor_shift: 0.,
             placement,
             start_armed: true,

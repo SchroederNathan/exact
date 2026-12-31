@@ -2,15 +2,12 @@
 // hold the positions of the items near the offset, near the place a script scrolls to, and at both
 // ends. They keep their keys, so an item can be built or removed without a move.
 function windowMarks(state,offset){
-  const {node,next:rows,pitch,gap,offsetAt,rowAt,snap,marks,to}=state,count=rows.length;
-  // A hard fling runs a few thousand pixels, and its browser chooses the end when it starts.
-  const step=Math.ceil(6000/pitch),from=(Math.floor(rowAt(Math.max(0,offset))/step)-1)*step;
-  const spans=[[from,from+3*step],[0,1],[count-1,count]];
-  if(to!==undefined){
-    const at=rowAt(Math.max(0,to)),page=Math.ceil(node.clientWidth/pitch)+1;
-    spans.push([at-page,at+page+1]);
-  }
-  const drawn=[pitch,gap,state.inset,...spans].join();
+  const {node,port,next:rows,pitch,offsetAt,rowAt,snap,marks,to}=state,count=rows.length,inset=state.inset??0;
+  // The browser chooses where a fling ends when it starts. The fastest one on Android runs about 7,200 pixels.
+  const reach=8000,block=Math.floor(Math.max(0,offset)/reach),index=y=>rowAt(Math.max(0,y));
+  const spans=[[index((block-1)*reach),index((block+2)*reach)+1],[0,1],[count-1,count]];
+  if(to!==undefined)spans.push([index(to-port.clientHeight)-1,index(to+2*port.clientHeight)+1]);
+  const drawn=[pitch/*across{*/,state.gap/*}else{*//*}across*/,inset,...spans].join();
   if(state.marked===rows&&state.drawn===drawn)return;
   state.marked=rows;
   state.drawn=drawn;
@@ -18,7 +15,8 @@ function windowMarks(state,offset){
     marks.ariaHidden='true';
     node.append(marks);
   }
-  marks.style.cssText='position:absolute;inset-block:0;width:0;overflow-anchor:none;pointer-events:none;left:'+(state.inset??0)+'px';
+  marks.style.cssText='position:absolute;overflow-anchor:none;pointer-events:none;'+
+    (/*across{*/state.across?'inset-block:0;width:0;left:':/*}else{*//*}across*/'inset-inline:0;height:0;top:')+inset+'px';
   const old=state.held,held=state.held=new Map();
   for(const [first,end]of spans)for(let i=Math.max(0,first);i<Math.min(end,count);i++){
     const {key}=rows[i];
@@ -31,7 +29,10 @@ function windowMarks(state,offset){
       marks.append(mark);
     }
     held.set(key,mark);
-    const style='position:absolute;inset-block:0;left:'+offsetAt(i)+'px;width:'+(pitch-gap)+'px;'+snap;
+    const at=offsetAt(i),size=offsetAt(i+1)-at/*across{*/-(i+1<count?state.gap:0)/*}else{*//*}across*/;
+    // An item that is not displayed has no gap after it, and no snap position.
+    const style='position:absolute;'+(/*across{*/state.across?'inset-block:0;left:'+at+'px;width:':/*}else{*//*}across*/
+      'inset-inline:0;top:'+at+'px;height:')+size+'px;'+(size<0?'display:none':snap);
     if(mark.getAttribute('style')!==style)mark.setAttribute('style',style);
   }
   if(old)for(const [key,mark]of old)if(!held.has(key))mark.remove();

@@ -4,7 +4,7 @@ package exact.notes
 
 import exact.app.ExactError
 import exact.app.ExactTestingApi
-import exact.app.Table
+import exact.app.RawTable
 import exact.app.Value
 import exact.app.WasmLibrary
 import exact.app.lastTurnJobCount
@@ -21,7 +21,7 @@ internal suspend fun carelessPlatformCall(
     state: CarelessPlatformState,
     source: String,
     args: List<Value>,
-    tables: List<Table>,
+    tables: List<RawTable>,
 ): Value {
     return when (source) {
         "wait" -> {

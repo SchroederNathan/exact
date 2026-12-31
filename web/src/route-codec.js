@@ -1,11 +1,11 @@
-/*path-params{*/const /*reserved{*/formatPath/*}else{*/routePathname/*}reserved*/=(row,params)=>'/'+/*spelling{*/(row.spell||row.parts)/*}else{*/row.parts/*}spelling*/.map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/');
+/*path-params{*/const /*reserved{*/formatPath/*}else{*/routePathname/*}reserved*/=(row,params)=>'/'+/*spelling{*/(row.spell||row.parts)/*}else{*/row.parts/*}spelling*/.map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]??''):p).join('/');
 /*reserved{*/function routePathname(row,params){
   const path=formatPath(row,params),owner=routeURL(path,null).row;
   if(owner!==row)urlRefuse('UnknownRoute',row.name,path+' belongs to '+owner.name+'. Choose a different path value.');
   return path;
 }/*}else{*//*}reserved*/
 function routeParams(row,parts,values){
-  const params=Object.fromEntries(paramNames.map(n=>[n,'']));
+  const params=Object.create(null);
   row.parts.forEach((p,i)=>{
     if(p.startsWith(':')){
       const k=p.slice(1);

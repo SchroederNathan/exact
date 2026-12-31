@@ -407,6 +407,39 @@ final class ExitMotionTest {
         same(below, above, "the exit lines up across the field");
     }
 
+    private static void fractionalScroll() {
+        var fields = new Fields(2.625f);
+        var trial = fields.trial;
+        var list = trial.list();
+        fields.field(5, 2, 40, 10);
+        var edit = fields.host.bindings.get(5).getView();
+        fields.page.assignPort(edit, 2);
+        list.setY(32);
+        // Give the native field an inset so its translation differs from its layout box.
+        edit.setPortX(107);
+        edit.setPortY(26);
+        CanvasTouchMathKt.moveScroll(list, 0, 5.125f);
+        list.setScrollY(5.25f);
+        fields.field(6, 1, 60, 40);
+        trial.scene.getNodes().get(1).setChildren(new int[]{6, 2});
+        trial.remove(2, new int[]{4, 5}, 3);
+        var page = trial.at(0);
+        int field = 0;
+        while (field < page.ops.size()) {
+            var op = page.ops.get(field);
+            if (op.op.equals("translate") && op.l == edit.getPortX() && op.t == edit.getPortY()) break;
+            field++;
+        }
+        if (field == page.ops.size()) throw new AssertionError("missing field");
+        same(List.of(160f, 96f), stands(page, field + 1), "field after drag and placement");
+
+        var over = fields.over(0);
+        var picture = pictures(page).get(0);
+        same(stands(page, page.drawn.get(picture)), stands(over, over.drawn.get(picture)),
+                "both halves after drag and placement");
+        same(null, fields.over(300), "the exit is over");
+    }
+
     private SceneNode list() {
         var list = scene.getNodes().get(2);
         list.setKind(KIND_SCROLL);
@@ -576,6 +609,7 @@ final class ExitMotionTest {
         turnsWithItsBoxOverAField();
         clipsBeforeTurning();
         bothHalvesStartOnTheSamePixel();
+        fractionalScroll();
         staysInItsListOverAField();
         passesOverTheFieldsOfItsList();
         clearsEachCanvas();

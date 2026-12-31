@@ -50,6 +50,12 @@ impl<
         self.companion.custom_sidebar().is_some()
     }
 
+    /// The aside that is beside the page in the page's own window, and the width that it has there.
+    pub fn sidebar_beside_page(&self) -> Option<(u32, u32)> {
+        let pane = self.sidebar_host().filter(|pane| !pane.separated)?;
+        Some((self.companion.custom_sidebar()?, pane.width))
+    }
+
     pub(super) fn sidebar_host(&self) -> Option<SidebarHost> {
         self.sidebar.as_ref().map(|s| s.host)
     }

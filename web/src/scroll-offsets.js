@@ -1,7 +1,6 @@
 function scrollOffsets(node,attrs/*page{*/,adopting=node.isConnected&&!node._offsets/*}else{*//*}page*/){
-  const behavior=node._offsets?'auto':'instant',axes=['scrollLeft','scrollTop'].filter(axis=>attrs[axis]!==undefined&&node._offsets?.[axis]!==attrs[axis]);
+  const behavior=node._offsets?'auto':'instant',offsets=node._offsets??={...node._opened},axes=['scrollLeft','scrollTop'].filter(axis=>attrs[axis]!==undefined&&offsets[axis]!==attrs[axis]);
   if(!axes.length)return;
-  const offsets=node._offsets??={};
   for(const axis of axes)offsets[axis]=attrs[axis];
   const place=()=>{
     if(!node.isConnected)return;

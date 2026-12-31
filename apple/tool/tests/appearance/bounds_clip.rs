@@ -310,6 +310,8 @@ fn rounded_clips_follow_scene_revisions() {
         &harness,
         [
             BOX_HOST,
+            include_str!("../../../text-size/TextSizeCategory.swift"),
+            &exact_apple_tool::build::font_leading_swift(true),
             include_str!("RoundedCards.swift"),
             r#"
 @main @MainActor struct Cards {

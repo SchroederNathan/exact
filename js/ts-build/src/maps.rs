@@ -24,6 +24,106 @@ pub struct SourceMap {
     pub mappings: String,
 }
 
+impl SourceMap {
+    pub(crate) fn read(path: &Path) -> Result<Self, BuildError> {
+        serde_json::from_slice(&fs::read(path)?).map_err(|e| bundle_error(e.to_string()))
+    }
+
+    /// The map with each source for which `input` has a map replaced by the sources of that one.
+    pub(crate) fn through<'m>(
+        &self,
+        input: impl Fn(&str) -> Option<&'m SourceMap>,
+    ) -> Result<Self, BuildError> {
+        let mut sources: Vec<String> = Vec::new();
+        let mut source = |name: &String| {
+            let known = sources.iter().position(|s| s == name);
+            known.unwrap_or_else(|| {
+                sources.push(name.clone());
+                sources.len() - 1
+            }) as i64
+        };
+        let mut inputs = Vec::new();
+        for name in &self.sources {
+            inputs.push(match input(name) {
+                Some(map) => {
+                    let own = map.sources.iter().map(&mut source).collect::<Vec<_>>();
+                    Err((own, decode(&map.mappings)?))
+                }
+                None => Ok(source(name)),
+            });
+        }
+        let broken = || bundle_error("invalid source map");
+        let mut mappings = String::new();
+        let mut previous = [0; 4];
+        for (i, line) in decode(&self.mappings)?.into_iter().enumerate() {
+            if i > 0 {
+                mappings.push(';');
+            }
+            previous[0] = 0;
+            for (n, (column, original)) in line.into_iter().enumerate() {
+                let original = match original {
+                    None => None,
+                    Some([at, line, column]) => {
+                        match inputs.get(at as usize).ok_or_else(broken)? {
+                            Ok(source) => Some([*source, line, column]),
+                            Err((own, lines)) => {
+                                let segments = lines.get(line as usize).map_or(&[][..], |l| l);
+                                let after = segments.partition_point(|(start, _)| *start <= column);
+                                let (before, after) = segments.split_at(after);
+                                // Inserted text has the place of the text beside it.
+                                let mut beside = before.iter().rev().chain(after);
+                                let found = beside.find_map(|(_, original)| *original);
+                                match found {
+                                    Some([at, line, column]) => {
+                                        let source = own.get(at as usize).ok_or_else(broken)?;
+                                        Some([*source, line, column])
+                                    }
+                                    None => None,
+                                }
+                            }
+                        }
+                    }
+                };
+                if n > 0 {
+                    mappings.push(',');
+                }
+                let fields = [column].into_iter().chain(original.into_iter().flatten());
+                for (value, previous) in fields.zip(&mut previous) {
+                    push_delta(&mut mappings, value - *previous);
+                    *previous = value;
+                }
+            }
+        }
+        Ok(Self {
+            version: 3,
+            sources,
+            names: vec![],
+            mappings,
+        })
+    }
+}
+
+/// A column of the output and the source, line and column that it comes from.
+type Segment = (i64, Option<[i64; 3]>);
+
+fn decode(mappings: &str) -> Result<Vec<Vec<Segment>>, BuildError> {
+    let mut offsets = [0; 5];
+    let mut line = |line: &str| {
+        offsets[0] = 0;
+        let segments = line.split(',').filter(|s| !s.is_empty());
+        let segments = segments.map(|segment| {
+            let fields = crate::admit::decode_segment(segment, &mut offsets)?;
+            let [column, source, line, original, _] = offsets;
+            Some((column, (fields > 1).then_some([source, line, original])))
+        });
+        segments.collect::<Option<Vec<_>>>()
+    };
+    let lines = mappings.split(';').map(&mut line);
+    lines
+        .collect::<Option<_>>()
+        .ok_or_else(|| bundle_error("invalid source map"))
+}
+
 #[derive(Default)]
 pub struct MapWriter {
     mappings: String,
@@ -109,12 +209,16 @@ impl MapWriter {
     }
 }
 
-// esbuild composes only our own maps. An authored directive might point
+// The bundler composes only our own maps. An authored directive might point
 // outside the staged graph, or claim a different original file.
-pub(crate) fn stage(path: &Path, js: &str, map: &SourceMap) -> Result<(), BuildError> {
-    // Give esbuild the same first column the browser sees.
+pub(crate) fn stage(path: &Path, js: &str, map: &SourceMap, bun: bool) -> Result<(), BuildError> {
+    // Give the bundler the same first column the browser sees.
     let js = js.strip_prefix('\u{feff}').unwrap_or(js);
     let js = crate::snapshot::strip_map_directives(js)?;
+    if bun {
+        // Bun reads no map of an input. `compose` does.
+        return Ok(fs::write(path, js)?);
+    }
     let target = path.with_extension("mjs.map");
     let name = target
         .file_name()
@@ -134,9 +238,32 @@ pub(crate) fn compose(
     path: &Path,
     maps: &mut Vec<SourceMap>,
     account: bool,
+    bun: bool,
 ) -> Result<(), BuildError> {
-    let mut map: SourceMap =
-        serde_json::from_slice(&fs::read(path)?).map_err(|e| bundle_error(e.to_string()))?;
+    let mut map = SourceMap::read(path)?;
+    if bun {
+        for source in &mut map.sources {
+            if let Some(staged) = source.strip_prefix("../") {
+                *source = staged.to_owned();
+            }
+        }
+        map = map.through(|source| {
+            let index = source.strip_prefix('m')?.strip_suffix(".mjs")?;
+            maps.get(index.parse::<usize>().ok()?)
+        })?;
+    } else {
+        name_sources(&mut map, maps, account)?;
+    }
+    if !account {
+        // The local-module factory adds one line before the bundle.
+        map.mappings.insert(0, ';');
+    }
+    *maps = vec![map];
+    Ok(())
+}
+
+/// Gives each source that esbuild read through one of `maps` the name of its original file.
+fn name_sources(map: &mut SourceMap, maps: &[SourceMap], account: bool) -> Result<(), BuildError> {
     for source in &mut map.sources {
         let input = if account {
             let file = source
@@ -165,10 +292,5 @@ pub(crate) fn compose(
             .ok_or_else(|| bundle_error("unknown browser source map input"))?
             .clone();
     }
-    if !account {
-        // The local-module factory adds one line before the bundle.
-        map.mappings.insert(0, ';');
-    }
-    *maps = vec![map];
     Ok(())
 }

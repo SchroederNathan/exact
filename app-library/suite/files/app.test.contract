@@ -1,0 +1,14 @@
+test "app-private files write, read, list, survive reload, and remove":
+  tap "write"
+  expect text "step" == "wrote"
+  tap "read"
+  expect text "step" == "from-files"
+  tap "list"
+  expect text "step" == "hello.txt"
+  reload
+  tap "read"
+  expect text "step" == "from-files"
+  tap "remove"
+  expect text "step" == "removed"
+  tap "read"
+  expect text "step" == "missing"

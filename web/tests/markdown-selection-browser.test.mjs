@@ -210,11 +210,16 @@ ${editor?`      textarea aria-label="Draft" markup="markdown" bind=body
         if(!from&&a<at+run.length)range.setStart(run,a-at),from=run;
         if(b<=at+run.length){range.setEnd(run,b-at);break;}
       }
-      getSelection().removeAllRanges();
-      await new Promise(requestAnimationFrame);
-      const changed=new Promise(resolve=>document.addEventListener('selectionchange',()=>resolve(),{once:true}));
-      getSelection().addRange(range);
-      await changed;
+      // Showing the text also changes the Draft textarea's selection, which bubbles here.
+      await new Promise(resolve=>{
+        document.addEventListener('selectionchange',function changed(e){
+          if(e.target!==document)return;
+          document.removeEventListener('selectionchange',changed);
+          resolve();
+        });
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      });
       return [quote.textContent,getSelection().toString().replace('\n','')];
     },[a,b]);
     for(const [id,text] of [['live',live],['fixed',source]]){

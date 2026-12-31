@@ -220,7 +220,18 @@ pub(super) fn declared(p: &Plan, ty: TypesId) -> Operand {
 pub struct StackTypes<const GUARD_DEPTH: usize> {
     nested: Vec<Payload>,
     choices: Vec<(Detail, Detail)>,
+    /// The arguments of the function whose body the next walk checks.
+    #[cfg(exact_functions)]
+    arguments: Vec<Operand>,
+    /// The bytes of function bodies that calls have walked.
+    #[cfg(exact_functions)]
+    called: usize,
 }
+
+/// The most bytes of function bodies one check walks, counted at each call. The largest
+/// expansion that the compiler allows is a tenth of it.
+#[cfg(exact_functions)]
+const MAX_CALLED: usize = 1 << 22;
 
 struct Payload {
     element: Operand,
@@ -409,9 +420,10 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         mode: Expression,
         expected: Option<TypesId>,
         resume: Option<&mut Resume>,
-        resolve: impl FnMut(super::Instruction, Option<Operand>, usize) -> Option<Input>,
+        mut resolve: impl FnMut(super::Instruction, Option<Operand>, usize) -> Option<Input>,
     ) -> Option<Operand> {
-        self.walk::<PRODUCERS, false>(plan, code, mode, expected, resume, resolve, |_, _| {})
+        let resolve = &mut resolve;
+        self.walk::<PRODUCERS, false>(plan, code, mode, expected, resume, resolve, &mut |_, _| {})
     }
 
     /// Inspect the inputs to each instruction of a lowered body. String
@@ -421,7 +433,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         plan: &Plan,
         code: &[u8],
         mut read: impl FnMut(super::Instruction) -> Option<Input>,
-        inspect: impl FnMut(super::Instruction, &[Operand]),
+        mut inspect: impl FnMut(super::Instruction, &[Operand]),
     ) -> Option<Operand> {
         self.walk::<true, true>(
             plan,
@@ -429,8 +441,8 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
             Expression::Producer,
             None,
             None,
-            |step, _, _| read(step),
-            inspect,
+            &mut |step, _, _| read(step),
+            &mut inspect,
         )
     }
 
@@ -446,8 +458,8 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         mode: Expression,
         expected: Option<TypesId>,
         resume: Option<&mut Resume>,
-        mut resolve: impl FnMut(super::Instruction, Option<Operand>, usize) -> Option<Input>,
-        mut inspect: impl FnMut(super::Instruction, &[Operand]),
+        resolve: &mut impl FnMut(super::Instruction, Option<Operand>, usize) -> Option<Input>,
+        inspect: &mut impl FnMut(super::Instruction, &[Operand]),
     ) -> Option<Operand> {
         let producer = match mode {
             Expression::Producer if PRODUCERS => true,
@@ -467,6 +479,16 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         // Short-circuit guards save their left Boolean until the deciding arm
         // uses or drops it. Both paths must return to the same local scope.
         let mut locals = Locals::default();
+        #[cfg(exact_functions)]
+        {
+            let arguments = core::mem::take(&mut self.arguments);
+            if producer {
+                locals.typed = arguments;
+            } else {
+                locals.booleans = arguments.len() as u64;
+            }
+        }
+        let parameters = (locals.booleans, locals.typed.len());
         let mut falls_through = true;
         let mut prefix = None;
         let mut pc = 0;
@@ -667,14 +689,30 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 #[cfg(exact_count_scalars)]
                 Op::CountScalars if fits_kind(stack.pop()?, String) => (Number, Plain),
                 #[cfg(exact_functions)]
-                Op::CallFn if matches!(mode, Expression::Arithmetic | Expression::Producer) => {
+                Op::CallFn => {
                     let row = plan.functions.get(arg as usize)?;
-                    for _ in 0..row.arity {
-                        if !fits_kind(stack.pop()?, Number) {
-                            return None;
-                        }
+                    let first = stack.len().checked_sub(row.arity.into())?;
+                    let arguments = stack.split_off(first);
+                    let result = row.form().result();
+                    if row.form() == crate::FunctionForm::Arithmetic {
+                        (matches!(mode, Expression::Arithmetic | Expression::Producer)
+                            && arguments.iter().all(|&a| fits_kind(a, Number)))
+                        .then_some((result, Plain))?
+                    } else if TRACE {
+                        (result, Plain)
+                    } else {
+                        // The body answers to the rules of the expression that calls it. A
+                        // guard keeps no other argument than a Boolean, in an expansion too.
+                        (producer || arguments.iter().all(|&a| fits_kind(a, Bool))).then_some(())?;
+                        let body = plan.code_at(row.body);
+                        self.called += body.len();
+                        (self.called <= MAX_CALLED).then_some(())?;
+                        self.arguments = arguments;
+                        let value = self.walk::<PRODUCERS, TRACE>(
+                            plan, &body, mode, None, None, resolve, inspect,
+                        )?;
+                        fits_kind(value, result).then_some(value)?
                     }
-                    (Number, Plain)
                 }
                 Op::Call if producer => {
                     let call = Stdlib::from_wire(arg as u8)?;
@@ -756,8 +794,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     if let (true, Some(ty), (List, Empty)) = (producer, expected, value) {
                         value = self.limit(plan, declared(plan, ty), Some(0))?;
                     }
-                    return (locals.booleans == 0
-                        && locals.typed.is_empty()
+                    return ((locals.booleans, locals.typed.len()) == parameters
                         && level == 0
                         && joins.is_empty()
                         && ops.next().is_none())

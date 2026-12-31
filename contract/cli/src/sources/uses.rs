@@ -801,7 +801,7 @@ pub(super) fn contract_only(m: &contract_syntax::ModuleDecl) -> Option<&'static 
     }
 }
 
-/// Whether `m` is a stream of the app's own module, which `app.ts` can read on Linux and Windows.
+/// Whether `m` is a stream of the app's own module, which some hosts let `app.ts` read.
 pub(super) fn streams(m: &contract_syntax::ModuleDecl) -> bool {
     m.live && m.package.starts_with("local/")
 }
@@ -900,7 +900,7 @@ impl Loader<'_, '_> {
                         let error = if m.substitute.contains(r#""bytes":true"#) {
                             let name = format!("`{}` of `{}`", m.declared, m.package);
                             let message = match contract_only(m) {
-                                Some(_) if streams(m) => format!("{name} carries bytes, which Contract has none of: on Linux and Windows read it in `app.ts` with `for await`, and elsewhere change the provider to give Contract a type it can read, such as the path of a file with the bytes"),
+                                Some(_) if streams(m) => format!("{name} carries bytes, which Contract has none of: on Linux, Windows and the web read it in `app.ts` with `for await`, and elsewhere change the provider to give Contract a type it can read, such as the path of a file with the bytes"),
                                 Some(uses) => format!("{name} carries bytes, which Contract has none of, and `app.ts` cannot {uses}: change the provider to give Contract a type it can read, such as the path of a file with the bytes"),
                                 None => format!("{name} carries bytes, which Contract has none of: call it in `app.ts` and send Contract what it needs"),
                             };

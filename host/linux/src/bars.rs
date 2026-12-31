@@ -17,6 +17,7 @@ pub struct Bar {
     pub thumb: Rect,
     /// The furthest offset.
     pub most: f32,
+    thin_axis: Option<Axis>,
 }
 
 const THICK: i32 = 12;
@@ -31,7 +32,11 @@ impl Bar {
 
     /// The painted part of the thumb, inside the wider part that takes a press.
     pub fn ink(&self) -> Rect {
-        self.thumb.inset([3; 4])
+        self.thumb.inset(match self.thin_axis {
+            Some(Axis::Across) => [4, 3, 4, 3],
+            Some(Axis::Down) => [3, 4, 3, 4],
+            None => [3; 4],
+        })
     }
 }
 
@@ -55,6 +60,18 @@ pub fn bars(scene: &Snapshot, s: &Scroller) -> [Option<(Axis, Bar)>; 2] {
     let (p, node) = (s.port, item.node);
     let down = s.content - node.height >= 1. && p.w > THICK * 2 && p.h > SHORTEST * 2;
     let across = s.width - node.width >= 1. && p.h > THICK * 2 && p.w > SHORTEST * 2;
+    let bar = |axis, track, thumb, most| {
+        let thin_axis = (node.flags & flag::SCROLLBARTHIN != 0).then_some(axis);
+        (
+            axis,
+            Bar {
+                track,
+                thumb,
+                most,
+                thin_axis,
+            },
+        )
+    };
     // Leave the corner free when both are shown.
     let corner = if down && across { THICK } else { 0 };
     [
@@ -63,14 +80,14 @@ pub fn bars(scene: &Snapshot, s: &Scroller) -> [Option<(Axis, Bar)>; 2] {
             let (x, w) = thumb(track.w, node.width, s.width, s.across);
             let thumb = Rect::new(track.x + x, track.y, w, THICK);
             let most = s.width - node.width;
-            (Axis::Across, Bar { track, thumb, most })
+            bar(Axis::Across, track, thumb, most)
         }),
         down.then(|| {
             let track = Rect::new(p.x + p.w - THICK, p.y, THICK, p.h - corner);
             let (y, h) = thumb(track.h, node.height, s.content, s.offset);
             let thumb = Rect::new(track.x, track.y + y, THICK, h);
             let most = s.content - node.height;
-            (Axis::Down, Bar { track, thumb, most })
+            bar(Axis::Down, track, thumb, most)
         }),
     ]
 }
@@ -94,6 +111,7 @@ mod tests {
                 track: Rect::new(0, 0, THICK, 500),
                 thumb: Rect::new(0, start, THICK, length),
                 most: 200.,
+                thin_axis: None,
             };
             assert!((bar.offset(start as f32, 500, length) - offset).abs() < 1.);
         }

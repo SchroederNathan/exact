@@ -76,7 +76,7 @@ impl CoreLayoutDriver {
                     *custom_caption |= meta.style.text.font()
                         || [P::FONT_SIZE, P::FONT_FAMILY, P::WEIGHT, P::FONT_STYLE]
                             .iter()
-                            .any(|&p| meta.style.written(p));
+                            .any(|&p| meta.style.authored(p));
                 }
                 let text = meta.cased(meta.text.trim());
                 let listed = self.looks_for_titles() && self.reservations.contains_key(&child);
@@ -175,7 +175,7 @@ impl CoreLayoutDriver {
             }
         }
         self.table_on_mount(slot, owner, kind);
-        Ok(())
+        owner.map_or(Ok(()), |owner| self.refit_canvas(owner))
     }
 
     /// Give a box its solver's style.

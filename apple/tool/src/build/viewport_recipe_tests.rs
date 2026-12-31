@@ -56,16 +56,29 @@ fn resource_usage_links_for_its_field_or_reload() {
                     glass
                 );
             }
-            let embedded = crate::build::native_session::Host::default()
-                .viewport()
-                .fold_env()
-                .native_hints();
-            match embedded.emit(&plan) {
+            let embedded = || {
+                crate::build::native_session::Host::default()
+                    .viewport()
+                    .fold_env()
+                    .native_hints()
+            };
+            match embedded().emit(&plan) {
                 Ok(_) => assert!(!turn && !glass, "{field}"),
                 Err(error) => assert!(
                     (turn || glass) && error.to_string().contains(field),
                     "{error}"
                 ),
+            }
+            if !glass {
+                let bindings = embedded().screen_orientation().emit(&plan).unwrap();
+                assert_eq!(bindings.required_cfgs.contains(&"exact_screen_turn"), turn);
+                assert_eq!(bindings.swift.contains("func readsOpeningDisplay"), turn);
+                for file in ["ScreenOrientation.swift", "SceneGeometry.swift"] {
+                    assert_eq!(
+                        bindings.required_sources.iter().any(|p| p.ends_with(file)),
+                        turn && file == "ScreenOrientation.swift"
+                    );
+                }
             }
         }
         for reloadable in [false, true] {

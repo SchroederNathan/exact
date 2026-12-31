@@ -201,7 +201,7 @@ fn a_read_after_an_assignment_in_another_action_says_what_to_pass() {
     let watch = "  action watch(id: string):\n    section = \"waiting\"\n    openPlace(id)";
     assert_eq!(
         refusal(&app(visit, watch, place)),
-        (6, "`section` is read here through action `openPlace` → action `visit` after action `watch` assigns it at line 8. Every read sees the value from before the action. For the new value, write `let next = …` and `section = next` in `watch`, pass `next` to `openPlace` → `visit` as an argument and read the argument here. For the old value, write `let was = section` at the start of `watch`, pass `was` the same way and read the argument here.".to_owned())
+        (6, "`section` is read here through action `openPlace` → action `visit` after action `watch` assigns it at line 8. Every read sees the value from before the action. For the new value, write `let next = …` and `section = next` in `watch`, pass `next` to `openPlace` → `visit` as an argument and read the argument here. For the old value, move line 8 below the lines that read `section`, or write `let was = section` at the start of `watch`, pass `was` the same way and read the argument here.".to_owned())
     );
     let place = "  action openPlace(id: string, from: string):\n    visit(id, from)\n";
     let visit = "  action visit(id: string, from: string):\n    trail = trail.concat([from, id]).slice(-20)";
@@ -216,12 +216,19 @@ fn a_read_after_an_assignment_in_another_action_says_what_to_pass() {
         ));
     }
 
+    // The old value, with the assignment moved.
+    compiles(app(
+        "  action visit(id: string):\n    trail = trail.concat([section, id]).slice(-20)",
+        "  action watch(id: string):\n    visit(id)\n    section = \"waiting\"",
+        "",
+    ));
+
     // The read is through a derive.
     let visit = "  action visit:\n    if open:\n      trail = []";
     let watch = "  action watch(id: string):\n    section = id\n    visit()";
     assert_eq!(
         refusal(&app(visit, watch, "")),
-        (6, "`section` is read here through action `visit` → derive `open` after action `watch` assigns it at line 9. Every read sees the value from before the action. For the new value, write `let next = …` and `section = next` in `watch`, pass `next` to `visit` as an argument and compute `open` from the argument here. For the old value, write `let was = open` at the start of `watch`, pass `was` the same way and read the argument here.".to_owned())
+        (6, "`section` is read here through action `visit` → derive `open` after action `watch` assigns it at line 9. Every read sees the value from before the action. For the new value, write `let next = …` and `section = next` in `watch`, pass `next` to `visit` as an argument and compute `open` from the argument here. For the old value, move line 9 below the lines that read `open`, or write `let was = open` at the start of `watch`, pass `was` the same way and read the argument here.".to_owned())
     );
     compiles(app(
         "  action visit(next: string):\n    if next != \"home\":\n      trail = []",
@@ -239,7 +246,7 @@ fn a_read_after_an_assignment_in_another_action_says_what_to_pass() {
     let watch = "  action watch(id: string):\n    visit(id)\n    trail = [section]";
     assert_eq!(
         refusal(&app(visit, watch, "")),
-        (9, "`section` is read here after action `visit` assigns it at line 6. Every read sees the value from before the action. For the new value, write `let next = …` in `watch` before it calls `visit`, pass `next` to `visit` for `section = next`, and read `next` here. For the old value, write `let was = section` at the start of `watch` and read `was` here.".to_owned())
+        (9, "`section` is read here after action `visit` assigns it at line 6. Every read sees the value from before the action. For the new value, write `let next = …` in `watch` before it calls `visit`, pass `next` to `visit` for `section = next`, and read `next` here. For the old value, move line 8 below the lines that read `section`, or write `let was = section` at the start of `watch` and read `was` here.".to_owned())
     );
     compiles(app(
         "  action visit(next: string):\n    section = next",
@@ -251,6 +258,15 @@ fn a_read_after_an_assignment_in_another_action_says_what_to_pass() {
         "  action watch(id: string):\n    let was = section\n    visit(id)\n    trail = [was]",
         "",
     ));
+
+    // Moving the first of two assignments, or of two calls, would only swap them.
+    let twice = "  action watch(id: string):\n    section = id\n    section = section + id";
+    let called = "  action watch(id: string):\n    visit()\n    visit()";
+    let visit = "  action visit:\n    section = section + \"a\"";
+    for watch in [twice, called] {
+        let (_, message) = refusal(&app(visit, watch, ""));
+        assert!(!message.contains("move line"), "{message}");
+    }
 
     // One branch assigns, and a line after the branch reads.
     let watch = "  action watch(id: string):\n    if id != \"\":\n      section = id\n    trail = [section]";

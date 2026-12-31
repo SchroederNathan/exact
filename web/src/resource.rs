@@ -435,6 +435,9 @@ impl<'a> NodeContext<'a> {
         if crate::text_fit::wraps(plan, node_site, &node) {
             attrs.push(format!("'{}':''", crate::text_fit::ATTRIBUTE));
         }
+        if crate::view_that_fits::chooses(plan, node_site, &node) {
+            attrs.push(format!("'{}':''", crate::view_that_fits::ATTRIBUTE));
+        }
         if crate::scroll_clip::margin(plan, &node).is_some() {
             attrs.push(format!("'{}':{node_site}", crate::scroll_clip::ATTRIBUTE));
         }
@@ -719,6 +722,9 @@ impl<'a> NodeContext<'a> {
                             plan, node_site, prop, b.expr, &value, tag, namespace, scope, census,
                             keep,
                         )?;
+                        if expr.is_empty() {
+                            return Ok(());
+                        }
                         if tag == "img" && prop == PropId::Loading {
                             attrs.insert(0, expr);
                         } else {
@@ -757,7 +763,7 @@ impl<'a> NodeContext<'a> {
             editor_rows.map(|v| format!("(({v})>=1?'--exact-rows:'+Math.trunc({v})+';':'')")),
         );
         if let Some(number) = census.control_number(id) {
-            attrs.push(format!("'data-exact-control':'{number}'"));
+            attrs.push(format!("'data-exact-control-{number}':''"));
         }
         let layout = census.layout_marker(plan, node_id, tag, is_heading, pressable, declared);
         if let Some(marker) = layout.filter(|_| !editable_button) {
@@ -921,6 +927,7 @@ impl<'a> NodeContext<'a> {
                     body.insert_str(0, &crate::routes::dev_link_press(plan));
                 }
             }
+            let setter = crate::shapes::local_setter(plan, scope, &h, shape.is_some(), &mut body);
             let extra = events::extended(h.event);
             let mut capture = String::new();
             let read = plan.event_field_read(h.action, events::WITHIN);
@@ -992,16 +999,17 @@ impl<'a> NodeContext<'a> {
                     format!("e=>{{{stop}{capture}{result}{turn}}}")
                 }
             };
+            press = census.view_functions.flag_handler(setter, press);
             if captures_row {
                 press = format!("(($ids)=>{press})($ids.slice())");
             }
             press = crate::modules::handler(plan, &h, event, press)?;
             if node.handlers.len > 1 {
-                handlers.push(format!(
-                    "{{press:{press}{}{}}}",
-                    events::node_field(plan, node_id, h.event),
-                    std::mem::take(&mut within)
-                ));
+                let shares = scope.flat && shape.is_none() && !census.data_regions;
+                let event = events::node_event(plan, node_id, h.event);
+                let event = census.view_functions.event(plan, shares, event);
+                let focus = std::mem::take(&mut within);
+                handlers.push(format!("{{press:{press},event:{event}{focus}}}"));
             }
             let key = format!("handler {}", id.0);
             if !census.drops(&key) {
@@ -1176,9 +1184,13 @@ impl<'a> NodeContext<'a> {
                             && (!(census.development || transactional(plan))
                                 || crate::modules::is_file_input(plan, id, &node)))
                 })
-                .map(|kind| events::node_field(plan, node_id, kind))
+                .map(|kind| format!(",event:{}", events::node_event(plan, node_id, kind)))
                 .unwrap_or_default();
-            let mut fields = range_rows::fields(census, scope, id, level, &attrs);
+            let own_site = level.is_none()
+                && shell_children.is_none()
+                && range_rows::own_site(plan, scope, row_plan.as_ref());
+            let mut fields = range_rows::fields(census, scope, id, level, own_site, &attrs);
+            fields.push_if(props::moves(plan, &node), ",offsets:1");
             fields.push_str(&plan.facts.motion.exit_row(
                 plan,
                 scope,

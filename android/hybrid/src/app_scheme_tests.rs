@@ -426,15 +426,15 @@ fn a_surface_follows_the_modes_of_its_place() {
     assert!(session.take_shown_surfaces().is_none());
 }
 
-/// What the scene draws for `background-color="AccentColor"` with the plan's design.
+/// What the scene draws for `background-color=<name>` with the plan's design.
 #[cfg(all(exact_native, exact_scene_admission, exact_dynamic_colours))]
-fn accent_of_a_box(plan: &exact_plan::Plan, dark: bool) -> [u8; 4] {
+fn a_box(plan: &exact_plan::Plan, name: &str, dark: bool) -> [u8; 4] {
     use exact_core_plan::{paint::PaintValue, vocab::StyleId, BindingKey, Declaration};
     let mut bindings = plan.bindings.iter();
     let binding = bindings
         .find(|b| b.is_style(StyleId::BackgroundColor))
         .unwrap();
-    let value = exact_plan::Value::str("AccentColor");
+    let value = exact_plan::Value::str(name);
     match exact_core_link::parse_style(plan, &binding, &value) {
         Some(Declaration::Paint(op)) => match op.value {
             PaintValue::Pair(pair) => pair[usize::from(dark)].to_be_bytes(),
@@ -507,9 +507,34 @@ fn a_surface_gets_the_nearest_accent_then_the_designs_then_the_systems() {
             let given: Vec<_> = given.collect();
             assert_eq!(given, [light, dark, near, light], "{own} {}", colour.value);
             if own.starts_with('#') {
-                let boxes = [false, true].map(|dark| accent_of_a_box(&plan, dark));
+                let boxes = [false, true].map(|dark| a_box(&plan, "AccentColor", dark));
                 assert_eq!(boxes, [light, dark], "{own}");
             }
         }
     }
+}
+
+#[test]
+#[cfg(all(exact_native, exact_scene_admission, exact_dynamic_colours))]
+fn a_surface_gets_the_fallback_of_a_platform_colour_as_a_box_does() {
+    let source = r#"component App
+  view
+    column background-color="board"
+      canvas surface=board(a=color("board")) width=9 height=9
+      column color-scheme="dark"
+        canvas surface=board(a=color("board")) width=9 height=9
+"#;
+    let mut nodes = Vec::new();
+    let mut session = open(&designed("board = #336699", source), 1, || {});
+    session.take_and_acknowledge_delta().unwrap();
+    session.engine.shown_surfaces_with(|node, _| {
+        nodes.push(node);
+        Some([0; 4])
+    });
+    let token = "board = -exact-platform-color(ios systemTealColor, web var(--ink), light-dark(#30b0c7, #40c8e0))";
+    let plan = compile_with(token, source);
+    let colour = exact_core_plan::surface_colour_value(&plan, "board", |_| None).unwrap();
+    let given = [0, 1].map(|at| session.colour_at(nodes[at], &colour).unwrap());
+    assert_eq!(given, [[0x30, 0xb0, 0xc7, 255], [0x40, 0xc8, 0xe0, 255]]);
+    assert_eq!(given, [false, true].map(|dark| a_box(&plan, "board", dark)));
 }

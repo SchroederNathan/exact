@@ -1,55 +1,7 @@
-//! A development build emits parts of a large view on worker threads. What it publishes must be what
-//! one thread publishes, apart from the names and places of the view's helper functions.
+//! View workers must publish the same files as a single thread.
 use crate::{build_entry::build_dev_with_census, census::Census, Build, DevSession};
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
-};
+use std::{collections::BTreeMap, path::Path};
 
-/// Name view helpers (`jcd<def>_<n>`, `jca<arm>_<n>` and `j<n>`) in the order in which they appear.
-fn canonical_helpers(html: &str) -> String {
-    let bytes = html.as_bytes();
-    let mut mapping: HashMap<String, String> = HashMap::new();
-    let mut next = 0usize;
-    let mut out = String::with_capacity(html.len());
-    let mut i = 0usize;
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
-    while i < bytes.len() {
-        if bytes[i] == b'j' && (i == 0 || !is_ident(bytes[i - 1])) {
-            let mut end = i + 1;
-            while end < bytes.len() && is_ident(bytes[end]) {
-                end += 1;
-            }
-            let tok = &html[i..end];
-            let rest = &tok[1..];
-            let is_helper = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-                || rest
-                    .strip_prefix("cd")
-                    .or_else(|| rest.strip_prefix("ca"))
-                    .and_then(|s| s.split_once('_'))
-                    .is_some_and(|(a, b)| {
-                        !a.is_empty()
-                            && !b.is_empty()
-                            && a.bytes().all(|c| c.is_ascii_digit())
-                            && b.bytes().all(|c| c.is_ascii_digit())
-                    });
-            if is_helper {
-                let canon = mapping.entry(tok.to_owned()).or_insert_with(|| {
-                    let name = format!("j{next}");
-                    next += 1;
-                    name
-                });
-                out.push_str(canon);
-                i = end;
-                continue;
-            }
-        }
-        let ch = html[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
 struct Published {
     files: BTreeMap<String, Vec<u8>>,
     threads: std::collections::HashSet<std::thread::ThreadId>,
@@ -148,11 +100,7 @@ impl Pair {
             serial.files.keys().collect::<Vec<_>>()
         );
         for (name, bytes) in &parallel.files {
-            let other = &serial.files[name];
-            match (std::str::from_utf8(bytes), std::str::from_utf8(other)) {
-                (Ok(a), Ok(b)) => assert_eq!(canonical_helpers(a), canonical_helpers(b), "{name}"),
-                _ => assert_eq!(bytes, other, "{name}"),
-            }
+            assert!(bytes == &serial.files[name], "{name} differs");
         }
         parallel
     }
@@ -177,7 +125,7 @@ fn lines(i: usize) -> String {
 
 fn control_numbers(page: &str) -> BTreeMap<&str, usize> {
     let mut numbers = BTreeMap::new();
-    for part in page.split("'data-exact-control':'").skip(1) {
+    for part in page.split("'data-exact-control-").skip(1) {
         *numbers.entry(part.split('\'').next().unwrap()).or_default() += 1;
     }
     numbers
@@ -227,6 +175,12 @@ fn a_worker_lowers_event_fields_as_the_page_does() {
 /// A page of conditional parts, without components.
 fn arms(part: impl Fn(usize) -> String) -> String {
     let mut source = String::from("fn long(a: string, b: string, c: string) -> string:\n  a == b ? `same value here ${a}` : (a == c ? `another value ${b} and ${c}` : `nothing at all ${a} ${b} ${c}`)\n\ncomponent App:\n  state q = \"\"\n  state open = false\n  action edit(v: string):\n    q = v\n    open = !open\n  view:\n    column:\n");
+    source.push_str(&arm_rows(part));
+    source
+}
+
+fn arm_rows(part: impl Fn(usize) -> String) -> String {
+    let mut source = String::new();
     for i in 0..12 {
         source.push_str(&format!("      if open == {}:\n        column:\n          button \"P{i}\" press=edit(\"{i}\")\n{}", i % 2 == 0, part(i)));
         source.push_str(&lines(i).replace("      text", "          text"));
@@ -239,6 +193,117 @@ fn a_worker_calls_the_functions_that_the_page_prints_once() {
     let source = arms(|i| format!("          text long(q, \"z{i}\", \"b\")\n"));
     let page = Pair::new().build(&source);
     assert_eq!(page.page().matches("same value here").count(), 1);
+}
+
+#[test]
+fn list_steps_in_one_arm_do_not_change_the_derives_of_another() {
+    let source = arms(|i| {
+        if i == 0 {
+            "          let pieces = q.split(\"-\")\n          let title = pieces.length.toString()\n          text title\n".into()
+        } else {
+            format!("          let title = q + \"{i}\"\n          text title\n")
+        }
+    });
+    let page = Pair::new().build(&source);
+    assert!(page.page().contains("IterationLimit"));
+    // Both the split and the reader that caches its result charge the caller.
+    assert_eq!(page.page().matches("$derive(").count(), 2);
+}
+
+#[test]
+fn a_navigation_key_with_list_steps_does_not_charge_style_selections() {
+    let children = arm_rows(|i| {
+        let (setup, disabled) = match i {
+            2 => ("", "open"),
+            4 => ("          let many = q.split(\"-\").length > 1\n", "many"),
+            _ => return String::new(),
+        };
+        format!(
+            r#"{setup}          button "Pick" appearance="none" disabled={disabled} press=edit("p"):
+            :disabled:
+              opacity=0.5
+"#
+        )
+    });
+    let source = format!(
+        r#"routes nav:
+  home "/" render=build
+  other "/other" render=build
+  notfound render=build
+component App:
+  state q = ""
+  state open = false
+  action follow(url: string):
+    nav = go(nav, url)
+  action edit(v: string):
+    q = v
+    open = !open
+  view:
+    main navigationKey=top(nav).url.split("/").length.toString() navigationBack="back" navigate=follow:
+{}"#,
+        children.replacen("        column:", "        column navigationKey=\"1\":", 1)
+    );
+    let page = Pair::new().build(&source);
+    let script = page
+        .files
+        .values()
+        .filter_map(|bytes| std::str::from_utf8(bytes).ok())
+        .find(|js| js.contains("inert:\"1\"!==String($cp($step,"))
+        .expect("the worker compares the pane key with the outlet key");
+    // Only the selection that calls the list reader can spend steps.
+    assert_eq!(script.matches("'data-selection':$uncounted(").count(), 1);
+    assert_eq!(
+        script.matches("'data-selection':JSON.stringify(").count(),
+        1
+    );
+
+    let compiled = contract::compile(&source).unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.development = true;
+    let mut census = Census::default();
+    crate::resource::view(&plan, None, None, &mut census, true).unwrap();
+    let key = census
+        .view_outlet
+        .as_ref()
+        .expect("the page compiled the key");
+    let worker = census.view_worker()();
+    assert!(std::sync::Arc::ptr_eq(
+        key,
+        worker.view_outlet.as_ref().unwrap()
+    ));
+}
+
+#[test]
+fn each_record_copy_pays_for_its_helper() {
+    let fields = |n, value: fn(usize) -> String| (0..n).map(value).collect::<Vec<_>>().join(", ");
+    let widths = [24, 6];
+    let types = widths.map(|n| {
+        let fields = fields(n, |j| format!("f{j}: number"));
+        format!("type Row{n} = {{ {fields} }}\n")
+    });
+    let values = fields(24, |j| format!("f{j}={j}"));
+    let body = arms(|i| {
+        let Some(&n) = widths.get(i) else {
+            return String::new();
+        };
+        let args = fields(n, |j| {
+            if j == 0 {
+                "f0=99".into()
+            } else {
+                format!("f{j}=w.f{j}")
+            }
+        });
+        format!("          let row = Row{n}({args})\n          text row.f2.toString()\n")
+    });
+    let source = types.concat()
+        + &body.replace(
+            "  state q",
+            &format!("  state w = Row24({values})\n  state q"),
+        );
+    let page = Pair::new().build(&source);
+    // Only the wider copy saves enough bytes to pay for the helper.
+    assert!(page.page().contains("$ru(s0,24,"));
+    assert!(!page.page().contains("$ru(s0,6,"));
 }
 
 #[test]
@@ -262,6 +327,26 @@ fn a_command_that_only_a_worker_lowers_is_known_to_the_page() {
     assert!(!lowered(&worker) && !lowered(&page));
     page.facts.merge_view_worker_delta(delta);
     assert!(lowered(&page));
+}
+
+#[test]
+fn a_page_retries_the_images_of_every_worker() {
+    use crate::projection::props::artwork::Retry;
+    let compiled = contract::compile("component App:\n  view:\n    text \"a\"\n").unwrap();
+    for [first, second] in [
+        [Retry::Mask, Retry::Template],
+        [Retry::Template, Retry::Mask],
+    ] {
+        let page = crate::plan::Plan::new(&compiled);
+        let worker = page.view_worker()();
+        for retry in [Some(first), None, Some(second)] {
+            worker.facts.live_rows.borrow_mut().file_mask = retry;
+            let delta = worker.facts.take_view_worker_delta();
+            page.facts.merge_view_worker_delta(delta);
+        }
+        let kept = page.facts.live_rows.borrow().file_mask;
+        assert_eq!(kept, Some(Retry::Template));
+    }
 }
 
 #[test]

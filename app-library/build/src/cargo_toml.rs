@@ -104,7 +104,12 @@ fn validate_deps(
     for (name, spec) in table {
         if matches!(
             name.as_str(),
-            "exact-app" | "exact_app" | "exact-types" | "exact_types"
+            "exact-app"
+                | "exact_app"
+                | "exact-types"
+                | "exact_types"
+                | "exact-packages"
+                | "exact_packages"
         ) {
             return Err(format!(
                 "Cargo.toml beside app.rs cannot override `{name}` in {section}; Exact supplies it."
@@ -114,7 +119,7 @@ fn validate_deps(
             toml::Value::Table(dep) => {
                 let mut dep = dep.clone();
                 if let Some(pkg) = dep.get("package").and_then(toml::Value::as_str) {
-                    if matches!(pkg, "exact-app" | "exact-types") {
+                    if matches!(pkg, "exact-app" | "exact-types" | "exact-packages") {
                         return Err(format!(
                             "Cargo.toml beside app.rs cannot override `{pkg}` in {section}; Exact supplies it."
                         ));
@@ -164,6 +169,9 @@ impl AuthorManifest {
         let mut exact_types = toml::Table::new();
         exact_types.insert("path".into(), toml::Value::String("types".into()));
         deps.insert("exact-types".into(), toml::Value::Table(exact_types));
+        let mut exact_packages = toml::Table::new();
+        exact_packages.insert("path".into(), toml::Value::String("packages".into()));
+        deps.insert("exact-packages".into(), toml::Value::Table(exact_packages));
         for (name, spec) in &self.dependencies {
             deps.insert(name.clone(), spec.clone());
         }

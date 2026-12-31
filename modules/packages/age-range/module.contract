@@ -1,0 +1,16 @@
+enum AgeCheckStatus = "available" | "unsupported" | "unavailable" | "failed"
+enum AgeRangeStatus = "shared" | "declined" | "unsupported" | "unavailable" | "invalidRequest" | "failed"
+type AgeEligibility = { status: AgeCheckStatus, eligible: bool? }
+type AgeRequirements = {
+  status: AgeCheckStatus,
+  declaredAgeRangeRequired: bool?,
+  significantAppChangeRequiresParentalConsent: bool?,
+  significantAppChangeRequiresAdultNotification: bool?
+}
+type AgeRangeResult = { status: AgeRangeStatus, lowerBound: int?, upperBound: int? }
+
+module:
+  requires device.age-range
+  read isEligibleForAgeFeatures() -> AgeEligibility
+  read requiredRegulatoryFeatures() -> AgeRequirements
+  present requestAgeRange(ageGates: int[3]) -> AgeRangeResult

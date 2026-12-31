@@ -83,29 +83,58 @@ typealias ListElement = NSObject
     let generation = scene.node(button)?.generation,
     host.postNativeInput(source, .contextmenu)
   else { return false }
-  var accepted = false
-  host.runPosted(shown: true, immediately: true) { delivered in
-    guard delivered, let current = host.snapshot, current.node(button)?.generation == generation,
-      let target = current.nativeTarget(button)
-    else { return }
+  let revision = scene.header
+  func activate(_ host: SessionView) -> Bool {
+    guard let current = host.snapshot, current.header.session == revision.session,
+      current.header.generation == revision.generation,
+      current.node(button)?.generation == generation, let target = current.nativeTarget(button)
+    else { return false }
+    // Another input in the capture turn can withdraw the action before
+    // UIKit presents its dialog.
+    if current.header.revision != revision.revision {
+      guard let part: ExactSceneDialogPart = current.row(button, .dialogpart),
+        listButtons(host, current, part.owner).contains(where: { $0.0.node == button })
+      else { return false }
+    }
     if host.dialogues.activate(button, from: row) {
       // A refused presentation can leave both the scene and the dialog stack unchanged.
       listDialogChanged(host)
-      accepted = true
-      return
+      return true
     }
-    guard host.postNativeInput(target, .activate) else { return }
-    accepted = true
+    guard host.postNativeInput(target, .activate) else { return false }
     host.runPosted(shown: true, activation: true) { _ in listDialogChanged(host) }
+    return true
+  }
+  var accepted = false
+  host.runPosted(shown: true, immediately: true) { delivered in
+    guard delivered else { return }
+    // Binding the opening keys can publish a frame. Its acknowledgement must
+    // precede the press or it can retire the action before its alert arrives.
+    if host.acknowledgement != nil, let actions = ListActionRows.held(host) {
+      actions.afterCapture = activate
+      accepted = true
+    } else {
+      accepted = activate(host)
+    }
   }
   return accepted
 }
 
-@MainActor func settleListAction(_ host: SessionView) {
+@MainActor func settleListAction(_ host: SessionView, _ accepted: Bool = true) {
+  guard accepted else {
+    ListActionRows.held(host)?.cancel()
+    return
+  }
   guard host.acknowledgement == nil, host.postedRuns == 0, !host.dialogues.hasPendingShow else {
     return
   }
-  ListActionRows.held(host)?.settle(host)
+  guard let actions = ListActionRows.held(host) else { return }
+  if let activate = actions.afterCapture {
+    actions.afterCapture = nil
+    if !activate(host) { actions.cancel() }
+    return
+  }
+  actions.settle(host)
 }
 
 @MainActor func refreshListActions(_ host: SessionView, _ revision: Revision?) {

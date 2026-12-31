@@ -328,9 +328,9 @@ impl Load {
         }
     }
 
-    /// The person has pressed a link of a document, which stays.
-    pub(super) fn presses(&self, link: String) {
-        self.tells(Navigate, link, Default::default());
+    /// The person has pressed a link of a document, or sent a form. The document stays.
+    pub(super) fn presses(&self, to: String) {
+        self.tells(Navigate, to, Default::default());
     }
 
     /// The page that is on its way, or that still loads, has failed. The one before it stays.

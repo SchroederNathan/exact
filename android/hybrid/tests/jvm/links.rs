@@ -212,6 +212,7 @@ fn custom_tab_selection_and_cancellation() {
         module.join("android/Browser.kt"),
         host.join("nativeviews/ExactNativeApi.kt"),
         root.join("android/hybrid/tests/jvm/LocalSamplesTest.kt"),
+        root.join("android/hybrid/tests/jvm/url/Log.kt"),
         root.join("android/hybrid/tests/jvm/TransactionTooLargeException.kt"),
         root.join("android/hybrid/tests/jvm/speech/Looper.kt"),
         calls,

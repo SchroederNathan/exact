@@ -138,6 +138,22 @@ export function registerHeldPress({browserEngines, drive, engineBrowser, expectR
         await a.click();
         await a.press('Enter');
         expect(await text(page, 'log')).toBe('BAA');
+        if (engine === 'chromium') {
+          const cdp = await page.context().newCDPSession(page);
+          const b = page.getByTestId('b');
+          const {x,y} = await b.boundingBox();
+          const press = (type,button,buttons) => cdp.send('Input.dispatchMouseEvent', {
+            type, button, buttons, pointerType:'pen', x:x+4, y:y+4, clickCount:1
+          });
+          for (const cancel of [false, true]) {
+            await press('mousePressed','right',2);
+            await press('mousePressed','left',3);
+            if (cancel) await b.evaluate(n => { n.disabled = true; n.disabled = false; });
+            await press('mouseReleased','left',2);
+            await press('mouseReleased','right',0);
+            expect(await text(page, 'log'), 'pen tip with the side button held').toBe('BAAB');
+          }
+        }
       };
       const run = mutate => drive(engineBrowser(engine), publish('held', mode, source), mouse, mutate);
       await drive(engineBrowser(engine), publish('held-fixed', mode,

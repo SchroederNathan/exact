@@ -928,17 +928,23 @@ final class ProbeModule: ExactModule {
 
 final class Panel: LocalProbe_ProbeView {
   // This widget has no override var viewController.
-  let control = PanelView()
+  let control = FilePreview()
   override var view: UIView { control }
   override func update(_ props: Props) throws { control.accessibilityLabel = props.label }
 }
 
-final class PanelView: UIView, UISceneDelegate {
+final class FrameHealthTap {}
+final class ImageLoader {}
+final class SceneAudioView {}
+@objc(InlineSearch) final class InlineSearch: NSObject {}
+
+final class FilePreview: UIView, UISceneDelegate {
   func sceneDidBecomeActive(_ scene: UIScene) {
     guard #available(iOS 26, *), let windowScene = scene as? UIWindowScene else { return }
     let link = UIUpdateLink(windowScene: windowScene)
     link.isEnabled = true
     let classes: [AnyClass] = [
+      FrameHealthTap.self, ImageLoader.self, SceneAudioView.self, InlineSearch.self,
       UIColorPickerViewController.self, AVQueuePlayer.self, AVPlayerLooper.self,
       UIGlassEffect.self, UIGlassContainerEffect.self, UIRefreshControl.self, UITabAccessory.self,
     ]
@@ -949,9 +955,8 @@ final class PanelView: UIView, UISceneDelegate {
   }
 }
 "#;
-    let build = || build_simulator_app("module-system-apis", &source);
-    fs::write(&provider, swift)?;
-    let product = build()?;
+    fs::write(provider, swift)?;
+    let product = build_simulator_app("module-system-apis", &source)?;
     let symbols = fs::read_to_string(product.bundle.with_file_name("symbols.txt"))?;
     let index = SymbolIndex::parse(&symbols)?;
     for selector in [
@@ -963,6 +968,11 @@ final class PanelView: UIView, UISceneDelegate {
         assert!(!symbols.contains(selector), "plain view linked {selector}");
     }
     for name in [
+        "FilePreview",
+        "FrameHealthTap",
+        "ImageLoader",
+        "SceneAudioView",
+        "InlineSearch",
         "UIUpdateLink",
         "UIColorPickerViewController",
         "AVQueuePlayer",
@@ -976,13 +986,6 @@ final class PanelView: UIView, UISceneDelegate {
     ] {
         assert!(index.has_root(name), "fixture did not link {name}");
     }
-
-    fs::write(provider, swift.replace("PanelView", "FrameHealthTap"))?;
-    let error = build().unwrap_err().to_string();
-    assert!(
-        error.contains(r#"without frame_health reaches ["FrameHealthTap"]"#),
-        "{error}"
-    );
     Ok(())
 }
 

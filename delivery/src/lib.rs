@@ -687,13 +687,26 @@ pub const IOS_WORLDS: &str = "host.ios.v1.worlds:";
 pub const MAC_WORLDS: &str = "host.macos.v1.worlds:";
 /// The button, unsaved indicator, mutation and app source compiled into Mac close review.
 pub const MAC_WORKSPACE_SAVE: &str = "host.macos.v1.workspaceSave#";
+/// The digest of compiled app code (`app.rs`, `app.c`, `app.swift`, `app.kt`) and its ABI boundary
+/// compiled into the binary (LLP 1172.014 E7). An update cannot replace the compiled library.
+pub const IOS_APP_CODE: &str = "host.ios.v1.app-code#";
+/// The same for a Mac build.
+pub const MAC_APP_CODE: &str = "host.macos.v1.app-code#";
+/// The same for an Android build.
+pub const ANDROID_APP_CODE: &str = "host.android.v1.app-code#";
+/// The same for a Linux build.
+pub const LINUX_APP_CODE: &str = "host.linux.v1.app-code#";
 /// Bindings and tables compiled into the binary, and what a refusal calls them.
-const FIXED_TABLES: [(&str, &str); 5] = [
+const FIXED_TABLES: [(&str, &str); 9] = [
     ("route settings", IOS_ROUTES),
     ("route settings", MAC_ROUTES),
     ("workspace Save binding", MAC_WORKSPACE_SAVE),
     ("canvas worlds", IOS_WORLDS),
     ("canvas worlds", MAC_WORLDS),
+    ("compiled app code", IOS_APP_CODE),
+    ("compiled app code", MAC_APP_CODE),
+    ("compiled app code", ANDROID_APP_CODE),
+    ("compiled app code", LINUX_APP_CODE),
 ];
 pub const IOS_FILES: [HostFile; 1] = [HostFile {
     feature: IOS_VECTORS,
@@ -757,3 +770,6 @@ pub const FEATURE_HOSTS: [FeatureHost; 2] = [
 
 #[cfg(all(feature = "refusals", not(target_arch = "wasm32")))]
 pub use store::{Refusal, RefusedReason};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod host_read;

@@ -414,14 +414,7 @@ fn a_text_says_that_it_is_cut_where_the_host_can_tell() {
     ];
     for host in ["ios", "android", "macos", "web", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), files);
-        let tells = !matches!(host, "linux" | "windows");
-        assert_eq!(out.exit_code == 0, tells, "{host}: {:?}", out.findings);
-        let remedy = out.findings.iter().any(|f| {
-            let hint = f.expected.as_deref().unwrap_or_default();
-            let diagnostic = format!("{} {hint}", f.message).to_lowercase();
-            diagnostic.contains("always offer the full text")
-        });
-        assert_eq!(remedy, !tells, "{host}: {:?}", out.findings);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
 }
 

@@ -95,6 +95,26 @@ fn a_hover_colour_reaches_the_texts_that_inherit_it() {
 }
 
 #[test]
+fn a_hover_colour_reaches_the_tints_that_follow_it() {
+    let mut page = open(
+        r##"component App:
+  view:
+    view testId="link" color="#000000":
+      :hover:
+        color="#0000ff"
+      image "a.png" testId="follows" alt="" -exact-tint-color="currentColor"
+      image "a.png" testId="own" alt="" -exact-tint-color="#00ff00"
+      image "a.png" testId="plain" alt=""
+"##,
+    );
+    for (id, follows) in [("follows", true), ("own", false), ("plain", false)] {
+        let picture = row(&mut page, id).unwrap();
+        assert_eq!(picture.flags & flag::TINT_INK != 0, follows, "{id}");
+        assert_eq!((picture.ink_light, picture.ink_up), (0x0000ffff, 1), "{id}");
+    }
+}
+
+#[test]
 fn a_hover_block_dresses_the_children_that_it_names() {
     let mut page = open(
         r##"component App:

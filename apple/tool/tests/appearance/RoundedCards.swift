@@ -130,6 +130,12 @@ extension SessionView {
   host.shapeCorners(1)
   var tight = ExactSceneTextStyle()
   (tight.line_height_set, tight.line_height) = (1, 8)
+  var loose = tight
+  loose.line_height = Float(bitPattern: 0xa064_8000)
+  scene.extra[21] = [.textstyle: loose]
+  host.settle(1)
+  mask(false, "loose leading")
+  scene.extra[21] = nil
   var symbol = ExactSceneImageSource()
   symbol.kind = 2
   var fit = ExactSceneImageStyle()

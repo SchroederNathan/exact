@@ -1,0 +1,20 @@
+// Typed Blood 0.0.28 suite program for `resource` (LLP 1279 D2, D6).
+namespace app
+
+pub const EXACT_SOURCES: str = "greet"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn greet(mut app: App, call: exact.Call, key: str) needs { exact.Host } {
+    if key == "bad" {
+        exact.fail(call, "E_REFUSED", "bad key")
+        return
+    }
+    exact_types.answer_greet(call, "hello:${key}")
+}

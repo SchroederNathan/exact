@@ -13,10 +13,13 @@ doctest = false
 [features]
 # The kept secrets of a Rust data source (LLP 1172.005 E20).
 live-queries = ["dep:exact-engine-carrier"]
+# Full Keychain options and Secure Enclave hardware keys for compiled app code (LLP 1279 step 5).
+native-services = ["dep:exact-service-secrets"]
 
 [dependencies]
 exact-engine-carrier = { path = "../../engine/carrier", optional = true }
 exact-grants = { path = "../../grants" }
+exact-service-secrets = { path = "../../services/secrets", optional = true }
 libc = "0.2"
 
 [dev-dependencies]

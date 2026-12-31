@@ -152,6 +152,8 @@ private final class ParagraphContainer: NSTextContainer {
   return columnReader(host, paragraphType(host, id, type))
 }
 
+@MainActor func isParagraph(_ view: UIView) -> Bool { view is SelectableParagraph }
+
 @MainActor func applySelectableParagraph(_ host: SessionView, _ id: UInt32, _ view: UIView) {
   guard let paragraph = view as? SelectableParagraph, let snapshot = host.snapshot else { return }
   defer { observeParagraph(paragraph, host, id) }
@@ -164,7 +166,10 @@ private final class ParagraphContainer: NSTextContainer {
   let text = snapshot.text(id)
   let links = ParagraphLinks(snapshot, id)
   func display(_ attributes: [NSAttributedString.Key: Any]) {
-    let source = links.applying(.link, to: NSAttributedString(string: text, attributes: attributes))
+    let styled =
+      selectableMarkdown(host, id, text, attributes)
+      ?? NSAttributedString(string: text, attributes: attributes)
+    let source = links.applying(.link, to: styled)
     let content = paragraph.formatted(atomText(host, id, source, paragraph), host, id, white)
     paragraph.display(content)
     #if TYPOGRAPHY
@@ -222,6 +227,10 @@ private final class ParagraphContainer: NSTextContainer {
 }
 
 @inline(__always) private func observeParagraph(_: some UIView, _: SessionView?, _: UInt32) {}
+
+@inline(__always) private func selectableMarkdown<T>(
+  _: some UIView, _: UInt32, _: String, _: T
+) -> NSAttributedString? { nil }
 
 // A text with inline atoms links the concrete overload.
 @inline(__always) private func atomText<T>(_: some UIView, _: UInt32, _ source: T, _: UIView) -> T {

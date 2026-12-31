@@ -93,13 +93,42 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
 
 #[test]
 fn screen_turns_match_safari_on_phone_and_pad() {
-    let probe = concat!(
+    let plan = contract::compile(
+        r#"type Screen = { orientationType: string, orientationAngle: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  view:
+    text `${screen.orientationType} ${screen.orientationAngle}°`
+"#,
+    )
+    .unwrap();
+    let embedded = exact_apple_tool::build::native_session::Host::default()
+        .viewport()
+        .fold_env()
+        .native_hints()
+        .screen_orientation()
+        .emit(&plan)
+        .unwrap();
+    let reader = embedded
+        .required_sources
+        .iter()
+        .find(|p| p.ends_with("ScreenOrientation.swift"))
+        .unwrap();
+    let opening = embedded
+        .swift
+        .lines()
+        .find(|line| line.contains("func readsOpeningDisplay("))
+        .unwrap();
+    // The app owns the delegate. Its callbacks forward to the mounted view.
+    let probe = [
         include_str!("../../glass/Availability.swift"),
-        include_str!("../../screen-turn/ScreenOrientation.swift"),
+        &fs::read_to_string(reader).unwrap(),
+        opening,
         include_str!("../../screen-turn/SceneGeometry.swift"),
         include_str!("navigation/ScreenTurnProbe.swift"),
-    );
-    let harness = FOLD_HOST_HARNESS.replacen("@main", probe, 1);
+    ]
+    .join("\n");
+    let harness = FOLD_HOST_HARNESS.replacen("@main", &probe, 1);
     fold_host_probe(&harness, Some("Screen turns passed"));
 }
 

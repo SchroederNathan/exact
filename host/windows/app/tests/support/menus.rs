@@ -3,12 +3,16 @@ use super::*;
 
 /// The menu that the app's own thread shows. Windows names no other window here.
 unsafe fn open(window: &Window) -> Option<HWND> {
+    menus(window).into_iter().next()
+}
+
+unsafe fn menus(window: &Window) -> Vec<HWND> {
     unsafe extern "system" fn keep(next: HWND, into: LPARAM) -> windows_core::BOOL {
         let mut class = [0; 16];
         let length = GetClassNameW(next, &mut class) as usize;
         let menu = String::from_utf16_lossy(&class[..length]) == "#32768";
         if menu && IsWindowVisible(next).as_bool() {
-            *(into.0 as *mut Option<HWND>) = Some(next);
+            (*(into.0 as *mut Vec<HWND>)).push(next);
         }
         true.into()
     }
@@ -16,7 +20,7 @@ unsafe fn open(window: &Window) -> Option<HWND> {
     let thread = GetWindowThreadProcessId(window.hwnd, Some(&mut process));
     // Zero would ask about every thread of the desktop.
     assert!(thread != 0 && process == GetProcessId(*window.process.0));
-    let mut menu = None;
+    let mut menu = Vec::new();
     let _ = EnumThreadWindows(thread, Some(keep), LPARAM((&raw mut menu) as isize));
     menu
 }
@@ -105,6 +109,93 @@ fn seeded_a_button_opens_a_menu_that_acts_once_and_returns_the_focus() -> Result
         focused();
         // To collapse the menu is not a press of the button.
         window.shows("saved 1 3");
+        window.close()
+    }
+    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn a_submenu_opens_by_right_and_enter_and_closes_by_left() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  state count = 0
+  action save:
+    count = count + 1
+  view:
+    column:
+      button "File" popovertarget="file"
+      column id="file" popover="auto" role="menu":
+        button "More" popovertarget="more"
+        column id="more" popover="auto" role="menu":
+          button "Save" press=save
+      text `Saved ${count}`
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open(desktop, program)?;
+        let button = until("File", || window.find("File"));
+        button.SetFocus()?;
+        until("File has focus", || {
+            button
+                .CurrentHasKeyboardFocus()
+                .ok()?
+                .as_bool()
+                .then_some(())
+        });
+        let enter = (0x0d, 0x1c);
+        key(window.hwnd, enter)?;
+        let parent = until("File menu", || open(&window));
+        key(parent, (0x28, 0x50))?;
+        let child = || {
+            until("Save submenu", || {
+                menus(&window)
+                    .into_iter()
+                    .find(|&m| m != parent && taskbar::rows(m) == ["Save"])
+            })
+        };
+        key(parent, (0x27, 0x4d))?;
+        key(child(), (0x25, 0x4b))?;
+        until("File menu alone", || {
+            (menus(&window) == [parent]).then_some(())
+        });
+        key(parent, enter)?;
+        key(child(), enter)?;
+        window.shows("Saved 1");
+        until("the focus on File", || {
+            button
+                .CurrentHasKeyboardFocus()
+                .ok()?
+                .as_bool()
+                .then_some(())
+        });
+        window.close()
+    }
+    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn a_panel_field_takes_text_and_escape_returns_to_the_button() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  state note = ""
+  view:
+    column padding=12:
+      button "Filter" popovertarget="filter"
+      column id="filter" popover="auto" width=220 padding=12:
+        input bind=note aria-label="Note"
+      text `Filter by ${note}`
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open(desktop, program)?;
+        let button = until("Filter", || window.find("Filter"));
+        window.press("Filter")?;
+        let editor = textarea::focus(&window)?;
+        PostMessageW(Some(editor), WM_CHAR, WPARAM(b'x' as usize), LPARAM(1))?;
+        window.shows("Filter by x");
+        key(editor, (0x1b, 0x01))?;
+        until("the panel closed", || {
+            (window.find("Note").is_none() && button.CurrentHasKeyboardFocus().ok()?.as_bool())
+                .then_some(())
+        });
         window.close()
     }
     packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)

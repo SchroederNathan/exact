@@ -139,6 +139,10 @@ fn a_saved_plan_is_refused_for_the_looks_its_source_is() {
         ))
     };
     for (source, refused) in [
+        (app(r#"row transform=(on ? "rotateY(0.25turn)" : none)"#), "ios android linux windows"),
+        (app(r#"box transform=(`${on}` == "rotateY(6deg)" ? "none" : "skewX(5deg)")"#), ""),
+        (app(r#"box transform="rotateY(6deg)""#), "ios android linux windows"),
+        (app(r#"column translate="2px" rotate=1 transform=(on ? "none" : "perspective(800px) rotateY(-6deg)")"#), "ios android linux windows"),
         (sway("transform=\"skewX(5deg)\""), ""),
         (sway("transform=\"scale(2) rotate(5deg)\""), ""),
         (app("box transform=(on ? \"none\" : \"matrix(1, 0, 1, 1, 0, 0)\")"), ""),
@@ -189,6 +193,90 @@ fn a_saved_backdrop_colour_is_not_read_from_the_data_of_the_app() {
             let saved = Plan::decode(&plan.encode()).unwrap();
             let told = contract::check_plan_target(&saved, "ios", None, Path::new("app.contract"));
             assert_eq!(told.is_err(), refused, "{source}{told:?}");
+        }
+    }
+}
+
+#[test]
+fn y_turns_are_literal_box_choices() {
+    for view in [
+        r#"view transform="rotateY(5deg)""#,
+        r#"button "Tilt" transform="rotateY(5deg)""#,
+        r#"svg transform="rotateY(5deg)""#,
+        r#"box transform="rotateY(6deg)" transition="transform 1s""#,
+        r#"text "Tilt" transform="rotateY(5deg)""#,
+        "svg:\n      rect width=10 height=10 transform=\"rotateY(5deg)\"",
+        r#"box transform="perspective(800px)""#,
+        r#"box transform="rotateY(6deg) perspective(800px)""#,
+        r#"box transform="perspective(-1px) rotateY(6deg)""#,
+        r#"box transform="perspective(8%) rotateY(6deg)""#,
+        r#"box transform="rotateY(6)""#,
+        r#"box transform="rotateY(6deg) scale(2)""#,
+        r#"box transform=(on ? "rotateY(6deg)" : "scale(2)")"#,
+        r#"box transform="rotateY(6deg)" transition="all 1s""#,
+        r#"box transform=value"#,
+    ] {
+        let source = format!("component App:\n  state on = true\n  state value = \"rotateY(5deg)\"\n  view:\n    {view}\n");
+        let error = contract::compile(&source).unwrap_err();
+        assert!(
+            matches!(error.id.as_str(), "lower-attr-tag" | "lower-attr-value"),
+            "{view}: {error}"
+        );
+    }
+}
+
+#[test]
+fn terminal_reports_only_the_turn() {
+    let path = Path::new("app.contract");
+    let src = "component App:\n  state on = true\n  view:\n    box transform=(on ? \"rotateY(6deg)\" : \"none\")\n";
+    let (plan, map) = contract::compile_path_source_mapped(path, src).unwrap();
+    for source in [Some(&map), None] {
+        let errors = contract::check_plan_target(&plan, "terminal", source, path).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains("rotateY"));
+    }
+}
+
+#[test]
+fn y_turn_keyframes_are_refused() {
+    let src = "keyframes up:\n  from transform=\"rotateY(6deg)\"\ncomponent App:\n  view:\n    box animation=\"up 1s\"\n";
+    assert_eq!(contract::compile(src).unwrap_err().id, "lower-keyframes");
+}
+
+#[test]
+fn only_selected_turns_need_web() {
+    let path = std::path::Path::new("app.contract");
+    let source = r#"type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform == "web":
+        box transform="rotateY(6deg)"
+      box transform=(page.platform == "web" ? "rotateY(6deg)" : "none")
+"#;
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, source);
+    session
+        .check_target(path, Some("ios"), &mut Default::default())
+        .unwrap();
+}
+
+#[test]
+fn a_font_refusal_does_not_hide_the_turn() {
+    let path = Path::new("app.contract");
+    let src = r#"component App:
+  view:
+    box font-size="-exact-scaled(20px, -exact-title2)" transform="rotateY(5deg)"
+"#;
+    let (plan, map) = contract::compile_path_source_mapped(path, src).unwrap();
+    for source in [Some(&map), None] {
+        let errors = contract::check_plan_target(&plan, "linux", source, path).unwrap_err();
+        for name in ["font-size", "rotateY"] {
+            assert!(
+                errors.iter().any(|e| e.message.contains(name)),
+                "{errors:?}"
+            );
         }
     }
 }

@@ -52,7 +52,7 @@ struct Heard {
 
 impl DialogWidgets {
     /// Report what the dialog itself hears. All dialogs share these widgets.
-    pub(super) fn listen(&self, modal: &worker::Modal, tx: &Sender<Action>) {
+    pub(super) fn listen(&self, modal: &worker::Modal, mounts: &Mounts, tx: &Sender<Action>) {
         let (target, meta) = (modal.target, &modal.meta);
         let ignored = meta.pointer_ignored;
         let last = self.heard.take();
@@ -79,12 +79,19 @@ impl DialogWidgets {
             true => vec![self.content.clone().upcast()],
             false => vec![self.card.clone().upcast(), self.backdrop.clone().upcast()],
         };
+        let queue = || &mounts.pointer.get_or_init(Box::default).queue;
         let attach = |widget: &Widget| {
             if meta.has_hover {
                 let content = self.content.downgrade();
                 let shown = move |_: &Widget, _| Some(content.upgrade()?.upcast());
                 let over = (target, layers::crosses(meta));
-                watch_hover(widget, vec![(over, hovered.clone())], shown, tx.clone());
+                watch_hover(
+                    widget,
+                    vec![(over, hovered.clone())],
+                    queue().clone(),
+                    shown,
+                    tx.clone(),
+                );
             }
             #[cfg(feature = "context-menus")]
             if layers::asks_context(meta) {
@@ -99,6 +106,7 @@ impl DialogWidgets {
                     meta.pointer,
                     over,
                     trail.clone(),
+                    queue(),
                     tx.clone(),
                 );
             }
@@ -136,7 +144,7 @@ impl DialogSlot {
     pub(super) fn display(&self, page: &ScrolledWindow, visible: bool) -> Option<&DialogWidgets> {
         let dialog = if visible {
             self.widgets.get_or_init(|| {
-                let popup = Fixed::new();
+                let popup = container();
                 let content = dialog_content(&popup);
                 let card = gtk4::Frame::builder()
                     .accessible_role(Ar::Dialog)
@@ -248,6 +256,15 @@ pub(super) struct Native {
     applying: LazyCell<Rc<Cell<bool>>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
+}
+
+/// A picture of what a widget shows now.
+pub(super) fn image(widget: &Widget) -> gdk::Paintable {
+    #[cfg(feature = "uniform")]
+    if let Some(image) = uniform::image(widget) {
+        return image;
+    }
+    gtk4::WidgetPaintable::new(Some(widget)).current_image()
 }
 
 /// The widget that a screen reader reads: the label of a paragraph, whose own text has its spacers,
@@ -382,6 +399,11 @@ impl WidgetImpl for GroupData {
         }
     }
 
+    #[cfg(feature = "uniform")]
+    fn snapshot(&self, frame: &gtk4::Snapshot) {
+        uniform::paint_others(&*self.obj(), frame);
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         // A `Fixed` grows around a child that sticks out, and the box does not.
         let (wide, high) = self.obj().size_request();
@@ -392,6 +414,14 @@ impl WidgetImpl for GroupData {
             && boxed(y, high)
             && self.parent_contains(x, y)
     }
+}
+
+/// A container for the controls of a page, a dialog or a button.
+pub(super) fn container() -> Fixed {
+    #[cfg(feature = "uniform")]
+    return glib::Object::new::<uniform::Board>().upcast();
+    #[cfg(not(feature = "uniform"))]
+    Fixed::new()
 }
 
 fn gesture_data(c: &Control) -> Option<&String> {
@@ -411,6 +441,12 @@ fn selection_keys(button: &Button) {
         }
         let current = keys.widget().unwrap();
         let parent = current.parent().unwrap();
+        if current.accessible_role() == Ar::Radio
+            && std::iter::successors(Some(parent.clone()), WidgetExt::parent)
+                .any(|w| w.accessible_role() == Ar::RadioGroup)
+        {
+            return glib::Propagation::Proceed;
+        }
         let mut next = current.clone();
         loop {
             let sibling = if forward {
@@ -549,8 +585,8 @@ mod fading;
 mod fields;
 mod hints;
 mod hollow;
-#[cfg_attr(not(feature = "commands"), path = "native/no_ink.rs")]
-mod ink;
+#[cfg_attr(not(feature = "field-decorations"), path = "native/no_ink.rs")]
+pub(super) mod ink;
 mod lined;
 mod pressable;
 #[cfg(feature = "commands")]
@@ -564,7 +600,7 @@ use crossing::watch_hover;
 pub(super) use fields::named;
 pub(super) use fields::{editor, focused_node, keep_language, name_node, Editors};
 use fields::{field_hints, field_state, FieldEdit};
-pub(super) use hollow::{concealed, hollow, hollows, take_name};
+pub(super) use hollow::{concealed, hollow, hollowed, hollows, take_name};
 pub(super) use pressable::{plain_caption, solid};
 use pressable::{ButtonLook, Pressable};
 pub(super) use roles::structure;
@@ -574,9 +610,29 @@ use roles::{role, standalone_image};
 pub(super) use rows::{plain as plain_row, Mounts};
 pub(super) mod history;
 
+/// Whether the uniform renderer draws what this control shows.
+pub(super) fn drawn(_c: &Control) -> bool {
+    #[cfg(feature = "uniform")]
+    return uniform::draws(_c);
+    #[cfg(not(feature = "uniform"))]
+    false
+}
+
 impl Native {
     pub(super) fn hidden(&self) -> bool {
         self.unseen || self.unread.as_ref().is_some_and(|flag| flag.get())
+    }
+
+    /// Whether other controls can be inside this one.
+    pub fn holds(&self) -> bool {
+        self.content.is_some() || self.scroll.is_some() || self.widget.is::<Fixed>()
+    }
+
+    /// Whether it is a list that paints its rows without a widget for each.
+    pub fn paints_rows(&self) -> bool {
+        self.scroll
+            .as_ref()
+            .is_some_and(|scroll| scroll.paints_rows())
     }
 
     pub fn container(&self) -> &Fixed {
@@ -692,7 +748,7 @@ impl Native {
                 view.upcast()
             }
             #[cfg(feature = "videos")]
-            Kind::Video => video::View::new(tx.clone()).upcast(),
+            Kind::Video => video::View::new(tx.clone(), mounts.rates.clone()).upcast(),
             #[cfg(feature = "canvas-trial")]
             Kind::Canvas => {
                 let layer = gtk4::Overlay::new();
@@ -824,7 +880,7 @@ impl Native {
                     Button::builder().has_frame(c.kind == Kind::Button).build()
                 };
                 if c.group {
-                    let child = Fixed::new();
+                    let child = container();
                     child.set_can_target(false);
                     button.set_child(Some(&child));
                     content = Some(child);
@@ -874,7 +930,7 @@ impl Native {
                 true => Some(widget.clone()),
                 false => named(widget.root()?.upcast_ref(), over),
             };
-            watch_hover(&widget, hovered, shown, motion);
+            watch_hover(&widget, hovered, pointer().queue.clone(), shown, motion);
         }
         #[cfg(feature = "commands")]
         if c.meta.pointer.any() {
@@ -888,6 +944,7 @@ impl Native {
                 c.meta.pointer,
                 over,
                 trail,
+                &pointer().queue,
                 contacts.clone(),
             );
         }
@@ -911,6 +968,7 @@ impl Native {
                     hears,
                     contacts::Over::Fixed,
                     pointer().trails.of(owner),
+                    &pointer().queue,
                     context.clone(),
                 );
             }
@@ -988,7 +1046,8 @@ impl Native {
     pub fn apply(&mut self, c: &Control, ack: u64, sources: &mut raster::Sources) {
         let w = &self.widget;
         if let Some(row) = c.row {
-            lined::set(w, row.line);
+            // The uniform renderer draws the lines of the rows.
+            lined::set(w, row.line.filter(|_| !cfg!(feature = "uniform")));
         }
         if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
             mount.displayed.set((handle.height, handle.deliveries));
@@ -1120,10 +1179,7 @@ impl Native {
                 "background: #{colour:08x}; box-shadow: inset 0 0 0 1px #18224020, inset 0 1px #ffffffaa;"
             ));
         }
-        #[cfg(feature = "uniform")]
-        let drawn = uniform::draws(c);
-        #[cfg(not(feature = "uniform"))]
-        let drawn = false;
+        let drawn = drawn(c);
         let solid = !drawn && pressable.is_some_and(|button| button.update_face(c));
         if let Some(p) = c.background.filter(|_| !solid && !drawn) {
             if p.background_light & 255 != 0 {
@@ -1138,14 +1194,14 @@ impl Native {
             }
             push_insets(&mut properties, &p);
         }
-        if !drawn {
-            hover::apply(&mut self.background, w, c, properties, tinted);
-        } else if let Some(p) = c.background.filter(|_| w.is::<Button>()) {
-            // The ring around the focus has the box's corners.
-            let mut corners = String::new();
-            push_radii(&mut corners, &p);
-            self.background.apply(w, corners);
+        if drawn {
+            properties.clear();
+            if let Some(p) = c.background.filter(|_| w.is::<Button>()) {
+                // The ring around the focus has the box's corners.
+                push_radii(&mut properties, &p);
+            }
         }
+        hover::apply(&mut self.background, w, c, properties, tinted && !drawn);
         w.set_sensitive(c.enabled);
         // A group can have a descendant that restores pointer-events:auto.
         w.set_can_target(c.group || !c.meta.pointer_ignored);
@@ -1168,16 +1224,11 @@ impl Native {
         }
         #[cfg(feature = "videos")]
         if let Some(view) = w.downcast_ref::<video::View>() {
-            view.apply(c);
+            view.apply(c, sources);
         }
         #[cfg(feature = "uniform")]
         class(uniform::DRAWN, drawn);
-        w.set_opacity(match drawn {
-            // A paragraph with links has them in what it draws.
-            true if w.is::<inline::Paragraph>() => 0.,
-            true => 1.,
-            false => hover::widget_opacity(c),
-        });
+        w.set_opacity(hover::widget_opacity(c));
         let use_title = c.name.is_empty() && c.kind != Kind::Field;
         let name = if use_title { &c.title } else { &c.name };
         if let Some(unread) = &self.unread {

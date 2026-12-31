@@ -238,6 +238,9 @@ private final class MovieCapture: NSObject, @unchecked Sendable,
     var microphone: AVCaptureDeviceInput?
     if preview != nil {
       still = delegate
+      #if EXACT_PREVIEW_RATE
+        (delegate as? PreviewRecording)?.recordingChanged(true)
+      #endif
       restore = { [queue] in
         session.beginConfiguration()
         if let microphone { session.removeInput(microphone) }
@@ -248,6 +251,9 @@ private final class MovieCapture: NSObject, @unchecked Sendable,
         #endif
         if session.canSetSessionPreset(prior) { session.sessionPreset = prior }
         session.commitConfiguration()
+        #if EXACT_PREVIEW_RATE
+          (delegate as? PreviewRecording)?.recordingChanged(false)
+        #endif
       }
     }
     #if os(macOS)

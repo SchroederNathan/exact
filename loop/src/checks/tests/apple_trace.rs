@@ -1,4 +1,4 @@
-use super::format::{revision_refusals, revision_refusals_with_work};
+use super::format::{refusals_at, revision_refusals, revision_refusals_with_work};
 use crate::hourly::apple_trace::Observation;
 use crate::tests::Repo;
 use crate::work::Work;
@@ -194,6 +194,21 @@ fn removing_a_unit_retires_its_trace_but_dropping_a_live_entry_is_refused() {
     });
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].reason.contains("missing field `id`"), "{failures:?}");
+}
+
+#[test]
+fn a_landing_answers_for_a_stale_trace_that_it_removes() {
+    let refused = |change: &dyn Fn(&Repo)| {
+        let repo = fixture();
+        unit(&repo, "apple-first", "false # first");
+        repo.commit();
+        refusals_at(&repo, change, true, Default::default())
+    };
+    let elsewhere = refused(&|repo| unit(repo, "other", "true # other"));
+    assert!(elsewhere.is_empty(), "main has the stale trace: {elsewhere:?}");
+    let removal = refused(&|repo| trace(repo, &[("apple-second", "true # second")]));
+    assert_eq!(removal.len(), 1, "{removal:?}");
+    assert!(removal[0].reason.contains("trace was removed"), "{removal:?}");
 }
 
 #[test]

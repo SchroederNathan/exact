@@ -3,18 +3,12 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::*;
+use crate::{walk::input_read, *};
+use alloc::borrow::Cow;
 use exact_sort::SmallSort;
 
 /// Each scroller's live offset, which the platform owns while it scrolls.
 pub type Offset<'a> = &'a dyn Fn(u32) -> (f32, f32);
-
-pub(crate) fn input_read<T>(facts: Option<&Facts>, read: impl FnOnce() -> T) -> T {
-    if let Some(facts) = facts {
-        facts.count_input();
-    }
-    read()
-}
 
 // A modal ends authored inheritance after its own flag.
 pub(crate) fn inert_at(blocked: bool, modal: impl FnOnce() -> bool) -> Option<bool> {
@@ -214,29 +208,56 @@ impl Snapshot {
     /// The accessible name: the authored label, else, for a role named by its content, its
     /// text in reading order. Paragraphs are separated by spaces, inline runs carry their own.
     pub fn name(&self, node: u32) -> Option<String> {
-        self.name_in(node, true)
+        self.name_in(node, true, &mut String::new()).map(Cow::into_owned)
+    }
+
+    /// As `name`, without the content below `node` that the presenter hides itself.
+    pub fn name_without(&self, node: u32, hides: impl Fn(u32) -> bool) -> Option<String> {
+        self.name_hiding(node, true, hides, &mut String::new()).map(Cow::into_owned)
+    }
+
+    /// Borrow a label or single caption from this revision. Only a name
+    /// assembled from several parts needs the caller's buffer.
+    pub fn name_with<'a>(&'a self, node: u32, buffer: &'a mut String) -> Option<&'a str> {
+        match self.name_in(node, true, buffer)? {
+            Cow::Borrowed(s) => Some(s),
+            Cow::Owned(s) => {
+                *buffer = s;
+                Some(buffer)
+            }
+        }
     }
 
     /// The content name for inspection, including covered entry roots and descendants.
     pub fn content_name(&self, node: u32) -> Option<String> {
-        self.name_in(node, false)
+        self.name_in(node, false, &mut String::new()).map(Cow::into_owned)
     }
 
-    fn name_in(&self, node: u32, live: bool) -> Option<String> {
+    fn name_in(&self, node: u32, live: bool, name: &mut String) -> Option<Cow<'_, str>> {
+        self.name_hiding(node, live, |_| false, name)
+    }
+
+    fn name_hiding(
+        &self,
+        node: u32,
+        live: bool,
+        hides: impl Fn(u32) -> bool,
+        name: &mut String,
+    ) -> Option<Cow<'_, str>> {
         if let Some((_, label)) = self.row::<Label>(node) {
-            return Some(label.clone());
+            return Some(Cow::Borrowed(label));
         }
         let mut first_part: Option<&str> = None;
-        let mut name = String::new();
+        name.clear();
         if !self.role(node)?.from_content() {
-            return Some(name);
+            return Some(Cow::Borrowed(""));
         }
         let mut in_paragraph = false;
         self.walk_preorder(node, live, &mut |_| {}, &mut |item| {
             let id = item.node.node;
             let hidden =
                 |(r, _): &(Authored, _)| r.state & (state::HIDDEN | state::DISPLAYNONE) != 0;
-            if id != node && self.row::<Authored>(id).is_some_and(hidden) {
+            if id != node && (self.row::<Authored>(id).is_some_and(hidden) || hides(id)) {
                 return false;
             }
             let text = item.node.kind == Kind::Text as u32;
@@ -247,7 +268,8 @@ impl Snapshot {
                     .parent(id)
                     .and_then(|p| self.item(p))
                     .is_some_and(|parent| parent.node.kind == Kind::Text as u32);
-            let label = self.row::<Label>(id).map(|(_, s)| s.as_str());
+            let label =
+                if id == node { None } else { self.row::<Label>(id).map(|(_, s)| s.as_str()) };
             if let Some(part) = label
                 .or_else(|| self.row::<Text>(id).map(|(_, s)| s.as_str()))
                 .filter(|s| !s.is_empty())
@@ -268,10 +290,10 @@ impl Snapshot {
             }
             label.is_none()
         });
-        if let Some(first) = first_part {
-            return Some(String::from(first));
-        }
-        Some(name)
+        Some(match first_part {
+            Some(first) => Cow::Borrowed(first),
+            None => Cow::Owned(core::mem::take(name)),
+        })
     }
 
     /// Whether authored inertness or a covered entry prevents input and accessibility.
@@ -1073,15 +1095,6 @@ impl Node {
         } else {
             opacity
         }
-    }
-}
-
-#[cfg(exact_scene_colours)]
-impl Snapshot {
-    /// A drawing reader without a platform palette stops before projecting the snapshot.
-    pub fn require_literal_colours(&self, reader: &str) -> Refusal {
-        let mut rows = self.sides.sparse.colour_roles.values();
-        rows.find_map(|(row, _)| row.refusal(reader)).map_or(Ok(()), Err)
     }
 }
 

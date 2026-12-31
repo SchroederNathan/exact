@@ -237,7 +237,7 @@ fn fixed_reader_dialog() {
 fn fixed_reader_timeline() {
     let mut paint = exact_core_plan::paint::PaintInputs::default();
     paint.timeline.source = 1;
-    let row = crate::carried::keyframe_anim_row(1, Some(&paint));
+    let row = crate::carried::keyframe_anim_row(1, || None, Some(&paint));
     if exact_scene::motion::KEYFRAME_WIRE {
         assert!(row.unwrap().is_some());
     } else {

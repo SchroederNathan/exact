@@ -70,7 +70,7 @@ fn restart(p: &Prepared, byte: usize) -> Option<Restart> {
     if !matches!(
         bidi_class(next),
         BidiClass::R | BidiClass::L | BidiClass::AL
-    ) || matches!(next_script, UcdScript::Common | UcdScript::Inherited)
+    ) || !crate::itemize::specific(next_script)
     {
         return None;
     }
@@ -424,11 +424,12 @@ impl ParagraphState {
         while begin > 0 && self.cache[begin].restart.is_none() {
             begin -= 1
         }
-        let (source, flat, block) = if begin == 0 {
-            (0, 0, LayoutUnit::ZERO)
+        let (source, flat, block, indent) = if begin == 0 {
+            (0, 0, LayoutUnit::ZERO, self.settings.indent)
         } else {
             let l = &self.lines[begin];
-            (l.source.start, l.bytes.start, l.block)
+            // The window begins after the first line, which alone has an indent.
+            (l.source.start, l.bytes.start, l.block, LayoutUnit::ZERO)
         };
         let seed = self.cache.get(begin).and_then(|c| c.restart.clone());
         let delta = edit.new_text.len() as isize - edit.range.len() as isize;
@@ -499,7 +500,7 @@ impl ParagraphState {
             } else {
                 Items::plain(slice)
             };
-            let p = Prepared::prepare_editable(
+            let mut p = Prepared::prepare_editable(
                 &items,
                 &self.styles,
                 self.settings.clone(),
@@ -507,10 +508,10 @@ impl ParagraphState {
                 seed.as_ref().map(|s| (&s.bidi, s.breaker)),
             )
             .map_err(EditError::Layout)?;
+            p.settings.indent = indent;
             let edges = edit_edges(&p);
             let mut job = LineJob::synchronous();
             job.block = block;
-            job.continuation = begin > 0;
             let mut next_lines = vec![];
             let mut next_cache = vec![];
             let mut convergence = None;

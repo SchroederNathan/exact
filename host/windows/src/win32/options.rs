@@ -1,6 +1,6 @@
 //! The system menu of a select and the dialogs of file and colour inputs (LLP 1271.002 D5).
 use super::*;
-use crate::options::Request;
+use crate::options::{Menu, Request};
 use crate::tree::{Action, Id};
 use display::folder::Refused;
 use display::host::choosing::{Choices, MenuRow};
@@ -49,14 +49,6 @@ pub(crate) struct FileDialog {
 
 pub(crate) type Pending = crate::options::Pending<FileDialog, Menu>;
 
-pub(crate) struct Menu {
-    list: Choices,
-    /// The select's box in client pixels.
-    under: display::Rect,
-    /// The menu lines up with the right edge of the select, and its rows start there.
-    rtl: bool,
-}
-
 pub(super) fn queue<C: crate::Sources>(
     handle: usize,
     display: &mut Display<C>,
@@ -64,6 +56,11 @@ pub(super) fn queue<C: crate::Sources>(
     sender: &Option<std::sync::Weak<Sender<Message>>>,
 ) {
     let targets = &display.view.targets;
+    let mut pending = targets.options.lock().unwrap();
+    if pending.follow_frame(display) {
+        ask(handle, &mut pending);
+    }
+    drop(pending);
     if let Some(dialog) = files.and_then(|f| f.take(&mut display.host)) {
         let Ok(dialog) = dialog else {
             unsafe { PostMessageW(handle as HWND, FAILED, BUSY, 0) };
@@ -87,22 +84,8 @@ pub(super) fn queue<C: crate::Sources>(
     let Some(node) = display.host.take_opened() else {
         return;
     };
-    let host = &display.host;
-    let shown = host.presented().into_iter().flat_map(|p| &p.controls);
-    let place = shown.filter(|c| c.node == node).next_back();
-    let (Some(place), Some(list), Some(id)) = (place, host.choices(node), Id::of(host, node))
-    else {
+    let Some((id, request)) = Menu::of(display, node) else {
         return;
-    };
-    let grid = display::frame::Grid::new(host.size(), display.view.shown);
-    let under = grid.rect(place.rect.intersect(place.clip));
-    if under.is_empty() {
-        return;
-    }
-    let request = Menu {
-        list,
-        under,
-        rtl: host.reads_leftward(node),
     };
     let version = targets.version.load(Ordering::Acquire);
     post(handle, targets, Request::Select(version, id, request));
@@ -110,7 +93,13 @@ pub(super) fn queue<C: crate::Sources>(
 
 fn post(handle: usize, targets: &Targets, request: Request<FileDialog, Menu>) {
     let mut pending = targets.options.lock().unwrap();
-    if pending.post(request) && unsafe { PostMessageW(handle as HWND, SHOW, 0, 0) } == 0 {
+    if pending.post(request) {
+        ask(handle, &mut pending);
+    }
+}
+
+fn ask(handle: usize, pending: &mut Pending) {
+    if unsafe { PostMessageW(handle as HWND, SHOW, 0, 0) } == 0 {
         *pending = Pending::Idle;
     }
 }
@@ -163,15 +152,21 @@ unsafe fn present(
         Request::Files(FileDialog { dialog, sender }) => {
             if IsIconic(hwnd) == 0 && GetForegroundWindow() == hwnd {
                 let window = targets.clone();
-                dialog.show(
-                    |title, filters, multiple| {
-                        crate::choose::select(title, filters, multiple, |picker| {
-                            picker.Show(Some(windows::Win32::Foundation::HWND(hwnd)))
-                        })
-                        .map_err(std::io::Error::other)
-                    },
-                    move || engine::tick(&window, &sender),
+                let choose = |title: &str, filters: &[(&str, &str)], multiple| {
+                    crate::choose::select(title, filters, multiple, |picker| {
+                        picker.Show(Some(windows::Win32::Foundation::HWND(hwnd)))
+                    })
+                    .map_err(std::io::Error::other)
+                };
+                let wake = move || engine::tick(&window, &sender);
+                #[cfg(feature = "copy-text")]
+                dialog.show_with_press(
+                    choose,
+                    || in_foreground(hwnd).then(|| targets.copies.lock().unwrap().interval()),
+                    wake,
                 );
+                #[cfg(not(feature = "copy-text"))]
+                dialog.show(choose, wake);
             }
             return None;
         }

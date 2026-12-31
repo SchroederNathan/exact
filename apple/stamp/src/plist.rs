@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 
 mod keys;
 
-pub use keys::{ios_info_keys, language_keys, languages, write_info_keys};
+pub use keys::{ios_info_keys, language_keys, languages, swift_code_dict, write_info_keys};
 
 const PLIST_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -134,6 +134,8 @@ const RESERVED_BUNDLE_ENTRIES: &[&str] = &[
     "Frameworks",
     "assets",
     "haptics",
+    "preview.now",
+    "preview.json",
     "hello.plan",
     "hello.sites",
     "hello.selections",
@@ -867,20 +869,26 @@ impl Entitlements {
             get_task_allow: device && development,
             apple_sign_in: Vec::new(),
             mail_client: ios["mailClient"] == true,
-            devices: [
-                (
-                    "extendedVirtualAddressing",
-                    "com.apple.developer.kernel.extended-virtual-addressing",
-                ),
-                (
-                    "increasedMemoryLimit",
-                    "com.apple.developer.kernel.increased-memory-limit",
-                ),
-            ]
-            .into_iter()
-            .filter(|(field, _)| device && ios[*field] == true)
-            .map(|(_, key)| (key.to_owned(), Value::Bool(true)))
-            .collect(),
+            devices: {
+                let mut devices: BTreeMap<String, Value> = [
+                    (
+                        "extendedVirtualAddressing",
+                        "com.apple.developer.kernel.extended-virtual-addressing",
+                    ),
+                    (
+                        "increasedMemoryLimit",
+                        "com.apple.developer.kernel.increased-memory-limit",
+                    ),
+                ]
+                .into_iter()
+                .filter(|(field, _)| device && ios[*field] == true)
+                .map(|(_, key)| (key.to_owned(), Value::Bool(true)))
+                .collect();
+                if let Ok(extra) = swift_code_dict(&manifest.json, "ios", "entitlements") {
+                    devices.extend(extra);
+                }
+                devices
+            },
             aps_environment: None,
             associated_domains: strings(&ios["associatedDomains"])
                 .map(str::to_owned)

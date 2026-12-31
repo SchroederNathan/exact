@@ -2,6 +2,17 @@
 
 use super::*;
 
+impl Patch {
+    pub(crate) fn changes_order(&self) -> bool {
+        self.order.is_some()
+            || self.runs.is_some()
+            || self
+                .nested
+                .iter()
+                .any(|(_, _, patch)| patch.changes_order())
+    }
+}
+
 /// The tab panels' link reads and extends kept rows through these (LLP 1190 C4). They read
 /// and write fields and call public entries alone, so a product without the link compiles
 /// the rows as without them.

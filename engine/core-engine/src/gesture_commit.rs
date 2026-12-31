@@ -128,11 +128,15 @@ pub(super) fn parse_core_gesture_commit(
     parse_commit(kind, value, edge, names, false, |_| Vec::new())
 }
 
+const ANDROID_FACTS: bool = cfg!(all(exact_android_canvas, exact_android_pointer_facts));
+
 struct PointerFacts {
     hit: Option<[f64; 2]>,
     holder: Option<u32>,
     moved: [f64; 2],
-    diameter: f64,
+    size: [f64; 2],
+    scroll_lock: bool,
+    crossed: bool,
     flags: u8,
 }
 
@@ -146,9 +150,9 @@ impl PointerFacts {
         let mut fields = touch
             .split(',')
             .map(|v| v.parse::<f64>().ok().filter(|v| (*v as f32).is_finite()));
-        self.diameter = fields.next()??;
+        self.size = [fields.next()??; 2];
         self.moved = [fields.next()??, fields.next()??];
-        if self.diameter <= 0. || matches!(kind, PointerDown | Contextmenu) && self.moved != [0.; 2]
+        if self.size[0] <= 0. || matches!(kind, PointerDown | Contextmenu) && self.moved != [0.; 2]
         {
             return None;
         }
@@ -197,8 +201,40 @@ fn parse_commit(
                 return None;
             }
             let mut moved = [0.; 2];
-            let mut holder = None;
+            let mut size = [1.; 2];
             let mut value = value;
+            let mut origin = None;
+            let mut crossed = false;
+            if ANDROID_FACTS && !hover {
+                if matches!(kind, PointerMove | PointerUp | PointerCancel) {
+                    if let Some((sample, point)) = value.split_once('@') {
+                        let point: [f64; 2] = parse_n(point, 2)?.try_into().ok()?;
+                        if !point.into_iter().all(pixel) {
+                            return None;
+                        }
+                        origin = Some(point);
+                        value = sample;
+                    }
+                    if let Some(sample) = value.strip_suffix('!') {
+                        crossed = true;
+                        value = sample;
+                    }
+                }
+                if let Some((sample, contact)) = value.split_once('|') {
+                    let [width, height, dx, dy] = parse_n(contact, 4)?.try_into().ok()?;
+                    if ![width, height, dx, dy].into_iter().all(pixel)
+                        || width <= 0.
+                        || height <= 0.
+                        || matches!(kind, PointerDown | Contextmenu) && [dx, dy] != [0.; 2]
+                    {
+                        return None;
+                    }
+                    size = [width, height];
+                    moved = [dx, dy];
+                    value = sample;
+                }
+            }
+            let mut holder = None;
             if cfg!(exact_host_appkit) && exact_core_plan::EVENT_FACTS {
                 if value.len() > 256 {
                     return None;
@@ -275,32 +311,38 @@ fn parse_commit(
             } else {
                 [x, y]
             };
+            // Four modifiers, two device bits, Caps Lock, Num Lock and (on Android) Scroll Lock.
+            let max_flags = if ANDROID_FACTS {
+                511.
+            } else if cfg!(exact_host_appkit) {
+                255.
+            } else if hover && !android_hover
+                || cfg!(exact_touch_facts) && (contact || kind == Contextmenu)
+            {
+                111.
+            } else {
+                47.
+            };
             if !nums[..4].iter().copied().all(pixel)
                 || !(0.0..=1.0).contains(&pressure)
-                || !(0.0..=255.0).contains(&flags)
+                || !(0.0..=max_flags).contains(&flags)
                 || flags.fract() != 0.0
             {
                 return None;
             }
-            // Four modifier bits, then the device, then Caps Lock and Num Lock.
-            let flags = flags as u8;
-            let max_flags = if hover && !android_hover
-                || cfg!(exact_touch_facts) && (contact || kind == Contextmenu)
-            {
-                111
-            } else {
-                47
-            };
-            if !cfg!(exact_host_appkit) && flags > max_flags {
+            let scroll_lock = flags >= 256.;
+            let flags = flags as u16 as u8;
+            let device = (flags >> 4) & 3;
+            if origin.is_some() && device != 1 {
                 return None;
             }
-            let device = (flags >> 4) & 3;
             let pointer = *["mouse", "touch", "pen"].get(usize::from(device))?;
             let button = match (kind, buttons) {
                 (HoverEnter | HoverLeave, mask) if device != 1 && mask == mask as u16 as f64 => {
                     -1.0
                 }
                 (Contextmenu, 0.0) if device != 0 => -1.0,
+                (Contextmenu, 2.0) if cfg!(exact_android_canvas) && device == 2 => 2.0,
                 _ if device != 0
                     && !(cfg!(exact_host_appkit) && device == 2)
                     && (kind == Contextmenu || !cfg!(exact_pointer_events)) =>
@@ -338,10 +380,12 @@ fn parse_commit(
                 None
             });
             let facts = PointerFacts {
-                hit: holder.is_none().then_some([x, y]),
+                hit: (holder.is_none() && !android_hover).then_some(origin.unwrap_or([x, y])),
+                crossed,
                 holder,
                 moved,
-                diameter: 1.,
+                size,
+                scroll_lock,
                 flags,
             };
             #[cfg(exact_touch_facts)]
@@ -650,16 +694,37 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     fn pointer_fields(&self, target: Target, facts: PointerFacts) -> Vec<Value> {
         #[cfg(not(exact_core_no_std))]
-        if cfg!(exact_touch_facts) || cfg!(exact_host_appkit) && exact_core_plan::EVENT_FACTS {
+        if ANDROID_FACTS
+            || cfg!(exact_touch_facts)
+            || cfg!(exact_host_appkit) && exact_core_plan::EVENT_FACTS
+        {
             let session = self.session.as_ref().expect("mounted target");
             let node = facts.holder.unwrap_or(target.node);
-            let inner = || Self::event_target(&self.view, session, node, facts.hit);
+            let inner = || {
+                // Only a down, move and end together capture a drag.
+                #[cfg(all(exact_native, exact_android_canvas, exact_android_pointer_facts))]
+                if facts.crossed
+                    && self
+                        .view
+                        .scene
+                        .snapshot()
+                        .row::<exact_scene::PointerTarget>(node)
+                        .is_some_and(|(row, _)| row.down & row.motion & row.up != 0)
+                {
+                    return Self::event_target::<false>(&self.view, session, node, None);
+                }
+                Self::event_target::<ANDROID_FACTS>(&self.view, session, node, facts.hit)
+            };
             return self
                 .plan
                 .optional_fields("PointerEvent")
                 .filter_map(|name| match name {
                     "isPrimary" | "characterRange" | "samples" => None,
-                    "width" | "height" => Some(Value::Number(facts.diameter)),
+                    "width" => Some(Value::Number(facts.size[0])),
+                    "height" => Some(Value::Number(facts.size[1])),
+                    r#"getModifierState("ScrollLock")"# if ANDROID_FACTS => {
+                        Some(Value::Bool(facts.scroll_lock))
+                    }
                     _ => Some(session.pointer_field(name, inner, facts.moved, facts.flags)),
                 })
                 .collect();

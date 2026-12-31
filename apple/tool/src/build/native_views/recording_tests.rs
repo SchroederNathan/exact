@@ -110,7 +110,7 @@ fn recording_providers(check: impl Fn(&Packages)) {
         }
         source.push_str("  view:\n    column:\n");
         if photos {
-            source.push_str("      camera-preview(width=200, height=200)\n      button \"Shutter\" press=shutter\n");
+            source.push_str("      camera-preview(frameRate=60, width=200, height=200)\n      button \"Shutter\" press=shutter\n");
         }
         if level {
             source.push_str("      text `${level}`\n");
@@ -151,6 +151,7 @@ fn recording_providers(check: impl Fn(&Packages)) {
         );
         assert_eq!(links("PlaybackProvider.swift"), !records);
         assert_eq!(links("Viewfinder.swift"), photos);
+        assert!(!provider.bindings.contains("CameraReport"));
         assert_eq!(
             [links("ExactMedia.swift"), pkg.temporary_files],
             [records; 2]
@@ -302,6 +303,8 @@ fn compile_video_provider() {
         let records = pkg.temporary_files;
         assert_eq!(symbols.contains("AVAudioRecorder"), records);
         assert_eq!(symbols.contains("playbackLevel"), pkg.playback_level);
+        assert_eq!(symbols.contains("PreviewRecording"), pkg.preview_rate);
+        assert_eq!(symbols.contains("CameraReport"), pkg.preview_report);
     };
     recording_providers(compile);
     let app = root().join("modules/packages/media/tests/still");
@@ -311,6 +314,71 @@ fn compile_video_provider() {
         panic!("expected a standalone camera")
     };
     compile(&ios(&plan, &app).unwrap());
+    for (rate, report) in PREVIEWS {
+        let (app, plan) = preview(rate, report);
+        let pkg = ios(&plan, app.path()).unwrap();
+        assert_eq!((pkg.preview_rate, pkg.preview_report), (rate, report));
+        compile(&pkg);
+    }
+}
+
+const PREVIEWS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+fn preview(rate: bool, report: bool) -> (tempfile::TempDir, exact_plan::Plan) {
+    let dir = tempfile::tempdir().unwrap();
+    let still = root().join("modules/packages/media/tests/still/app.json");
+    fs::copy(still, dir.path().join("app.json")).unwrap();
+    let entry = dir.path().join("app.contract");
+    let rate = if rate { "frameRate=24, " } else { "" };
+    let report = if report { "settingschange=read, " } else { "" };
+    let source = format!(
+        r#"use Viewfinder as camera-preview, CameraReport from "{PACKAGE_ID}"
+component App:
+  state fps = 0
+  action read(info: CameraReport):
+    fps = info.settings.frameRate ?? 0
+  view:
+    column:
+      camera-preview({rate}{report}width=200, height=200)
+      text `${{fps}}`
+"#
+    );
+    fs::write(&entry, source).unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!("expected a standalone preview")
+    };
+    (dir, plan)
+}
+
+#[test]
+fn a_preview_update_can_only_drop_what_the_binary_links() {
+    let records = PREVIEWS.map(|(rate, report)| {
+        let (app, plan) = preview(rate, report);
+        (
+            rate,
+            report,
+            inspect(app.path(), &plan, Target::Ios).unwrap(),
+        )
+    });
+    for (rate, report, binary) in &records {
+        for (next_rate, next_report, update) in &records {
+            let fits = next_rate <= rate && next_report <= report;
+            let checked = binary.check(update);
+            assert_eq!(
+                checked.is_ok(),
+                fits,
+                "{rate} {report} to {next_rate} {next_report}: {checked:?}"
+            );
+            assert_eq!(
+                update
+                    .delivery_capabilities()
+                    .is_subset(&binary.delivery_capabilities()),
+                fits
+            );
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

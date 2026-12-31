@@ -14,16 +14,35 @@ final class Observe: XCTestCase {
       XCTAssertTrue(element.waitForExistence(timeout: 10), name)
       element.tap()
     }
+    func menu(_ title: String, editable: Bool) {
+      let bar = app.navigationBars[title]
+      XCTAssertTrue(bar.waitForExistence(timeout: 10))
+      XCTAssertFalse(bar.buttons["Export"].exists)
+      bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.tap()
+      XCTAssertTrue(app.buttons["Export"].waitForExistence(timeout: 10))
+      XCTAssertEqual(app.buttons["Rename"].exists, editable)
+    }
+    menu("Decks", editable: false)
+    tap("Export")
+    XCTAssertTrue(app.staticTexts["All decks"].waitForExistence(timeout: 10))
     tap("First deck")
-    let alpine = app.navigationBars["Alpine"]
-    XCTAssertTrue(alpine.waitForExistence(timeout: 10))
-    alpine.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpine")).firstMatch.tap()
+    let editor = app.navigationBars["Alpine"]
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    if !editor.buttons["Details"].exists { editor.buttons["More"].tap() }
+    tap("Details")
+    XCTAssertTrue(app.staticTexts["Details"].waitForExistence(timeout: 10))
+    menu("Alpine", editable: true)
+    tap("Duplicate")
+    XCTAssertTrue(app.staticTexts["Copy a"].waitForExistence(timeout: 10))
+    menu("Alpine", editable: true)
     tap("Rename")
     let field = app.textFields.firstMatch
     XCTAssertTrue(field.waitForExistence(timeout: 10))
     field.typeText("Summit\n")
     XCTAssertTrue(app.staticTexts["Writes 1"].waitForExistence(timeout: 10))
-    XCTAssertTrue(alpine.exists)
+    menu("Alpine", editable: false)
+    tap("Export")
+    XCTAssertTrue(app.staticTexts["Export a"].waitForExistence(timeout: 10))
     tap("Other deck")
     tap("Finish save")
     let coastal = app.navigationBars["Coastal"]

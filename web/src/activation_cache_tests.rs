@@ -150,7 +150,7 @@ fn route_workers_compute_each_script_once() {
             for rule in [
                 "[data-exact-layout=h]{margin-block:0}",
                 "[data-exact-layout=d]{margin-block:1em}",
-                ":active[data-exact-control=",
+                ":active[data-exact-control-",
             ] {
                 assert!(page.contains(rule), "page {n} has no {rule}");
             }
@@ -386,7 +386,7 @@ fn pages_with_a_pinned_child_share_a_script() {
                   text "Pinned" color="ink"
 "#,
     );
-    for (development, threads) in [(false, 1), (false, 2), (true, 1)] {
+    for (development, threads) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
         let (uncached, _) = publish(&source, development, threads, false);
         let (prepared, census) = publish(&source, development, threads, true);
         let named = format!("development {development}, {threads} threads");

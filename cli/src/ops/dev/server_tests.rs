@@ -882,3 +882,106 @@ component Card:
     write(suffix, "export const suffix = '!!!!';\n");
     assert_ne!(publish(false).1, third, "missed hoisted TypeScript package");
 }
+
+/// The release preview splits the routes that the published site does. Seeds: the development
+/// build of the same app carries the view, and a view in an `else` is refused with the reason.
+#[test]
+fn a_release_preview_loads_a_listed_route_apart() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| fs::write(app.path().join(path), text).unwrap();
+    let rows = |name: &str| -> String {
+        (0..14)
+            .map(|i| format!("        text \"{name} paragraph {i}\"\n"))
+            .collect()
+    };
+    let view = |admin: &str| {
+        format!(
+            "routes nav:\n  home \"/\" render=build:\n    admin \"/admin\" render=build\n\
+             component App:\n  state n = 0\n  action inc:\n    n = n + 1\n  view:\n    column:\n      \
+             link href=path(\"admin\"):\n        text \"Admin\"\n      button press=inc:\n        \
+             text `count ${{n}}`\n      if top(nav).name == \"home\":\n{}      {admin}:\n{}",
+            rows("HOME-VIEW"),
+            rows("ADMIN-VIEW")
+        )
+    };
+    let manifest = |rest: &str| {
+        format!(
+            r#"{{"app":{{"id":"com.example.listed","name":"Listed"}},"web_routes":{{"separate":["admin"]}}{rest}}}"#
+        )
+    };
+    write("app.json", &manifest(r#","host":{"web":{"offline":true}}"#));
+    write("app.contract", &view("if top(nav).name == \"admin\""));
+    let mut server = DevServer::bind(app.path().into(), Some(0), false).unwrap();
+    let get = |server: &DevServer, path: &str| {
+        let active = Arc::clone(&server.state.active.lock().unwrap());
+        match resolve_request(&active, path) {
+            Resolved::Inline(status, _, body) => (status, String::from_utf8(body).unwrap()),
+            Resolved::File(status, _, mut file, _) => {
+                let mut body = String::new();
+                file.read_to_string(&mut body).unwrap();
+                (status, body)
+            }
+            Resolved::Redirect { .. } => panic!("{path} redirects"),
+        }
+    };
+    let built = server.refresh();
+    assert!(built.passed, "{}", built.summary);
+    assert!(get(&server, "/").1.contains("ADMIN-VIEW"));
+
+    server.release = true;
+    let built = server.refresh();
+    assert!(built.passed, "{}", built.summary);
+    let (status, home) = get(&server, "/");
+    assert!(status == 200 && home.contains("HOME-VIEW") && !home.contains("ADMIN-VIEW"));
+    let regions = server
+        .state
+        .active
+        .lock()
+        .unwrap()
+        .retained
+        .last()
+        .unwrap()
+        .join("regions");
+    let modules: Vec<_> = fs::read_dir(regions)
+        .unwrap()
+        .map(|file| {
+            format!(
+                "/regions/{}",
+                file.unwrap().file_name().into_string().unwrap()
+            )
+        })
+        .map(|path| get(&server, &path))
+        .collect();
+    assert!(modules
+        .iter()
+        .any(|(status, js)| *status == 200 && js.contains("ADMIN-VIEW")));
+    // A worker would keep the site at this address after the server stops.
+    assert_eq!(get(&server, "/exact-offline.js").0, 404);
+
+    write("app.contract", &view("else"));
+    assert!(!server.refresh().passed);
+    let (status, page) = get(&server, "/");
+    assert!(
+        status == 500 && page.contains("does not load separately"),
+        "{page}"
+    );
+}
+
+#[test]
+fn only_the_web_takes_a_release_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.contract"),
+        "component App:\n  view:\n    text \"Hi\"\n",
+    )
+    .unwrap();
+    for host in ["ios", "macos", "android", "linux", "windows"] {
+        let args = ["dev", host, "--release", "--once"].map(String::from);
+        let env = crate::run(&args, dir.path());
+        assert_eq!(env.findings[0].id, "dev.refused", "{host}");
+        assert!(
+            exact_diag::render(&env.findings[0]).contains("exact dev web"),
+            "{host}"
+        );
+    }
+}

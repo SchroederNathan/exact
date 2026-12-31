@@ -55,6 +55,16 @@ fn a_drawing_names_the_colours_that_it_paints() {
         );
         assert_eq!(hooks.vector_colours, expected);
     }
+    // The uniform renderer asks one function for them, and only while the contrast is raised.
+    let mut sources = Vec::new();
+    let mut hooks = crate::build::swift_hooks::SwiftHooks {
+        uniform: true,
+        ..Default::default()
+    };
+    attach_colours(&mut hooks, &plan, false, false, &mut sources);
+    assert_eq!(hooks.background_colours, BTreeSet::from(named));
+    assert!(sources.iter().any(|p| p.ends_with("UniformContrast.swift")));
+
     let plain = contract::compile(include_str!("../../../../apps/apple-vectors/app.contract"));
     assert!(exact_vector::uikit_system_colors(&plain.unwrap()).is_empty());
 }

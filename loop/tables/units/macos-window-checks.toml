@@ -1,0 +1,18 @@
+check = """
+EXACT_MAIL_VISIBLE=0 EXACT_MAIL_OUT="$PWD/target/macos-mail" cargo test -p exact-macos --test appkit_hardware -- --ignored --exact \
+  buttons::a_title_shrinks_to_its_limit_and_grows_back \
+  buttons::controls_begin_at_the_side_at_which_lines_begin \
+  control::a_picture_of_a_hidden_window_shows_its_open_dialog \
+  document::seeded_package_commands_do_not_change_the_original \
+  fieldbook_workspace_on_main \
+  geometry::vertical_preview_remeasures_its_columns \
+  --nocapture --test-threads=1
+"""
+builds = "Build the AppKit fixtures in the checkout's target directory."
+exclusive = ["build-directory"]
+gate = false
+platform = "macos"
+package = "exact-macos"
+requires = ["""ioreg -n Root -d1 | grep -q '"kCGSSessionOnConsoleKey"=Yes' || { echo 'Log in to the Mac console to run AppKit window checks'; exit 1; }"""]
+paths = ["host/macos", "apple", "engine", "scene", "apps/fieldbook", "modules/apple-runtime"]
+reason = "Check control sizing and direction, dialog capture, vertical selection and document edits independently of the full AppKit run."

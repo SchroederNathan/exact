@@ -123,9 +123,16 @@ pub(crate) fn check_route_guards(file: &File, scope: &Scope, types: &Types, sink
                     || res.pages.is_some()
                     || !res.args.is_empty()
                 {
+                    let (name, ready) = match &guard.condition {
+                        Expr::Ident(name, _) => (String::new(), name.as_str()),
+                        _ => (
+                            "name its condition with `derive ready = …`, ".into(),
+                            "ready",
+                        ),
+                    };
                     sink.errors.push(TypeError::new("route-guard-resource-shape", format!(
-                            "guard on route `{}` reads resource `{rname}`, which must be an ungated, zero-argument root resource without `for` or `pages`: guard on a state instead, and set it when the answer arrives",
-                            row.name
+                            "guard on route `{}` reads resource `{rname}`, which must be an ungated, zero-argument root resource without `for` or `pages`. Guard on a state that says the answer arrived: write `when entered else redirect {}`, and in `{}` {name}add `state entered = false persist`, `task arrived when {ready} && !entered:` with `after(1, enter)` in it, and `action enter:` with `entered = true` in it. Set `entered = false` in the action that signs out (docs/site/pages/sign-in.md#guard-on-an-answer-that-needs-a-token)",
+                            row.name, guard.redirect_to, root.name
                         ), guard.span));
                 }
             }

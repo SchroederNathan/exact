@@ -1,10 +1,11 @@
 package exact.android
 
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 /**
  * Session-scoped `Table::Transform` (`EXTF`) state and decoder compiled into Android APKs
- * declaring translation or planar rotation (`--has-transforms == 1`, `P9`, `P12`).
+ * declaring translation, planar rotation or sticky positioning (`--has-transforms == 1`, `P9`, `P12`).
  */
 internal class ExactTransforms {
     internal class Entry(
@@ -44,8 +45,22 @@ internal class ExactTransforms {
     internal var version: Int = 0
         private set
 
+    private var sticky: HashMap<Int, SceneState>? = null
+
+    fun updateSticky(scene: SceneState, node: SceneNode): Boolean {
+        val changed = if (node.isScrollable || node.scrollFlags.toInt() and 128 == 0) {
+            sticky?.remove(node.id) != null
+        } else {
+            val pinned = sticky ?: HashMap<Int, SceneState>().also { sticky = it }
+            pinned.put(node.id, scene) == null
+        }
+        if (changed) version++
+        return changed
+    }
+
     fun clear() {
-        if (entries.isNotEmpty()) version++
+        if (entries.isNotEmpty() || !sticky.isNullOrEmpty()) version++
+        sticky = null
         entries.clear()
         entryChunks = emptyArray()
         entryChunkCounts = SceneNode.EMPTY_INTS
@@ -54,6 +69,7 @@ internal class ExactTransforms {
     }
 
     fun removeNode(id: Int): Boolean {
+        val unpinned = sticky?.remove(id) != null
         val removed = entries.remove(id)
         clearChunkSlot(id)
         if (entries.isEmpty() && entryChunks.isNotEmpty()) {
@@ -64,8 +80,8 @@ internal class ExactTransforms {
             lastId = 0
             lastEntry = null
         }
-        if (removed != null) version++
-        return removed != null
+        if (removed != null || unpinned) version++
+        return removed != null || unpinned
     }
 
     private fun clearChunkSlot(id: Int) {
@@ -125,7 +141,13 @@ internal class ExactTransforms {
         return total
     }
 
-    fun hasTransform(id: Int): Boolean = entryOf(id) != null
+    fun hasAuthoredTransform(id: Int): Boolean = entryOf(id) != null
+
+    fun hasTransform(id: Int): Boolean = hasAuthoredTransform(id) || sticky?.containsKey(id) == true
+
+    fun addStickyTo(ids: MutableSet<Int>) {
+        sticky?.let { ids.addAll(it.keys) }
+    }
 
     fun dx(node: SceneNode): Float {
         val e = entryOf(node.id) ?: return 0f
@@ -133,10 +155,47 @@ internal class ExactTransforms {
         return if (v.isFinite()) v else 0f
     }
 
-    fun dy(node: SceneNode): Float {
+    fun authoredDy(node: SceneNode): Float {
         val e = entryOf(node.id) ?: return 0f
         val v = e.ty + node.shownHeight * e.tyPct * 0.01f
         return if (v.isFinite()) v else 0f
+    }
+
+    fun dy(node: SceneNode): Float = dy(node, 0f)
+
+    fun dy(node: SceneNode, density: Float, canvas: ExactCanvasView? = null): Float {
+        val y = authoredDy(node)
+        if (node.scrollFlags.toInt() and 128 == 0) return y
+        return y + (sticky?.get(node.id)?.stickyOffset(node, density, canvas) ?: 0f)
+    }
+
+    // LLP 1263.004 D1. Measure the natural top in the nearest port, but
+    // limit travel in the immediate parent's coordinates.
+    private fun SceneState.stickyOffset(node: SceneNode, density: Float, canvas: ExactCanvasView?): Float {
+        var parent = nodeById(node.parentId) ?: return 0f
+        val bottom = if (parent.isScrollable) parent.contentHeight else parent.shownHeight
+        val travel = (bottom - node.shownHeight - node.shownY).coerceAtLeast(0f)
+        var top = node.shownY
+        repeat(MAX_SCENE_DEPTH) {
+            if (parent.isScrollable) {
+                val scroll = shownScrollY(parent)
+                // PixelGrid.scrolled keeps fractional placement and rounds only the drag.
+                // Uniform and a viewport with a native overlay round the whole offset.
+                val edge = when {
+                    density == 0f -> scroll
+                    canvas == null || (UNIFORM && uniform.draws) || canvas.nodeHasRenderOverlay(parent.id) ||
+                        (BOX_LISTS && transforms.list(parent.id) != null) -> (scroll * density).roundToInt() / density
+                    else -> {
+                        val drag = parent.inputToken?.scroll?.y ?: 0.0
+                        (scroll - drag + (drag * density).roundToInt() / density.toDouble()).toFloat()
+                    }
+                }
+                return (edge - top).coerceIn(0f, travel)
+            }
+            top += parent.shownY
+            parent = nodeById(parent.parentId) ?: return 0f
+        }
+        return 0f
     }
 
     fun txPct(id: Int): Float = entryOf(id)?.txPct ?: 0f
@@ -161,6 +220,7 @@ internal class ExactTransforms {
 
     fun forEachNodeId(fn: (Int) -> Unit) {
         for (id in entries.keys) fn(id)
+        sticky?.keys?.forEach(fn)
     }
 
     fun applyTail(buf: ByteBuffer, scene: SceneState): Boolean {

@@ -8,7 +8,7 @@
              let first = self.children(parent)[at];
 -            let ordinal = &mut self.node_mut(first).ordinal;
 -            debug_assert_ne!(ordinal.length, 0);
--            ordinal.at = at as u32;
+-            ordinal.at = base + at as u32;
 -            at += usize::from(ordinal.length);
 -            #[cfg(test)]
 -            {

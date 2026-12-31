@@ -930,7 +930,8 @@ fn decode_requests(frame: &[u8]) -> Result<Vec<PendingHttp>, String> {
     for _ in 0..f.len()? {
         let id = u64::from_le_bytes(f.take(8)?.try_into().unwrap());
         let limit = f.len()? as u32;
-        let (picture, limit) = (limit >> 31 == 1, limit << 1 >> 1);
+        let (picture, write) = (limit >> 31 == 1, limit >> 30 & 1 == 1);
+        let limit = limit << 2 >> 2;
         let (method, url) = (f.text()?, f.text()?);
         let mut headers = Vec::new();
         for _ in 0..f.len()? {
@@ -942,6 +943,7 @@ fn decode_requests(frame: &[u8]) -> Result<Vec<PendingHttp>, String> {
             id,
             limit,
             picture,
+            write,
             method,
             url,
             headers,
@@ -961,6 +963,7 @@ fn http_requests_round_trip_through_their_frame_and_a_damaged_frame_is_refused()
             id: 7,
             limit: 60_000,
             picture: true,
+            write: false,
             method: "POST".into(),
             url: "https://shop.example/api?q=é".into(),
             headers: vec![
@@ -971,9 +974,10 @@ fn http_requests_round_trip_through_their_frame_and_a_damaged_frame_is_refused()
         },
         PendingHttp {
             id: u64::MAX,
-            limit: 0,
+            limit: (1 << 30) - 1,
             picture: false,
-            method: "GET".into(),
+            write: true,
+            method: "DELETE".into(),
             url: "https://notes.example/notes".into(),
             headers: Vec::new(),
             body: Vec::new(),
@@ -1107,6 +1111,16 @@ fn android_http_headers_aborts_open_pump_launch_requests_and_body_ceiling_1240_0
     let frame = exact_android::encode_http_headers(&hdrs).unwrap();
     assert_eq!(exact_android::decode_http_headers(&frame).unwrap(), hdrs);
     assert!(exact_android::decode_http_headers(&frame[..frame.len() - 1]).is_err());
+
+    let many_hdrs: Vec<(String, String)> = (0..300)
+        .map(|i| (format!("X-Header-{i}"), format!("value-{i}")))
+        .collect();
+    let many_frame = exact_android::encode_http_headers(&many_hdrs).unwrap();
+    assert_eq!(
+        exact_android::decode_http_headers(&many_frame).unwrap(),
+        many_hdrs,
+        "Android must accept replies with more than 256 headers"
+    );
 
     let routed = contract::compile(
         r#"

@@ -934,10 +934,44 @@ fn an_android_product_admits_a_property_that_only_android_reads() {
             "vertical",
             "vertical-branch",
             "underline-offset",
+            "versions",
             "window-requests"
         );
         assert!(missing.is_empty(), "{name}: {missing:?}");
     }
+}
+
+#[test]
+fn an_android_product_shows_the_first_version_that_fits_and_hides_the_others() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/versions.links.rs"));
+    let plan = android_cases::products()
+        .into_iter()
+        .find_map(|(name, plan)| (name == "versions").then_some(plan))
+        .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        for (shown, hidden) in [("full", "short"), ("short", "full"), ("full", "short")] {
+            drain_scene(&mut engine, &mut scene);
+            let [shown, hidden] = [shown, hidden].map(|id| find(&mut engine, id));
+            assert!(!scene.display_none(shown) && scene.display_none(hidden));
+            assert_ne!(scene.item(shown).unwrap().node.height, 0.);
+            assert_eq!(scene.item(hidden).unwrap().node.height, 0.);
+            let node = find(&mut engine, "change");
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+    }
+    check(CoreEngine::new(&plan, 7, measured()).unwrap());
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, measured(), LINKS)
+        .unwrap(),
+    );
 }
 
 #[test]

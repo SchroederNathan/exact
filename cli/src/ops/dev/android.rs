@@ -6,12 +6,15 @@ use super::{dev_cache, refused, InputWatch, SourceTarget};
 use contract::Manifest;
 use exact_android_tool::app_code;
 use exact_diag::Diagnostic;
+#[cfg(unix)]
 use exact_op::Verdict;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
 type Refusals = Vec<Diagnostic>;
@@ -27,7 +30,7 @@ struct Device {
 struct Installed {
     package: String,
     minimum: u32,
-    language: app_code::Language,
+    languages: Vec<app_code::Language>,
     /// What compiled app code answers there. The rest of the app was built for these.
     sources: Vec<String>,
     direct: Vec<(String, String)>,
@@ -123,12 +126,8 @@ impl AndroidRunner {
         if self.kotlin_compiler.is_none() {
             let d8 = app_code::find_d8_jar()?;
             let android_jar = app_code::find_android_jar()?;
-            let worker = app_code::KotlinDevCompiler::start(
-                &contract::root::checkout(),
-                code_work,
-                &d8,
-                &android_jar,
-            )?;
+            let root = resolve_android_root(&self.app)?;
+            let worker = app_code::KotlinDevCompiler::start(&root, code_work, &d8, &android_jar)?;
             self.kotlin_compiler = Some(worker);
         }
         Ok(self.kotlin_compiler.as_mut().expect("initialized above"))
@@ -137,9 +136,15 @@ impl AndroidRunner {
     /// `None` means that the edit needs a whole build.
     fn reload_app_code(&mut self) -> Option<Result<(), String>> {
         let (device, installed) = (self.device.clone()?, self.installed.as_ref()?);
-        let lang = match app_code::detect_for(&self.app, app_code::Host::Android) {
-            Ok(Some((lang, _))) if lang == installed.language => lang,
-            Ok(_) => return None,
+        let langs: Vec<_> = match app_code::detect_all_for(&self.app, app_code::Host::Android) {
+            Ok(found) => {
+                let ls: Vec<_> = found.into_iter().map(|(l, _)| l).collect();
+                if ls == installed.languages && !ls.is_empty() {
+                    ls
+                } else {
+                    return None;
+                }
+            }
             Err(why) => return Some(Err(why)),
         };
         match app_code::sources(&self.app) {
@@ -154,15 +159,22 @@ impl AndroidRunner {
         }
         let work = self.work(&device);
         let code = work.join("app-code");
-        let file = lang.file_name();
+        let file = langs
+            .iter()
+            .map(|l| l.file_name())
+            .collect::<Vec<_>>()
+            .join(", ");
         let package = installed.package.clone();
         let minimum = installed.minimum;
 
-        let (artifact, ext) = if lang == app_code::Language::Kotlin {
+        let (artifact, ext) = if langs == [app_code::Language::Kotlin] {
             let app = self.app.clone();
-            let compiled = self
-                .ensure_kotlin_compiler(&code)
-                .and_then(|worker| worker.compile_dex(&app, minimum, &work.join("kotlin-dex")));
+            let compiled =
+                contract::app_code_plans(&app, None, Some("android")).and_then(|plans| {
+                    self.ensure_kotlin_compiler(&code).and_then(|worker| {
+                        worker.compile_dex(&app, &plans, minimum, &work.join("kotlin-dex"))
+                    })
+                });
             match compiled {
                 Ok((dex, files)) => {
                     self.code_files = files;
@@ -172,7 +184,18 @@ impl AndroidRunner {
             }
         } else {
             let library = work.join("libexact_app_code.so");
-            match app_code::build(&self.app, &code, device.target(), minimum, false, &library) {
+            let built = resolve_android_root(&self.app).and_then(|root| {
+                app_code::build_with_root(
+                    &self.app,
+                    &root,
+                    &code,
+                    device.target(),
+                    minimum,
+                    false,
+                    &library,
+                )
+            });
+            match built {
                 Ok(files) => {
                     self.code_files = files;
                     (library, "so")
@@ -182,7 +205,7 @@ impl AndroidRunner {
         };
         self.generation += 1;
         let name = format!("{}-{}.{ext}", std::process::id(), self.generation);
-        let sent = device.send(&package, &artifact, &name, file);
+        let sent = device.send(&package, &artifact, &name, &file);
         if sent.is_ok() {
             eprintln!("exact dev (Android): reloaded {file} on {}", device.serial);
         }
@@ -212,10 +235,12 @@ impl AndroidRunner {
             "exact dev (Android): running {package} on {}",
             device.serial
         );
-        if let Some((language, _)) =
-            app_code::detect_for(&self.app, app_code::Host::Android).map_err(refusal)?
-        {
-            if language != app_code::Language::Kotlin {
+        let found =
+            app_code::detect_all_for(&self.app, app_code::Host::Android).map_err(refusal)?;
+        if !found.is_empty() {
+            let languages: Vec<_> = found.into_iter().map(|(l, _)| l).collect();
+            let has_kotlin = languages.contains(&app_code::Language::Kotlin);
+            if !has_kotlin {
                 self.kotlin_compiler = None;
             }
             let manifest = Manifest::read(&self.app).map_err(refusal)?;
@@ -223,17 +248,24 @@ impl AndroidRunner {
                 .map_err(refusal)?;
             let code_work = work.join("app-code");
             self.code_files = app_code::files(&self.app, &code_work, device.target());
-            if language == app_code::Language::Kotlin {
+            if has_kotlin {
                 let app = self.app.clone();
-                if let Ok(worker) = self.ensure_kotlin_compiler(&code_work) {
-                    // Warm the JIT once so the first edit stays well under 2 s.
-                    let _ = worker.compile_dex(&app, minimum, &work.join("kotlin-dex-warm"));
+                if let Ok(plans) = contract::app_code_plans(&app, None, Some("android")) {
+                    if let Ok(worker) = self.ensure_kotlin_compiler(&code_work) {
+                        // Warm the JIT once so the first edit stays well under 2 s.
+                        let _ = worker.compile_dex(
+                            &app,
+                            &plans,
+                            minimum,
+                            &work.join("kotlin-dex-warm"),
+                        );
+                    }
                 }
             }
             self.installed = Some(Installed {
                 package,
                 minimum,
-                language,
+                languages,
                 sources: app_code::sources(&self.app).map_err(refusal)?,
                 direct: direct_fingerprint(&self.app).map_err(refusal)?,
             });
@@ -258,17 +290,14 @@ impl AndroidRunner {
         if Verdict::of(&checked.findings, false) != Verdict::Pass {
             return Err(checked.findings);
         }
-        if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
-            let why = "Run `exact dev android` from an Exact checkout. An installed toolchain cannot build this host yet.";
-            return Err(refusal(why));
-        }
+        let builder_root = resolve_android_root(&self.app).map_err(refusal)?;
         eprintln!("exact dev (Android): building the app for {abi}...");
         fs::create_dir_all(work).map_err(|e| refusal(format!("{}: {e}", work.display())))?;
         let apk = work.join("app.apk");
         let exact = std::env::current_exe().map_err(|e| refusal(e.to_string()))?;
         let mut build = Command::new("sh");
         build
-            .current_dir(contract::root::checkout())
+            .current_dir(&builder_root)
             .arg("android/hybrid/build.sh")
             .arg(&self.app)
             .arg("--out")
@@ -276,12 +305,44 @@ impl AndroidRunner {
             .args(["--profile", "host-dev", "--core", "--steps"])
             .args(["--all-features", "--abis", abi])
             .envs(exact_android_tool::builder_java().map_err(refusal)?)
+            .env("EXACT_ROOT", &builder_root)
             .env("EXACT_ANDROID_TOOLS", exact)
             .env("EXACT_APP_CODE_WORK", work.join("app-code"))
             .stdout(Stdio::inherit());
         output(build, "build the app").map_err(refusal)?;
         Ok(apk)
     }
+}
+
+/// Resolves the Android builder root: the active checkout when running from source, or the
+/// installed `android-builder` part (or self-contained root) under `EXACT_TOOLCHAIN_ROOT`.
+fn resolve_android_root(app: &Path) -> Result<PathBuf, String> {
+    let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) else {
+        return Ok(contract::root::checkout());
+    };
+    if root.join("android/hybrid/build.sh").is_file() {
+        return Ok(root);
+    }
+    let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
+    let usage = exact_toolchain::Use::AndroidBuild;
+    let &[name] = exact_toolchain::parts_for(usage) else {
+        return Err("Expected a single native builder part.".into());
+    };
+    if !core.parts.contains_key(name) {
+        return Err(format!(
+            "This toolchain omits {name}. Select a toolchain release that includes {name}."
+        ));
+    }
+    let mut installed =
+        exact_toolchain::install_core_parts(&root, &core, usage, app).map_err(|e| e.to_string())?;
+    let dir = installed
+        .remove(name)
+        .map(|part| part.directory)
+        .ok_or_else(|| format!("No installed {name} for this toolchain."))?;
+    if !dir.join("android/hybrid/build.sh").is_file() {
+        return Err("The Android builder is missing from this toolchain.".into());
+    }
+    Ok(dir)
 }
 
 fn refusal(why: impl Into<String>) -> Refusals {

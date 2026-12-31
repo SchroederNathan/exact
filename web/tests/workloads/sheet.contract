@@ -7,9 +7,20 @@ type Row = {
   cells: number[],
 }
 
+fn batch(index: number, count: number) -> Row[]:
+  let start = index * count
+  range(count).map(i => Row(cells=range(100).map(j => (start + i) * 100 + j)))
+
 component App:
-  state rows: Row[] = []
+  // Each batch builds at most 200 rows of 100 cells within one evaluation's list limit.
+  state batchSize = 0
   state amount = 1
+  derive a = batch(0, batchSize)
+  derive b = batch(1, batchSize)
+  derive c = batch(2, batchSize)
+  derive d = batch(3, batchSize)
+  derive e = batch(4, batchSize)
+  derive rows = [a, b, c, d, e].flat()
   derive price = match rows.at(0) { case some(row) => match row.cells.at(20) { case some(value) => value, case none => 0 }, case none => 0 }
   derive subtotal = amount * price
   derive tax = subtotal / 10
@@ -17,7 +28,7 @@ component App:
   derive balance = 5000 - total
   derive visible = rows.slice(0, 10)
   action load(size: number):
-    rows = range(size).map(i => Row(cells=range(100).map(j => i * 100 + j)))
+    batchSize = size / 5
   action edit:
     amount = amount + 1
   view:

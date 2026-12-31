@@ -69,6 +69,27 @@ pub fn fold_accents(text: &str, max_bytes: usize) -> Option<Cow<'_, str>> {
     collect_bounded(folded, max_bytes).map(Cow::Owned)
 }
 
+/// Remove runs of nonspacing marks after Latin bases and recompose for substring search.
+pub fn fold_latin_accents(text: &str, max_bytes: usize) -> Option<Cow<'_, str>> {
+    use exact_text_tables::{script, Script};
+
+    if text.is_ascii() {
+        return (text.len() <= max_bytes).then_some(Cow::Borrowed(text));
+    }
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let mut latin = false;
+    let decomposed = DecomposingNormalizerBorrowed::new_nfd().normalize_iter(text.chars());
+    let kept = decomposed.filter(|&c| {
+        if category.get(c) == GeneralCategory::NonspacingMark {
+            return !latin;
+        }
+        latin = script(c) == Script::Latin;
+        true
+    });
+    let composed = ComposingNormalizerBorrowed::new_nfc().normalize_iter(kept);
+    collect_bounded(composed, max_bytes).map(Cow::Owned)
+}
+
 /// Whether a scalar of `text` has Unicode's `Ideographic` property (LLP 1088).
 pub fn is_ideographic(text: &str) -> bool {
     let set = CodePointSetData::new::<Ideographic>();

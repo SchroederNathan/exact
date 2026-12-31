@@ -689,8 +689,9 @@ component App:
       input aria-label="Edit" keycapture=field
       text keys testId="keys"
 `;
-      // Exercise the first key before a large release page has activated.
-      const rows = dev ? '' : `      text ("${'x'.repeat(512)}" + keys)\n`.repeat(48);
+      // Distinct literals keep the release script large enough for lazy activation.
+      const rows = dev ? '' : Array.from({length:48}, (_, i) =>
+        `      text ("${i}${'x'.repeat(512)}" + keys)\n`).join('');
       const {result,out} = build(`root-keys-${dev}`, source + rows, dev);
       expect(result.exitCode,result.stdout.toString()).toBe(0);
       await visit(traceBoot(out), async (page,url) => {
@@ -1406,18 +1407,19 @@ component App:
         await page.locator('#details:focus').waitFor();
         expect(new URL(page.url()).hash).toBe('#details');
         const detailScroll=page.getByTestId('detail-scroll');
+        expect(await detailScroll.evaluate(n=>n.scrollTop)).toBeGreaterThan(300);
         await page.getByTestId('aux-scroll').evaluate(n=>n.scrollTop=60);
         await detailScroll.evaluate(n=>n.scrollTop=1);
         await Promise.all([page.waitForEvent('load'),page.evaluate(()=>location.reload())]);
         expect(await read(page,'route')).toBe('create');
         expect(await read(page,'hash')).toBe('details');
-        await page.locator('#details:focus').waitFor();
-        // A missing saved scroller must not reset the linked one on later mounts.
+        // A reload restores the saved offset, even if the other scroller never mounts.
+        await page.locator('#details').waitFor();
         await detailScroll.evaluate(n=>new Promise(resolve=>{
           n.append(document.createElement('span'));
           requestAnimationFrame(()=>requestAnimationFrame(resolve));
         }));
-        expect(await detailScroll.evaluate(n=>n.scrollTop)).toBeGreaterThan(300);
+        expect(await detailScroll.evaluate(n=>n.scrollTop)).toBe(1);
         await page.goBack();
         expect(await read(page,'route')).toBe('item');
         expect(await read(page,'address')).toBe('/items/newer?tag-99=old&tag=first');
@@ -1447,6 +1449,10 @@ component App:
         await page.waitForURL(/tag=changed/);
         expect(await page.evaluate(()=>navigation.currentEntry.key)).toBe(prior);
         expect(await page.evaluate(()=>document.activeElement.id)).toBe('visit');
+        // A fresh document with no saved position follows the fragment.
+        await page.goto(new URL('/items/new?tag-12=%26two#details',url).href);
+        await page.locator('#details:focus').waitFor();
+        expect(await detailScroll.evaluate(n=>n.scrollTop)).toBeGreaterThan(300);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
   }

@@ -3,8 +3,15 @@
 mod support;
 use exact_linux::folder::{Refused, MAX_FILES};
 use exact_windows::{files::Files, tree::Kind, Display, Held, Input};
+use exact_windows_api::App;
 use exact_windows_app::Standard;
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::mpsc,
+    time::Duration,
+};
 use support::*;
 
 const PAGE: &str = r#"component Import:
@@ -337,4 +344,291 @@ fn a_folder_leaves_out_a_file_that_the_person_may_not_read() {
         page.host.text("log").unwrap(),
         " input b.png change b.png:image/png:1:album/b.png"
     );
+}
+
+/// An Import button for a hidden input, and what leaves the window.
+const IMPORT: &str = r#"component Import:
+  state off = false
+  state log = ""
+  action choose:
+    showPicker("docs")
+  action twice:
+    showPicker("docs")
+    showPicker("other")
+  action disable:
+    off = !off
+  action received(files: Picked[]):
+    copyText("input")
+  action failed(message: string):
+    log = log + " " + message
+    copyText(message)
+  action picked(files: Picked[]):
+    log = log + files.map(f => f.name).join("+")
+    copyText(files.map(f => f.name).join("+"))
+    openURL("https://chosen.example/")
+  action cancelled:
+    log = log + " cancel"
+    copyText("cancelled")
+  view:
+    column:
+      button "Import" press=choose aria-keyshortcuts="F6" testId="import"
+      button "Twice" press=twice testId="twice"
+      button "Disable" press=disable testId="disable"
+      input id="docs" type="file" accept=".csv" disabled=off change=picked cancel=cancelled error=failed display="none" aria-label="Document"
+      input id="other" type="file" input=received change=picked aria-label="Other"
+"#;
+
+fn import() -> (Display<Standard>, Rc<RefCell<Vec<String>>>) {
+    let app = App {
+        grants: vec!["clipboard.write".into()],
+        ..App::default()
+    };
+    let plan = contract::compile(IMPORT).unwrap();
+    let mut page = launch(Path::new("."), app, plan, None, || {});
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let (copied, opened) = (said.clone(), said.clone());
+    page.host
+        .on_copy(move |text| copied.borrow_mut().push(format!("copy {text}")));
+    page.host
+        .on_browse(move |url| opened.borrow_mut().push(format!("open {url}")));
+    show(&mut page);
+    (page, said)
+}
+
+#[test]
+fn a_chosen_file_counts_as_a_press_and_cancel_does_not() {
+    let (mut page, said) = import();
+    let mut files = Files::default();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    click(&mut page, "other");
+    answer(&mut files, &mut page, |_, _, _| Ok(vec![path.clone()]));
+    assert_eq!(
+        said.take(),
+        [
+            "copy input",
+            "copy Cargo.toml",
+            "open https://chosen.example/"
+        ]
+    );
+    click(&mut page, "import");
+    answer(&mut files, &mut page, |_, _, _| Ok(vec![]));
+    assert_eq!(page.host.root_string("log"), Some("Cargo.toml cancel"));
+    assert!(said.borrow().is_empty());
+
+    click(&mut page, "import");
+    answer(&mut files, &mut page, |_, _, _| Ok(vec![path.join("gone")]));
+    assert_eq!(said.take(), ["copy copy-failed"]);
+    click(&mut page, "import");
+    answer(&mut files, &mut page, |_, _, _| {
+        Err(std::io::Error::other("dialog failed"))
+    });
+    assert_eq!(
+        page.host.root_string("log"),
+        Some("Cargo.toml cancel copy-failed copy-failed")
+    );
+    assert_eq!(said.take(), Vec::<String>::new());
+}
+
+#[test]
+fn show_picker_opens_the_dialog_of_the_input_that_it_names() {
+    let (mut page, _) = import();
+    let mut files = Files::default();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("one.csv");
+    std::fs::write(&path, "1").unwrap();
+    click(&mut page, "import");
+    answer(&mut files, &mut page, |title, filters, multiple| {
+        assert_eq!((title, multiple), ("Document", false));
+        assert_eq!(filters, [("Matching files", "*.csv"), ("All files", "*.*")]);
+        Ok(vec![path])
+    });
+    assert_eq!(page.host.root_string("log"), Some("one.csv"));
+
+    let previous = page.host.find("twice").unwrap();
+    page.host.set_focus(Some(previous));
+    send(&mut page, Input::Stroke("F6", Held::default(), false));
+    answer(&mut files, &mut page, |_, _, _| Ok(vec![]));
+    assert_eq!(page.host.focus(), Some(previous), "a shortcut keeps focus");
+    // One press opens one dialog.
+    click(&mut page, "twice");
+    answer(&mut files, &mut page, |title, _, _| {
+        assert_eq!(title, "Document");
+        Ok(vec![])
+    });
+    show(&mut page);
+    assert!(files.take(&mut page.host).is_none());
+
+    click(&mut page, "disable");
+    click(&mut page, "import");
+    assert!(files.take(&mut page.host).is_none());
+}
+
+#[test]
+fn a_menu_choice_opens_the_dialog() {
+    let mut page = open(
+        r#"component App:
+  action choose:
+    showPicker("docs")
+  view:
+    column:
+      button "More" popovertarget="more" testId="open"
+      column id="more" popover="auto" role="menu":
+        button "Import" press=choose popovertarget="more" popovertargetaction="hide"
+      input id="docs" type="file" display="none" aria-label="Document"
+"#,
+    );
+    show(&mut page);
+    click(&mut page, "open");
+    let menu = page.popover().expect("an open menu").menu;
+    let import = menu.rows[0].as_ref().unwrap();
+    let picked = Some((import.node, import.generation));
+    page.host.close_menu(menu.serial, picked).unwrap();
+    show(&mut page);
+    answer(&mut Files::default(), &mut page, |_, _, _| Ok(vec![]));
+}
+
+const KEYS: &str = r##"component App:
+  action hear(k: string):
+    showPicker(k == "c" ? "tint" : k == "k" ? "kind" : "docs")
+  view:
+    column keydown=hear:
+      input id="docs" type="file" display="none" aria-label="Document"
+      input id="tint" type="color" value="#336699" aria-label="Tint"
+      select id="kind" value="tea" aria-label="Kind" testId="kind":
+        option "Tea" value="tea"
+        option "Rice" value="rice"
+"##;
+
+#[test]
+fn a_key_opens_a_file_a_colour_or_a_list() {
+    let mut page = open(KEYS);
+    show(&mut page);
+    let mut files = Files::default();
+    send(&mut page, Input::Stroke("Escape", Held::NONE, false));
+    assert_eq!(page.host.take_opened(), None);
+    for repeats in [false, true] {
+        send(&mut page, Input::Typed('o', Held::NONE, repeats));
+        answer(&mut files, &mut page, |title, _, _| {
+            assert_eq!(title, "Document");
+            Ok(vec![])
+        });
+    }
+    send(&mut page, Input::Typed('c', Held::NONE, false));
+    let (_, colour) = page.host.take_colour().expect("the colour dialog");
+    assert_eq!(colour, "#336699");
+    send(&mut page, Input::Typed('k', Held::NONE, false));
+    let kind = page.host.find("kind");
+    assert_eq!(page.host.take_opened(), kind);
+}
+
+/// `visibility` keeps the place of the input, and its dialog needs none.
+#[test]
+fn a_button_opens_a_file_input_that_its_visibility_hides() {
+    for (around, own) in [("hidden", ""), ("visible", "visibility=\"hidden\"")] {
+        let mut page = open(&format!(
+            r#"component App:
+  state names = ""
+  action choose:
+    showPicker("docs")
+  action received(files: Picked[]):
+    names = files.map(f => f.name).join("+")
+  view:
+    column:
+      button "Import" press=choose testId="import"
+      column visibility="{around}":
+        input id="docs" type="file" change=received {own} aria-label="Document"
+      text names testId="names"
+"#
+        ));
+        click(&mut page, "import");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        answer(&mut Files::default(), &mut page, |_, _, _| Ok(vec![path]));
+        assert_eq!(page.host.text("names").unwrap(), "Cargo.toml", "{own}");
+    }
+}
+
+/// The window obeys the last of these commands, wherever `showPicker` stands among them.
+#[test]
+fn the_commands_beside_a_picker_keep_their_order() {
+    let commands = ["focus()", "hideWindow()"];
+    for (last, shows) in [(1, false), (0, true)] {
+        for at in 0..3 {
+            let mut lines = vec![commands[1 - last], commands[last]];
+            lines.insert(at, "showPicker(\"docs\")");
+            let mut page = open(&format!(
+                r#"component App:
+  action choose:
+    {}
+  view:
+    column:
+      button -exact-menu="status" aria-label="Icon" press=choose:
+        image "symbol:star"
+      button "Import" testId="import" press=choose
+      input id="docs" type="file" display="none" aria-label="Document"
+"#,
+                lines.join("\n    ")
+            ));
+            page.host.take_window();
+            click(&mut page, "import");
+            assert_eq!(page.host.take_window(), Some(shows), "{lines:?}");
+            assert!(page.host.take_file().is_some(), "{lines:?}");
+        }
+    }
+}
+
+#[test]
+fn an_action_that_changes_the_page_opens_a_picker_too() {
+    let mut page = open(
+        r#"component App:
+  state asked = 0
+  action ask(from: string):
+    asked = asked + 1
+    showPicker("docs")
+  view:
+    column keydown=ask:
+      button "Import" press=ask("press") testId="import"
+      text `${asked}`
+      input id="docs" type="file" display="none" aria-label="Document"
+"#,
+    );
+    click(&mut page, "import");
+    assert!(page.host.take_file().is_some());
+    send(&mut page, Input::Typed('o', Held::NONE, false));
+    assert!(page.host.take_file().is_some());
+}
+
+/// A key lets a later command open files. Another picker needs the key's own action.
+#[test]
+fn a_timer_after_a_key_opens_a_file_alone() {
+    for (id, opens) in [("docs", true), ("tint", false)] {
+        let mut page = open(&format!(
+            r##"component App:
+  state step = "idle"
+  task wait when step == "asked":
+    after(20, late)
+  action ask(k: string):
+    step = "asked"
+  action late:
+    step = "late"
+    showPicker("{id}")
+  view:
+    column keydown=ask:
+      input id="docs" type="file" display="none" aria-label="Document" testId="docs"
+      input id="tint" type="color" value="#336699" aria-label="Tint" testId="tint"
+      if step == "late":
+        text "Late" testId="late"
+"##
+        ));
+        let clock = Rc::new(Cell::new(0.));
+        let lent = clock.clone();
+        page.host.lend_clock(Box::new(move || lent.get())).unwrap();
+        show(&mut page);
+        send(&mut page, Input::Typed('o', Held::NONE, false));
+        clock.set(100.);
+        page.host.wake(100.).unwrap();
+        show(&mut page);
+        assert!(page.host.find("late").is_some(), "the timer ran");
+        let node = page.host.find(id).filter(|_| opens);
+        assert_eq!(page.host.take_opened(), node, "{id}");
+    }
 }

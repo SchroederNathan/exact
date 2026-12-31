@@ -267,10 +267,12 @@ fn seeded_scroll_content_follows_the_document_allocation() {
             hide_bars: true,
             leftward: false,
             joins_press: false,
+            pictured: false,
             across: false,
             quiet: None,
             rows: None,
             program: None,
+            end: Default::default(),
             snap: Default::default(),
         });
         document.allocate(width, height, -1, None);
@@ -298,10 +300,12 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
         hide_bars: true,
         leftward: false,
         joins_press: true,
+        pictured: false,
         across: false,
         quiet: None,
         program: None,
         rows: None,
+        end: Default::default(),
         snap: Default::default(),
     });
     let reserve = Button::with_label("Reserve");
@@ -796,6 +800,8 @@ fn seeded_list_item_joins_with_its_pressable() {
     ordinary(child, &old);
     child.meta.has_gesture = false;
     child.meta.popover = Some(Box::new(exact_core_engine::terminal_menus::Popover {
+        panel: None,
+        system_menu: false,
         site: 1,
         target: None,
         hide: false,
@@ -1186,7 +1192,10 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
     root.set_child(Some(&fixed));
     WindowState {
         #[cfg(feature = "uniform")]
-        stages: uniform::Stages::new(uniform::Stage::new("test", &gtk4::ScrolledWindow::new())),
+        stages: uniform::Stages::new(
+            uniform::Stage::new("test", &gtk4::ScrolledWindow::new()),
+            None,
+        ),
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         projected: canvas::Display::new(unbounded().0, false),
         #[cfg(feature = "transfers")]
@@ -1200,7 +1209,7 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         #[cfg(feature = "tray")]
         tray: None,
         gesture: None,
-        groups: Default::default(),
+        groups: crate::desktop::groups::Keys::attach(&window, &root),
         motion: None,
         reorder: None,
         receipt: Rc::default(),
@@ -1228,6 +1237,7 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         spare: None,
         parked: Default::default(),
         details: Default::default(),
+        actions: Default::default(),
         sources: Default::default(),
         #[cfg(feature = "providers")]
         views: Default::default(),

@@ -307,6 +307,21 @@ fn canvas_catalogs_select_the_reader_and_device_languages() {
 }
 
 #[test]
+fn resident_canvas_selects_wall_time_for_a_preview_with_a_countdown() {
+    let source = include_str!("../../tests/canvas/resident/app.contract");
+    let timed = source.replace(
+        "text \"Change\"",
+        r#"time datetime=5000 format="countdown""#,
+    );
+    for (input, reads_time) in [(source, false), (timed.as_str(), true)] {
+        let plan = contract::compile(input).unwrap();
+        let host = Host::Resident(ResidentKind::Canvas);
+        let flags = Configuration::for_host(&plan, host).rust_flags(host, true);
+        assert_eq!(flags.contains("exact_wall_clock"), reads_time);
+    }
+}
+
+#[test]
 fn canvas_clock_follows_the_plan_without_adding_an_archive() {
     for (source, clock) in [
         (

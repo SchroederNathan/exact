@@ -9,6 +9,24 @@ extension SceneTextAreaView {
   }
 }
 
+@MainActor func macOpenEditorFind(_ host: SessionView, _ id: UInt32) -> Bool {
+  guard !host.retired, let scroll = host.views[id] as? SceneTextAreaScroll else { return false }
+  let area = scroll.textArea
+  guard area.usesFindBar, !area.hasMarkedText() else { return false }
+  if host.routeSheets.holdFocus(host, id, kind: 103) { return true }
+  guard host.focusMacNodeById(id, notifyEngine: true), !host.retired,
+    host.views[id] === scroll, scroll.documentView === area, area.usesFindBar,
+    !area.hasMarkedText(),
+    let focus = area.window?.firstResponder as? NSView,
+    scroll.ownsFindFocus(focus),
+    (focus as? NSTextView)?.hasMarkedText() != true
+  else { return false }
+  let item = NSMenuItem()
+  item.tag = NSTextFinder.Action.showFindInterface.rawValue
+  area.performTextFinderAction(item)
+  return true
+}
+
 @MainActor func macReleaseFindBar(_ scroll: NSScrollView) {
   guard scroll.findBarView != nil else { return }
   scroll.isFindBarVisible = false
@@ -30,7 +48,7 @@ extension SceneTextAreaView {
   guard let focus = window?.firstResponder as? NSView,
     let scroll = focus.ancestorArea, let area = scroll.documentView as? SceneTextAreaView,
     area.usesFindBar, action != .hideFindInterface || scroll.isFindBarVisible,
-    focus === area || scroll.findBarView.map({ focus.isDescendant(of: $0) }) == true
+    scroll.ownsFindFocus(focus)
   else { return nil }
   return (action, area, focus)
 }
@@ -51,6 +69,12 @@ extension SceneTextAreaView {
   area.performTextFinderAction(item)
   if action == .hideFindInterface { window.makeFirstResponder(area) }
   return true
+}
+
+extension SceneTextAreaScroll {
+  fileprivate func ownsFindFocus(_ focus: NSView) -> Bool {
+    focus === documentView || findBarView.map { focus.isDescendant(of: $0) } == true
+  }
 }
 
 extension NSView {

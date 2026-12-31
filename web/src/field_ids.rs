@@ -187,7 +187,13 @@ pub(crate) fn authored_field(plan: &Plan) -> Option<String> {
 
 /// The same for any id. A fixed id in a repeated region is published with its site and keys.
 pub(crate) fn authored(plan: &Plan) -> Option<String> {
-    let rows = (0..plan.nodes.len()).any(|site| super::repeated_id(plan, site).is_some());
+    // Dialogs can copy an id outside a list. Every declared id in a list
+    // is already among the dynamic sites, including literal ids.
+    let rows = !plan.facts.dialog_row_ids.borrow().is_empty()
+        || super::declarations(plan)
+            .dynamic
+            .iter()
+            .any(|&site| super::repeated_id(plan, site).is_some());
     let rows = rows.then(|| r".replace(/@\d+:%5B\S*%5D$/,'')".to_owned());
     let calls = Vec::from_iter([authored_field(plan), rows].into_iter().flatten());
     (!calls.is_empty()).then(|| calls.concat())
@@ -216,6 +222,7 @@ pub(crate) fn mount(plan: &Plan) -> crate::events::Mount {
     crate::events::Mount {
         hosted: options.hosted,
         embedded: options.embedded,
+        styled_markdown: plan.facts.replies.styled_markdown(),
         pointer_fields: read_authored(authored(plan), &fields),
     }
 }

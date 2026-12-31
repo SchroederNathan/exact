@@ -525,8 +525,14 @@ impl Region {
             mono: Mono::Start,
         };
         for (index, value) in items.iter().enumerate() {
-            let mut frame = Item::row(scope, Some(region), value, index);
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut run.scratch, &mut run.budget)?;
+            let (raw, bytes, _) = Self::raw(
+                key,
+                p,
+                scope,
+                (region, index, value),
+                &mut run.scratch,
+                &mut run.budget,
+            )?;
             keys.push(key.return_pc(), &raw)?;
             if let Some(keep) = run.hook.as_deref_mut() {
                 keep.charge_outer(p, bytes)?;
@@ -537,7 +543,13 @@ impl Region {
             prefixes.push(template::address(path, id));
         });
         if let Some((parts, _)) = scope.siblings() {
-            parts.occurrences(&prefixes, &items, exact_core_eval::equivalent);
+            let tabs = template::over_tabs(p, region);
+            parts.occurrences(
+                &prefixes,
+                &items,
+                exact_core_eval::equivalent,
+                |old, new| tabs && template::same_tab(old, new),
+            );
         }
         for ((index, value), prefix) in items.iter().enumerate().zip(prefixes) {
             let mut frame = Item::row(scope, Some(region), value, index);
@@ -545,19 +557,30 @@ impl Region {
         }
         Ok(())
     }
-    /// An item's key, with the bytes it charges.
+    /// The key, its byte charge and whether it reads only this row.
     fn raw(
-        &self,
         key: &template::ExecBody,
         p: &Plan,
-        frame: &mut dyn Scope,
+        scope: &mut dyn Scope,
+        (region, index, value): (u32, usize, &Value),
         scratch: &mut exact_core_eval::Scratch,
         budget: &mut Budget,
-    ) -> Result<(Value, usize), Trap> {
-        let raw = key.run_with(scratch, p, frame)?;
+    ) -> Result<(Value, usize, bool), Trap> {
+        let (raw, own) = match key.direct_item0() {
+            Some(Some(i)) => (exact_core_eval::op::record_field(value, i, 3)?, true),
+            Some(None) => (value.clone(), true),
+            None => {
+                let mut frame = Own {
+                    frame: Item::row(scope, Some(region), value, index),
+                    beyond: core::cell::Cell::new(false),
+                };
+                (key.run_with(scratch, p, &mut frame)?, !frame.beyond.get())
+            }
+        };
+        // Refuse an oversized key before checking its type.
         let bytes = raw.text_len().saturating_add(24);
         budget.charge_pc(bytes, key.return_pc())?;
-        Ok((raw, bytes))
+        Ok((raw, bytes, own))
     }
     /// Evaluate `occurrences` for a keyed region, emitting `runs: Some(...)` for pure
     /// end-only appends, prepends, or end-trims when every kept key is unique and depends
@@ -594,7 +617,6 @@ impl Region {
         let mut keys = Keys::default();
         let mut budget = Budget(kept.charged());
         let key_pc = key.return_pc();
-        let direct_item_key = key.direct_item0();
         let empty_identity: alloc::rc::Rc<str> = alloc::rc::Rc::from("");
         for (index, value) in items.iter().enumerate() {
             if keys.ends.is_empty() {
@@ -603,25 +625,14 @@ impl Region {
                     continue;
                 }
             }
-            let (raw, bytes, own) = if let Some(field) = direct_item_key {
-                let raw = match field {
-                    Some(i) => exact_core_eval::op::record_field(value, i, 3)?,
-                    None => value.clone(),
-                };
-                let bytes = raw.text_len().saturating_add(24);
-                budget.charge_pc(bytes, key_pc)?;
-                (raw, bytes, true)
-            } else {
-                let mut frame = Own {
-                    frame: Item::row(scope, Some(region), value, index),
-                    beyond: core::cell::Cell::new(false),
-                };
-                // A key is charged as it is read, before its type is checked, as a whole
-                // render charges it: a key that crosses the budget and is not a key at all
-                // refuses for its size.
-                let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, &mut budget)?;
-                (raw, bytes, !frame.beyond.get())
-            };
+            let (raw, bytes, own) = Self::raw(
+                key,
+                p,
+                scope,
+                (region, index, value),
+                &mut scratch,
+                &mut budget,
+            )?;
             let standing = keys
                 .ends
                 .is_empty()
@@ -680,12 +691,8 @@ impl Region {
         let mut scratch = Default::default();
         for (offset, value) in slice.iter().enumerate() {
             let index = start_index + offset;
-            let mut frame = Own {
-                frame: Item::row(scope, Some(region), value, index),
-                beyond: core::cell::Cell::new(false),
-            };
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, budget)?;
-            let own = !frame.beyond.get();
+            let (raw, bytes, own) =
+                Self::raw(key, p, scope, (region, index, value), &mut scratch, budget)?;
             let identity = typed(key.return_pc(), &raw)?;
             let dup = kept.identity_index(&identity).is_some()
                 || match &mut seen {

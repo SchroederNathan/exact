@@ -1,12 +1,12 @@
 //! The app owns the mapping between compiled slots and the private showcase service.
 use super::*;
-use exact_core_engine::{Capability, HttpOwner};
-use exact_core_plan::remote::{Content, Site};
-use exact_engine_api::Work;
-use exact_linux::{
+use crate::{
     desktop::regions::{Pane, Projection, Registry},
     Http, HttpAnswer,
 };
+use exact_core_engine::{Capability, HttpOwner};
+use exact_core_plan::remote::{Content, Site};
+use exact_engine_api::Work;
 use futures_channel::oneshot;
 use gtk4::Widget;
 use std::{
@@ -37,7 +37,7 @@ type Cache = Arc<Mutex<service::Receipts>>;
 pub(super) fn launch(
     app: exact_linux_api::App,
     plan: exact_plan::Plan,
-    entry: exact_linux::desktop::LaunchUrl,
+    entry: crate::desktop::LaunchUrl,
     sites: Vec<Site>,
     dir: std::path::PathBuf,
 ) -> Result<(), String> {
@@ -80,7 +80,7 @@ pub(super) fn launch(
                 leaves,
                 pending: Vec::new(),
             };
-            exact_linux::desktop::regions::present(app, plan, entry, registry, signal)
+            crate::desktop::regions::present(app, plan, entry, registry, signal)
         }
         Err(_) => Err("Missing showcase data".into()),
     };

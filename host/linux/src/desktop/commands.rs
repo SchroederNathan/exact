@@ -215,12 +215,8 @@ impl Bindings {
         // A dialog that is not open has no place in the window.
         let closed = |node| {
             let mut around = std::iter::successors(Some(node), |&n| scene.parent(n));
-            let dialog = around.find_map(|n| {
-                let meta = companion.node(n)?;
-                (meta.semantic_tag.as_deref() == Some("dialog")).then_some(meta)
-            });
-            let id = dialog.map(|d| d.id.as_ref());
-            id.is_some_and(|id| id.is_none_or(|id| !companion.open_modals.contains(id)))
+            let dialog = around.find(|&n| companion.modal_box(n));
+            dialog.is_some_and(|n| companion.closed_dialog(n))
         };
         let mut items = surface.engine.desktop_commands(
             scene,

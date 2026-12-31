@@ -205,7 +205,7 @@ component App:
         .expect("routed range vnode must be emitted");
     let slice = &html[slider..html.len().min(slider + 300)];
     assert!(
-        !slice.contains(r#"event:["click","Listener"]"#),
+        !slice.contains(r#"event:["click""#),
         "routed range input must not emit click event metadata: {slice}"
     );
 }

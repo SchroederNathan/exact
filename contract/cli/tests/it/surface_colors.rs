@@ -157,7 +157,10 @@ fn each_host_without_it_refuses_the_colour_by_its_name() {
             contract::check_plan_target(&plan, target, None, &app.entry()),
         ];
         for checked in checks {
-            if matches!(target, "web" | "android" | "ios" | "macos" | "linux") {
+            if matches!(
+                target,
+                "web" | "android" | "ios" | "macos" | "linux" | "windows"
+            ) {
                 checked.unwrap();
                 continue;
             }
@@ -190,16 +193,20 @@ theme
     let source = "component App:\n  view:\n    canvas surface=board(a=color(\"board.dot\"), b=color(\"board.ink\"), c=color(\"AccentColor\")) height=8\n";
     let app = App::new(design, source);
     let (plan, map) = app.compile();
-    for target in ["web", "android", "ios", "macos", "linux"] {
+    for target in ["web", "android", "ios", "macos", "linux", "windows"] {
         contract::check_plan_target(&plan, target, Some(&map), &app.entry()).unwrap();
     }
 }
 
 #[test]
-fn a_colour_that_the_platform_looks_up_is_refused_outside_the_web() {
+fn a_colour_that_the_platform_looks_up_passes_where_a_colour_does() {
+    let platform =
+        "-exact-platform-color(ios systemRedColor, web var(--ink), light-dark(#ff0000, #aa0000))";
     for value in [
-        "-exact-platform-color(ios systemRedColor, #ff0000)",
-        "#336699\n    when density=compact: -exact-platform-color(ios systemRedColor, #ff0000)",
+        platform.to_owned(),
+        "-exact-platform-color(ios systemTealColor, macos systemTealColor, web CanvasText, light-dark(#30b0c7, #40c8e0))".into(),
+        "-exact-platform-color(ios named:Brand, web rgb(1, 2, 3), macos controlAccentColor, #123456)".into(),
+        format!("#336699\n    when density=compact: {platform}"),
     ] {
         let design = format!(
             "forma t\n\naxes\n  density = cozy | compact\n\ntheme\n  board.dot = {value}\n"
@@ -208,15 +215,9 @@ fn a_colour_that_the_platform_looks_up_is_refused_outside_the_web() {
             "component App:\n  view:\n    canvas surface=board(a=color(\"board.dot\")) height=8\n";
         let app = App::new(&design, source);
         let (plan, map) = app.compile();
-        for target in ["android", "ios", "macos", "linux"] {
-            let checked = contract::check_plan_target(&plan, target, Some(&map), &app.entry());
-            let why = format!("{:?}", checked.unwrap_err());
-            assert!(
-                why.contains("names a token with a `-exact-platform-color()`"),
-                "{why}"
-            );
+        for target in ["web", "android", "ios", "macos", "linux", "windows"] {
+            contract::check_plan_target(&plan, target, Some(&map), &app.entry()).unwrap();
         }
-        contract::check_plan_target(&plan, "web", Some(&map), &app.entry()).unwrap();
     }
 }
 
@@ -228,8 +229,7 @@ fn a_refusal_names_the_file_of_the_canvas() {
         "component Board:\n  view:\n    canvas surface=board(a=color(\"board.dot\")) height=8\n";
     std::fs::write(app.0.join("board.contract"), board).unwrap();
     let (plan, map) = app.compile();
-    let errors =
-        contract::check_plan_target(&plan, "windows", Some(&map), &app.entry()).unwrap_err();
+    let errors = contract::check_plan_target(&plan, "tvos", Some(&map), &app.entry()).unwrap_err();
     let error = errors
         .iter()
         .find(|e| e.message.contains("`a=color(…)`"))
@@ -252,4 +252,75 @@ fn a_role_that_the_design_gives_a_wide_colour_has_it_in_srgb() {
     assert_eq!(colours(&plan), [&*accent, srgb, srgb, "LinkText"]);
     let entry = std::path::Path::new("app.contract");
     contract::check_plan_target(&plan, "android", Some(&map), entry).unwrap();
+}
+
+#[test]
+fn apple_colour_names_are_checked_on_the_platform_that_declares_them() {
+    let source =
+        "component App:\n  view:\n    canvas surface=board(dot=color(\"board.dot\")) height=8\n";
+    for (host, wrong, right) in [
+        ("ios", "systemTelColor", "systemTealColor"),
+        ("ios", "controlAccentColor", "macos controlAccentColor"),
+        (
+            "macos",
+            "systemBackgroundColor",
+            "ios systemBackgroundColor",
+        ),
+        ("macos", "controlAccntColor", "controlAccentColor"),
+    ] {
+        let value = format!("-exact-platform-color(web rgb(1, 2, 3), {host} {wrong}, #123456)");
+        let design = DESIGN.replace("#336699", &value);
+        let why = App::new(&design, source).refusal();
+        assert!(why.contains(wrong) && why.contains(right), "{why}");
+        let inline = format!("component App:\n  view:\n    text \"dot\" color=\"{value}\"\n");
+        let why = App::new(DESIGN, &inline).refusal();
+        assert!(why.contains(wrong) && why.contains(right), "{why}");
+    }
+}
+
+#[test]
+fn a_bad_apple_colour_in_a_mode_points_to_the_variant() {
+    let design = "forma t
+
+axes
+  density = cozy | compact
+
+theme
+  board.dot = #336699
+    when density=compact: -exact-platform-color(ios systemTelColor, #123456)
+";
+    let source =
+        "component App:\n  view:\n    canvas surface=board(dot=color(\"board.dot\")) height=8\n";
+    let app = App::new(design, source);
+    let errors = contract::compile_path_all_warned(&app.entry(), false)
+        .0
+        .err()
+        .expect("bad mode colour");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].span.line, 8);
+    assert!(errors[0].message.contains("systemTealColor"), "{errors:?}");
+}
+
+#[test]
+fn a_platform_colour_in_a_gradient_ends_before_the_next_stop() {
+    let refusal = |stop: &str| {
+        let source = format!("component App:\n  view:\n    view background-image=\"linear-gradient({stop}, rgb(1, 2, 3))\"\n");
+        App::new(DESIGN, &source).refusal()
+    };
+    for stop in [
+        "-exact-platform-color(ios systemTelColor)",
+        "-exact-platform-color(ios systemTelColor, )",
+        "-exact-platform-color(ios bogus, #000)",
+    ] {
+        let why = refusal(stop);
+        assert!(
+            why.contains("background-image") && !why.contains("Unknown UIColor"),
+            "{why}"
+        );
+    }
+    let why = refusal("-exact-platform-color(ios labelColor, #000), -exact-platform-color(ios systemTelColor, #fff)");
+    assert!(
+        why.contains("systemTelColor") && why.contains("systemTealColor"),
+        "{why}"
+    );
 }

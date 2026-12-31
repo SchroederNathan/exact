@@ -20,7 +20,7 @@ pub(super) struct Mount {
     pub part: Part,
 }
 
-pub(super) type Update = Box<dyn Fn(Vec<Mount>, Vec<(u64, Widget)>, Receipt)>;
+pub(super) type Update = Box<dyn Fn(Vec<Mount>, Receipt)>;
 type State = Rc<RefCell<Board>>;
 
 struct Board {
@@ -34,7 +34,6 @@ struct Board {
     receipt: Receipt,
     mounts: HashMap<u64, Mount>,
     buttons: HashMap<u64, Button>,
-    order: Vec<Widget>,
     session: ReorderSession,
     engine: Engine,
     origin: std::time::Instant,
@@ -257,7 +256,7 @@ impl Board {
         if let Some(lift) = self.session.lifted_visual(&self.engine) {
             if !self.copy.is_visible() {
                 if let Some(row) = self.mounts.get(&lift.origin_row_node) {
-                    let snapshot = gtk4::WidgetPaintable::new(Some(&row.widget)).current_image();
+                    let snapshot = super::native::image(&row.widget);
                     self.copy.set_paintable(Some(&snapshot));
                     self.copy.set_visible(true);
                 }
@@ -462,7 +461,7 @@ fn grip(state: &State, m: &Mount, node: u64) -> Button {
     button
 }
 
-pub(super) fn install(root: &Overlay, groups: Rc<groups::Groups>, tx: Sender<Action>) -> Update {
+pub(super) fn install(root: &Overlay, tx: Sender<Action>) -> Update {
     let layer = Fixed::new();
     layer.set_can_target(false);
     layer.set_accessible_role(gtk4::AccessibleRole::Presentation);
@@ -481,7 +480,6 @@ pub(super) fn install(root: &Overlay, groups: Rc<groups::Groups>, tx: Sender<Act
         receipt: Receipt::default(),
         mounts: HashMap::new(),
         buttons: HashMap::new(),
-        order: Vec::new(),
         session: ReorderSession::new(),
         engine: Engine::new(),
         origin: std::time::Instant::now(),
@@ -490,43 +488,23 @@ pub(super) fn install(root: &Overlay, groups: Rc<groups::Groups>, tx: Sender<Act
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let weak = Rc::downgrade(&state);
-    keys.connect_key_pressed(move |keys, key, _, mods| {
-        use glib::Propagation::{Proceed, Stop};
-        if !matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
-            || mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
-        {
-            return Proceed;
-        }
-        let Some(state) = weak.upgrade() else {
-            return Proceed;
-        };
-        let mut board = state.borrow_mut();
-        let mut order = board.order.clone();
-        if mods.contains(gdk::ModifierType::SHIFT_MASK) {
-            order.reverse();
-        }
-        let start = order
-            .iter()
-            .position(|w| w.has_focus())
-            .map_or(0, |i| i + 1);
-        if board.session.phase() == Phase::KeyActive {
-            let board = &mut *board;
-            board.session.key_cancel(board.now(), &mut board.engine);
-        }
-        drop(board);
-        schedule(&state);
-        let window = keys.widget().and_then(|w| w.root()?.downcast().ok());
-        let passed = window.map_or_else(Vec::new, |w: Window| groups.passed(&w));
-        for widget in &order[start..] {
-            if !passed.contains(widget) && widget.is_sensitive() && widget.grab_focus() {
-                scroll::reveal(widget, false);
-                return Stop;
+    // Tab puts a row that the keys lifted back.
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        let tab = matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
+            && !mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK);
+        if let Some(state) = weak.upgrade().filter(|_| tab) {
+            let mut held = state.borrow_mut();
+            let board = &mut *held;
+            if board.session.phase() == Phase::KeyActive {
+                board.session.key_cancel(board.now(), &mut board.engine);
             }
+            drop(held);
+            schedule(&state);
         }
-        Proceed
+        glib::Propagation::Proceed
     });
     root.add_controller(keys);
-    Box::new(move |mounts, order, receipt| {
+    Box::new(move |mounts, receipt| {
         let mut board = state.borrow_mut();
         if board.receipt.deliveries != receipt.deliveries {
             let board = &mut *board;
@@ -554,9 +532,285 @@ pub(super) fn install(root: &Overlay, groups: Rc<groups::Groups>, tx: Sender<Act
             }
             board.mounts.insert(node, m);
         }
-        board.order = order
-            .into_iter()
-            .map(|(id, w)| board.buttons.get(&id).map_or(w, |b| b.clone().upcast()))
-            .collect();
     })
+}
+
+#[cfg(all(test, feature = "commands"))]
+mod tests {
+    use super::*;
+    use gtk4::prelude::GtkWindowExt;
+    use layers::tests::{in_app, labelled, Hand};
+
+    const FORM: &str = r##"component App:
+  state rows = ["One", "Two"]
+  state name = "seed"
+  state size = "m"
+  state level = 3.0
+  state checked = false
+  state on = false
+  state moves = 0
+  state moved = "Nothing"
+  action move(item: string, before: option<string>):
+    let next = moves + 1
+    moves = next
+    moved = `${item} ${next}`
+  view:
+    column gap=4:
+      button "Before"
+      input value=name aria-label="Name" width=200 height=32
+      textarea value=name aria-label="Notes" width=200 height=40
+      select bind=size aria-label="Size":
+        option "Small" value="s"
+        option "Medium" value="m"
+      input type="range" min=0 max=10 step=1 bind=level aria-label="Level" width=200
+      input type="checkbox" checked=checked aria-label="Check"
+      input type="checkbox" switch checked=on aria-label="Switch"
+      input type="date" value="2028-02-01" aria-label="Day"
+      input type="color" value="#ff0000" aria-label="Tint"
+      button "Off" disabled=true
+      input type="range" min=0 max=10 step=1 value=1 disabled=true aria-label="Still" width=200
+      column tabindex=0 width=200 height=24:
+        text "Box"
+      row role="toolbar" aria-label="Format":
+        button "Bold"
+        button "Italic"
+        button "Unread" aria-hidden=true
+      scroll height=60 width=200:
+        text "Words" height=100
+        button "Within"
+      scroll height=60 width=200:
+        text "Only words" height=100
+      button "After"
+      text moved
+//LIST
+      list id="rows" virtualized=true reorderdrop=move height=100 estimated-item-height=44:
+        for name in rows key=name:
+          row height=44:
+            box reorderFor="rows" width=44 height=44 touch-action="none" aria-label="Move":
+              text name
+"##;
+
+    /// The columns stand side by side, and each comes whole.
+    const BOARD: &str = r#"component App:
+  state rows = ["One"]
+  action move(item: string, before: option<string>):
+    rows = rows
+  view:
+    column gap=4:
+      button "Before"
+      row gap=8:
+        column width=140:
+          button "Add Left"
+          column tabindex=0 visibility="hidden" width=100 height=10:
+            text "Document"
+          list id="left" virtualized=true reorderGroup="sides" reorderdrop=move height=60 estimated-item-height=44:
+            for name in rows key=name:
+              row height=44:
+                box reorderFor="left" width=44 height=44 touch-action="none" aria-label="Move":
+                  text "Grip"
+                button "Open Left" width=80
+        column width=140:
+          button "Add Right"
+          list id="right" virtualized=true reorderGroup="sides" reorderdrop=move height=60 estimated-item-height=44:
+            for name in rows key=name:
+              row height=44:
+                box reorderFor="right" width=44 height=44 touch-action="none" aria-label="Move":
+                  text "Grip"
+                button "Open Right" width=80
+      button "After"
+"#;
+
+    /// Each link is a stop, and so is a button that only screen readers pass over.
+    const PASSED: &str = r#"component App:
+  state rows = ["One"]
+  action move(item: string, before: option<string>):
+    rows = rows
+  view:
+    column gap=4:
+      button "Before"
+      text "[One](https://example.com/1) and [two](https://example.com/2)" markup="markdown"
+      column tabindex=0 width=200:
+        button "First"
+        button "Second" aria-hidden=true
+        button "Third"
+        button "Fourth"
+      scroll height=80 width=200:
+        button "Top"
+        button "Middle" aria-hidden=true
+        button "Lower"
+        button "Bottom"
+      list id="rows" virtualized=true reorderdrop=move height=60 estimated-item-height=44:
+        for name in rows key=name:
+          row height=44:
+            box reorderFor="rows" width=44 height=44 touch-action="none" aria-label="Move":
+              text name
+"#;
+
+    const CONTROLS: [&str; 14] = [
+        "Before",
+        "seed",
+        "ExactDesktopTextArea",
+        "GtkToggleButton",
+        "GtkScale",
+        "GtkCheckButton",
+        "GtkSwitch",
+        "2028-02-01",
+        "GtkButton",
+        "Box",
+        "Bold",
+        "Within",
+        "GtkScrolledWindow",
+        "After",
+    ];
+
+    /// The words on a button, in a box, under a grip or in a field, or else the type of the widget.
+    fn focus(window: &Window) -> String {
+        let Some(focus) = GtkWindowExt::focus(window) else {
+            return "nothing".into();
+        };
+        fn words(widget: &Widget) -> Option<String> {
+            let label = widget.downcast_ref::<Label>().map(|l| l.text());
+            let field = widget.downcast_ref::<gtk4::Text>().map(|t| t.text());
+            let own = label.or(field).map(String::from);
+            own.or_else(|| {
+                std::iter::successors(widget.first_child(), Widget::next_sibling)
+                    .find_map(|child| words(&child))
+            })
+        }
+        let kind = focus.type_().name().to_string();
+        if ["GtkToggleButton", "GtkScrolledWindow"].contains(&kind.as_str()) {
+            return kind;
+        }
+        let under = || focus.parent()?.first_child()?.downcast::<Label>().ok();
+        let under = || under().map(|label| label.text().into());
+        words(&focus).or_else(under).unwrap_or(kind)
+    }
+
+    async fn press(hand: &Hand, key: &str, to: &str) {
+        hand.key(key).await;
+        for _ in 0..250 {
+            if focus(&hand.0) == to {
+                return;
+            }
+            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{key} moved the focus to {}, not to {to}", focus(&hand.0));
+    }
+
+    /// Go once around the window each way.
+    async fn around(stops: &[&str]) -> Hand {
+        let hand = Hand::opened("Before").await;
+        hand.click("1", "Before").await;
+        hand.focused("Before").await;
+        for to in stops[1..].iter().chain(&stops[..1]) {
+            press(&hand, "Tab", to).await;
+        }
+        for to in stops.iter().rev() {
+            press(&hand, "shift+Tab", to).await;
+        }
+        hand
+    }
+
+    fn shown(name: &str, source: &str, hand: impl std::future::Future<Output = ()> + 'static) {
+        let plan = contract::compile(source).unwrap();
+        in_app(name, plan, hand, |app, plan| {
+            start::show::<true, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(()))
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn tab_visits_every_control_without_a_reorder_list_on_gtk() {
+        let name = "reorder::tests::tab_visits_every_control_without_a_reorder_list_on_gtk";
+        let page = FORM.split("//LIST").next().unwrap();
+        shown(name, page, async {
+            around(&CONTROLS).await.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn tab_visits_every_control_beside_a_reorder_list_on_gtk() {
+        let name = "reorder::tests::tab_visits_every_control_beside_a_reorder_list_on_gtk";
+        shown(name, FORM, async {
+            let hand = around(&[&CONTROLS[..], &["One", "Two"]].concat()).await;
+            // How far the second row is below the first.
+            let apart = |window: &Window| {
+                let top = |name| {
+                    let row = labelled(window.upcast_ref(), name).unwrap();
+                    row.compute_bounds(window).unwrap().y()
+                };
+                top("Two") - top("One")
+            };
+            for name in ["Two", "One"] {
+                press(&hand, "shift+Tab", name).await;
+            }
+            // The rows move into view with the next layout.
+            let in_view = |window: &Window| {
+                let grip = GtkWindowExt::focus(window).and_then(|w| w.compute_bounds(window));
+                grip.is_some_and(|r| r.y() >= 0. && r.y() + r.height() <= window.height() as f32)
+            };
+            hand.eventually(in_view).await;
+            let rest = apart(&hand.0);
+            // The row below makes room. Tab puts the lifted row back, and Space drops it.
+            hand.key("space").await;
+            hand.key("Down").await;
+            hand.eventually(|window| apart(window) < rest - 20.).await;
+            press(&hand, "Tab", "Two").await;
+            hand.eventually(|window| apart(window) == rest).await;
+            assert!(labelled(hand.0.upcast_ref(), "Nothing").is_some());
+            press(&hand, "shift+Tab", "One").await;
+            hand.run(&["key", "space", "Down", "space"]).await;
+            hand.shows("One 1").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn tab_finishes_a_column_of_a_board_on_gtk() {
+        let name = "reorder::tests::tab_finishes_a_column_of_a_board_on_gtk";
+        shown(name, BOARD, async {
+            let stops = [
+                "Before",
+                "Add Left",
+                "Grip",
+                "Open Left",
+                "Add Right",
+                "Grip",
+                "Open Right",
+                "After",
+            ];
+            around(&stops).await.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn tab_goes_on_inside_a_text_a_box_and_a_scroller_on_gtk() {
+        let name = "reorder::tests::tab_goes_on_inside_a_text_a_box_and_a_scroller_on_gtk";
+        shown(name, PASSED, async {
+            let hand = Hand::opened("Before").await;
+            hand.click("1", "Before").await;
+            hand.focused("Before").await;
+            for address in ["https://example.com/1", "https://example.com/2"] {
+                hand.key("Tab").await;
+                let link = |window: &Window| {
+                    let label = GtkWindowExt::focus(window).and_downcast::<Label>();
+                    label.and_then(|label| label.current_uri())
+                };
+                hand.eventually(|window| link(window).as_deref() == Some(address))
+                    .await;
+            }
+            for [first, hidden, last] in [["First", "Second", "Third"], ["Top", "Middle", "Lower"]]
+            {
+                hand.click("1", first).await;
+                hand.focused(first).await;
+                press(&hand, "Tab", hidden).await;
+                press(&hand, "Tab", last).await;
+                press(&hand, "shift+Tab", hidden).await;
+            }
+            hand.0.close();
+        });
+    }
 }

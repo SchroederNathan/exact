@@ -1,4 +1,4 @@
-use super::{live_files, run, Files};
+use super::{live_files, live_rust::LIVE_APP, run, Files};
 
 #[test]
 fn linux_runs_live_rust_queries_beside_local_modules_and_the_clipboard() {
@@ -57,6 +57,8 @@ component App:
             "    openURL(\"https://help.example/\")\n    openWindow(path(\"home\"))\n    send reading",
         );
     let uniform = br#"{"app":{"id":"org.example.live","name":"Live"},"renderer":"uniform","grants":["clipboard.write"],"rust":{"module":{"package":"sample-logic"}}}"#;
+    let drawn = check(copy, &[("app.json", uniform)]);
+    assert_eq!(drawn, (0, String::new()));
     for (source, more, reason) in [
         // Without `openWindow` the app can open its address.
         (&*windows, &[][..], "Linux commands require"),
@@ -65,7 +67,6 @@ component App:
             &[("rust/answers.json", &b"{}"[..])],
             "in place of rust/answers.json",
         ),
-        (copy, &[("app.json", uniform)], "uniform renderer draws no"),
         (
             module,
             &[("app.ts", &b"export const twice = (n: number) => n * 2;"[..])],
@@ -76,6 +77,39 @@ component App:
         assert_ne!(code, 0, "{reason}");
         assert!(message.contains(reason), "{reason}: {message}");
     }
+}
+
+#[test]
+fn linux_runs_requests_and_motion_beside_live_rust_queries() {
+    let source = r#"source people() -> string:
+  url "https://team.example/people"
+source greet(name: string) -> string:
+  method "POST"
+  url "https://team.example/greet"
+  body json
+component App:
+  state away = false
+  resource count = articles(1) as shape number
+  resource names = people() as shape string else empty()
+  mutation greeted as shape string
+  action leave:
+    away = true
+    send greeted = greet("Ada")
+  action come:
+    away = false
+  view:
+    column:
+      button count.toString() press=leave
+      text names opacity=(away ? 0 : 1) transition="opacity 1s linear"
+      image "https://team.example/ada.png" width=32 height=32 alt="Ada"
+      column width=240 height=60 gesture="swipe(both, knee=64)" swipeleft=leave swiperight=come:
+        text "Swipe"
+"#;
+    let (out, _) = run(
+        "exact check linux",
+        &live_files(source.as_bytes(), LIVE_APP),
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
 }
 
 #[test]
@@ -391,7 +425,7 @@ fn seeded_linux_theme_icons_require_the_svg_loader() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn a_uniform_linux_app_has_its_own_program_and_asks_for_a_vulkan_driver() {
-    let source = b"component App:\n  view:\n    text \"Ready\"\n";
+    let source = b"component App:\n  view:\n    box width=20 height=20 translate=\"4px 0\" transition=\"translate 1s\"\n";
     for (renderer, mode) in [("platform", "local-stamp"), ("uniform", "local-cargo")] {
         let manifest = format!(
             r#"{{"app":{{"id":"org.example.alike","name":"Alike"}},"renderer":"{renderer}"}}"#
@@ -404,26 +438,20 @@ fn a_uniform_linux_app_has_its_own_program_and_asks_for_a_vulkan_driver() {
         assert_eq!(depends.contains(drivers), renderer == "uniform");
     }
 
-    // What the host does not draw this way yet is refused by name.
+    // An app of any kind keeps its own program.
     let app = include_bytes!("../../../host/linux/trials/gtk/departure/app.contract");
     let placement = include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract");
     let json = include_str!("../../../host/linux/trials/gtk/departure/app.json");
     let uniform = json.replacen('{', r#"{"renderer":"uniform","#, 1);
-    for command in ["exact check linux", "exact build linux --plan"] {
-        for (manifest, refused) in [(json, false), (&uniform, true)] {
-            let files: Files = &[
-                ("app.contract", app),
-                ("activities.contract", placement),
-                ("app.json", manifest.as_bytes()),
-            ];
-            let findings = run(command, files).0.findings;
-            let mut named = findings.iter().map(|finding| &finding.message);
-            assert_eq!(
-                named.any(|message| message.contains("uniform renderer draws no")),
-                refused,
-                "{findings:?}"
-            );
-        }
+    for (manifest, mode) in [(json, "local-stamp"), (&uniform, "local-cargo")] {
+        let files: Files = &[
+            ("app.contract", app),
+            ("activities.contract", placement),
+            ("app.json", manifest.as_bytes()),
+        ];
+        let (answer, _) = run("exact build linux --plan", files);
+        assert_eq!(answer.result["build_mode"], mode, "{:?}", answer.findings);
+        assert_eq!(answer.result["host"]["runner"], "exact-linux-activities");
     }
 }
 
@@ -687,7 +715,7 @@ component Notes:
 }
 
 #[test]
-fn linux_opens_an_address_except_in_an_app_with_a_collection_or_reminders() {
+fn linux_opens_an_address_except_in_an_app_with_a_collection() {
     let source = r#"COLLECTION
 component App:
   action help:
@@ -709,15 +737,19 @@ component App:
         let (out, _) = run("exact check linux", files);
         (source, out)
     };
-    let (_, plain) = check("", r#"text "Ask""#);
-    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let reminder = "use cancelLocal from \"@exact/notifications\"";
+    let cancel = "button \"Clear\" press=clear";
+    for (head, last) in [("", r#"text "Ask""#), (reminder, cancel)] {
+        let (_, out) = check(head, last);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    }
     let notes = "type Note = { id: string, title: string }\ncollection notes: Note key id origin";
     let list = r#"list virtualized=true height=96 estimated-item-height=48:
         for n in notes:
           text n.title"#;
-    let reminder = "use cancelLocal from \"@exact/notifications\"";
-    let cancel = "button \"Clear\" press=clear";
-    for (head, last) in [(notes, list), (reminder, cancel)] {
+    let both = format!("{reminder}\n{notes}");
+    let clear_and_list = format!("{cancel}\n      {list}");
+    for (head, last) in [(notes, list), (&*both, &*clear_and_list)] {
         let (source, out) = check(head, last);
         let [found] = &out.findings[..] else {
             panic!("{:?}", out.findings)
@@ -775,6 +807,44 @@ style Dashed:
         let borders = refused("only solid borders");
         assert_eq!(borders, ["border", "border", "border"]);
     }
+}
+
+/// LLP 1172.023.007 D10 and D18.
+#[test]
+fn the_uniform_renderer_brings_linux_what_a_box_shows_beside_its_colours() {
+    let says = |renderer: &str, body: &str| {
+        let source = format!("component App:\n  view:\n    {body}\n");
+        let app = format!(
+            r#"{{"app":{{"id":"org.example.board","name":"Board"}},"renderer":"{renderer}"}}"#
+        );
+        let files: Files = &[
+            ("app.contract", source.as_bytes()),
+            ("app.json", app.as_bytes()),
+        ];
+        let (out, _) = run("exact check linux", files);
+        let messages = out.findings.iter().map(|found| found.message.clone());
+        messages.collect::<String>()
+    };
+    for style in [
+        r##"background-image="linear-gradient(90deg, #112233, light-dark(#445566, #778899))""##,
+        r##"box-shadow="0 1px 2px #000000, inset 0 0 4px 1px light-dark(#000000, #ffffff)""##,
+        r##"filter="drop-shadow(0 2px 4px #00000066)""##,
+        r##"border="2px dashed -exact-separator""##,
+        r##"border-top-width=1 border-top-color="-exact-separator" border-top-style="dotted""##,
+    ] {
+        let body = format!("column width=40 height=20 {style}");
+        assert_eq!(says("uniform", &body), "", "{body}");
+        assert_ne!(says("platform", &body), "", "{body}");
+        if !style.starts_with("filter") {
+            // GTK draws this box.
+            let field = format!("input aria-label=\"a\" {style}");
+            assert_ne!(says("uniform", &field), "", "{field}");
+        }
+    }
+    let label = r##"text "a" text-shadow="0 1px 2px #000000""##;
+    assert_eq!(says("uniform", label), "");
+    assert_ne!(says("platform", label), "");
+    assert_eq!(says("uniform", r#"text "a" filter="blur(2px)""#), "");
 }
 
 #[test]

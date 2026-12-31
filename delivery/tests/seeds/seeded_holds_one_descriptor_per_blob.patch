@@ -1,6 +1,6 @@
 --- a/delivery/src/assets.rs
 +++ b/delivery/src/assets.rs
-@@ -196,6 +196,9 @@
+@@ -199,6 +199,9 @@
          assets: BTreeMap<String, Blob>,
          pin: record::Lock,
      ) -> Self {

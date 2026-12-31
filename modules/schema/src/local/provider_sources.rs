@@ -184,17 +184,11 @@ fn provider_files(
 
 /// Why a module that requires `process.run` has no provider for `target`.
 fn starts_no_program(id: &str, runs: bool, target: Target) -> Option<String> {
-    if matches!(target, Target::Linux | Target::Macos) || !runs {
+    if matches!(target, Target::Linux | Target::Macos | Target::Windows) || !runs {
         return None;
     }
-    let instead = match target {
-        Target::Windows => {
-            "On Windows, start the program from Rust in a module of your own, with `std::process::Command`."
-        }
-        _ => "This host cannot start a command-line tool. Run the tool on a server and request its output.",
-    };
     Some(format!(
-        "`{id}` runs programs on macOS and Linux. It cannot run on {}. {instead}",
+        "`{id}` runs programs on macOS, Linux and Windows. It cannot run on {}. Run the tool on a server and request its output.",
         target.as_str()
     ))
 }
@@ -347,7 +341,7 @@ pub(super) fn add_sources(
                 (!supported).then(|| {
                     let slug = &schema.package_id[6..];
                     if slug == "face-tracking" && schema.operations.iter().any(|op| op.name == "startFaceTracking") {
-                        return "local/face-tracking requires iOS. Import the component that calls startFaceTracking by platform and provide manual controls here.".into();
+                        return "local/face-tracking requires iOS, macOS or Android. Import the component that calls startFaceTracking by platform and provide manual controls here.".into();
                     }
                     if slug == "global-pointer" && schema.streams.iter().any(|s| s.name == "presses") {
                         let why = match target {

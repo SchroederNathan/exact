@@ -551,7 +551,6 @@ component Notes:
     let window = "supports plain windows";
     let inputs =
         "Remove delivery.json, worlds, surfaces, shader canvases and host.macos.store from";
-    let native = "supports plain text";
     refuse(&[account[0], account[1], ("delivery.json", b"")], inputs);
     refuse(
         &[account[0], account[1], ("app.ts", b"")],
@@ -622,28 +621,36 @@ component Notes:
         &linked(""),
         "use an internal link with target=\"_blank\"",
     );
-    for (from, to) in [
+    for (from, to, part) in [
         (
             "action signIn:",
             "action signIn:\n    openURL(\"https://example.org/\")",
+            "host commands other than scrolling",
         ),
-        ("font-weight=500", "font-family=\"Menlo\""),
+        ("font-weight=500", "font-family=\"Menlo\"", "custom fonts"),
         (
             column,
             "main navigationKey=`${top(nav).id}` navigate=typeDraft:",
+            "navigation bars",
         ),
         (
             column,
             "column:\n      iframe \"data:text/html,Hello\" sandbox=\"\"",
+            "embedded pages",
         ),
         (
             column,
             "column:\n      video src=\"https://example.org/a.mp4\"",
+            "video",
         ),
-        ("press=signIn", "press=signIn aria-keyshortcuts=\"Meta+S\""),
-        ("component Notes:", viewport),
+        (
+            "press=signIn",
+            "press=signIn aria-keyshortcuts=\"Meta+S\"",
+            "menus and keyboard shortcuts",
+        ),
+        ("component Notes:", viewport, "viewport reads other than"),
     ] {
-        change(from, to, native);
+        change(from, to, part);
     }
 }
 

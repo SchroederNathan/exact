@@ -4,6 +4,8 @@ Exact builds a native AppKit app for Macs with Apple silicon. `exact dev macos` 
 
 A slider can set [a run-time dial](../forma.md#let-a-person-change-a-dial) with `setDial("hue", value)`. Add `persist` to the dial in `app.forma` to open in the saved colours.
 
+To [share a TypeScript client across calls](../typescript.md#share-typescript-state-across-calls), list its sources in `dataActor.sources`. Build from source without a host pack or `delivery.json`. Run `exact check macos --release` before `exact build macos --release`. Direct and Mac App Store releases require `wss://`. If you manage sign-in yourself, reset navigation whenever the user changes.
+
 ## Install the tools
 
 On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact) and install Xcode. An app with an `app.ts` also needs the [TypeScript tools](../start.md#typescript-tools).
@@ -32,7 +34,7 @@ exact dev macos
 
 The first run can take a few minutes to compile a development host. Exact reuses a compatible host across apps, and a first `app.ts`, `copyText` or sound compiles nothing. An app that needs more than that host has, such as its own Swift, `store.rs`, `wakelock` or `overflow-wrap="anywhere"`, takes a few minutes once to compile another host, and the command names what the shared one lacks. After that, edits to Contract or `app.ts` take seconds. Run `exact why macos/publication` in the app directory to see what the last build reused.
 
-The app opens in its own window and relaunches after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator.
+The app opens in its own window and relaunches after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator. From a second terminal in the same folder, commands such as `exact show macos` can [read the open Mac app](../testing.md#look-inside-the-mac-app).
 
 To open one component with sample data, pass the exact name of a Contract `preview` from the app or one of its imports. From `apps/shop`, run `exact dev macos --preview "ProductCard · Regular"`. The window shows the sample card. Omitted action props do nothing. If an edit breaks the sample or changes its name, the last working window stays open until the selected name builds again.
 
@@ -54,7 +56,32 @@ preview "Long title"(width=320, height=400, scheme="dark", text-scale=1.5):
 
 The window centres the row in a 320 × 400 point viewport with a visible edge. Save a different width, height, scheme or text scale to update the open preview. Large examples scale down to fit after layout. A scale of 1.5 sets the root font to 24 points. Omitted options follow the window, and the Mac’s settings stay unchanged.
 
-Use `reduced-motion=true` to test a reduced motion media query. The window uses the live clock. For a fixed `now`, run `contract previews app.contract --verify --json`. The `w` and `i` shortcuts still open the full app.
+Use `reduced-motion=true` to test a reduced motion media query. The `w` and `i` shortcuts still open the full app.
+
+To compare a row one millisecond before its deadline and at the deadline, run `exact dev macos --preview "Before"` and then `exact dev macos --preview "Due"` with this app.
+
+```contract
+type Clock = { epochAtZero: number }
+
+component ReviewRow:
+  resource clock = exactTime() as shape Clock
+  view:
+    text (clock.epochAtZero + performanceNow() >= 1800000000000 ? "Due" : "Later")
+
+component App:
+  view:
+    ReviewRow()
+
+preview "Before"(now=1799999999999):
+  ReviewRow()
+
+preview "Due"(now=1800000000000):
+  ReviewRow()
+```
+
+The first preview stays on “Later” and the second stays on “Due” across layout edits. `now` fixes the date in Unix milliseconds. Timers, animations and `performanceNow()` keep running. Changing `now` reopens the sample. Omit it to use the live clock.
+
+Read `clock.epochAtZero + performanceNow()` together for the date. In a fixed preview, `epochAtZero` moves backward as elapsed time increases. Using it alone near midnight can show the previous day.
 
 By default the development copy shares `$HOME/Library/Application Support/<app.id>` with the built app.
 
@@ -113,8 +140,6 @@ Buttons in a page's `header` go in the window's toolbar. If the first of them ap
 
 The Mac host requires macOS 14.0 or later. Set `host.macos.minimumOS` to a later version if your app needs one. Omitting it targets macOS 14.0.
 
-Put an `Info.plist` key that a native SDK asks for in `host.macos.infoPlist`, as [on iOS](ios.md#set-a-key-that-an-sdk-asks-for). To load plain HTTP from local hosts, set `host.macos.appTransportSecurity.allowsLocalNetworking` to `true`, or `allowsArbitraryLoads` for any host. A plain HTTP request from `app.ts` to [a device on the local network](../typescript.md#talk-to-a-device-on-the-local-network) needs neither setting.
-
 ```json
 {
   "host": {
@@ -125,6 +150,18 @@ Put an `Info.plist` key that a native SDK asks for in `host.macos.infoPlist`, as
   }
 }
 ```
+
+Put an `Info.plist` key that a native SDK asks for in `host.macos.infoPlist`, as [on iOS](ios.md#set-a-key-that-an-sdk-asks-for).
+
+By default, macOS allows plain HTTP to a loopback address, such as `http://127.0.0.1:3000`, and blocks it to other hosts. This applies to pictures, HTTP data sources, web views and native modules. To allow more, set one of these keys to `true` in `host.macos.appTransportSecurity`:
+
+- `allowsLocalNetworking` permits local hosts.
+- `allowsArbitraryLoadsInWebContent` permits any host, only in web views. You can combine it with `allowsLocalNetworking`.
+- `allowsArbitraryLoads` lifts the block for the whole app and takes precedence over the other two.
+
+The [`Browser` view](../../../@main/modules/PACKAGES.md#exactwebview) refuses an `http:` address in `src` with any of these keys, unless the host is `127.0.0.1`. To show another plain HTTP page, create a `WKWebView` in a [native view of your own](../../../@main/modules/AUTHORING.md#build-a-widget).
+
+A plain HTTP request from `app.ts` to [a device on the local network](../typescript.md#talk-to-a-device-on-the-local-network) needs none of these keys. A request from `app.ts` to a public host needs HTTPS even with them.
 
 ### Ignore the click that activates the window
 
@@ -331,9 +368,37 @@ component App:
 
 - Give the row a literal `id` and each button its own. AppKit saves the arrangement under them, so keep them the same in later versions.
 - Put only buttons with a `press` directly in the row, without an `if` or `for` around them. To hide a button for a while, set its `display`, as in `display=(last == "Archived" ? "none" : "flex")`.
+- The default set in **Customize Toolbar** shows the toolbar that dragging it leaves on the current page, with its Back button, header actions and search. Those stay in place. A person can move or remove only the buttons of this row.
 - Windows that show this row share the arrangement. Each window supplies its own titles, disabled buttons and actions.
 
 The other hosts refuse `"window"`, and iOS also refuses `role="toolbar"` on this row. With the two choices above, every other host draws the row in the page.
+
+To give a viewer more room in full screen, set `host.macos.window.autoHideToolbar` to `true` in `app.json`. Enter full screen with the green button or `requestFullscreen()`. Move the pointer to the menu bar to reveal the same commands in the order you chose. Leaving full screen restores the toolbar’s previous visibility. A toolbar you hid stays hidden.
+
+To start with text under the icons, put `value="both"` on the window toolbar row. Use `"icons"` for icons alone or `"labels"` for text alone. Omit `value` to keep the usual appearance. AppKit shows icons alone in a compact toolbar.
+
+The choice in **Customize Toolbar** takes precedence the next time a window opens with the same row `id`. Use a different `id` for a toolbar with its own preferences.
+
+The optional `change` handler receives the mode AppKit shows and each subsequent choice. If every button starts with `display="none"`, the first report waits for a visible button. While a modal dialog covers the window or the row is inactive, the toolbar holds the latest choice and reports it when the row becomes active again.
+
+Keep `value` literal so a redraw leaves the choice alone. In a shared view, you can select the starting mode by platform with `value=(page.platform == "macos" ? "both" : "")` alongside the placement above.
+
+```contract
+component App:
+  state mode = ""
+  state archived = false
+  action report(value: string):
+    mode = value
+  action archive:
+    archived = true
+  view:
+    main:
+      row role="toolbar" toolbarPlacement="window" id="study" value="both" change=report:
+        button id="archive" disabled=archived press=archive display="flex" align-items="center" justify-content="center" gap=8:
+          image "symbol:sf/archivebox" width=18 height=18
+          text "Archive"
+      text mode
+```
 
 On macOS, add `-exact-menu="view"` to the toolbar button to put the same command in the View menu. Bind `aria-pressed` on that button and `aria-expanded` on a section heading to the same value. Both buttons call the same action.
 
@@ -372,7 +437,7 @@ component App:
                 text `Message ${i}`
 ```
 
-Try **View > Show Inspector**, then close the section with its disclosure arrow. The toolbar button and the menu checkmark follow the section. If you remove Show Inspector from the toolbar, the View command still works. Put search in the page header so it stays in place when you restore the toolbar's default set.
+Try **View > Show Inspector**, then close the section with its disclosure arrow. The toolbar button and the menu checkmark follow the section. If you remove Show Inspector from the toolbar, the View command still works. Put search in the page header so it keeps its text and caret when you restore the toolbar's default set.
 
 ## Lay out a window with panes and a table
 
@@ -591,7 +656,7 @@ Run the executable in a built app with these flags to press, type and resize wit
 
 | Flag | What it does |
 | --- | --- |
-| `--exact-probe <report.json>` | Writes a report when the script ends: the `texts` of every mounted screen, also of one that a pushed screen or another tab hides, `focused_test_id`, `dialogs_open`, the window size and the script's result. The other flags in this table except `--exact-background` need it. Without it they make the app exit with status 1. |
+| `--exact-probe <report.json>` | Writes a report when the script ends: the `texts` of every mounted screen, also of one that a pushed screen or another tab hides, but not of a closed `dialog`, `focused_test_id`, `dialogs_open`, the window size and the script's result. The other flags in this table except `--exact-background` need it. Without it they make the app exit with status 1. |
 | `--exact-script '<steps>'` | Runs the [steps](#script-steps) in order. |
 | `--exact-snapshot-png <image.png>` | Saves a picture of the page before the report is written, with any open dialog. A sheet, dialog or popover with a window of its own, as without `--exact-background`, is in the picture alone. A transition that is still running appears at its end, so watch it on the screen. |
 | `--exact-background` | Runs without showing a window. Such a run cannot show system prompts: a module's `present` operation needs a visible window in the active app and is refused with `busy`, and stderr names the cause. Until the person has answered the request for notifications in a normal run, `scheduleLocal` with `requestPermission=true` fails with `PermissionDenied` here and leaves the choice open. A module of the app that asks for a permission itself should not do so in such a run, because macOS can keep the missing answer as a refusal. A `CADisplayLink` that a module takes from its view never fires, so step its animation from a timer in such a run. The system runs no animation in a window that is not on screen and draws its switches grey, as in an inactive window, so check both without this flag. |
@@ -600,7 +665,7 @@ Run the executable in a built app with these flags to press, type and resize wit
 
 If a flag that starts with `--exact-` is misspelled, the app names the nearest one on stderr and exits with status 1. When it cannot write the report or the picture, or runs with `--exact-background` and cannot open its page, it says why on stderr and exits with status 1.
 
-AppKit can leave a module's native view blank in a page picture, such as a web view that has just loaded. To supply the picture yourself, [override `ExactNativeInstance.snapshot` in the view's Swift class](../../../@main/modules/AUTHORING.md#fit-a-short-html-note-to-the-pane-on-ios-and-macos). Both `--exact-snapshot-png` and the `snapshot` command of the [control socket](#capture-and-measure-a-hidden-window) use it, except with `"scope":"window"`.
+AppKit can leave a module's native view blank in a page picture, such as a web view that has just loaded, and it always leaves out [the video of an `AVPlayerLayer`](../../../@main/modules/AUTHORING.md#show-a-video-in-a-picture-of-a-mac-page). To supply the picture yourself, [override `ExactNativeInstance.snapshot` in the view's Swift class](../../../@main/modules/AUTHORING.md#fit-a-short-html-note-to-the-pane-on-ios-and-macos). Both `--exact-snapshot-png` and the `snapshot` command of the [control socket](#capture-and-measure-a-hidden-window) use it, except with `"scope":"window"`.
 
 The socket asks only the views already mounted. All views together have two seconds to answer. A view that replies with `nil` or misses the deadline keeps AppKit's drawing.
 
@@ -647,15 +712,15 @@ Separate the steps with `;`. The pages of other tabs and the pages under the top
 | `bench-press:<testId>:<count>` | Presses it 1 to 5000 times and times each press. |
 | `wait:<milliseconds>` | Waits for that long. |
 | `wait-for:<testId>:<milliseconds>` | Waits until the element is in sight, for 1 to 60000 milliseconds at most. |
-| `type:<testId>:<text>` | Replaces the text of a field that a person can edit. The text cannot contain `;`. |
+| `type:<testId>:<text>` | Replaces the text of a field that a person can edit. `maxlength` cuts the text, as it cuts a paste. The text cannot contain `;`. |
 | `submit:<testId>` | Submits a field, as Enter does. |
 | `focus:<testId>`, `blur:<testId>` | Moves the focus to the element, or away from the element that has it. |
 | `select:<testId>:<value>`, `range:<testId>:<number>`, `toggle:<testId>` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `shortcut:<chord>` | Presses the enabled element whose `aria-keyshortcuts` has the chord, such as `shortcut:Meta+Shift+K`. `cmd` and `command` also mean `Meta`, and case does not matter. While a field is being edited, it keeps its own keys, such as `Meta+Z` and `Meta+A`, and the step is missed. |
-| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the app's own key listeners and commands, without modifiers. It types nothing into a field: write `type`, `submit` or `tab` for that. The step is missed if a field has the focus and nothing in the app took the key. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
+| `key:<characters>`, `key:<characters>:<key code>` | Presses one key without modifiers. If a field has the focus, a single character runs the field's `keydown` and is typed at the caret, in place of the selection. Any other key, such as Return or Backspace, goes only to the app's own key listeners and commands and does not edit the field: write `type`, `submit` or `tab` for that. If a view of a module has the focus, its `keyDown(with:)` gets the key first, and a key that it passes to `super` goes on to the page. Use the [key code](https://developer.apple.com/documentation/appkit/nsevent/keycode) for a key without a character: `key:x:119` is End. `tab` gives such a view the focus if its instance [overrides `keyView`](../../../@main/modules/AUTHORING.md#build-a-widget). The step is missed if nothing took the key. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
 | `tab`, `tab:back` | Moves the focus to the next control or the previous one, as Tab and Shift-Tab do, also in an open sheet. |
 | `back` | Goes back a page, as the toolbar’s Back button and ⌘[ do. |
-| `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. |
+| `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. Several `scroll` steps are one movement until `scroll-settle`, which calls `scrollend`. |
 | `drag:<testId>:<dx>,<dy>` | Presses the middle of the element, moves by that many points, right and down for positive numbers, and lets go. The pointer on the screen stays where it is. A slider follows the drag from its middle. The step is missed if the page is the same afterwards. It does not drag a link or a file, select text or open a menu. |
 | `hover:<testId>`, `contextmenu:<testId>` | Moves the pointer to the middle of the element, or opens its context menu there. |
 | `request-close:<testId>` | Asks an open `dialog` to close, as Escape does. |
@@ -665,6 +730,8 @@ Separate the steps with `;`. The pages of other tabs and the pages under the top
 ## Capture and measure a hidden window
 
 A build without `--release` accepts commands on a Unix socket. With `--exact-background` the window stays hidden, so this works while the display sleeps and needs no Screen Recording permission.
+
+A release app has no socket. It names the flag on stderr and keeps running, so a script that waits for the socket waits in vain. To drive a release app, use [`--exact-probe` with `--exact-script`](#try-the-app-from-a-script).
 
 ```sh
 app=.exact/build/macos/Notes.app/Contents/MacOS/Notes
@@ -687,13 +754,13 @@ Send one JSON object per connection, on one line. The reply is one line of JSON.
 | `{"op":"snapshot","scope":"window","path":"/abs/window.png"}` | Start the app without `--exact-background` on an unlocked Mac. This asks macOS for just the app window, including its title bar and native toolbar. The server replies before running the next command. On macOS 14.0 through 14.3 you may need Screen Recording permission. If the window is hidden or macOS cannot capture it, the command returns `ok: false` and leaves the file alone. |
 | `{"op":"resize","width":800,"height":600}` | Sets the size of the content, no smaller than `minWidth` by `minHeight`, and returns it. |
 | `{"op":"layout","testId":"notes"}` | Returns the frame of each element with that `testId`, from the top left corner of its window, sheet or dialog. A search field in the toolbar can have a negative `y`. Leave `testId` out for every element that has one. A scroll view adds `offsetX`, `offsetY`, `contentWidth`, `contentHeight`, `viewportWidth` and `viewportHeight`. |
-| `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. |
+| `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. Each command is a whole movement and ends with `scrollend`, in both directions. To send one movement in steps, add `"settle":false` to every command but the last. |
 | `{"op":"press","testId":"save"}` | Presses the element, as the step `press:save` does. |
 | `{"op":"type","testId":"name","text":"Ada"}`, `{"op":"submit","testId":"name"}` | Replaces the text of a field, or submits the field as Enter does. The text can contain `;`. |
-| `{"op":"key","key":"j"}` | Sends a key-down event without modifiers, as the step `key:j` does. `ok` is `false` if nothing in the app took it. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
+| `{"op":"key","key":"j"}` | Presses one key without modifiers, as the step `key:j` does. `ok` is `false` if nothing took it. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
 | `{"op":"select","testId":"size","value":"m"}`, `{"op":"range","testId":"volume","value":4}`, `{"op":"toggle","testId":"done"}` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `{"op":"open","url":"/notes/3"}`, `{"op":"back"}` | Opens a URL of the app, or goes back a page. |
-| `{"op":"show"}` | Returns the `url`, the `texts` of every mounted screen, `view_count` and `revision`, a number that grows with each change of the page. The commands above that act on the page return the same. An action can finish after its reply, so send `show` until the text you expect is there. |
+| `{"op":"show"}` | Returns the `url`, the `texts` of every mounted screen without those of a closed `dialog`, `view_count` and `revision`, a number that grows with each change of the page. The commands above that act on the page return the same. An action can finish after its reply, so send `show` until the text you expect is there. |
 | `{"op":"close"}` | Quits the app. |
 | `{"op":"metrics"}` | Returns the counts and timings that `--exact-probe` writes. |
 | `{"op":"trace","action":"start","dir":"/abs/trace","width":720}` | Records a small gray picture now, after each update of the window and after each `scroll`. Without `width`, it is 720 pixels wide. |
@@ -1385,7 +1452,7 @@ Cancelling leaves the folder unchanged. A failed write shows an alert. The actio
 
 ## Export a prepared file
 
-`exact check macos` refuses the path form of `saveFile` (copy an existing file) and `showSaveFilePicker` (choose a destination). For **Save As**, use the [deck module and Contract button](ios.md#export-a-prepared-file) and implement `exportDeck` in `modules/deck/macos/Deck.swift`.
+`exact check macos` refuses the path form of `saveFile` (copy an existing file) and `showSaveFilePicker` (choose a destination). For **Save As**, use an app-owned export module. The [iOS example](ios.md#export-a-prepared-file) creates a module named `deck` and calls `exportDeck` from a Contract button. To use the same button on Mac, implement `exportDeck` in `modules/deck/macos/Deck.swift`.
 
 Use `self.context.present` to [show an `NSSavePanel` as a sheet](https://developer.apple.com/documentation/appkit/nssavepanel/beginsheetmodal%28for%3Acompletionhandler%3A%29) on the active window. Set `nameFieldStringValue` to `args.suggestedName` before presenting the sheet.
 

@@ -16,7 +16,7 @@
 | `1123/keyboard` | D7 accounts for host placement once while preserving the reported keyboard height. | `cargo test -p exact-core-engine --test all layout_env_1245::owners::host_placement_clears_the_keyboard_once_without_changing_its_reported_height` | holds |
 | `1123/stationary-reader` | D9 keeps map badges clear while the hero reads the window. | `cargo test -p exact-core-engine --test all layout_env_1245::owners::landmarks_badges_clear_the_controller_while_the_hero_reads_the_window` | holds |
 | `1123/placed-reader` | D9 places an absolute box from the overlap of its containing block. | `cargo test -p exact-core-engine --test all layout_env_1245::floating::an_absolute_box_clears_the_bars_from_its_containing_block` | holds |
-| `1123/feedback` | D6 refuses a self-moving inset reader without publishing intermediate positions. | `cargo test -p exact-core-engine --test all layout_env_1245::owners::self_moving_local_inset_refuses_without_publishing_intermediate_positions` | holds |
+| `1123/feedback` | D6 settles every box that its own insets or margins move, clear of the band and without publishing intermediate positions. An unrelated change moves none of them. | `cargo test -p exact-core-engine --test all layout_env_1245::settling && cargo test -p exact-core-engine --test all layout_env_1245::owners::a_self_moving_local_inset_settles_without_publishing_intermediate_positions` | holds |
 | `1123/header` | D12 moves fixed rows without measuring text when only top clearance changes. | `cargo test -p exact-core-engine --test all layout_env_1245::scroll_resize::safe_area_padding_translates_fixed_rows_without_measuring_text` | holds |
 | `1123/panes` | D16 holds the hinge fixed when the keyboard covers either segment. | `cargo test -p exact-core-engine --test all layout_env_1245::local_regions::duo_panes_keep_the_hinge_fixed_as_the_keyboard_covers_each_segment` | holds |
 | `1123/mac-scroll` | D14 preserves native scroll range and indicator clearance on AppKit. | `cargo test -p exact-macos --test navigation_insets appkit_navigation_scroll_keeps_native_range_and_indicator_clearance` | holds |
@@ -104,16 +104,37 @@ one another.
 Prefer percentages and container units for sizing. Where logic needs
 geometry, publish a coherent committed sample (LLP 1263.000 D5).
 Bound feedback. A box that moves itself out of the band it reads must
-never expose the oscillating intermediate frames. A later independent
-change can start evaluation again.
+never expose the oscillating intermediate frames. It keeps the larger
+inset, which clears the band, so every layout settles and none is
+refused. A page that shows helps its reader more than an error does.
+Browsers settle the same kind of loop alike: Chromium
+[keeps a scrollbar that appeared](https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/core/layout/block_node.cc)
+and lays out again, and a
+[ResizeObserver](https://drafts.csswg.org/resize-observer-1/) loop is
+reported while the page stays. A later change to what the box measures,
+to its band or to its place starts evaluation again. No other change
+does.
 
-When development tools report `layout.unstable-insets`, identify the
-readers whose computed layout still changed on the last pass. Report
-only the local edges they read that changed. Give both measurements
-in points. Use the test identifier of the same mounted generation
-after rollback, or the slot and generation if the reader has no name
-or never committed. Clear the evidence when the next turn begins.
-Keep this diagnostic out of mobile release builds.
+Evaluation can take a dozen layouts or more, so it does not start from
+none in every turn. What a page showed before can therefore decide an
+inset in two cases:
+
+- After a resize, evaluation starts from the insets that the page has. If
+  it has not settled after eight layouts, it starts once more from none,
+  as in a page that opens. If it settles sooner, the page keeps those
+  insets. Where more than one inset fits the box, a page opened in the
+  same window can settle on another, so turning a device and back can
+  leave such a box in another place.
+- Where a change elsewhere ends the loop without moving or resizing the
+  box, it keeps its larger inset. A page opened in that state gives it a
+  smaller one.
+
+Development builds log `layout.unstable-insets` for a reader that keeps
+at least a pixel more than it measures. Report only the local edges it
+reads, each with the inset it keeps and the one it measures, in points.
+Use its test identifier, or the slot and generation if it has no name.
+Clear the evidence when the next turn begins. Keep this diagnostic out
+of mobile release builds.
 
 ### D7 — Presentations and keyboards
 
@@ -522,7 +543,7 @@ animation, focus or pixels.
 | C38 | Extending the controller under translucent bars preserves the first line’s window position. | D12. `duo_extended_edges_keep_the_first_line_at_the_guide` changes the edges and opaque-bar flag on the same controller and checks the frame, guide, scroll view and line. |
 | C41 | Controller numbers stop at the top of the containment chain. Named relationships can cross a presentation. | Duo Lab Ancestors and `check_ancestors` compare the mounted views and layout lengths with UIKit within half a point. Change the sheet container’s extra insets, restore them and dismiss. In Captures, change the presenting navigation controller’s inset while the sheet stays open. See LLP 1245.000 S3. |
 | C42, C43 | Embedded views and split columns follow native containment. | LLP 1263.000 D6 and LLP 1263.001. Collapse a column and check for stale ancestors. |
-| C44 | Feedback settles or refuses without an intermediate frame. | D6. Duo Lab Feedback exercises both stable positions. `inset_feedback_names_the_wrapping_reader_after_rollback` checks the unstable spacing, two refusals and a successful retry after an independent input. |
+| C44 | Feedback settles without an intermediate frame. | D6. Duo Lab Feedback exercises both stable positions. `a_box_that_its_inset_moves_is_named_in_a_warning` checks the unstable spacing and its warning. |
 | C45, C46 | Aspect fit and television overscan leave the document independent. | Measure the standalone guide and focused control on their respective hosts. |
 | C47 | Window chrome and screen exclusions can change independently. | `window_content_and_display_do_not_follow_view_clearance`, `window_content_and_screen_insets` and the D14 AppKit check. |
 | C48 | Mobile browser viewport, local overrides and segments follow the browser. | D17. Compare computed edges on the cover and inner screens with a dialog open. |

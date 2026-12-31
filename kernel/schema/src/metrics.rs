@@ -122,6 +122,17 @@ pub fn column_index(column: Column) -> usize {
     }
 }
 
+/// The two requests a paragraph can make of its font, in wire order.
+pub const FONT_LEADING: [&str; 2] = ["-exact-tight", "-exact-loose"];
+
+/// The index of a font leading request in [`FONT_LEADING`].
+pub fn font_leading(text: &str) -> Option<u8> {
+    FONT_LEADING
+        .iter()
+        .position(|s| text.trim().eq_ignore_ascii_case(s))
+        .map(|i| i as u8)
+}
+
 /// Text style `id`'s weight in `column`, CSS's number (LLP 1115.000 D12.2).
 pub fn text_style_weight(id: u8, column: Column) -> u16 {
     TEXT_STYLES

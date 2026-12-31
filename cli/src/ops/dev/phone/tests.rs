@@ -81,7 +81,10 @@ fn the_client_reconnects_and_waits_for_its_scene() {
         .arg(ios.join("System/Library/Frameworks"))
         .arg("-L")
         .arg(ios.join("usr/lib"))
-        .args(["../apple/phone/PhoneSaves.swift"])
+        .args([
+            "../apple/phone/SessionSaves.swift",
+            "../apple/phone/PhoneSaves.swift",
+        ])
         .arg("src/ops/dev/phone/PhoneSavesTest.swift")
         .arg("-o")
         .arg(&bin)

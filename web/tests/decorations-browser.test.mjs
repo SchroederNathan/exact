@@ -1,12 +1,9 @@
-import {afterAll, expect, test} from 'bun:test';
+import {expect, test} from 'bun:test';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {publishedPage, until, webPublisher} from './support/browser.mjs';
-
-const browser=await suiteBrowser();
-afterAll(()=>browser.close());
 
 const source=(tag,{routed=false}={})=>`${routed?'routes nav:\n  tab start "/"\n\n':''}decoration base color="#227799" background-color="#ffee88"
 decoration mention color="light-dark(#d52052, #ff85ad)"
@@ -39,19 +36,19 @@ component App:
 `;
 
 /** Build `contract`, open it, and pass the page and its field to \`run\`. */
-async function open(contract,run,{app,...options}={}){
+async function open(contract,run,{app,engine,...options}={}){
+  const browser=await suiteBrowser(engine);
   const dir=mkdtempSync(join(tmpdir(),'exact-decorations-'));
-  let page;
   try{
     writeFileSync(join(dir,'app.json'),JSON.stringify({name:'Note',app:{name:'Note',id:'dev.exact.note'},...app}));
     writeFileSync(join(dir,'app.contract'),contract);
     const errors=[];
-    page=await publishedPage(dir,join(dir,'site'),browser,options);
+    const page=await publishedPage(dir,join(dir,'site'),browser,options);
     page.on('pageerror',error=>errors.push(error.message));
     await run(page,page.getByLabel('Note'));
     expect(errors).toEqual([]);
   }finally{
-    await page?.close();
+    await browser.close();
     rmSync(dir,{recursive:true,force:true});
   }
 }
@@ -183,8 +180,8 @@ test('a check names what a host cannot paint',()=>{
   try{
     writeFileSync(join(dir,'app.json'),JSON.stringify({name:'Note',app:{name:'Note',id:'dev.exact.note'}}));
     const [input,area]=['input','textarea'].map(tag=>source(tag));
-    for(const host of ['web','android','ios','macos'])for(const field of [input,area])expect(check(host,field)).toBe('');
-    for(const host of ['linux','windows'])expect(check(host,area)).toMatch(/Omit `decorations`|support `decorations`/);
+    const hosts=['web','android','ios','macos','linux','windows'];
+    for(const host of hosts)for(const field of [input,area])expect(check(host,field)).toBe('');
     for(const host of ['web','android'])for(const [from,to,why] of [
       [' input=typed','',/`value` and an `input` handler/],
       ['color="#227799"','text-shadow="1px 1px #fff"',/text-shadow/],
@@ -193,8 +190,7 @@ test('a check names what a host cannot paint',()=>{
     expect(check('web',input.replace(' aria-label',' type="password" aria-label'))).toMatch(/`text`, `search`/);
     const italic=area.replace('decoration mention','decoration comment font-style="italic"')
       .replace('name="mention"','name="comment"');
-    for(const host of ['web','ios','macos','android'])expect(check(host,italic)).toBe('');
-    for(const host of ['linux','windows'])expect(check(host,italic)).toMatch(/cannot draw the `font-style` of `decoration comment`/);
+    for(const host of hosts)expect(check(host,italic)).toBe('');
     expect(check('web',italic.replace('textarea value','input value'))).toMatch(/An `input` has one font/);
     const label=area.replace('textarea value=note input=typed aria-label="Note"','text note');
     for(const host of ['web','ios','macos'])expect(check(host,label)).toBe('');
@@ -310,14 +306,10 @@ test('a highlight finds both ends without copying later runs',()=>open(code('a /
   })).toEqual(['// 🌊',0]);
 }),30000);
 
-test('italic ranges edit as the plain field does',()=>open(code(SOURCE,{field:'font-family="monospace"'}),async(page,field)=>{
+// Send the same keys to the plain and styled fields and compare the value and selection after each.
+function compareEdits(page,field){
   const plain=page.getByLabel('Plain');
-  const box=async name=>{const {width,height}=await page.getByLabel(name).boundingBox();return [width,height];};
-  expect(await box('Note')).toEqual(await box('Plain'));
-  expect(await slanted(field)).toEqual(['// note']);
-  expect(await painted(field)).toEqual([['// note','color: rgb(21, 128, 61);']]);
-  /** Do the same in both fields, and compare each step. */
-  const both=async(at,steps)=>{
+  return async(at,steps)=>{
     const seen=[];
     for(const n of [plain,field]){
       const states=[];
@@ -333,7 +325,28 @@ test('italic ranges edit as the plain field does',()=>open(code(SOURCE,{field:'f
     expect(seen[1]).toEqual(seen[0]);
     expect(await page.getByTestId('out').textContent()).toBe(await field.evaluate(n=>n.value));
   };
-  const undo='ControlOrMeta+z',redo='ControlOrMeta+Shift+z',slash=SOURCE.indexOf('//'),end=slash+7;
+}
+
+const undo='ControlOrMeta+z',redo='ControlOrMeta+Shift+z',slash=SOURCE.indexOf('//'),end=slash+7;
+if(process.platform==='darwin'){
+  test.each(['chromium','firefox','webkit'])('%s: deletion across lines and Undo agree with the plain field',engine=>
+    open(code(SOURCE),async(page,field)=>{
+      const both=compareEdits(page,field);
+      expect(await slanted(field)).toEqual(['// note']);
+      await both(slash,['Alt+Backspace',undo]);
+      await both(slash-1,['Alt+Delete',undo]);
+      await both(end,['Alt+Delete',undo]);
+      await both(end+2,['Alt+Backspace',undo]);
+      await both(slash,['Meta+Backspace',undo]);
+    },{engine}),30000);
+}
+
+test('italic ranges edit as the plain field does',()=>open(code(SOURCE,{field:'font-family="monospace"'}),async(page,field)=>{
+  const both=compareEdits(page,field);
+  const box=async name=>{const {width,height}=await page.getByLabel(name).boundingBox();return [width,height];};
+  expect(await box('Note')).toEqual(await box('Plain'));
+  expect(await slanted(field)).toEqual(['// note']);
+  expect(await painted(field)).toEqual([['// note','color: rgb(21, 128, 61);']]);
   // Inside the comment, before it and after it.
   await both(slash+4,['+ab',undo]);
   await both(slash+3,['+a ','Shift+ArrowRight','+qu',undo,redo,undo,undo]);
@@ -343,6 +356,7 @@ test('italic ranges edit as the plain field does',()=>open(code(SOURCE,{field:'f
   await both(end+2,[undo,redo,undo]);
   expect(await slanted(field)).toEqual(['// note']);
   await both(slash+2,['Enter',undo,'+x',undo]);
+  await both(slash+4,['Backspace',undo,'Delete',undo]);
   await both(slash,['Backspace',undo,'Delete',undo]);
   await both(end,['Delete',undo]);
   await both(end+1,['ArrowUp','Home','ArrowLeft','Shift+ArrowRight','Shift+ArrowRight','ArrowDown','End','ArrowRight','ArrowRight']);
@@ -534,7 +548,8 @@ for(const style of ['text-decoration-line="underline"','font-style="unset" font-
 
 test('a browser without a plain text editor keeps the `textarea`',()=>open(code(SOURCE),async(page,field)=>{
   expect(await field.evaluate(n=>n.localName)).toBe('textarea');
-  await field.press('ControlOrMeta+End');
+  await field.focus();
+  await field.evaluate(n=>n.setSelectionRange(n.value.length,n.value.length));
   await page.keyboard.type('!');
   expect(await page.getByTestId('out').textContent()).toBe(SOURCE+'!');
 },{init:()=>Object.defineProperty(HTMLElement.prototype,'contentEditable',{get:()=>'inherit'})}),30000);

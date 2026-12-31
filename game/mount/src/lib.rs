@@ -238,7 +238,16 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
     /// A dispatcher's turn returns its next absolute idle deadline. The continuous
     /// driver parks through the executor with exactly that schedule.
     pub fn turn(&mut self, bound: Duration) -> Result<Turn, Failed> {
-        self.advance(bound, false, || {})
+        self.turn_with_draw_cancellation(bound, || {})
+    }
+
+    /// Let a dispatcher retry pending work when a silent display cancels a draw.
+    pub fn turn_with_draw_cancellation(
+        &mut self,
+        bound: Duration,
+        cancel_draw: impl FnOnce(),
+    ) -> Result<Turn, Failed> {
+        self.advance(bound, false, cancel_draw)
     }
 
     fn advance(

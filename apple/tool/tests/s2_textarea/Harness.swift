@@ -893,9 +893,53 @@ struct TextAreaProbeMain {
       s.inertIds.remove(id)
       check(current() == caret && field.textInputText == "a🌊z", "protected selection")
 
+      if let view = field as? UITextView {
+        let frame = view.frame
+        let font = view.font
+        view.font = .systemFont(ofSize: 20)
+        view.frame.size = CGSize(width: 90, height: 160)
+        view.text = "alpha beta gamma delta"
+        view.layoutIfNeeded()
+        s.hints[id]!.editor_events = 1
+        func place(_ mode: UInt32) -> CGRect {
+          var words = range(6, 6)
+          words[6].1 = mode
+          send(words)
+          check(current() == NSRange(location: 6, length: 0), "caret offset at wrap")
+          let rect = view.caretRect(for: view.selectedTextRange!.start)
+          settleSelection()
+          let side = mode == 3 ? "upstream" : "downstream"
+          check(host.selections.last?.2.hasPrefix("6 6 \(side) change") == true, "missing \(side)")
+          return rect
+        }
+        var requests = host.caretRequests
+        send(range(5, 5))
+        let move = host.caretRequests - requests
+        let upper = place(3)
+        view.typingAttributes[.foregroundColor] = UIColor.systemPink
+        requests = host.caretRequests
+        let lower = place(4)
+        // A caret that passed through the start of the text would scroll the page there.
+        requests = host.caretRequests - requests
+        check(requests == move, "a line change reported \(requests) carets, a move \(move)")
+        check(
+          view.typingAttributes[.foregroundColor] as? UIColor == .systemPink,
+          "a line change lost the typing style")
+        check(upper.minY < lower.minY && upper.minX > lower.minX, "wrap \(upper) \(lower)")
+        s.hints[id]!.editor_events = 0
+        view.font = font
+        view.frame = frame
+        view.text = "a🌊z"
+        send(range(1, 1))
+      }
       checkKanaSelection(host, id, field) { send([(2, id)] + range(1, 2)) }
       field.setMarkedText("仮", selectedRange: NSRange(location: 1, length: 0))
       let composing = current()
+      var marked = range(0, 0)
+      if id == 2 {
+        marked[6].1 = 3
+        check(host.applyRange(marked[...], []) == "composing", "affinity during composition")
+      }
       send(range(0, 0))
       check(field.markedTextRange != nil && current() == composing, "selection changed marked text")
       field.unmarkText()
@@ -952,7 +996,7 @@ struct TextAreaProbeMain {
     settleSelection()
     check(
       host.selections.count == 2 && host.selections[1].1 > host.selections[0].1
-        && host.selections[1].2 == "3 3 none change\nB🌊c",
+        && host.selections[1].2 == "3 3 downstream change\nB🌊c",
       "caret must advance the selection revision")
     host.edits.removeAll()
     host.textViewDidChange(area)
@@ -1261,7 +1305,7 @@ struct TextAreaProbeMain {
     let id = UInt32(input.tag)
     let ordinary = s.hints[id]!
     check(input.becomeFirstResponder(), "editor \(id) did not focus for smart typing")
-    for off in [1, 2, 0, 8, 0, 16, 0] as [UInt32] {
+    for off in [1, 2, 0, 40, 8, 0, 32, 0, 16, 0] as [UInt32] {
       s.hints[id]!.substitutions_off = off
       check(
         host.applyTextInputHints(id, input) && !host.applyTextInputHints(id, input),
@@ -1270,12 +1314,12 @@ struct TextAreaProbeMain {
         input.smartQuotesType == (off == 1 ? .no : .default)
           && input.smartDashesType == (off == 2 ? .no : .default),
         "editor \(id) typed with the wrong smart quotes or dashes for \(off)")
-      if off & 15 == 0 { checkSmartCut(input, off == 0) }
+      if off == 0 || off == 16 { checkSmartCut(input, off == 0) }
       if #available(iOS 18.0, *) {
         check(
-          input.inlinePredictionType == (off == 8 ? .no : .default)
+          input.inlinePredictionType == (off & 8 != 0 ? .no : .default)
             && input.writingToolsBehavior
-              == (off == 8 ? UIWritingToolsBehavior.none : UIWritingToolsBehavior.default),
+              == (off & 32 != 0 ? UIWritingToolsBehavior.none : UIWritingToolsBehavior.default),
           "editor \(id) has the wrong writing suggestions for \(off)")
       }
     }

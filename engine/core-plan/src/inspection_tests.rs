@@ -570,3 +570,163 @@ fn a_fixed_product_names_the_reader_that_a_closed_paint_lacks() {
     let missing = links.admit(&plan).unwrap().missing;
     assert_eq!(missing.get("style.value-unlinked"), Some(&1), "{missing:?}");
 }
+
+#[test]
+fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_together() {
+    for (gesture, found) in [
+        (r#""swipe(both, knee=25%, commit=200)""#, true),
+        (
+            r#""tap(taps=2); swipe(left, resistance=0.4, knee = 25%)""#,
+            true,
+        ),
+        (r#"(n > 1 ? "swipe(both, knee=25%)" : "swipe(both)")"#, true),
+        ("`swipe(both, knee=${n}%)`", true),
+        (r#""swipe(both, knee=64)""#, false),
+        (r#""pan""#, false),
+    ] {
+        let source = format!(
+            "component App:\n  state n = 0\n  action more:\n    n = n + 1\n  view:\n    column width=\"50%\" gesture={gesture}:\n      button \"25% off, knee\" press=more\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let found_there = crate::presentation::percent_knees(&plan);
+        assert_eq!(found_there, found, "{gesture}");
+    }
+}
+
+#[test]
+fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
+    use crate::presentation::appkit_clauses;
+    assert_eq!(appkit_clauses("long-press"), (false, false, true));
+    assert_eq!(
+        appkit_clauses("long-press(duration=0.2); pan; sequence(0, 1)"),
+        (false, true, true)
+    );
+    for (spec, swipe, pan) in [
+        ("swipe(both, knee=64)", true, false),
+        ("tap(taps=2); swipe(left); exclusive(0, 1)", true, false),
+        ("tap(taps=2);swipe(left)", true, false),
+        ("tap(taps=2), swipe(left)", true, false),
+        ("tap(taps=2), pan(x)", false, true),
+        ("swipe(right); pan(y)", true, true),
+        ("pan", false, true),
+        ("detents(translate, 0, 300)", false, false),
+        ("", false, false),
+    ] {
+        assert_eq!(appkit_clauses(spec), (swipe, pan, false), "{spec}");
+    }
+}
+
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+#[test]
+fn modal_targets_follow_literal_values_across_admission() {
+    let mut links = DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&native_tables::NativeTables::UIKIT_TEST);
+    for (target, reports) in [
+        (r#""menu""#, 1),
+        (r#""alias""#, 1),
+        (r#""sheet""#, 0),
+        (r#"on ? "sheet" : "menu""#, 0),
+    ] {
+        let app = format!(
+            r#"component App
+  state on = true
+  action open
+    showModal({target})
+  view
+    column
+      button "Open" press=open
+      column id="menu" popover="auto"
+        text "Menu"
+      dialog id="sheet" aria-label="Sheet"
+        text "Sheet"
+"#
+        );
+        let mut plan = contract::compile(&app).unwrap();
+        // Give the call and the node different string IDs for the same name.
+        if let Some(id) = plan.strings.iter().position(|s| s == "alias") {
+            plan.strings.set(id, "menu");
+        }
+        let report = links.admit(&plan).unwrap();
+        assert_eq!(
+            report
+                .missing
+                .get("command.showModal.target")
+                .copied()
+                .unwrap_or(0),
+            reports,
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn large_flat_tables_reuse_computed_styles_across_pages_and_in_closed_arms() {
+    let mut plan = contract::compile(
+        r#"component App:
+  state open = false
+  state raw = "20%"
+  action resize(value: string):
+    raw = value
+  view:
+    view:
+      if open:
+        view width=raw
+"#,
+    )
+    .unwrap();
+    let mut width = plan.bindings.iter().last().unwrap();
+    assert!(width.is_style(vocab::StyleId::Width));
+    let body = plan.code_at(width.expr).to_vec();
+    let distinct = 8192;
+    let mut rows = Vec::new();
+    for _ in 0..distinct {
+        width.expr.offset = plan.code_len() as u32;
+        plan.code_mut().extend_from_slice(&body);
+        rows.push(width);
+    }
+    // Repeat the ranges on opposite sides of the page boundary.
+    let start = inspection::PAGE - distinct;
+    let bindings = plan.bindings.to_mut();
+    bindings.resize(start, width);
+    bindings.extend_from_slice(&rows);
+    bindings.extend_from_slice(&rows);
+    bindings.resize(2 * inspection::PAGE, width);
+    // Count each call to the style reader with the test allocator.
+    const STYLES: StyleUnit = StyleUnit {
+        bind: Some(|p, b, parse, at| {
+            std::hint::black_box(Box::new(b.id));
+            bind_painted_style(p, b, parse, at)
+        }),
+        ..*DYNAMIC.styles.unwrap()
+    };
+    let links = Links {
+        styles: Some(&STYLES),
+        ..DYNAMIC
+    };
+    let inspect = |links: Links| {
+        state::work_tests::allocations(|| {
+            let report = links
+                .admit_on(AdmissionHost::UIKit, &plan, |_, _| {})
+                .unwrap();
+            assert!(report.missing.is_empty(), "{:?}", report.missing);
+        })
+    };
+    let inspection = inspect(links) - inspect(DYNAMIC);
+    // Visit the same rows as a region without asking layout to accept duplicate widths.
+    plan.nodes.to_mut().last_mut().unwrap().bindings = exact_plan::BindingsRange {
+        start: start as u32,
+        len: (2 * distinct) as u32,
+    };
+    let check = |links: Links| {
+        let (unit, read, column) = links.region_styles::<{ u32::MAX }>().unwrap();
+        let styles = (AdmissionHost::UIKit, *unit, read, column);
+        state::work_tests::allocations(|| {
+            (links.regions.unwrap().shape)(&plan, Some(&styles), links.columns).unwrap();
+        })
+    };
+    let region = check(links) - check(DYNAMIC);
+    assert!(
+        (distinct..=distinct + 3).contains(&inspection) && region == distinct,
+        "{inspection} inspection calls and {region} region calls for {distinct} expressions"
+    );
+}

@@ -6,6 +6,8 @@ mod admission;
 mod buttons;
 #[path = "core_product_recipe_tests.rs"]
 mod recipes;
+#[path = "visible_visits_tests.rs"]
+mod visible_visits;
 use recipes::{recipe, recipe_with_options};
 
 impl Selected {
@@ -112,7 +114,11 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
                 Some("links.rs"),
             );
             assert!(!args.iter().any(|a| a.contains(DYNAMIC)), "{args:?}");
-            for cfg in [IOS_DEVELOPMENT, "exact_core_development"] {
+            for cfg in [
+                IOS_DEVELOPMENT,
+                "exact_core_development",
+                "exact_preview_clock",
+            ] {
                 assert_eq!(args.iter().any(|a| a.contains(cfg)), development, "{cfg}");
             }
         }
@@ -128,6 +134,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         SELECTS,
         DYNAMIC,
         IOS_DEVELOPMENT,
+        "exact_preview_clock",
         "exact_typography",
         "exact_pointer_samples",
         "exact_split_detail_bar",
@@ -917,6 +924,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         own.config.bar_placement = enabled;
         own.config.back_display = enabled;
         own.config.uikit.leading_titles = !enabled;
+        own.config.uikit.bar_customization = enabled;
         own.config.uikit.title_editor = enabled;
         own.config.title_segments = enabled;
         own.config.uikit.title_group = enabled;
@@ -933,6 +941,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         assert_eq!(selected("exact_back_display"), enabled);
         assert_eq!(selected("exact_bar_menus"), enabled);
         assert_eq!(selected("exact_leading_titles"), !enabled);
+        assert_eq!(selected("exact_bar_customization"), enabled);
         assert_eq!(selected("exact_title_editor"), enabled);
         assert_eq!(selected("exact_title_segments"), enabled);
         assert_eq!(selected("exact_title_group"), enabled);

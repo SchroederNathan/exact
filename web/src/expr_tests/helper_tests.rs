@@ -7,6 +7,8 @@ pub(super) fn helper_rows() -> Vec<(&'static str, String)> {
                 Helper::Trig => "$trig",
                 Helper::High => "$high",
                 Helper::ExpKernel => "$expPoly",
+                Helper::SlotGroup => "$readSlots",
+                Helper::ResourceField => "$rf",
                 Helper::UseKey => "$uk",
                 _ => helper.example()?.0,
             };
@@ -61,6 +63,13 @@ fn helper_uses_include_reachable_helper_dependencies_only() {
         .unwrap();
     assert!(unused(&format!("{page}$parsed([],0)")).is_empty());
     assert_eq!(unused(&page), vec!["$num", "$parsed"]);
+}
+
+#[test]
+fn unused_resource_field_reader_is_refused() {
+    let reader = crate::expr::Helper::ResourceField.source();
+    assert_eq!(unused(reader), ["$rf"]);
+    assert!(unused(&format!("{reader}$rf(0,1)")).is_empty());
 }
 
 #[test]

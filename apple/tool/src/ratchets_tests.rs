@@ -132,8 +132,7 @@ fn interim_hello_records_its_owed_ceiling() {
 
 #[test]
 fn removing_owed_seed_is_refused_while_engine_is_interim() {
-    let limits: Ratchets =
-        toml::from_str("applier_lines = 6500\nswift_lines = 8500\n[device.hello]").unwrap();
+    let limits: Ratchets = toml::from_str("applier_lines = 6500\n[device.hello]").unwrap();
     assert!(byte_debt(limits.device.hello.owed, true, 4118864)
         .unwrap_err()
         .contains("restore the M0 ceiling"));

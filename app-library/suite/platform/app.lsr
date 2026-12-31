@@ -1,0 +1,11 @@
+// Laser S gap program for `platform` (LLP 1279 step 5c).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "probePlatform"
+
+record App:
+	_unused: u32
+
+fn probePlatform(edit app: App, call: u64):
+	answer_probePlatform(call, "unsupported")

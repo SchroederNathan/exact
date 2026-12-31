@@ -13,6 +13,14 @@ pub unsafe fn retain_app(raw: *mut c_void) -> Option<AppHandle> {
     raw.cast::<AppHandle>().as_ref().cloned()
 }
 
+#[cfg(any(feature = "ibex-carrier", exact_app_library, exact_mac_store))]
+impl AppHandle {
+    /// The decoded plan shared by the windows and workers of this app.
+    pub fn plan(&self) -> &exact_plan::input::PlanRef {
+        self.product.app.plan()
+    }
+}
+
 // Windows share the app's plan (LLP 1212.000 D1).
 pub(super) fn window(
     handle: &AppHandle,

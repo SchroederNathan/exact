@@ -34,7 +34,10 @@ export function guardedVisitInputs(nodes) {
       && dep.consequent.name === 'undefined' && excludedVisits(dep.test)));
 }
 
-export function resourceValue(node, index) {
+export function resourceField(node, index, field) {
+  if (node.type !== 'ChainExpression' || node.expression.type !== 'MemberExpression'
+      || node.expression.property.value !== field) return false;
+  node = node.expression.object;
   return node.type === 'MemberExpression' && node.property.name === 'value' &&
     node.object.type === 'MemberExpression' && (node.object.object.name === 'resources' ||
       node.object.object.object?.name === '$c' && node.object.object.property.name === 'resources') &&

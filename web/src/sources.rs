@@ -2,6 +2,7 @@
 //! records; decoding adds JSON shape validation and declared-field projection.
 use super::{quote, transactional, Checked};
 use crate::active::events::replace_once;
+use crate::app_data::esm;
 use crate::control_emission::{choose, pick};
 use crate::diagnostic::reject_if;
 use crate::events::Template;
@@ -15,6 +16,9 @@ mod failure_reads;
 pub(crate) use failure_reads::{engine_words, failures, has_messages, misfit, Failures};
 #[path = "sources_pages.rs"]
 mod pages;
+#[path = "sources_reset.rs"]
+mod resets;
+pub(crate) use resets::{mark_reset, may_reset, resets_rows};
 #[path = "sources_platform.rs"]
 mod platform_sources;
 #[path = "sources_requests.rs"]
@@ -33,7 +37,7 @@ pub(crate) use pages::page_helpers;
 pub(crate) use pages::row as paginated_row;
 pub(crate) use platform_sources::{
     guard_sources, guards_read, guards_wait, omit_unread_viewport, platform, platforms,
-    renumber_routes, steps_in_use, subscription_only, viewport_placeholder,
+    renumber_routes, resource_steps, steps_in_use, subscription_only, viewport_placeholder,
 };
 use platform_sources::{viewport_size, VIEWPORT_PLACEHOLDER_REFUSAL};
 pub(crate) use topology::paint_guard;
@@ -144,15 +148,26 @@ pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&
 
 /// Whether a mutation sends to a function of app.ts.
 pub(crate) fn sends_app(plan: &Plan, mutation: usize) -> bool {
-    let bytes = plan.code_bytes();
-    let answers =
-        |name: &str| plan.facts.app_module.has_source(name) && plan.module_named(name).is_none();
-    let mut ops = exact_plan::bytecode::instructions(&bytes).flatten();
-    ops.any(|op| {
-        op.op == exact_plan::Opcode::Send
-            && op.args[0] as usize == mutation
-            && answers(plan.str(exact_plan::StrId(op.args[1] as u32)))
-    })
+    let module = &plan.facts.app_module;
+    if module.exports.is_empty() {
+        return false;
+    }
+    let mutations = plan.facts.app_mutations.get_or_init(|| {
+        let mut found = std::collections::BTreeSet::new();
+        for op in exact_plan::bytecode::instructions(&plan.code_bytes()).flatten() {
+            if op.op == exact_plan::Opcode::Send && (op.args[0] as usize) < plan.mutations.len() {
+                let name = plan.str(exact_plan::StrId(op.args[1] as u32));
+                if module.has_source(name) && plan.module_named(name).is_none() {
+                    found.insert(op.args[0] as usize);
+                    if found.len() == plan.mutations.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        found
+    });
+    mutations.contains(&mutation)
 }
 
 /// Whether app.ts can answer a resource or a mutation with a record.
@@ -176,6 +191,7 @@ fn decode_reply(
         page: bool,
         app: Option<&'a str>,
         tables: std::collections::BTreeMap<String, usize>,
+        readers: std::collections::BTreeMap<u32, (usize, String)>,
     }
     fn at(
         plan: &Plan,
@@ -191,6 +207,19 @@ fn decode_reply(
             strict, page, app, ..
         } = *reply;
         let row = plan.type_(ty);
+        // Every nested list reader takes v. A list bound can put the field path
+        // in its error message, and a deeper use must check the nesting limit.
+        let share =
+            repeated && app.is_some() && !page && path.is_none() && row.kind == TypeKind::Record;
+        if share {
+            if let Some((_, reader)) = reply
+                .readers
+                .get(&ty.0)
+                .filter(|(checked, _)| depth <= *checked)
+            {
+                return Ok(reader.clone());
+            }
+        }
         let many = repeated || row.kind == TypeKind::List;
         let mut child =
             |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, many, reply);
@@ -346,6 +375,9 @@ fn decode_reply(
             }
             Form::Refused(why) => return Err(why.into()),
         };
+        if share {
+            reply.readers.insert(ty.0, (depth, decoded.clone()));
+        }
         Ok(if page && row.kind == TypeKind::String {
             format!("text({decoded})")
         } else {
@@ -357,6 +389,7 @@ fn decode_reply(
         page,
         app,
         tables: Default::default(),
+        readers: Default::default(),
     };
     let path = (!plan.list_maxima.is_empty()).then_some(path).flatten();
     let decoded = at(plan, ty, value, path, 0, false, &mut reply)?;
@@ -378,13 +411,15 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',object:'an object',undefined:'undefined'})[typeof v]||'a '+typeof v}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',object:'an object',undefined:'undefined'})[typeof v]||'a '+typeof v}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}";
+const RECORD: &str = "function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}";
 const POINTER: &str = "function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
     let pointer = pick(has_pointers(plan), POINTER);
     let requests = pick(request_helpers(plan), REQUEST_HELPERS);
-    format!("{HELPERS}{pointer}{requests}")
+    let record = pick(has_record(plan), RECORD);
+    format!("{HELPERS}{record}{pointer}{requests}")
 }
 
 const APPLY_FAILURE: &str = "apply({failure:['error',turn.error.message,'']})();";
@@ -711,11 +746,29 @@ pub(crate) fn wire(
         let app_families = plan
             .resources
             .iter()
-            .any(|r| !r.each.is_empty() && crate::app_data::esm::resource(plan, &r));
+            .any(|r| !r.each.is_empty() && esm::resource(plan, r));
         if app_families {
+            if plan
+                .resources
+                .iter()
+                .any(|r| !r.each.is_empty() && esm::reuse_inputs(plan, r))
+            {
+                // A new member has no previous inputs. Restoring a refused turn
+                // restores both the inputs and the encoded request signature.
+                gates.patch(
+                    "args=f.args(item),",
+                    concat!(
+                        "raw=f.args(item);",
+                        "if(f.encodeArgs){const previous=row.previousArgs;",
+                        "row.previousArgs=enabled?raw:null;",
+                        "if(enabled?row.enabled&&!forced.has(family)&&cacheEqual(raw,previous):row.enabled===false)return index;}",
+                        "const args=f.encodeArgs?f.encodeArgs(raw):raw,"
+                    ),
+                )?;
+            }
             let request =
                 "row.active=enabled?{resource:index,request:f.request(args),forced:force}:null;";
-            let id = crate::app_data::esm::request_id(plan);
+            let id = esm::request_id(plan);
             let launch = format!(
                 "row.seq={id};if(enabled)$appPending.push([index,row.seq,f.source,args,null]);"
             );
@@ -866,7 +919,7 @@ pub(crate) fn wire(
         runtime = share_answers(plan, runtime, !asked.is_empty())?;
     }
     runtime = before_scenes(plan, runtime, !asked.is_empty())?;
-    runtime = hear_resets(plan, runtime)?;
+    runtime = resets::hear_resets(plan, runtime)?;
     if !extended {
         if !has_record(plan) {
             replace_section(&mut runtime, "function field(", "function snapshot(", "")?;
@@ -902,32 +955,6 @@ pub(crate) fn drops_answers(plan: &Plan) -> bool {
         && (crate::admission::auth::declared(plan)
             || !plan.route_guards.is_empty()
             || plan.router.is_some() && crate::routes::operations(plan).reset)
-}
-
-/// Let a page drop its answers when another tab calls `reset`, since they can be the last person's.
-/// The other tab may still tell its server of the sign-out. An answer that is asked for now is
-/// therefore not stored, and the fence asks for the sources of the guards (`note_answers`).
-fn hear_resets(plan: &Plan, mut runtime: String) -> Checked<String> {
-    let (mut first, guards) = (String::new(), guard_sources(plan));
-    for (index, row) in plan.resources.iter().enumerate() {
-        let other =
-            exact_plan::host_owned_source(plan.str(row.source)) || guards.contains(&(index as u32));
-        if !other && !platform(plan, row) && !crate::world::resource(plan, row) {
-            first += &format!("{index}:{},", resource(plan, &family_member(plan, row)?)?);
-        }
-    }
-    if first.is_empty() || plan.facts.route_options.fresh.is_none() {
-        return Ok(runtime);
-    }
-    let source = include_str!("reset-answers.js").replace("/*first*/", &first);
-    let source = source.replace("/*gates*/", gate_call(&runtime));
-    let source = select_template(&source, "drops", drops_answers(plan));
-    // The first accepted turn has shown the answers that the page started from.
-    runtime.after(
-        "function release(){",
-        "if(!$started){$started=true;queueMicrotask($hearReset);}",
-    )?;
-    Ok(runtime + &crate::events::compact_script(&source))
 }
 
 /// The call that asks what the turn needs.
@@ -992,7 +1019,11 @@ fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<Str
     let source = select_template(&source, "fixed", !fixed.is_empty());
     let source = select_template(&source, "keyed", keyed(plan));
     let source = select_template(&source, "stream", crate::live_replies::reads_current(plan));
-    let source = select_template(&source, "client", plan.facts.app_module.client.is_some());
+    let source = select_template(
+        &source,
+        "client",
+        plan.facts.app_module.client.is_some() || esm::script_streams(plan),
+    );
     let source = select_template(&source, "drops", drops_answers(plan));
     let source = source
         .replace("/*peers*/", &peers)
@@ -1320,13 +1351,14 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
             "v".to_owned(),
             ",origin:'module'".to_owned(),
         )
-    } else if crate::app_data::esm::resource(plan, row) {
-        (
-            crate::app_data::esm::arguments(plan, row)?,
-            "appMember:true".to_owned(),
-            "v".to_owned(),
-            String::new(),
-        )
+    } else if esm::resource(plan, row) {
+        let (args, carrier) = if esm::reuse_inputs(plan, row) {
+            let (raw, encoded) = esm::split_arguments(plan, row)?;
+            (raw, format!("appMember:true,encodeArgs:args=>[{encoded}]"))
+        } else {
+            (esm::arguments(plan, row)?, "appMember:true".to_owned())
+        };
+        (args, carrier, "v".to_owned(), String::new())
     } else {
         let source = fetch_index(plan, plan.str(row.source)).ok_or(UNDECLARED)?;
         if plan.fetches[source].params.len != row.args.len {

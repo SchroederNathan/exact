@@ -1,0 +1,43 @@
+test "A filtered link opens the hoodies collection":
+  at "/shop?c=hoodies"
+  expect text "shop-count" == "7 styles"
+  expect tree has "card-challenger-eco-fleece-hoodie"
+  expect tree has "card-eco-jersey-zip-hoodie"
+  expect tree missing "card-youth-eco-fleece-joggers"
+  tap "chip-all"
+  expect text "shop-count" == "46 styles"
+  expect tree has "card-youth-eco-fleece-joggers"
+
+test "Choosing a size and colour adds the right style":
+  at "/p/challenger-eco-fleece-hoodie"
+  answer fetch "http://localhost:4399/api/stock/challenger-eco-fleece-hoodie" with 200 {"slug":"challenger-eco-fleece-hoodie","ready":true,"sizes":[{"size":"S","count":20},{"size":"L","count":0}]}
+  answer fetch "http://localhost:4399/api/stock/check" method POST with 200 [{"key":"challenger-eco-fleece-hoodie|Eco True Navy|S","count":20}]
+  expect text "product-name" == "Challenger Eco-Fleece Hoodie"
+  expect disabled "size-L"
+  tap "add-to-bag"
+  expect tree has "size-hint"
+  tap "color-2"
+  expect text "shown-color" == "Shown in Eco True Navy"
+  tap "size-S"
+  expect tree missing "size-hint"
+  tap "add-to-bag"
+  expect tree has "toast"
+
+test "An unavailable stock service offers another try":
+  at "/p/challenger-eco-fleece-hoodie"
+  fail fetch "http://localhost:4399/api/stock/challenger-eco-fleece-hoodie" times 1
+  expect tree has "stock-retry"
+  answer fetch "http://localhost:4399/api/stock/challenger-eco-fleece-hoodie" with 200 {"slug":"challenger-eco-fleece-hoodie","ready":true,"sizes":[{"size":"S","count":0}]}
+  tap "stock-retry"
+  expect tree missing "stock-retry"
+  expect disabled "size-S"
+
+test "A missing product offers a way back to the catalog":
+  at "/p/no-such-thing"
+  expect tree has "missing-shop"
+  tap "missing-shop"
+  expect text "shop-count" == "46 styles"
+
+test "An unknown route offers a way home":
+  at "/nothing/here"
+  expect tree has "notfound-home"

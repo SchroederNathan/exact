@@ -53,3 +53,37 @@ class AudioManager {
         var refuses = false
     }
 }
+
+class AudioFormat {
+    class Builder {
+        fun setEncoding(value: Int) = this
+        fun setChannelMask(value: Int) = this
+        fun build() = AudioFormat()
+    }
+    companion object {
+        const val ENCODING_PCM_16BIT = 2
+        const val CHANNEL_OUT_STEREO = 12
+    }
+}
+
+class AudioTrack(val mode: Int) {
+    companion object {
+        const val PERFORMANCE_MODE_LOW_LATENCY = 1
+        const val PERFORMANCE_MODE_POWER_SAVING = 2
+        const val MODE_STATIC = 0
+        val live = mutableListOf<Int>()
+    }
+    class Builder {
+        private var mode = 0
+        fun setPerformanceMode(value: Int) = apply { mode = value }
+        fun setAudioFormat(value: AudioFormat) = this
+        fun setAudioAttributes(value: AudioAttributes) = this
+        fun setBufferSizeInBytes(value: Int) = this
+        fun setTransferMode(value: Int) = this
+        fun build() = AudioTrack(mode)
+    }
+    fun write(data: ByteArray, offset: Int, length: Int) = length
+    fun setLoopPoints(start: Int, end: Int, count: Int) = 0
+    fun play() { live.add(mode) }
+    fun release() { check(live.remove(mode)) }
+}

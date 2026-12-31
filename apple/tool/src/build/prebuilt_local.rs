@@ -6,10 +6,13 @@ const CHECKSUM: &str = "executable.sha256";
 
 impl Recipe {
     fn ordinary_swift_selection(&self) -> String {
+        let renderer = core_product::TEXT.into_iter().chain(uniform::FRAMEWORKS);
+        let renderer = renderer.filter(|_| self.uniform);
         let flags: Vec<_> = self
             .ordinary_swift_flags()
             .chain(strings(SWIFT_OBSERVATION))
-            .chain(frameworks(!self.kind.draws(), true))
+            .chain(frameworks(!self.kind.draws(), !self.uniform))
+            .chain(swift_args("-framework", renderer))
             .collect();
         swift_flag_selection(&flags)
     }
@@ -23,6 +26,9 @@ impl Recipe {
         ]));
         if let Some(features) = self.rust_features() {
             args.extend(strings(&["--features", features]));
+        }
+        if self.uniform {
+            args.extend(strings(&["--features", "exact-apple-session/uniform-text"]));
         }
         push_quick(&mut args, self.quick);
         args

@@ -136,6 +136,18 @@ impl Manifest {
         }))
     }
 
+    /// The manifest for a widget, an activity or the watch page. The system draws those, and only
+    /// the app's own window has the routes that a share or a push opens.
+    pub(crate) fn outside_window(&self) -> Self {
+        let mut manifest = self.clone();
+        if let Some(keys) = manifest.json.as_object_mut() {
+            for key in ["renderer", "share_target", "quiet_push_when_shown"] {
+                keys.remove(key);
+            }
+        }
+        manifest
+    }
+
     /// `watch.sync` and background tasks each need the iPhone app's delegate. The sender is
     /// linked with the core, which an app with a collection does not have.
     pub fn admit_watch_sync(&self, collection: bool) -> Result<(), String> {

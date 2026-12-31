@@ -17,7 +17,7 @@ type Note = {
 
 enum Draft = Clean | Editing(noteId: Id<Note, string>, text: string)
 
-source allNotes() -> Note[]:
+source allNotes() -> Note[10000]:
   url "https://notes.example/notes"
 
 source oneNote(id: Id<Note, string>) -> Note:
@@ -31,12 +31,13 @@ source rename(id: Id<Note, string>, title: string) -> Note:
 component Notes:
   // A draft belongs to the note it was typed into.
   state draft = Draft.Clean
+  state saveId = ""
   derive isOpen = top(nav).name == "note" && top(nav).params.id != ""
   derive openId = parseId<Note, string>(top(nav).params.id)
   // `detail` still holds the last note while another one loads.
   derive loadedTitle = detail.id == openId ? detail.title : ""
   derive title = match draft { case Clean => loadedTitle, case Editing(noteId, text) => noteId == openId ? text : loadedTitle }
-  resource list = allNotes() as shape Note[] else empty() keep
+  resource list = allNotes() as shape Note[10000] else empty() keep
   resource detail = oneNote(openId) when isOpen as shape Note else empty() keep
   mutation saved as shape Note refreshes list
   provide:
@@ -46,7 +47,7 @@ component Notes:
     title = title
     detailFailed = failed(detail)
     retryDetail = retryDetail
-    saveFailed = failed(saved)
+    saveFailed = failed(saved) && saveId == formatId(openId)
     open = open
     home = home
     edit = edit
@@ -65,6 +66,7 @@ component Notes:
     let hasDraft = match draft { case Clean => false, case Editing(noteId, _) => noteId == openId }
     let loaded = !pending(detail) && !failed(detail) && detail.id == openId
     if isOpen && (hasDraft || loaded):
+      saveId = formatId(openId)
       send saved = rename(openId, title)
   view:
     main navigationKey=`${top(nav).id}` width="100%" height="100%":
@@ -81,10 +83,10 @@ component ListReadError:
 
 component NotesList:
   inject:
-    list: Note[]
+    list: Note[10000]
     open: action
   view:
-    column position="absolute" inset=0 testId="list":
+    scroll position="absolute" inset=0 testId="list":
       ListReadError()
       for n in list key=n.id:
         button press=open(n.id) appearance="none" testId=`row-${formatId(n.id)}`:

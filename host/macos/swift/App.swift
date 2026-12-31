@@ -299,9 +299,9 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     (self.window, self.sessionView) = (win, view)
     registerAppWindow(self, win, sessionId: 1)
     installMacWorkspace(win, view)
-    attachMacServices(win, view)
-
     view.bootIfNeeded()
+    // Without an early store, boot creates the services that attach here.
+    attachMacServices(win, view)
     if !macosHasMultiWindow { planData = Data() }
     // Ordering even a background window can clamp its size to the screen.
     win.layoutIfNeeded()
@@ -436,6 +436,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
         ("Close", #selector(NSWindow.performClose(_:)), "w"),
         ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
       ])
+    addMacCollectionBack(to: windowMenu)
+    addMacWindowZoom(to: windowMenu)
     addMacSidebarCommand(to: mainMenu as NSMenu)
     (NSApp.mainMenu, NSApp.windowsMenu) = (mainMenu, windowMenu)
   }
@@ -445,7 +447,9 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
 @MainActor func placeMacPage<T: SessionView>(_ window: ExactWindow, _ page: T) {
   window.contentView = page
 }
+@inline(__always) private func addMacCollectionBack<T>(to _: T) {}
 @inline(__always) private func addMacSidebarCommand<T>(to _: T) {}
+@inline(__always) private func addMacWindowZoom<T>(to _: T) {}
 
 @MainActor func showMacDocument(_ document: NSDocument) {
   document.showWindows()

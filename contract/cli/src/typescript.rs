@@ -97,15 +97,8 @@ pub fn typescript_exporting(
     )
     .unwrap();
     out.push_str("\nexport interface SourceMap {\n");
-    for row in &plan.sources {
+    for row in plan.app_sources() {
         let name = plan.str(row.name);
-        // Only sources implemented by the app belong in its data-module interface.
-        if exact_plan::host_owned_source(name)
-            || plan.module_named(name).is_some()
-            || plan.fetch_named(name).is_some()
-        {
-            continue;
-        }
         write!(out, "  {}: {{ args: [", quoted(name)).unwrap();
         for (i, param) in plan.source_params
             [row.params.start as usize..row.params.start as usize + row.params.len as usize]
@@ -330,15 +323,8 @@ fn tokens(plan: &Plan, exports: Option<&[String]>, out: &mut String) {
 /// arguments and answer, then each named shape those carry, as TypeScript types; comments only.
 fn summary(plan: &Plan, rust_sources: &[String], out: &mut String) {
     let sources: Vec<_> = plan
-        .sources
-        .iter()
-        .filter(|row| {
-            let name = plan.str(row.name);
-            !exact_plan::host_owned_source(name)
-                && plan.module_named(name).is_none()
-                && plan.fetch_named(name).is_none()
-                && !rust_sources.iter().any(|source| source == name)
-        })
+        .app_sources()
+        .filter(|row| !rust_sources.iter().any(|name| name == plan.str(row.name)))
         .collect();
     if sources.is_empty() {
         return;
@@ -796,22 +782,39 @@ pub(crate) fn key(name: &str) -> String {
 }
 
 impl crate::Manifest {
-    /// A source used for a send or a page must always return one result.
+    /// The sources of `dataActor` whose resources can show each value of an async iterator.
     pub fn declare_actor_reads(&self, plan: &Plan, text: &mut String) {
-        let keys: Vec<_> = self
-            .data_actor()
-            .into_iter()
-            .filter(|name| {
-                !plan
-                    .resource_pages
-                    .iter()
-                    .any(|page| plan.str(plan.resource(page.resource).source) == name)
-            })
-            .map(|name| serde_json::json!(name).to_string())
-            .collect();
-        if !keys.is_empty() {
-            let names = keys.join(" | ");
-            writeln!(text, "\nexport interface __ActorReads extends Record<Exclude<ResourceSource & ({names}), MutationSource>, true> {{}}").unwrap();
-        }
+        declare_reads(self.data_actor(), plan, text);
+    }
+}
+
+/// The sources whose resources can show each value of an async iterator while `app.ts` reads a
+/// module's stream. Linux, Windows and the web keep one iterator for each resource and
+/// none for a row.
+pub(crate) fn declare_stream_reads(plan: &Plan, text: &mut String) {
+    let row = |name: &str| {
+        let mut rows = plan.resources.iter().filter(|r| r.each.len != 0);
+        rows.any(|r| plan.str(r.source) == name)
+    };
+    let sources = exact_core_plan::app_sources(plan);
+    let sources = sources.into_iter().filter(|name| !row(name)).collect();
+    declare_reads(sources, plan, text);
+}
+
+/// A source used for a send or a page must always return one result.
+fn declare_reads(sources: Vec<String>, plan: &Plan, text: &mut String) {
+    let keys: Vec<_> = sources
+        .into_iter()
+        .filter(|name| {
+            !plan
+                .resource_pages
+                .iter()
+                .any(|page| plan.str(plan.resource(page.resource).source) == name)
+        })
+        .map(|name| serde_json::json!(name).to_string())
+        .collect();
+    if !keys.is_empty() {
+        let names = keys.join(" | ");
+        writeln!(text, "\nexport interface __ActorReads extends Record<Exclude<ResourceSource & ({names}), MutationSource>, true> {{}}").unwrap();
     }
 }

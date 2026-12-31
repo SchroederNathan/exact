@@ -1,3 +1,7 @@
+/// Whether a program linked for an app plays motion, whatever kind of program it is.
+#[allow(dead_code)]
+const LINKED_MOTION: bool = cfg!(feature = "uniform");
+
 #[derive(Default)]
 struct Options {
     #[cfg(feature = "notifications")]
@@ -104,6 +108,12 @@ impl Options {
         }
     }
 
+    #[allow(dead_code)]
+    fn linked_motion(mut self, plan: &exact_plan::Plan) -> Self {
+        self.motion::<LINKED_MOTION>(plan);
+        self
+    }
+
     fn motion<const MOTION: bool>(&mut self, plan: &exact_plan::Plan) {
         if MOTION {
             self.gesture = Some(gesture::attach);
@@ -180,6 +190,67 @@ fn window(
     #[cfg(feature = "tray")]
     if let Some(spec) = &mut options.tray {
         spec.launches = options.entry.launches();
+        spec.hidden = options.entry.at_login();
     }
     glib::MainContext::default().block_on(session(name, options, launch))
+}
+
+impl Options {
+    /// The font of the app's window, once there is one.
+    fn font(&self) -> impl FnOnce(&Window) -> text::Font + use<> {
+        let plain = self.skip_theme_row;
+        #[cfg(feature = "commands")]
+        let slider = self.slider;
+        move |window| {
+            let context = window.pango_context();
+            let [row, edges] = text::theme_row(plain);
+            text::Font {
+                row,
+                edges,
+                #[cfg(feature = "commands")]
+                slider: slider.then(forms::slider_height).unwrap_or_default(),
+                #[cfg(not(feature = "commands"))]
+                slider: 0.,
+                round: context.is_round_glyph_positions(),
+                theme: Some(context.font_description().unwrap_or_default()),
+            }
+        }
+    }
+}
+
+/// Runs compiled-code `exact_app::platform::main_thread` closures on the GTK main loop,
+/// lending a live `*mut GtkWindow` pointer for the duration of the closure only.
+#[cfg(feature = "app-code")]
+fn gtk_platform_main(window: &Window) -> crate::app_code::DesktopPlatformMainHook {
+    use gtk4::glib::translate::ToGlibPtr;
+    let weak = glib::SendWeakRef::from(window.downgrade());
+    std::sync::Arc::new(move |closure, done| {
+        let pending = crate::app_code::PendingMainClosure::new(closure, done);
+        let weak = weak.clone();
+        glib::MainContext::default().invoke(move || {
+            let Some(win) = weak.upgrade() else {
+                pending.cancel("GTK window closed");
+                return;
+            };
+            let mut handles = exact_library_session::abi::PlatformHandles::empty(
+                exact_library_session::abi::platform_kind::LINUX,
+            );
+            let ptr: *mut gtk4::ffi::GtkWindow = win.to_glib_none().0;
+            handles.linux_gtk_window = ptr.cast();
+            pending.run(&handles);
+            drop(win);
+        });
+    })
+}
+
+impl WindowState {
+    fn set_background(&self, pixels: Vec<u8>, size: (u32, u32)) -> Result<(), String> {
+        #[cfg(feature = "world-trial")]
+        if let Some(output) = &self.game_output {
+            return output.paint(&self.ground, pixels, size);
+        }
+        let node = Ground::background(pixels, size);
+        self.ground.imp().node.replace(Some(node));
+        Ok(())
+    }
 }

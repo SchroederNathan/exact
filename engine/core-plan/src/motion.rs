@@ -471,6 +471,16 @@ pub fn parse_keyframe_animation(
     is_exit: bool,
     value: &exact_plan::Value,
 ) -> Option<crate::Declaration> {
+    parse_tracks(plan, is_exit, value, false)
+}
+
+#[cfg(not(exact_core_no_std))]
+pub fn parse_tracks(
+    plan: &exact_plan::Plan,
+    is_exit: bool,
+    value: &exact_plan::Value,
+    scene_visibility: bool,
+) -> Option<crate::Declaration> {
     use crate::Declaration;
     use exact_motion::Property;
     use exact_plan::Value;
@@ -546,6 +556,7 @@ pub fn parse_keyframe_animation(
             };
             for (prop, val) in &frame.values {
                 match prop {
+                    Property::Visibility if scene_visibility => {}
                     Property::Opacity => {
                         stop.opacity = Some(finite(val.x)?.clamp(0., 1.).to_bits())
                     }

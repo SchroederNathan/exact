@@ -25,12 +25,21 @@ use std::{borrow::Cow, cell::OnceCell, ops::Range};
 /// The standard package that is TypeScript itself. No host has a provider or a declaration for it.
 pub const CONVEX: &str = "@exact/convex";
 
+/// The part of [`CONVEX`] that sends files. It is a module of its own because it needs `exact:http`.
+pub const CONVEX_UPLOAD: &str = "@exact/convex/upload";
+
+/// The part of [`CONVEX`] that keeps a sign-in in a web page.
+pub const CONVEX_STORAGE: &str = "@exact/convex/storage";
+
 /// Why a function outside the session actor cannot use [`CONVEX`].
 pub const CONVEX_NEEDS_ACTOR: &str = "`@exact/convex` keeps a connection open, which needs a session actor. In app.json, name its functions in `dataActor`, as in \"dataActor\": {\"scope\": \"session-reset\", \"sources\": [\"messages\"]}.";
 
 /// Why a web app that inlines its `app.ts` cannot use [`CONVEX`].
 pub const CONVEX_NEEDS_MODULE: &str =
     "`@exact/convex` runs in the page. In app.json, add \"modules\": [\"app-sources\"].";
+
+/// Why a native host cannot use the browser store of [`CONVEX`].
+pub const CONVEX_KEPT_IN_PAGE: &str = "`keptInStorage` of `@exact/convex` needs a web page. On Linux, iOS and macOS, pass `convexAccount` the `read`, `write` and `remove` of `exact:secrets` for a `secret.keep` name. Test a web app with `exact test web`.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {

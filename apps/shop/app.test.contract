@@ -1,0 +1,18 @@
+test "Retry a failed home request":
+  at "/"
+  fail fetch "https://shop.example/api" times 1
+  expect tree has "error-state"
+  expect name "error-retry" == "Retry"
+  answer fetch "https://shop.example/api" method POST with 200 {"data":{"collections":{"nodes":[{"id":"c1","handle":"outer-layers","title":"Outer layers","image":null}]},"products":{"nodes":[]}}}
+  tap "error-retry"
+  expect fetch "https://shop.example/api" method POST times == 2
+  expect tree missing "error-state"
+  expect tree has "home-scroll"
+  expect tree has "collection-chip-0"
+
+test "An empty catalog finishes loading":
+  at "/"
+  answer fetch "https://shop.example/api" method POST with 200 {"data":{"collections":{"nodes":[]},"products":{"nodes":[]}}}
+  expect tree missing "home-loading"
+  expect tree missing "error-state"
+  expect tree has "products-empty"

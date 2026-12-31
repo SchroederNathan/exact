@@ -156,7 +156,7 @@ component App
     column
       text `${limit}`
       Leaf()
-      outlet(nav)
+      outlet
 component Home
   resource shown = fetch(limit) as shape Item[] else empty()
   view

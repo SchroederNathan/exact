@@ -128,6 +128,9 @@ component App:
                 input value=words input=word aria-label="Words" testId="field"
                 button "Leave" press=leave testId="leave"
 `;
+// Give short pages enough visible text for WebKit to paint while the script is held.
+// https://bugs.webkit.org/show_bug.cgi?id=252413
+const instructions = `      text "${'Open the panel to add to the total. '.repeat(10)}"\n`;
 // The browser opens this dialog itself, so a person can act in it before the script arrives. The page
 // records presses alone in one way and presses with edits in another.
 const early = (field = '') => `component App:
@@ -148,7 +151,7 @@ const early = (field = '') => `component App:
         dialog id="panel" aria-label="Panel":
           button "Add" press=add(1) testId="add"
           button "More" press=add(10) testId="more"
-${field}`;
+${field}${instructions}`;
 const field = '          input value=words input=word aria-label="Words" testId="field"\n';
 // The host element around this page is inert, and the page does not see that.
 const embedded = `component App:
@@ -221,7 +224,8 @@ const sites = {
   state words = ""
   action word(value: string):
     words = value.trim()
-`, '', '      input value=words input=word aria-label="Words"\n' + branches(name => `        text ${name === 'about' ? 'item.title' : '"Home"'}\n`),
+`, '', instructions + '      input value=words input=word aria-label="Words"\n'
+    + branches(name => `        text ${name === 'about' ? 'item.title' : '"Home"'}\n`),
     `${routes}type Item = {\n  title: string,\n}\nsource read(id: string) -> Item:\n  url "https://routes.example/items/{id}"\n`),
 };
 // Every other thing a person can do, on the page and in its dialog. A person's drags reach a list, a
@@ -436,7 +440,8 @@ const forced = (node, place) => Promise.all(['text', 'area', 'check', 'switch', 
     else n.value = n.type === 'range' ? '9' : n.localName === 'select' ? 'l' : 'forced';
     for (const type of ['input', 'change']) n.dispatchEvent(new Event(type, {bubbles: true}));
   })));
-const start = 'a b false false 5 s 0', focused = page => page.evaluate(() => document.activeElement.id);
+const start = 'a b false false 5 s 0';
+const focused = page => page.evaluate(() => document.activeElement.id || document.activeElement.dataset.testid);
 
 for (const engine of engines) for (const mode of modes) {
   test(`${engine} ${mode}: the controls of a modal dialog in an inert part take input`, async () => {
@@ -475,12 +480,15 @@ for (const engine of engines) for (const mode of modes) {
       await page.keyboard.press('F2');
       await page.keyboard.press('F4');
       await keys('ArrowRight')(page, node('side-a'));
-      return [live, off, ...(await read()).split(' ').slice(-2)];
+      return [live, off, await focused(page), ...(await read()).split(' ').slice(-2)];
     };
     const text = html[`page ${mode}`];
-    expect(await visit(engine, text, check)).toEqual(['live', '', 'l', '10']);
-    expect(await visit(engine, ancestors(text), check)).toEqual(['', '', 's', '0']);
-    expect((await visit(engine, nothing(text), check))[3]).not.toBe('10');
+    // In Safari on macOS a mouse press leaves focus on the dialog unless the action moves it.
+    // https://bugs.webkit.org/show_bug.cgi?id=260480#c4
+    const pressed = id => engine === 'webkit' && process.platform === 'darwin' ? 'panel' : id;
+    expect(await visit(engine, text, check)).toEqual(['live', pressed('aim-off'), 'side-b', 'l', '10']);
+    expect(await visit(engine, ancestors(text), check)).toEqual([pressed('aim'), pressed('aim-off'), 'side-a', 's', '0']);
+    expect(await visit(engine, nothing(text), check)).toEqual(['live', pressed('aim-off'), 'side-b', 'l', '110']);
   }, 60000);
 
   test(`${engine} ${mode}: buttons of one shape act in the dialog`, async () => {
@@ -534,6 +542,7 @@ for (const engine of engines) for (const [name, door] of Object.entries(doors)) 
       await press(page, node('add'));
       // This press comes from a script, so nothing refuses it. It runs last.
       await node('mark').evaluate(n => n.click());
+      expect(await read()).toBe('0');
       load();
       await page.waitForFunction(() => +document.querySelector('[data-testid=read]').textContent >= 100);
       return read();

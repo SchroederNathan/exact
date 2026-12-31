@@ -79,10 +79,10 @@ final class ExactTextDocument: NSDocument {
   }
 }
 
-extension SessionView: NSMenuItemValidation {
+extension SessionView {
   fileprivate var workspace: MacWorkspace? { workspaceStorage as? MacWorkspace }
 
-  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+  func validateWorkspaceItem(_ item: NSMenuItem) -> Bool {
     guard let workspace, appOpenDialogsCount(self) == 0 else { return false }
     switch item.action {
     case #selector(toggleWorkspaceTable(_:)):
@@ -221,7 +221,11 @@ extension MacWorkspace: NSWindowDelegate {
       zip(candidates, windows).allSatisfy { !$0.retired && $0.window === $1 }
     }
     guard let choices = MacReview(dirty, choose: { $0.workspace?.choice() ?? .cancel }),
-      stillOpen(), windows.allSatisfy({ $0.attachedSheet == nil })
+      stillOpen(),
+      windows.allSatisfy({ window in
+        guard let sheet = window.attachedSheet else { return true }
+        return quitting && !sheet.preventsApplicationTerminationWhenModal
+      })
     else {
       resumeEditing()
       return .terminateCancel
@@ -229,7 +233,12 @@ extension MacWorkspace: NSWindowDelegate {
     // The sheets block new edits in every reviewed window, including the clean ones.
     let sheets = windows.map { window in
       let sheet = ReviewSheet(saving: !choices.saves.isEmpty)
-      window.beginSheet(sheet)
+      if window.attachedSheet != nil {
+        // A normal sheet would wait behind the alert that allowed Quit.
+        window.beginCriticalSheet(sheet)
+      } else {
+        window.beginSheet(sheet)
+      }
       return sheet
     }
     func cancelled() -> Bool { sheets.contains(where: \.cancelled) }

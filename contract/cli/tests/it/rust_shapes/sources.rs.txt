@@ -64,11 +64,15 @@ impl ContractValue for Hud {
     fn from_value(value: &::exact_plan::Value) -> ::core::option::Option<Self> {
         let ::exact_plan::Value::Record(fields) = value else { return None };
         if fields.len() != 4 { return None; }
+        let field0 = ContractValue::from_value(&fields[0])?;
+        let field1 = ContractValue::from_value(&fields[1])?;
+        let field2 = ContractValue::from_value(&fields[2])?;
+        let field3 = ContractValue::from_value(&fields[3])?;
         Some(Self {
-            score: ContractValue::from_value(&fields[0])?,
-            label: ContractValue::from_value(&fields[1])?,
-            note: ContractValue::from_value(&fields[2])?,
-            tags: ContractValue::from_value(&fields[3])?,
+            score: field0,
+            label: field1,
+            note: field2,
+            tags: field3,
         })
     }
 }
@@ -81,28 +85,75 @@ impl ::core::convert::TryFrom<&::exact_plan::Value> for Hud {
         Self::from_value(v).ok_or("not a Hud")
     }
 }
+impl ::exact_plan::value::EncodeValue for Hud {
+    fn write_value(&self, out: &mut ::std::vec::Vec<::core::primitive::u8>) {
+        ::exact_plan::value::record_header(4, out);
+        ::exact_plan::value::EncodeValue::write_value(&self.score, out);
+        ::exact_plan::value::EncodeValue::write_value(&self.label, out);
+        ::exact_plan::value::EncodeValue::write_value(&self.note, out);
+        ::exact_plan::value::EncodeValue::write_value(&self.tags, out);
+    }
+}
 
 /// Typed dispatch interface for app-owned Contract sources (`LLP 1260.000`).
 pub trait Sources {
     fn load_stats(&mut self, arg0: ::std::string::String, arg1: ::core::primitive::f64) -> ::core::result::Result<Hud, ::std::string::String>;
 }
+
+#[derive(Debug, PartialEq)]
+pub enum SourceError {
+    UnknownSource(::std::string::String),
+    BadArguments(::std::string::String),
+    Unavailable(::std::string::String),
+}
+
 pub fn dispatch_source<S: Sources>(
     sources: &mut S,
     name: &::core::primitive::str,
     args: &[::exact_plan::Value],
 ) -> ::core::result::Result<::exact_plan::Value, ::std::string::String> {
+    dispatch_value(sources, name, args).map_err(|error| match error {
+        SourceError::UnknownSource(s) => ::std::format!("unknown source `{s}`"),
+        SourceError::BadArguments(s) | SourceError::Unavailable(s) => s,
+    })
+}
+pub fn dispatch_value<S: Sources>(
+    sources: &mut S,
+    name: &::core::primitive::str,
+    args: &[::exact_plan::Value],
+) -> ::core::result::Result<::exact_plan::Value, SourceError> {
     match name {
         "loadStats" => {
             if args.len() != 2 {
-                return ::core::result::Result::Err(::std::format!("source `loadStats` expects 2 args, got {}", args.len()));
+                return ::core::result::Result::Err(SourceError::BadArguments(::std::format!("source `loadStats` expects 2 args, got {}", args.len())));
             }
             let arg0: ::std::string::String = ContractValue::from_value(&args[0])
-                .ok_or_else(|| ::std::string::String::from("source `loadStats` arg 0 type mismatch"))?;
+                .ok_or_else(|| SourceError::BadArguments(::std::string::String::from("source `loadStats` arg 0 type mismatch")))?;
             let arg1: ::core::primitive::f64 = ContractValue::from_value(&args[1])
-                .ok_or_else(|| ::std::string::String::from("source `loadStats` arg 1 type mismatch"))?;
-            let answer = sources.load_stats(arg0, arg1)?;
+                .ok_or_else(|| SourceError::BadArguments(::std::string::String::from("source `loadStats` arg 1 type mismatch")))?;
+            let answer = sources.load_stats(arg0, arg1).map_err(SourceError::Unavailable)?;
             ::core::result::Result::Ok(ContractValue::to_value(&answer))
         }
-        other => ::core::result::Result::Err(::std::format!("unknown source `{other}`")),
+        other => ::core::result::Result::Err(SourceError::UnknownSource(other.into())),
+    }
+}
+pub fn dispatch_source_bytes<S: Sources>(
+    sources: &mut S,
+    name: &::core::primitive::str,
+    args: &[::exact_plan::Value],
+) -> ::core::result::Result<::std::vec::Vec<::core::primitive::u8>, SourceError> {
+    match name {
+        "loadStats" => {
+            if args.len() != 2 {
+                return ::core::result::Result::Err(SourceError::BadArguments(::std::format!("source `loadStats` expects 2 args, got {}", args.len())));
+            }
+            let arg0: ::std::string::String = ContractValue::from_value(&args[0])
+                .ok_or_else(|| SourceError::BadArguments(::std::string::String::from("source `loadStats` arg 0 type mismatch")))?;
+            let arg1: ::core::primitive::f64 = ContractValue::from_value(&args[1])
+                .ok_or_else(|| SourceError::BadArguments(::std::string::String::from("source `loadStats` arg 1 type mismatch")))?;
+            let answer = sources.load_stats(arg0, arg1).map_err(SourceError::Unavailable)?;
+            ::core::result::Result::Ok(::exact_plan::value::EncodeValue::value_bytes(&answer))
+        }
+        other => ::core::result::Result::Err(SourceError::UnknownSource(other.into())),
     }
 }

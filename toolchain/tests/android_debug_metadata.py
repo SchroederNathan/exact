@@ -206,3 +206,104 @@ class AndroidDebugMetadata:
             return sizes
 
         self.assertEqual(splits("new"), splits("old"))
+
+    @unittest.skipUnless(os.getenv("ANDROID_HOME") and os.getenv("EXACT_BUNDLETOOL"),
+                         "needs Android SDK and pinned bundletool")
+    def test_play_bundle_ships_16k_aligned_app_code_and_debug_metadata_for_every_abi(self):
+        sdk = Path(os.environ["ANDROID_HOME"])
+        def newest(folder):
+            versions = (path for path in folder.iterdir() if path.is_dir() and re.match(r"[0-9]", path.name))
+            return max(versions, key=lambda path: tuple(map(int, re.findall(r"[0-9]+", path.name))))
+
+        build_tools = newest(sdk / "build-tools")
+        ndk = newest(sdk / "ndk")
+        host = "darwin-x86_64" if sys.platform == "darwin" else "linux-x86_64"
+        tools = ndk / "toolchains/llvm/prebuilt" / host / "bin"
+        framework = sdk / "platforms/android-36/android.jar"
+        root = self.root
+        raw = root / "raw-multi"
+        prepared, meta = self.prepared("android")
+        run = release.run
+        meta["rehearsal"] = True
+
+        # Configure the app with app.rs and both arm64-v8a and armeabi-v7a ABIs.
+        (self.app / "app.rs").write_text("exact_app::export!(Shop: greeting);\n")
+        (self.app / "app.json").write_text(json.dumps({
+            "app": {"id": "dev.exact.shop", "name": "Shop"},
+            "host": {"android": {"abis": ["arm64-v8a", "armeabi-v7a"]}},
+        }))
+        meta["source"] = release.source_id(self.app)
+
+        for folder in (raw / "lib/arm64-v8a", raw / "lib/armeabi-v7a",
+                       raw / "debug/arm64-v8a", raw / "debug/armeabi-v7a",
+                       raw / "unstripped/arm64-v8a", raw / "unstripped/armeabi-v7a",
+                       raw / "dex", root / "classes-m", root / "res-m/values", raw / "assets"):
+            folder.mkdir(parents=True)
+
+        host_c = root / "host_m.c"
+        host_c.write_text("int exact_host_entry(int x) { return x + 1; }\n")
+        code_c = root / "app_code_m.c"
+        code_c.write_text("const void *exact_app_libraries(void) { return (const void *)0; }\n")
+
+        # 4 KiB-aligned armeabi-v7a library must be refused by elf_sections (16 KiB required).
+        bad_arm32 = root / "bad_4k.so"
+        run(tools / "armv7a-linux-androideabi29-clang", "-shared", "-fpic", "-g1",
+            "-Wl,--build-id=sha1", "-Wl,-z,max-page-size=4096", code_c, "-o", bad_arm32)
+        with self.assertRaisesRegex(ValueError, "16 KiB"):
+            release.elf_sections(bad_arm32.read_bytes())
+
+        for abi, cc in (("arm64-v8a", "aarch64-linux-android29-clang"),
+                        ("armeabi-v7a", "armv7a-linux-androideabi29-clang")):
+            for name, src in (("libexact_android.so", host_c), ("libexact_app_code.so", code_c)):
+                full = raw / "unstripped" / abi / name
+                stripped = raw / "lib" / abi / name
+                debug = raw / "debug" / abi / f"{name}.dbg"
+                run(tools / cc, "-shared", "-fpic", "-g1",
+                    "-Wl,--build-id=sha1", "-Wl,-z,max-page-size=16384", src, "-o", full)
+                run(tools / "llvm-objcopy", "--only-keep-debug", full, debug)
+                run(tools / "llvm-strip", "--strip-all", "-o", stripped, full)
+
+        java = root / "FixtureM.java"
+        java.write_text("package dev.exact.shop; public class FixtureM extends android.app.Activity {}\n")
+        run("javac", "-source", "8", "-target", "8", "-classpath", framework, "-d", root / "classes-m", java)
+        run(build_tools / "d8", "--lib", framework, "--min-api", "29", "--release", "--output",
+            raw / "dex", root / "classes-m/dev/exact/shop/FixtureM.class")
+        manifest = root / "AndroidManifestM.xml"
+        manifest.write_text(self.android_xml(29))
+        (root / "res-m/values/fixture.xml").write_text('<resources><color name="fixture_color">#333366</color></resources>')
+        (raw / "assets/app.plan").write_bytes(b"fixture plan multi")
+        run(build_tools / "aapt2", "compile", "--dir", root / "res-m", "-o", root / "compiled-m.zip")
+        proto = root / "resources-m.apk"
+        run(build_tools / "aapt2", "link", "--proto-format", "-I", framework, "--manifest", manifest,
+            "-A", raw / "assets", root / "compiled-m.zip", "-o", proto)
+        worker.write_module(raw, proto, prepared, meta)
+        approval = release.seal(prepared, meta)
+        self.assertIn("app_code", meta)
+        self.assertIn("armeabi-v7a:native", meta)
+        self.assertIn("armeabi-v7a:app_code", meta)
+
+        store = root / "fixture-m.p12"
+        bundletool = os.environ["EXACT_BUNDLETOOL"]
+        env = {key: os.environ[key] for key in ("PATH", "HOME", "JAVA_HOME") if key in os.environ}
+        env.update(EXACT_BUNDLETOOL=bundletool, EXACT_STORE_KEYSTORE=str(store),
+                   EXACT_STORE_ALIAS="fixture", EXACT_STORE_PASSWORD="fixture-only")
+        out = root / "play-multi-out"
+        with patch.dict(os.environ, env, clear=True), patch.object(Path, "cwd", return_value=self.app):
+            run("keytool", "-genkeypair", "-alias", "fixture", "-keystore", store,
+                "-storepass:env", "EXACT_STORE_PASSWORD", "-keyalg", "RSA", "-dname", "CN=Fixture")
+            os.environ["EXACT_STORE_CERT_SHA256"] = release.digest(run(
+                "keytool", "-exportcert", "-alias", "fixture", "-keystore", store,
+                "-storepass:env", "EXACT_STORE_PASSWORD", binary=True))
+            release.main("android", str(prepared), approval, str(out), "1.0", "1", "export")
+
+        with ZipFile(out / "app.aab") as aab:
+            names = set(aab.namelist())
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                for lib in ("libexact_android.so", "libexact_app_code.so"):
+                    self.assertIn(f"base/lib/{abi}/{lib}", names)
+                    self.assertIn(f"BUNDLE-METADATA/com.android.tools.build.debugsymbols/{abi}/{lib}.dbg", names)
+        with ZipFile(out / "symbols.zip") as syms:
+            names = set(syms.namelist())
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                for lib in ("libexact_android.so", "libexact_app_code.so"):
+                    self.assertIn(f"{abi}/{lib}", names)

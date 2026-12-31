@@ -1,10 +1,17 @@
 use super::*;
 
-fn lower_metered(source: &str, mut meter: SharingMeter) -> (exact_plan::Plan, SharingMeter) {
+fn lower_metered(source: &str, meter: SharingMeter) -> (exact_plan::Plan, SharingMeter) {
     let file = contract_syntax::parse(source).unwrap();
     let checked =
         contract_types::check_all_expanded(&file, false, crate::tags::style, None).unwrap();
     contract_analyze::check(&checked).unwrap();
+    lower_checked(&checked, meter)
+}
+
+fn lower_checked(
+    checked: &contract_types::Checked<'_>,
+    mut meter: SharingMeter,
+) -> (exact_plan::Plan, SharingMeter) {
     let mut cx = crate::cx::LowerCx::default();
     let (plan, _) = crate::lower_with_sites(
         checked.file,
@@ -127,4 +134,48 @@ component Badge
         uses_local_in_map,
         "callback parameter `x` must shadow outer `x` and remain a local load"
     );
+}
+
+#[test]
+fn path_choice_visits_each_arm_once_even_when_only_a_suffix_matches() {
+    let source = r#"routes nav:
+  home "/"
+    red "/red/:id"
+    blue "/blue/:id"
+component App:
+  state flag = false
+  state item = "a"
+  state other = "b"
+  action visit:
+    nav = push(nav, flag ? path("red", other) : path("blue", item))
+  view:
+    button "Visit" press=visit
+"#;
+    for n in [8, 32, 128] {
+        for split in [1, n / 2, n - 1] {
+            // Build the chain in the AST. The parser admits 64 nested expressions.
+            let file = contract_syntax::parse(source).unwrap();
+            let mut checked =
+                contract_types::check_all_expanded(&file, false, crate::tags::style, None).unwrap();
+            let contract_syntax::Stmt::Assign {
+                expr: Expr::Call(_, args, _),
+                ..
+            } = &mut checked.expanded.root.actions[0].body[0]
+            else {
+                unreachable!()
+            };
+            let Expr::Ternary(test, red, blue, span) = args.pop().unwrap() else {
+                unreachable!()
+            };
+            let mut choice = *blue.clone();
+            for i in (0..n - 1).rev() {
+                let path = if i < split { &red } else { &blue };
+                choice = Expr::Ternary(test.clone(), path.clone(), Box::new(choice), span);
+            }
+            args.push(choice);
+            let (plan, meter) = lower_checked(&checked, SharingMeter::default());
+            assert_eq!(meter.path_arms, n, "{n} paths, split at {split}");
+            assert_eq!(crate::routes::encoders(&plan), split + 1);
+        }
+    }
 }

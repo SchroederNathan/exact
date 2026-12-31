@@ -5,10 +5,11 @@ use exact_scene::Snapshot;
 use exact_scene::{NativeDecision, Observed};
 #[cfg(all(exact_native, exact_access_focus))]
 mod access_focus;
-mod delivery;
+pub(crate) mod delivery;
 pub(crate) mod fields;
 #[cfg(any(
     all(exact_native, exact_android_frames),
+    exact_reader_links,
     exact_reader_lost,
     feature = "document-reader"
 ))]
@@ -278,7 +279,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if Self::mounted_item(scene, t).is_none() {
                 return false;
             }
-            if finish.is_some() || ends_press {
+            if finish.is_some()
+                || ends_press
+                || cfg!(exact_mac_before_unload) && kind == E::Beforeunload
+            {
                 return true;
             }
             // A page loads on behind other content.
@@ -349,6 +353,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             (node.flags & exact_scene::flag::DISABLED == 0 || kind == E::Toggle)
                 && (!scene.inert(t.node)
                     || chrome && scene.accepts_target(t)
+                    // The window toolbar reports its display mode under its own cover.
+                    || cfg!(all(exact_host_appkit, any(not(exact_core_product), exact_bar_placement)))
+                        && kind == E::ControlChange
+                        && scene.role(t.node) == Some(exact_scene::Role::Toolbar)
+                        && scene.row::<exact_scene::Covered>(t.node).is_some()
+                        && !scene.authored_inert(t.node)
+                        && scene.parent(t.node).is_some_and(|parent| {
+                            scene.row::<exact_scene::Chrome>(parent).is_some() && !scene.inert(parent)
+                        })
                     || matches!(kind, E::Load | E::Message)
                         && matches!(Kind::of(node.kind), Some(Kind::NativeView | Kind::WebView))
                         && !scene.authored_inert(t.node)
@@ -382,11 +395,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let ends = false;
             // Nobody gives this input, so an inert or a disabled element hears it too.
             #[cfg(feature = "intersections")]
-            let ends =
-                ends || matches!(action, FieldAction::Intersect { .. } | FieldAction::Resize);
+            let ends = ends
+                || matches!(
+                    action,
+                    FieldAction::Intersect { .. } | FieldAction::Resize | FieldAction::Truncation
+                );
             let kind = match action {
                 #[cfg(feature = "intersections")]
-                FieldAction::Intersect { .. } | FieldAction::Resize => None,
+                FieldAction::Intersect { .. } | FieldAction::Resize | FieldAction::Truncation => {
+                    None
+                }
                 #[cfg(feature = "context-input")]
                 FieldAction::ContextMenu => None,
                 FieldAction::Hover(..) => None,
@@ -548,6 +566,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(exact_engine_development)]
             Event::Touch(touch) => self.authored_touch(*touch, writes),
             #[cfg(exact_engine_development)]
+            Event::Capture(reply) => self.authored_capture(reply, writes),
+            #[cfg(exact_engine_development)]
             Event::View(sent) => self.authored_view_event(sent, writes),
             #[cfg(exact_engine_development)]
             Event::Module { event, payload } => self.authored_module_event(event, payload, writes),
@@ -558,8 +578,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             | Event::Reveal { .. }
             | Event::Pan { .. }
             | Event::Touch(_)
+            | Event::Capture(_)
             | Event::View(_)
             | Event::Module { .. } => Verdict::AppRefused,
+            #[cfg(not(any(feature = "motion-results", exact_core_product, exact_core_no_std)))]
+            Event::MotionEnd { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
                     return Verdict::AppRefused;
@@ -766,7 +789,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 motion,
                 position,
             } => {
-                let result = self.scroll_event(*node, *motion, writes);
+                let result = self.scroll_event(*node, *motion, position.is_none(), writes);
                 *position = result.ok().flatten();
                 result.map_or_else(|v| v, |_| Verdict::Accepted)
             }
@@ -976,6 +999,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         NativeDecision::new(request, target.node, target.generation, 0);
                 }
                 verdict
+            }
+            #[cfg(exact_mac_before_unload)]
+            NativeEvent::Beforeunload => {
+                self.dispatch_native_dialog(target, event_kind, request, value, writes)
             }
             NativeEvent::Activate
             | NativeEvent::Close

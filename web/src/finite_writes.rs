@@ -102,6 +102,24 @@ impl Graph {
         }
     }
 
+    /// The graph links each arm to its parent. Only the children of a call read their caller's
+    /// rows instead, and so do the arms inside them.
+    pub(super) fn follow_fills(&mut self, plan: &Plan) {
+        if plan.component_use_frames.is_empty() {
+            return;
+        }
+        for arm in plan.component_use_frames.iter().filter_map(|f| f.slot_arm) {
+            let outer = plan.lexical_arm(Some(arm), 0);
+            self.scopes[arm.0 as usize] =
+                outer.map_or(self.clean, |(id, _)| self.arms + id.0 as usize);
+        }
+        for parent in &mut self.outer_arms {
+            if *parent != self.clean {
+                *parent = self.scopes[*parent - self.arms];
+            }
+        }
+    }
+
     /// End a value's way at the check of its site, which refuses what is not finite.
     pub(super) fn stop(&mut self, plan: &Plan, ty: TypesId, site: Site, value: usize) {
         let checks = holds_number(plan, ty) && !known(plan, ty, site);
@@ -136,14 +154,7 @@ fn checks(plan: &Plan, action: ActionsId, param: ParamsId) -> bool {
 
 fn reached(plan: &Plan) -> Result<HashSet<Site>, String> {
     let mut graph = Graph::new(plan)?;
-    let frame = |graph: &Graph, arm: usize, depth: usize| {
-        let arms = plan.lexical_arms(Some(exact_plan::ArmsId(arm as u32)));
-        arms.get(depth)
-            .map_or(graph.clean, |(arm, _)| graph.arms + arm.0 as usize)
-    };
-    let arms = 0..plan.arms.len();
-    graph.scopes = arms.clone().map(|arm| frame(&graph, arm, 0)).collect();
-    graph.outer_arms = arms.map(|arm| frame(&graph, arm, 1)).collect();
+    graph.follow_fills(plan);
     graph.numbers = Some(Numbers {
         origin: graph.value([]),
         checks: Vec::new(),

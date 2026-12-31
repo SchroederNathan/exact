@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-mod authored_scroll;
+pub(crate) mod authored_scroll;
 mod edits;
 mod focus;
 mod headers;
@@ -283,6 +283,7 @@ pub(super) struct DevState {
     transport: Option<Box<transport::Recorder>>,
     pub(super) authored: bool,
     views: Option<Rc<BTreeMap<String, views::View>>>,
+    captures: Vec<(Mount, String, CanvasCapture)>,
     focused: Option<Mount>,
     /// The finger of a test's drag, from its touch to its lift.
     contact: Option<touch::Contact>,
@@ -304,8 +305,8 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
-    /// Which axis each authored drag used before the latest layout.
-    pub(super) drag_axes: BTreeMap<SlotId, bool>,
+    /// The reporting axis and bottom attachment before the latest layout.
+    pub(super) drag_axes: BTreeMap<SlotId, authored_scroll::Drag>,
     list_error: Option<String>,
     offline_images: Option<Box<offline_images::Images>>,
     sizes: Option<Box<viewport::Sizes>>,
@@ -322,6 +323,7 @@ impl DevState {
             transport: None,
             authored: false,
             views: None,
+            captures: Vec::new(),
             focused: None,
             contact: None,
             timed_out: Vec::new(),

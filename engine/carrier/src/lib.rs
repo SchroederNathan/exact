@@ -99,10 +99,12 @@ impl<D: DataSource> Adapter<D> {
             }
         };
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            host::answer(&mut self.0, source, &args, host)
+            self.0.answer_bytes(source, &args, |data, source, args| {
+                host::answer(data, source, args, host)
+            })
         }));
         match ran {
-            Ok(Ok(value)) => Reply::Called(Ok(value.to_bytes())),
+            Ok(Ok(bytes)) => Reply::Called(Ok(bytes)),
             Ok(Err(error)) => failed(kind(&error), &error),
             Err(panic) => {
                 let said = (panic.downcast_ref::<&str>().map(|s| s.to_string()))

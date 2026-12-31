@@ -3,18 +3,23 @@ package exact.android
 import android.net.http.HttpException
 import android.net.http.NetworkException
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ProtocolException
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.channels.ServerSocketChannel
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
+import kotlin.concurrent.thread
 
 private fun requireTrue(condition: Boolean, message: () -> String) {
     if (!condition) throw AssertionError(message())
@@ -44,6 +49,7 @@ private class TestNetworkException(
  * 3. `HttpTransport.execute` registers a per-request entry before starting the backend so inline
  *    completion, cancel-before-handle-install, and completion-during-cancel leave zero leaked
  *    active handles.
+ * 4. A write that lost its connection is not sent again.
  */
 object HttpTransportTest {
     @JvmStatic
@@ -70,6 +76,8 @@ object HttpTransportTest {
         testLaunchCleanup()
         testCancelDuringSetupSendsNoBody()
         testSourceLimitsReachTheBackend()
+        testWritesReachTheBackend()
+        testPooledBackendSendsAWriteOnce()
         if (args.isNotEmpty()) testShopPost(args.single())
         println("HttpTransportTest: all cases passed")
     }
@@ -108,6 +116,7 @@ object HttpTransportTest {
         var sentBody: ByteArray? = null
         var onStart: () -> Unit = {}
         val limits = mutableListOf<Int>()
+        val writes = mutableListOf<Boolean>()
 
         override fun executeWithin(
             limitMs: Int,
@@ -115,12 +124,14 @@ object HttpTransportTest {
             url: String,
             headers: List<Pair<String, String>>,
             body: ByteArray,
+            writes: Boolean,
             maxBytes: Int,
             priority: Int,
             withdrawn: () -> Boolean,
             onDone: (HttpReply) -> Unit,
         ): HttpCallHandle {
             limits.add(limitMs)
+            this.writes.add(writes)
             return execute(method, url, headers, body, maxBytes, priority, onDone)
         }
 
@@ -182,6 +193,91 @@ object HttpTransportTest {
             onAfterReply = {},
         )
         requireEquals(45_000, backend.limits.last(), "limit of a dispatched request")
+    }
+
+    private fun testWritesReachTheBackend() {
+        val backend = LaunchBackend()
+        val coordinator = OwnerHttpCoordinator(HttpTransport(backend, false), {}, { _, _ -> true }, { _, _, _ -> })
+        fun send(marks: Int, preload: CompletableFuture<HttpReply>? = null) {
+            val frame = ByteBuffer.allocate(256).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            frame.putInt(1).putLong(7).putInt(marks or 45_000)
+            for (text in listOf("DELETE", launchUrl)) frame.putInt(text.length).put(text.toByteArray())
+            frame.putInt(0).putInt(0)
+            val sent = HttpTransport.decodeRequestsFrame(frame.array().copyOf(frame.position())).single()
+            requireEquals(marks < 0, sent.picture, "picture")
+            coordinator.dispatch(
+                id = sent.id,
+                method = sent.method,
+                url = sent.url,
+                headers = sent.headers,
+                body = sent.body,
+                limitMs = sent.limitMs,
+                writes = sent.writes,
+                scheduleOwner = { it() },
+                onAfterReply = {},
+                preload = preload,
+            )
+        }
+        send(0)
+        send(1 shl 31)
+        send(1 shl 30)
+        // The launch request whose answer it waited for never went out.
+        send(1 shl 30, CompletableFuture<HttpReply>().apply { cancel(false) })
+        requireEquals(listOf(false, false, true, true), backend.writes.toList(), "writes")
+        requireEquals(List(4) { 45_000 }, backend.limits.toList(), "limits beside the marks")
+    }
+
+    /** `HttpURLConnection` repeats a request when a reused connection closes before the reply. */
+    private fun testPooledBackendSendsAWriteOnce() {
+        val backend = PooledUrlConnectionBackend(parallelism = 1)
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val taken = ConcurrentHashMap<String, AtomicInteger>()
+        val accepts = thread(isDaemon = true) {
+            while (true) {
+                val socket = try { server.accept() } catch (_: IOException) { break }
+                thread(isDaemon = true) { socket.use { answer(it, taken) } }
+            }
+        }
+        fun send(method: String, path: String, body: ByteArray, writes: Boolean): HttpReply {
+            val reply = CompletableFuture<HttpReply>()
+            val url = "http://127.0.0.1:${server.localPort}$path"
+            backend.executeWithin(0, method, url, emptyList(), body, writes, 1024, HTTP_PRIORITY_HIGH, { false }) {
+                reply.complete(it)
+            }
+            return reply.get(5, TimeUnit.SECONDS)
+        }
+        try {
+            for ((method, body) in listOf("POST" to "a ticket", "POST" to "", "PUT" to "", "DELETE" to "")) {
+                requireEquals(200, send("GET", "/warm", ByteArray(0), false).status, "a reply to keep the connection")
+                val path = "/$method-${body.length}"
+                val reply = send(method, path, body.toByteArray(), true)
+                requireEquals(0 to HTTP_FAIL_NETWORK, reply.status to reply.failureKind, "$path is lost")
+                requireEquals(1, taken.getValue(path).get(), "times the server took $path")
+            }
+            send("GET", "/warm", ByteArray(0), false)
+            requireEquals(200, send("GET", "/read", ByteArray(0), false).status, "a read recovers")
+            requireEquals(2, taken.getValue("/read").get(), "times the server took a read")
+        } finally {
+            backend.shutdown()
+            server.close()
+            accepts.join(2_000)
+        }
+    }
+
+    /** Hangs up when it has taken a request for the first time, except one for `/warm`. */
+    private fun answer(socket: Socket, taken: ConcurrentHashMap<String, AtomicInteger>) {
+        val input = socket.getInputStream().buffered()
+        while (true) {
+            val head = StringBuilder()
+            while (!head.endsWith("\r\n\r\n")) head.append(input.read().also { if (it < 0) return }.toChar())
+            val lines = head.lines()
+            val length = lines.firstOrNull { it.startsWith("Content-Length:", true) }
+            input.readNBytes(length?.substringAfter(':')?.trim()?.toInt() ?: 0)
+            val path = lines[0].split(' ')[1]
+            val count = taken.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
+            if (path != "/warm" && count == 1) return
+            socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".toByteArray())
+        }
     }
 
     private fun testSecondSendLeavesOtherRowsAlone() {
@@ -358,12 +454,13 @@ object HttpTransportTest {
                         url: String,
                         headers: List<Pair<String, String>>,
                         body: ByteArray,
+                        writes: Boolean,
                         maxBytes: Int,
                         priority: Int,
                         withdrawn: () -> Boolean,
                         onDone: (HttpReply) -> Unit,
                     ): HttpCallHandle {
-                        backend.executeWithin(limitMs, method, url, headers, body, maxBytes, priority, withdrawn, onDone)
+                        backend.executeWithin(limitMs, method, url, headers, body, writes, maxBytes, priority, withdrawn, onDone)
                         inSetup()
                         if (shutdown) transport.shutdown() else transport.cancel(id)
                         return object : HttpCallHandle {

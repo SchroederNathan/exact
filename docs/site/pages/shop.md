@@ -1,9 +1,13 @@
 # Shop
 
-Alder & Spindle is a clothing shop with a home page, paginated collections,
-search, product pages and a cart. It reads every screen from declared sources
-over one invented storefront API, so it runs without a server: the replies it
-expects are files in its `data/` folder.
+[Softwear](softwear.md) is Exact’s
+official e-commerce showcase. Try it to browse the catalog, check stock,
+apply a discount and place a demo order.
+
+Shop (Alder & Spindle) is the benchmark for paginated collections, search,
+product pages and cart updates. Its tests serve recorded replies from
+`data/`. The storefront address in the source is fictional, so opening the
+app without those replies shows the retry screen.
 
 ## What the app shows
 

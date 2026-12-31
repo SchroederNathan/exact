@@ -201,7 +201,7 @@ pub(super) fn package(
         ctx.options.simulator,
         &app.widget_extension(ctx.manifest),
     )?;
-    let symbols = swift_link::device_symbols(&mut args, ctx.options);
+    let symbols = swift_link::device_symbols(&mut args, ctx.options, None);
     run_swift(&args, ctx.swift_cache_root)?;
     if let Some(path) = symbols {
         swift_link::save_dsym(

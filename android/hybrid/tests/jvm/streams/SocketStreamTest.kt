@@ -273,10 +273,15 @@ internal val socketCases = mapOf<String, (Host) -> Unit>(
     "a server that stalls before the opening ends the wait, and a quiet one after it does not" to { host ->
         host.wakes = false
         for (scheme in listOf("ws", "wss")) {
-            ServerSocket(0).use { server ->
-                server.soTimeout = 3_000
-                host.start(server.address("localhost", scheme), 300)
-                server.accept().use { host.expect(IDLE) }
+            serving { server ->
+                host.start(server.address(scheme = scheme), 300)
+                server.accept().use {
+                    // Wait for the upgrade request or the first TLS handshake record. TLS setup
+                    // can take longer than the read that the server leaves unanswered.
+                    it.soTimeout = 30_000
+                    if (scheme == "ws") it.head() else check(it.getInputStream().read() == 0x16)
+                    host.expect(IDLE)
+                }
             }
         }
         secure { server ->

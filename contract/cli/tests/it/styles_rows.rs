@@ -1246,3 +1246,96 @@ fn position_anchor_checks_a_literal_name_against_the_expanded_tree() {
         refuses(&source, "android", why);
     }
 }
+
+#[test]
+fn only_a_block_can_show_the_first_version_that_fits_and_its_value_is_written_out() {
+    const NAME: &str = "-exact-view-that-fits";
+    let compile = |head: &str, tag: &str| {
+        contract::compile(&format!(
+            "{head}component App\n  state on = true\n  view\n    {tag}\n      text \"Long\"\n      text \"L\"\n"
+        ))
+    };
+    let fits = "-exact-view-that-fits=\"horizontal\"";
+    let style = "style Fits\n  -exact-view-that-fits=\"horizontal\"\nstyle Plain\n  width=80\n";
+    for (head, tag) in [
+        ("", format!("view {fits}")),
+        ("", format!("section {fits}")),
+        ("", format!("view display=\"block\" {fits}")),
+        (
+            "",
+            format!("view display=(on ? \"block\" : \"none\") {fits}"),
+        ),
+        ("", "view -exact-view-that-fits=\"none\"".into()),
+        (style, "view class=Fits".into()),
+    ] {
+        let compiled = compile(head, &tag);
+        assert!(compiled.is_ok(), "{tag}: {:?}", compiled.err());
+    }
+    for (head, tag, says) in [
+        ("", format!("row {fits}"), "put the versions in a `view`"),
+        ("", format!("column {fits}"), "put the versions in a `view`"),
+        (
+            "",
+            format!("view display=\"flex\" {fits}"),
+            "no `display` but `block` or `none`",
+        ),
+        (
+            "",
+            format!("view display=(on ? \"grid\" : \"block\") {fits}"),
+            "no `display` but `block` or `none`",
+        ),
+        (
+            style,
+            "row class=Fits".into(),
+            "put the versions in a `view`",
+        ),
+        (
+            style,
+            "view class=(on ? Fits : Plain)".into(),
+            "takes the literal",
+        ),
+        (
+            "",
+            "view -exact-view-that-fits=(on ? \"horizontal\" : \"none\")".into(),
+            "takes the literal",
+        ),
+        (
+            "",
+            "view -exact-view-that-fits=\"vertical\"".into(),
+            "takes the literal",
+        ),
+        ("", "view view-that-fits=\"horizontal\"".into(), NAME),
+    ] {
+        let error = compile(head, &tag).unwrap_err();
+        assert!(error.message.contains(NAME), "{tag}: {error}");
+        assert!(error.message.contains(says), "{tag}: {error}");
+    }
+}
+
+#[test]
+fn a_table_shows_the_first_version_that_fits_only_inside_a_block() {
+    const FITS: &str = " -exact-view-that-fits=\"horizontal\"";
+    // The style on `tag`, in a block with two tables.
+    let compile = |tag: &str| {
+        let fits = |t| if t == tag { FITS } else { "" };
+        let mut source = format!("component App\n  view\n    view{}\n", fits("view"));
+        for words in ["Long", "L"] {
+            source += &format!("      table{}\n", fits("table"));
+            for part in ["thead", "tbody", "tfoot"] {
+                let [part_fits, row, cell] = [part, "tr", "td"].map(fits);
+                source += &format!("        {part}{part_fits}\n          tr{row}\n            td{cell}\n              text \"{words}\"\n");
+            }
+        }
+        contract::compile(&source)
+    };
+    for tag in ["view", "td"] {
+        let compiled = compile(tag);
+        assert!(compiled.is_ok(), "{tag}: {:?}", compiled.err());
+    }
+    for tag in ["table", "thead", "tbody", "tfoot", "tr"] {
+        let error = compile(tag).unwrap_err();
+        assert_eq!(error.id, "lower-attr-tag", "{tag}: {error}");
+        let says = format!("does not work on a `{tag}`; put it on a `view`");
+        assert!(error.message.contains(&says), "{tag}: {error}");
+    }
+}

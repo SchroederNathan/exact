@@ -1,5 +1,5 @@
 use super::Interner;
-use crate::{Available, ConstraintSpace, LayoutUnit};
+use crate::{Available, ConstraintSpace, LayoutUnit, SubtreeHints};
 
 #[test]
 fn space_interner_shrinks_after_post_burst_release() {
@@ -254,5 +254,40 @@ fn a_flex_container_is_asked_once_for_every_height_offered() {
     ] {
         assert_eq!(same(flex, one, other), once, "{one:?} {other:?}");
         assert!(!same(SubtreeHints::default(), one, other));
+    }
+}
+
+#[test]
+fn a_node_holds_every_greatest_width_it_can() {
+    let px = |px: i32, parts: i32| LayoutUnit::from_raw(px * 64 + parts);
+    let held = |width| {
+        let mut hints = SubtreeHints {
+            node_flags: SubtreeHints::hold(width),
+            ..Default::default()
+        };
+        let held = hints.held_width();
+        assert_eq!(hints.node_px_inline(), held.is_some());
+        hints.let_go();
+        assert_eq!((hints.held_width(), hints.node_px_inline()), (None, false));
+        held
+    };
+    for width in [
+        px(0, 1),
+        px(1_200, 0),
+        px(32_767, 63),
+        px(32_768, 0),
+        px(100_000, 16),
+        px(524_287, 48),
+    ] {
+        assert_eq!(held(width), Some(width));
+    }
+    for width in [
+        px(-1, 0),
+        px(0, 0),
+        px(32_768, 1),
+        px(524_288, 0),
+        px(33_554_431, 0),
+    ] {
+        assert_eq!(held(width), None, "{width:?}");
     }
 }

@@ -51,7 +51,7 @@ extension ExactMacAppDelegate: NSWindowDelegate {
   // A standalone window has no registry to handle the delegate callbacks.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard let window = sender as? ExactWindow else { return true }
-    return !hideMacWindowIfKept(window)
+    return allowsMacClose(window) && !hideMacWindowIfKept(window)
   }
 
   func windowWillClose(_ notification: Notification) {

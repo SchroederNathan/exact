@@ -10,10 +10,12 @@ out="${EXACT_HOURLY_PRODUCTS:?the runner supplies a private directory}/app-data"
 mkdir -p "$out"
 export EXACT_APP_DATA_TRIAL="$out/control" EXACT_APP_DATA_PRODUCT="$out/product"
 cargo test --locked -p exact-static-web --lib -- --ignored --exact app_data::tests::publication::app_data_trial_control app_data::tests::publication::app_data_browser_publications
+EXACT_TS_BUNDLER=bun EXACT_APP_DATA_PRODUCT="$out/product-bun" cargo test --locked -p exact-static-web --lib -- --ignored --exact app_data::tests::publication::app_data_browser_publications
 bun test --timeout 60000 web/tests/app-data-browser.test.mjs web/tests/app-data-trial.test.mjs web/tests/app-visits-browser.test.mjs web/tests/upload-login-browser.test.mjs web/tests/app-client-browser.test.mjs
+EXACT_TS_BUNDLER=bun EXACT_APP_DATA_PRODUCT="$out/product-bun" bun test --timeout 60000 web/tests/app-data-browser.test.mjs web/tests/upload-login-browser.test.mjs web/tests/app-client-browser.test.mjs
 '''
 
-builds = "Build the publisher and the two exported publications before the browser tests start their timers."
+builds = "Build the publisher and the exported publications before the browser tests start their timers."
 exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false
@@ -24,7 +26,7 @@ hourly_seconds = 90.0
 package = "exact-static-web"
 paths = [
     "web", "cli", "apps/web-fixture/data", "tools/browser", "package.json", "bun.lock",
-    "modules/packages/vision/tests/corners.png", "modules/packages/vision/web/vision.mjs",
+    "modules/packages/vision/tests/corners.png", "modules/packages/vision/tests/sideways.jpg", "modules/packages/vision/web/vision.mjs",
     "modules/registry/declarations/photos.json", "modules/registry/declarations/vision.json",
 ]
 requires = [
@@ -32,4 +34,4 @@ requires = [
     'root="${EXACT_TS_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools/esbuild-0.28.2-tsc-7.0.2}"; test -x "$root/bin/esbuild" && { test -x "$root/lib/tsc" || test -x "$root/bin/tsc"; }',
 ]
 
-reason = "Chromium runs an app's own TypeScript on its pages: reads, writes, streams, stored files, uploads, selections, reported visits, the client that `dataActor` keeps and the development test hooks."
+reason = "Chromium runs an app's own TypeScript on its pages: reads, writes, streams, stored files, uploads, selections, reported visits, the client that `dataActor` keeps and the development test hooks. The pages whose code esbuild or Bun can bundle run with each."

@@ -1,6 +1,7 @@
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored --test-threads=1 applier_schema"
 
-exclusive = ["simulator", "target/skelios/simulator-notes-development"]
+builds = "Compile the generated core links of each app in its product directory."
+exclusive = ["simulator", "target/skelios/simulator-notes-development", "build:apple-session"]
 
 prebuilt = ["cache:apple-simulator"]
 

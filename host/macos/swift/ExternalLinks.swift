@@ -100,7 +100,10 @@ class MacLinkControl: SceneControlView, NSDraggingSource {
     guard !rect.isEmpty, let bitmap = owner.bitmapImageRepForCachingDisplay(in: rect) else {
       return nil
     }
+    let node = (owner as? SceneLayerNode)?.nodeId
+    let restore = enclosingSessionView().map { stillMacUniform($0, owner, node) }
     owner.cacheDisplay(in: rect, to: bitmap)
+    restore?()
     // Drawing can change the destination or move the link under another control.
     guard link == destination, acceptsPointerPress(at: origin) else { return nil }
     let writer = NSPasteboardItem()

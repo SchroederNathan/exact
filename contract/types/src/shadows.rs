@@ -23,6 +23,7 @@ pub(crate) fn stdlib_reserves_name(name: &str) -> bool {
                 | LangOf
                 | Normalize
                 | FoldAccents
+                | FoldLatinAccents
                 | Graphemes
                 | IsIdeographic
         )

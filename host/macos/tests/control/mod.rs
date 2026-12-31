@@ -1,10 +1,11 @@
 use super::package::Control;
 use super::workspace_root;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod dials;
+mod steps;
 mod uniform;
 
 /// A picture as rows of blue, green and red.
@@ -113,6 +114,12 @@ fn run_snapshot_probe(source: String) {
     assert!(run.success());
 }
 
+fn snapshot_target() -> PathBuf {
+    std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root().join("target"))
+}
+
 #[test]
 #[ignore = "captures an AppKit toolbar on an unlocked display"]
 fn window_snapshot_includes_toolbar_search_and_first_row() {
@@ -123,7 +130,7 @@ fn window_snapshot_includes_toolbar_search_and_first_row() {
         include_str!("toolbar.contract").replace("SERVER", "127.0.0.1"),
     )
     .unwrap();
-    let cache = workspace_root().join("target/macos-control");
+    let cache = snapshot_target().join("macos-control");
     let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
     let window = Control::visible(&host.executable);
     let layout = window.send(r#"{"op":"layout"}"#);
@@ -389,7 +396,7 @@ fn a_picture_of_a_hidden_window_shows_its_open_dialog() {
     );
     let cache = workspace_root().join("target/macos-control");
     let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
-    let window = Control::start(&host.executable, &[]);
+    let window = Control::start(&host.executable, &["--exact-appearance", "light"]);
     assert_eq!(window.send(r#"{"op":"press","testId":"open"}"#)["ok"], true);
     let memo = until(
         &window,
@@ -401,6 +408,13 @@ fn a_picture_of_a_hidden_window_shows_its_open_dialog() {
     assert_eq!(window.send(&request)["ok"], true);
     let picture = Picture::read(&png);
     let scale = picture.width as f64 / memo["width"].as_f64().unwrap();
+    assert_eq!(
+        picture.height as f64,
+        scale * memo["height"].as_f64().unwrap(),
+        "expected the whole page, got {} × {}",
+        picture.width,
+        picture.height
+    );
     let middle = |at: &str, size: f64| {
         let start = memo["nodes"][0][at].as_f64().unwrap();
         ((start + size / 2.0) * scale) as usize

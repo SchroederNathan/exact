@@ -133,7 +133,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             if let Some([l, d]) = text.color {
                 #[cfg(exact_host_appkit)]
-                let [l, d] = if kind == Kind::Text && !run && !cfg!(feature = "uniform") {
+                let [l, d] = if kind == Kind::Text && !run {
                     crate::border::appkit_colour(selection_ink, [l, d])
                 } else {
                     [l, d]

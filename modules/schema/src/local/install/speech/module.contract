@@ -1,5 +1,9 @@
+type MicrophoneTranscript = { source: string, text: string }
+
 module:
   requires speech.recognize
   requires media.microphone
-  present startListening(locale: string) -> boolean
+  read speechAvailability(locale: string, processLocally: option<bool>) -> string
+  present startListening(locale: string, processLocally: option<bool>) -> boolean
   async stopListening() -> string
+  stream microphoneTranscript: MicrophoneTranscript latest-value

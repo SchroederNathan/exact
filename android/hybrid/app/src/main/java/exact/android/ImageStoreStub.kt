@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import exact.android.HttpTransport
+import exact.android.PictureBoxes
 
 typealias ImageTarget = Any
 typealias ImageEventHost = Any
@@ -14,9 +15,10 @@ data class ImageDemandSpec(
     val widthPx: Int,
     val heightPx: Int,
     val fit: Int,
-    val priority: Int,
+    var priority: Int,
 ) {
     var away = 0f
+    var isNear = true
 }
 
 /**
@@ -34,6 +36,12 @@ class ImageStore(
     fun hasAll(@Suppress("UNUSED_PARAMETER") revision: Long, @Suppress("UNUSED_PARAMETER") scrolled: Float) = false
     fun syncSceneNodes(
         @Suppress("UNUSED_PARAMETER") liveSpecs: List<ImageDemandSpec>,
+        @Suppress("UNUSED_PARAMETER") revision: Long,
+        @Suppress("UNUSED_PARAMETER") scrolled: Float,
+    ) = false
+    internal var boxes: PictureBoxes? = null
+    fun follow(
+        @Suppress("UNUSED_PARAMETER") specs: List<ImageDemandSpec>,
         @Suppress("UNUSED_PARAMETER") revision: Long,
         @Suppress("UNUSED_PARAMETER") scrolled: Float,
     ) {}
@@ -55,5 +63,6 @@ class ImageStore(
     fun give(@Suppress("UNUSED_PARAMETER") url: String) {}
     fun stays(@Suppress("UNUSED_PARAMETER") url: String) = false
     fun takeBack(@Suppress("UNUSED_PARAMETER") url: String) {}
+    fun rest() {}
     fun shutdown() {}
 }

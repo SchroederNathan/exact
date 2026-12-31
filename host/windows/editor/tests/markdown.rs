@@ -1096,3 +1096,123 @@ fn seeded_cached_groups_keep_plain_carets_and_heading_weight() {
         );
     }
 }
+
+#[test]
+fn japanese_composition_waits_for_commit() {
+    let mut doc = Document::new(FIELD, 1, "**日本**\n\n*other*")
+        .unwrap()
+        .with_markdown();
+    doc.mark(Some(2..4)).unwrap();
+    let mut view = doc.markdown().unwrap();
+    assert!(view.line(0).is_empty());
+    assert!(view.line(2).iter().any(|r| r.italic));
+    assert!(doc.toolbar("bold", "").is_none());
+    doc.mark(None).unwrap();
+    assert!(doc
+        .markdown()
+        .unwrap()
+        .line(0)
+        .iter()
+        .any(|r| r.bold && r.range == (2..4)));
+}
+
+#[cfg(feature = "decorations")]
+#[test]
+fn a_form_keeps_source_offsets_when_the_field_loses_focus() {
+    let source = "# 🦊\n- **a** *b* `c` [d](url)";
+    let mut doc = Document::new(FIELD, 1, source).unwrap().with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let runs = view.field_runs(0..source.encode_utf16().count());
+    let at = |n| runs.iter().find(|run| run.range.contains(&n)).unwrap();
+    assert!(at(2).bold);
+    assert_eq!(at(2).source.as_ref().unwrap().heading, 1);
+    assert_ne!(at(5).rgba, at(9).rgba);
+    assert!(at(9).bold);
+    assert!(at(14).italic);
+    assert!(at(18).source.as_ref().unwrap().monospace);
+    assert!(at(22).source.as_ref().unwrap().underline);
+    let mut line = view.field_line(1);
+    for run in &mut line {
+        run.range = run.range.start + 5..run.range.end + 5;
+    }
+    assert!(runs.ends_with(&line));
+    doc.set_limit(doc.units());
+    doc.select(7..8).unwrap();
+    assert!(doc.toolbar("italic", "").is_none());
+    let plain = Document::new(FIELD, 1, source).unwrap();
+    assert!(plain.toolbar("bold", "").is_none());
+    assert!(plain.markdown().is_none());
+}
+
+#[cfg(feature = "decorations")]
+#[test]
+fn field_ink_and_bounds_follow_the_visible_marks() {
+    let doc = Document::new(FIELD, 1, "[Site](url) ~~x~~")
+        .unwrap()
+        .with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let runs = view.field_line(0);
+    let marker = &runs[0];
+    assert_ne!(marker.field_ink(false), 0);
+    assert_eq!(marker.field_ink(true), 0);
+    assert!(!marker.needs_text_bounds());
+    for at in [1, 14] {
+        assert!(runs
+            .iter()
+            .any(|run| run.range.contains(&at) && run.needs_text_bounds()));
+    }
+}
+
+#[cfg(feature = "decorations")]
+#[test]
+fn blurred_field_styles_only_the_window_with_its_block_context() {
+    let source = format!(
+        "{}```\n**x**\n```\n{}",
+        "🦊\n".repeat(1000),
+        "**y**\n".repeat(1000)
+    );
+    let doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let runs = view.field_runs(3004..3009);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].range, 3004..3009);
+    assert!(runs[0].source.as_ref().unwrap().monospace);
+}
+
+#[cfg(all(windows, feature = "decorations"))]
+#[test]
+fn code_leaves_the_private_font_collection_only_for_its_range() -> windows_core::Result<()> {
+    use windows::Win32::Graphics::DirectWrite::*;
+    use windows_core::w;
+    let doc = Document::new(FIELD, 1, "a `b`").unwrap().with_markdown();
+    unsafe {
+        let factory: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let set = factory.CreateFontSetBuilder()?.CreateFontSet()?;
+        let private = factory.CreateFontCollectionFromFontSet(&set)?;
+        let format = factory.CreateTextFormat(
+            w!("Bundled"),
+            &private,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            16.,
+            w!(""),
+        )?;
+        let layout = factory.CreateTextLayout(
+            &"a `b`".encode_utf16().collect::<Vec<_>>(),
+            &format,
+            100.,
+            40.,
+        )?;
+        for run in doc.markdown().unwrap().field_line(0) {
+            run.apply_style(&factory, &layout)?;
+        }
+        let mut fonts = None;
+        layout.GetFontCollection(0, &mut fonts, None)?;
+        assert_eq!(fonts.unwrap().GetFontFamilyCount(), 0);
+        let mut fonts = None;
+        layout.GetFontCollection(3, &mut fonts, None)?;
+        assert!(fonts.unwrap().GetFontFamilyCount() > 0);
+    }
+    Ok(())
+}

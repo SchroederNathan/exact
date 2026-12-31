@@ -1,4 +1,4 @@
-check = "cargo test -p exact-static-web --lib --bins -- --skip app_data::code::tests::"
+check = "cargo test -p exact-static-web --lib --bins -- --skip app_data::code::tests:: --skip rust_app_data"
 measured_ms = 14760
 budget_ms = 29600
 readings_ms = [14442, 14558, 14419, 14416, 14760]

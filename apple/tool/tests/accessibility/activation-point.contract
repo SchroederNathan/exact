@@ -3,6 +3,7 @@ component App:
   state width = 240
   state presses = 0
   state detail = -1
+  state ends = "5%: Before; 95%: After"
   state place = "0 100%"
   action play(e: MouseEvent):
     presses = presses + 1
@@ -10,13 +11,15 @@ component App:
   action back:
     progress = 25
     place = "nowhere"
+    ends = "nowhere"
   action narrow:
     width = 120
   view:
     scroll testId="page" height=400:
       column role="group" aria-label="Recorder" gap=12 padding=40:
-        box height=160
-        column role="button" aria-label="Recording" press=play testId="wave" width=width height=60 background-color="#cccccc" -exact-accessibility-activation-point=`${progress}% 40%`:
+        column role="button" aria-label="Clip" testId="clip" width=width height=40 -exact-accessibility-drag-points=(progress > 50 ? "center: Lift" : "") -exact-accessibility-drop-points=ends
+        box height=108
+        column role="button" aria-label="Recording" press=play testId="wave" -exact-accessibility-drag-points=(progress > 50 ? "center: Clip; top: Handle" : "") -exact-accessibility-drop-points="5%: Insert before; 95%: Insert after" width=width height=60 background-color="#cccccc" -exact-accessibility-activation-point=`${progress}% 40%`:
           text "Waveform" aria-hidden=true
         column role="button" aria-label="Marker" press=back testId="marker" width=100 height=40 background-color="#cccccc" -exact-accessibility-activation-point="right 8px":
           text "Flag" aria-hidden=true

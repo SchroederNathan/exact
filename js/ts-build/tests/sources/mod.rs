@@ -527,6 +527,25 @@ fn web_uploads_follow_runtime_http_imports() {
     };
     let store = functions("", "import.meta.storage");
     assert_eq!(functions(http, "import.meta.storage, fetch"), store + 1);
+    // Only an app that reads the progress gets the sender that counts bytes.
+    let counts = |import: &str| {
+        let code = format!("{import}\nObject.assign(globalThis, {{ used: [http] }});");
+        let files = bundle("org.exact.test", &code, "net.fetch self").unwrap();
+        String::from_utf8_lossy(&files["index.mjs"]).contains("XMLHttpRequest")
+    };
+    assert!(counts(
+        "import { fetch as http, uploadProgress } from 'exact:http'"
+    ));
+    assert!(counts("import * as http from 'exact:http'"));
+    let send = "import { fetch as http } from 'exact:http'";
+    for typed in [
+        send,
+        "import { fetch as http, type uploadProgress } from 'exact:http'",
+        &format!("{send}; export {{ fetch, type uploadProgress }} from 'exact:http'"),
+        &format!("{send}; export type * from 'exact:http'"),
+    ] {
+        assert!(!counts(typed), "{typed}");
+    }
     let typed = "import type { fetch } from 'exact:http'";
     assert_eq!(bundle("", typed, wildcard).unwrap(), plain);
 }

@@ -72,7 +72,7 @@ func mixedLineFaults() -> [String] {
     }
   }
 
-  // The cache must distinguish a wrapped text area from a label of the same width.
+  // Only a single-line input keeps its own font's height for an emoji. Reuse one cache.
   let worker = WorkerCoreTextMeasurer()
   for text in ["H 🧩", "H\n🧩\nH", "H🧩 HH HH"] {
     let wrapped = text.hasSuffix("HH")
@@ -82,8 +82,7 @@ func mixedLineFaults() -> [String] {
     (run.style.size, run.style.family, run.text_count) = (32, 8, UInt32(bytes.count))
     let lines = text.split(separator: wrapped ? " " : "\n")
     for field: UInt32 in [0, 1, 2, 3, 0] {
-      let fallback = field != 1 && !(wrapped && field >= 2)
-      let boxes = lines.map { box(fallback && $0.contains("🧩") ? [small, face] : [small]) }
+      let boxes = lines.map { box(field != 1 && $0.contains("🧩") ? [small, face] : [small]) }
       let height = Float(boxes.reduce(0) { $0 + $1.above + $1.below })
       var p = ExactSceneMeasureParagraph()
       (p.strut, p.field) = (run.style, field)

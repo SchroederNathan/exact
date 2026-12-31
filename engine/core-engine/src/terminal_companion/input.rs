@@ -186,6 +186,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         node: u32,
         event: EventKind,
         sample: PointerSample,
+        moved: [f32; 2],
+        captured: bool,
     ) -> Result<(), String> {
         let button = match event {
             EventKind::Pointerdown | EventKind::Pointerup | EventKind::Pointercancel => 0.,
@@ -195,10 +197,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // A mouse without a pressure sensor reports 0.5 while a button is down.
         let (buttons, pressure) = if sample.pressed { (1., 0.5) } else { (0., 0.) };
         let session = self.session.as_ref().ok_or("no session")?;
-        let id = self.view.numbers.resolve(&session.reader(), node);
-        let facts = id.map_or_else(Vec::new, |id| {
-            session.pointer_facts(|| Some(id), [0.; 2], sample.border.map(f64::from), 0)
-        });
+        let target = || {
+            if captured {
+                self.view.numbers.resolve(&session.reader(), node)
+            } else {
+                self.under(node, sample.border)
+            }
+        };
+        let facts = session.pointer_facts(
+            target,
+            moved.map(f64::from),
+            sample.border.map(f64::from),
+            sample.modifiers,
+        );
         let record = crate::input::pointer_record(
             ("mouse", 1.),
             sample.border.map(f64::from),

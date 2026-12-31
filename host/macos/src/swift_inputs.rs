@@ -81,6 +81,7 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
         (s.tier2, "GlyphText"),
         (s.uniform, "Uniform"),
         (s.uniform, "DrawnTexts"),
+        (s.uniform && s.paragraph_links, "DrawnParagraph"),
         (s.character_ranges, "CharacterRange"),
         (s.definitions, "Definitions"),
         (s.definitions && s.tier2, "GlyphDefinitions"),
@@ -111,6 +112,10 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
         (s.uniform, "apple/uniform/Pages.swift"),
         (s.tier2, "apple/selection/GlyphInks.swift"),
         (
+            s.uniform && s.paragraph_links,
+            "apple/selection/MeasuredLines.swift",
+        ),
+        (
             s.tier2 && s.character_ranges,
             "apple/selection/GlyphCharacter.swift",
         ),
@@ -140,6 +145,7 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
             "apple/video/AudioLevel.swift",
         ),
         (s.video, "apple/video/VideoResolution.swift"),
+        (s.video_cuts, "apple/video/VideoCuts.swift"),
         (s.video_start, "apple/video/VideoStart.swift"),
         (s.video_poster, "apple/video/VideoPoster.swift"),
         (
@@ -192,9 +198,16 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
     let ibex_http =
         s.archive_plan.app_http && (s.archive_plan.ibex_carrier || !s.archive_plan.app_code);
     let library_http = s.archive_plan.app_http && s.archive_plan.app_code;
+    let library_sockets = s.archive_plan.app_code && s.archive_plan.app_services.sockets;
+    let library_services = s.archive_plan.app_code && s.archive_plan.app_services.any();
+    let library_streams = s.archive_plan.app_code && s.archive_plan.app_services.streams;
     for (enabled, name) in [
         (ibex_http, "HttpSender"),
         (library_http, "LibraryHttp"),
+        (library_http, "LibraryHttpTransfers"),
+        (library_sockets, "LibrarySockets"),
+        (library_services, "LibraryServices"),
+        (library_streams, "StreamFramePacer"),
         (s.archive_plan.app_upload, "HttpUpload"),
         (s.archive_plan.app_download, "HttpDownload"),
     ] {
@@ -301,6 +314,7 @@ fn only_a_poster_links_the_video_image_and_its_overlay() {
     let config = MacosAppConfig::defaults_for("Film");
     for (props, poster, overlay) in [
         ("controls=true", false, false),
+        (r#"-exact-video-cuts="1:5,7:10""#, false, false),
         ("poster=\"assets/cover.png\"", true, false),
         ("poster=\"assets/cover.png\" controls=true", true, true),
     ] {
@@ -311,9 +325,42 @@ fn only_a_poster_links_the_video_image_and_its_overlay() {
             let selected = select_for_plan(&plan, &config, release);
             let sources = host_sources(&selected, Path::new("."), false);
             let has = |file: &str| sources.iter().any(|p| p.ends_with(file));
+            let cuts = props.contains("-exact-video-cuts");
+            assert_eq!(has("VideoCuts.swift"), cuts);
+            assert_eq!(has("VideoReports.swift"), cuts);
+            assert_eq!(has("MacVideoReports.swift"), cuts);
+            assert_eq!(
+                selected
+                    .archive_plan
+                    .product_rustflags()
+                    .contains(&"exact_audio_reports"),
+                cuts
+            );
+            assert_eq!(selected.archive_plan.playback.video_cuts, cuts);
             assert_eq!(has("VideoPoster.swift"), poster);
             assert_eq!(has("VideoPosterControls.swift"), overlay);
             assert_eq!(emit_links(&selected).1.contains("vid.showPoster("), poster);
         }
     }
+}
+
+#[test]
+fn macos_library_services_emits_declared_app_group() {
+    use crate::{build::emit_links, select::select_for_plan, MacosAppConfig};
+
+    let manifest = serde_json::json!({
+        "app": { "id": "com.example.shared", "name": "Shared" },
+        "host": { "macos": { "appGroups": ["TEAM123456.shared"] } }
+    });
+    let mut config = MacosAppConfig::parse_json(&manifest.to_string(), "Shared").unwrap();
+    config.app_code = true;
+    let plan = contract::compile("component App:\n  view:\n    text \"hi\"\n").unwrap();
+    let mut selected = select_for_plan(&plan, &config, true);
+    selected.archive_plan.app_code = true;
+    selected.archive_plan.app_services.files = true;
+    let (_, swift) = emit_links(&selected);
+    assert!(
+        swift.contains(r#"func exactLibraryAppGroupId() -> String? { "TEAM123456.shared" }"#),
+        "expected declared macOS app group in Links.swift:\n{swift}"
+    );
 }

@@ -106,7 +106,19 @@ pub(super) fn check_manifest(file: &File, manifest: &Manifest) -> Result<(), Vec
 }
 
 pub(super) fn no_buttons(value: &Expr) -> bool {
-    matches!(value, Expr::None(_)) || matches!(value, Expr::List(items, _) if items.is_empty())
+    let list = match value {
+        Expr::None(_) => return true,
+        Expr::Some(inner, _) => inner.as_ref(),
+        other => other,
+    };
+    matches!(list, Expr::List(items, _) if items.is_empty())
+}
+
+/// Whether a button takes text from the person.
+pub(super) fn replies(actions: &Expr) -> bool {
+    let buttons = crate::modules::written_out(actions);
+    let buttons = buttons.as_ref().and_then(|v| v.as_array());
+    buttons.is_some_and(|list| list.iter().any(|b| b["placeholder"].is_string()))
 }
 
 // The system keeps each distinct category. Bound the set by the calls in the app.
@@ -158,7 +170,7 @@ fn is_time(text: &str) -> bool {
 pub(super) fn written<'a>(options: &'a [Expr], option: &str) -> Option<&'a Expr> {
     options.iter().find_map(|arg| match arg {
         Expr::NamedArg(name, value, _) if name == option => match &**value {
-            Expr::Some(value, _) => Some(&**value),
+            Expr::Call(name, args, _) if name == contract_types::BUILTIN_SOME => args.first(),
             _ => None,
         },
         _ => None,

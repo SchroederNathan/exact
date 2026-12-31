@@ -730,6 +730,7 @@ fn only_a_japanese_app_or_the_shared_host_links_menu_titles() {
         assert_eq!(links.contains("ExactMenuTitles"), linked, "{lang}");
         let plist = render_info_plist(&config).unwrap();
         assert_eq!(plist.contains("<string>編集</string>"), linked, "{lang}");
+        assert_eq!(plist.contains("<string>戻る</string>"), linked, "{lang}");
         assert!(plist.contains(&format!("<string>{lang}</string>")));
     }
     // Several strings tables bring the titles of each, whatever the first one is.
@@ -860,6 +861,7 @@ fn hidden_title_survives_reopening_and_toolbar_changes() {
             "app": {"name": "Hidden", "id": "org.example.hidden"},
             "host": {"macos": {"workerEngine": false, "window": {
                 "hiddenTitle": true,
+                "named": {"compose": {"idealWidth": 50000, "idealHeight": 480}},
                 "background": {"light": "#f8fafc", "dark": "#0f172a"}
             }}}
         })
@@ -1300,5 +1302,138 @@ fn page_menu() {
             "Details → Keep this explanation is custom content. Use a button for a menu item.",
         ],
         "{stderr}"
+    );
+}
+
+#[test]
+#[ignore = "opens a live AppKit window and dispatches menu key equivalents"]
+fn directional_shortcuts_follow_the_page() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  state rtl = true
+  state log = ""
+  action move:
+    log = log + "L"
+  action back:
+    log = log + "B"
+    rtl = !rtl
+  view:
+    column direction=(rtl ? "rtl" : "ltr"):
+      button "Move Left" -exact-menu="edit" aria-keyshortcuts="Physical+Mod+[" title=formatShortcut("Physical+Mod+[") press=move
+      button "Go Back" -exact-menu="edit" aria-keyshortcuts="Mod+Alt+[" title=formatShortcut("Mod+Alt+[") press=back
+      text log testId="log"
+"#,
+    ).unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Directions","id":"org.example.directions"}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-directions-window"),
+        "Directions",
+        r#"extension ExactMacAppDelegate {
+  @MainActor func exerciseWindow() {
+    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    let host = sessionView!
+    let window = self.window!
+    window.becomeKey()
+    let bar = NSApp.mainMenu!
+    let edit = bar.item(withTitle: "Edit")!.submenu!
+    let handler = host.menuHostStorage as! MacMenuHost
+    func key(_ glyph: String, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: glyph,
+        charactersIgnoringModifiers: glyph, isARepeat: false, keyCode: glyph == "[" ? 33 : 30)!
+    }
+    for (glyph, log) in [("]", "LB"), ("[", "LBLB")] {
+      let left = edit.item(withTitle: "Move Left")!
+      let back = edit.item(withTitle: "Go Back")!
+      precondition(left.keyEquivalent == "[" && left.toolTip == "⌘[")
+      precondition(!left.allowsAutomaticKeyEquivalentMirroring && left.allowsAutomaticKeyEquivalentLocalization)
+      precondition(back.keyEquivalent == glyph && back.toolTip == "⌥⌘" + glyph)
+      precondition(bar.performKeyEquivalent(with: key("[", .command)))
+      precondition(handler.dispatchKeyEquivalent(key(glyph, [.command, .option])))
+      precondition(host.snapshot!.text(host.testIds.first { $0.value == "log" }!.key) == log)
+    }
+  }
+}
+"#,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "zooms a resizable AppKit window offscreen"]
+fn zoom_uses_the_ideal_content_size() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  view:\n    text \"Document\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Zoom","id":"org.example.zoom"},"host":{"macos":{"window":{
+            "width":600,"height":500,"idealWidth":900,"idealHeight":700
+        }}}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-ideal-window"),
+        "Zoom",
+        include_str!("IdealWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "zooms pages below and behind a sidebar toolbar in offscreen AppKit windows"]
+fn zoom_accounts_for_the_sidebar_toolbar() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"routes nav:
+  library "/" split Library minWidth=600 default=all:
+    all "/all" Document
+
+component App:
+  state cover = false
+  action toggle:
+    cover = !cover
+  view:
+    main viewport-fit=(cover ? "cover" : "auto") width="100%" height="100%":
+      outlet
+      button "Cover" testId="cover" press=toggle
+
+component Library:
+  view:
+    link "Draft" href="/all" target="draft"
+
+component Document:
+  view:
+    link "New" href="/all" target="_blank"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"SidebarZoom","id":"org.example.sidebarzoom"},
+        "host":{"macos":{"workerEngine":false,"window":{
+            "width":800,"height":500,"idealWidth":900,"idealHeight":700
+        }}}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-sidebar-zoom"),
+        "SidebarZoom",
+        include_str!("SidebarZoom.swift"),
+        false,
     );
 }

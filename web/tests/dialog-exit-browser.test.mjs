@@ -650,3 +650,51 @@ component Card:
     await press(page, 'Swap A');
   }
 }, [], {'app.json': JSON.stringify(mounted)});
+
+// The setting `web_mounted_references` is off here. A dialog with `bind` stands outside repeated rows.
+for (const bound of [false, true])
+  published(`the rows of a list open the ${bound ? 'bound ' : ''}dialog beside it`, `row-dialog-${bound}`, `component App:
+  state shown = true
+  action flip:
+    shown = !shown
+  view:
+    column:
+      button "Flip" press=flip
+      if shown:
+        ${bound ? 'Team(team="Blue")' : `for team in ["Red", "Blue"] key=team:
+          Team(team=team)`}
+component Team(team: string):
+  state people = ["Ada", "Bo"]
+  state who${bound ? ': string? = none' : ' = ""'}
+  derive name = ${bound ? 'match who { case some(p) => p, case none => "" }' : 'who'}
+  action ask(person: string):
+    ${bound ? 'who = some(person)' : 'who = person\n    showModal("remove")'}
+  action remove:
+    people = people.filter(p => p != name)
+    close("remove")
+  view:
+    column:
+      for p in people key=p:
+        Person(label=\`\${team} \${p}\`, person=p, ask=ask)
+      dialog id="remove"${bound ? ' bind=who' : ''} aria-label=\`Remove \${name}?\` testId=team:
+        text \`\${team} \${name}\` testId=\`\${team}-who\`
+        button \`Remove from \${team}\` press=remove
+component Person(label: string, person: string, ask: action(string)):
+  view:
+    button label press=ask(person)
+`, '/', async page => {
+    const opens = names => page.waitForFunction(names =>
+      [...document.querySelectorAll('dialog[open]')].map(n => n.dataset.testid).join() === names, names);
+    for (const flips of [0, 2]) {
+      for (let i = 0; i < flips; i++) await press(page, 'Flip');
+      for (const team of bound ? ['Blue'] : ['Blue', 'Red']) {
+        await press(page, `${team} Bo`);
+        await opens(team);
+        expect(await page.getByTestId(`${team}-who`).textContent()).toBe(`${team} Bo`);
+        await press(page, `Remove from ${team}`);
+        await opens('');
+        expect(await page.locator('button', {hasText: `${team} Bo`}).count()).toBe(0);
+        expect(await page.locator('button', {hasText: `${team} Ada`}).count()).toBe(1);
+      }
+    }
+  });

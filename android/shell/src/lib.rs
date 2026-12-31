@@ -14,6 +14,8 @@ mod input;
 #[cfg(any(test, target_os = "android"))]
 #[path = "android/java_events.rs"]
 mod java_events;
+#[cfg(feature = "models")]
+pub mod models;
 pub mod post;
 #[cfg(any(
     target_os = "android",

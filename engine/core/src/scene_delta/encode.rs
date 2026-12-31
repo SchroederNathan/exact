@@ -156,7 +156,7 @@ impl SceneDelta {
                             bytes.extend_from_slice(&layout.text.weight.to_le_bytes());
                             let start = layout.text.start;
                             if start != Default::default() {
-                                bytes.push(u8::from(start.weight_said) | start.leading_flags());
+                                bytes.push(u8::from(start.weight_said()) | start.leading_flags());
                                 bytes.extend_from_slice(&start.weight.to_le_bytes());
                                 bytes.extend_from_slice(&start.leading.to_le_bytes());
                             }

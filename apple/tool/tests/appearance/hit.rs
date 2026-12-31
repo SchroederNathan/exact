@@ -149,6 +149,7 @@ private func followDragTimeline(_: SessionView?, _: UInt64, _: CGPoint) {}
 typealias ChainScrollBase = SceneTapScroll
 typealias SceneScrollBase = ChainScroll
 typealias SceneContentBase = UIView
+extension SceneContent { func followOrigin(_: SessionView) {} }
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func bindLinkDestination(_: SessionView, _: UIView) {}
 @MainActor func routePage(_ page: UIViewController?) -> UIViewController? { page }

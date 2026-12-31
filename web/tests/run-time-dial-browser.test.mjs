@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rejectionMessage } from './support/differential.mjs';
 import { inBrowsers as inEngines } from './mode-pins/publications.mjs';
 
 const inBrowsers = run => inEngines(run, []);
@@ -124,7 +125,7 @@ test('a slider changes the page, its text and its fills, and no colour with an e
       swap('document.documentElement.style.setProperty', 'document.body.style.setProperty'),
       // The literal is taken for the token.
       swap('oklch(0.985 0.005 295)', 'oklch(0.985 0.005 var(--exact-dial-hue))'),
-    ]) await expect(follows(browser, 'plain-false', seed)).rejects.toThrow('toBe');
+    ]) expect(await rejectionMessage(follows(browser, 'plain-false', seed))).toContain('toBe');
   });
 }, 120000);
 
@@ -372,7 +373,7 @@ test('the accent of controls, links and fills follows the slider, and is there i
     for (const site of ['accent-false', 'accent-true']) for (const scheme of ['light', 'dark']) await follow(site, scheme);
     // The accent of the design's default hue.
     const fixed = html => html.replace(/(--exact-accent:[^;]*;)/g, rule => rule.replaceAll('var(--exact-dial-hue)', '295'));
-    await expect(follow('accent-false', 'light', fixed)).rejects.toThrow('toEqual');
+    expect(await rejectionMessage(follow('accent-false', 'light', fixed))).toContain('toEqual');
 
     // Only the head's script runs, so the page has what its first frame has.
     const first = seed => open(browser, 'accent-false', async page => {
@@ -381,7 +382,7 @@ test('the accent of controls, links and fills follows the slider, and is there i
       await shows(page, 120, 'light');
     }, { seed: html => seed(html.slice(0, scripts(html))) });
     await first(html => html);
-    await expect(first(fixed)).rejects.toThrow('toEqual');
+    expect(await rejectionMessage(first(fixed))).toContain('toEqual');
   });
 }, 240000);
 
@@ -482,14 +483,14 @@ test('the first frame has the hue that was picked, on every page', async () => {
       if (slider) expect([text, slider]).toEqual(['Hue 120', '120']);
     };
     for (const [site, path] of PAGES) await opens(site, path);
-    await expect(opens('kept-false', '/', without)).rejects.toThrow('toBe');
+    expect(await rejectionMessage(opens('kept-false', '/', without))).toContain('toBe');
     const late = html => without(html).replace('</body>', () => `${html.match(head)[0]}</body>`);
-    await expect(opens('kept-false', '/', late)).rejects.toThrow('toBe');
+    expect(await rejectionMessage(opens('kept-false', '/', late))).toContain('toBe');
     // Only the document of the slider's route has the script.
     const some = (html, path) => path === '/' ? html : without(html);
-    await expect(opens('kept-routed-false', '/about', some)).rejects.toThrow('toBe');
+    expect(await rejectionMessage(opens('kept-routed-false', '/about', some))).toContain('toBe');
     // The policy names the script by its hash.
-    await expect(opens('kept-policy-false', '/', swap('What was saved is not', 'What was kept is not'))).rejects.toThrow('toBe');
+    expect(await rejectionMessage(opens('kept-policy-false', '/', swap('What was saved is not', 'What was kept is not')))).toContain('toBe');
   });
 }, 240000);
 
@@ -515,7 +516,7 @@ test('a saved value is shown on a step of the range, or not at all', async () =>
       expect(said.length).toBe(2);
       for (const line of said) expect(line).not.toMatch(/mauve|\[120/);
     }
-    await expect(shows('999', 360, swap('shown(saved)', 'saved'))).rejects.toThrow('toEqual');
+    expect(await rejectionMessage(shows('999', 360, swap('shown(saved)', 'saved')))).toContain('toEqual');
   });
 }, 240000);
 

@@ -17,17 +17,18 @@ exact-uniform = { path = ".." }
 exact-gpu-device = { path = "../../gpu/device" }
 exact-gpu-manifest = { path = "../../gpu/manifest" }
 exact-gpu-metal = { path = "../../gpu/metal" }
+exact-motion = { path = "../../motion", default-features = false }
 exact-painted = { path = "../../painted" }
 exact-scene = { path = "../../scene" }
+exact-schema = { path = "../../kernel/schema" }
 exact-vector = { path = "../../vector" }
 objc2 = "0.6.5"
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFBase", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFBase", "CFCGTypes", "CFData", "CFNumber"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGImage", "CGPath"] }
-objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "CTFontTraits", "objc2-core-graphics"] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CATransaction", "CATransform3D", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "CTFontManager", "CTFontTraits", "objc2-core-graphics"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CABase", "CALayer", "CATransaction", "CATransform3D", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFData"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGDataProvider"] }
 
 # Only a Mac has Apple's shader compiler. Elsewhere this is type-checked without a shader.
@@ -37,4 +38,4 @@ exact-gpu-bake = { path = "../../gpu/bake" }
 exact-gpu-manifest = { path = "../../gpu/manifest" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_focus_look)", "cfg(exact_hover_look)", "cfg(exact_canvas_images)", "cfg(exact_native)", "cfg(exact_tier2_text)", "cfg(exact_typography)", "cfg(exact_vectors)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_box_edges)", "cfg(exact_focus_look)", "cfg(exact_hover_look)", "cfg(exact_canvas_images)", "cfg(exact_native)", "cfg(exact_tier2_text)", "cfg(exact_typography)", "cfg(exact_vectors)"] }

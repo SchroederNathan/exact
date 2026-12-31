@@ -3,7 +3,7 @@
 //! and gives no value, and an action is never an argument (D1, D10).
 
 use super::{
-    checks, component, err, failure, geometry, ids, infer, lists, literals, records, routes,
+    checks, component, err, failure, geometry, held, ids, infer, lists, literals, records, routes,
     shadows, strings, ComponentTypes, Ref, Scope, Shapes, Stdlib, Ty, TypeError, Types,
 };
 use contract_syntax::inline::calls::{shown, MARK};
@@ -20,6 +20,57 @@ pub const BUILTIN_MAP: &str = "builtin map";
 
 /// A value for an optional field: an option stays as it is, and any other value is wrapped.
 pub const BUILTIN_SOME: &str = "builtin some";
+
+/// Keep a choice that already unifies intact so plain arms share one
+/// conversion after the branch. Mixed arms need the conversion at each
+/// result before they can unify. The parser represents `??` as a match.
+fn choice(value: &Expr) -> bool {
+    matches!(
+        value,
+        Expr::Ternary(..) | Expr::Match { .. } | Expr::EnumMatch { .. } | Expr::Let { .. }
+    )
+}
+
+/// Recover the branch conversions used by inference when lowering an optional field.
+pub fn optional_choice(value: &Expr, scope: &Scope, shapes: &Shapes) -> Option<Expr> {
+    if !choice(value) {
+        return None;
+    }
+    let error = infer(value, scope, shapes).err()?;
+    lift_choice(value, &error)
+}
+
+fn lift_choice(value: &Expr, error: &TypeError) -> Option<Expr> {
+    (error.id == "type-branches" && choice(value)).then(|| {
+        let mut choice = value.clone();
+        lift_results(&mut choice);
+        choice
+    })
+}
+
+fn lift_results(value: &mut Expr) {
+    match value {
+        Expr::None(_) => {}
+        Expr::Ternary(_, a, b, _)
+        | Expr::Match {
+            some: a, none: b, ..
+        } => {
+            lift_results(a);
+            lift_results(b);
+        }
+        Expr::EnumMatch { arms, .. } => {
+            for arm in arms {
+                lift_results(&mut arm.body);
+            }
+        }
+        Expr::Let { body, .. } => lift_results(body),
+        _ => {
+            let at = value.span();
+            let inner = std::mem::replace(value, Expr::None(at));
+            *value = Expr::Call(BUILTIN_SOME.into(), vec![inner], at);
+        }
+    }
+}
 
 /// Resolve a call after authored names have been checked.
 pub fn resolve_stdlib(name: &str) -> Option<Stdlib> {
@@ -124,10 +175,23 @@ pub(super) fn infer_call(
         return Ok(Ty::String);
     }
     if let (BUILTIN_SOME, [value]) = (name, args) {
-        return Ok(match infer(value, scope, shapes)? {
-            option @ Ty::Option(_) => option,
-            held => Ty::Option(Box::new(held)),
-        });
+        return match infer(value, scope, shapes) {
+            Ok(option @ Ty::Option(_)) => Ok(option),
+            Ok(t) => {
+                held::value(&t, value, "an optional value")?;
+                Ok(Ty::Option(Box::new(t)))
+            }
+            Err(error) => {
+                let Some(choice) = lift_choice(value, &error) else {
+                    return Err(error);
+                };
+                // The author wrote the arms without the added conversions.
+                infer(&choice, scope, shapes).map_err(|lifted| match lifted.id {
+                    "type-branches" => error,
+                    _ => lifted,
+                })
+            }
+        };
     }
     if let (contract_syntax::ARRAY_FROM_LENGTH, [text]) = (name, args) {
         return lists::scalar_count(text, span, scope, shapes);

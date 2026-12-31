@@ -8,11 +8,14 @@ use exact_core::keyed::tree::{reconcile_siblings, Siblings, Subscriptions};
 use exact_core::SmallSort;
 use exact_plan::RegionKind;
 
-/// How many rows a list has at least when a render keeps it. The work of a turn over the
-/// sites of fewer is small beside the rest of the turn.
+/// How many rows a list has at least when a render keeps it. A kept row renders whole. The
+/// sites of a shorter list render the part of each row that a change reaches, which is less
+/// work where every row reads the changed value. In exchange, a change to one row can also
+/// render content around the list, the same amount at every length, and an edit of the order
+/// renders the rows after it.
 pub(in crate::state) const LEAST: usize = 64;
 
-/// The root's kept lists, in document order.
+/// The root's kept lists. Those of one node are in document order.
 #[derive(Default)]
 struct Root {
     lists: Vec<List>,
@@ -132,17 +135,23 @@ pub(crate) const FNS: Fns = Fns {
     },
 };
 
-/// Whether the region stands inside a row of another.
+/// Whether the region repeats over the router, whose rows are pages. A turn renders the
+/// parts of a page that a change reaches, so each page is a site and its lists are the root's.
+pub(in crate::state) fn pages(p: &Plan, region: u32) -> bool {
+    crate::code::route_loop(p, region).is_some()
+}
+
+/// Whether the region stands inside a row of another that does not repeat over the router.
 pub(in crate::state) fn in_row(p: &Plan, region: u32) -> bool {
     let around = |r: &u32| Some(p.arm(p.regions[*r as usize].arm?).region.0);
     core::iter::successors(around(&region), around)
-        .any(|r| p.regions[r as usize].kind == RegionKind::Each)
+        .any(|r| p.regions[r as usize].kind == RegionKind::Each && !pages(p, r))
 }
 
 /// Whether the root has a list, wherever its content places it.
 pub(in crate::state) fn has_lists(p: &Plan) -> bool {
     (0..p.regions.len() as u32)
-        .any(|r| p.regions[r as usize].kind == RegionKind::Each && !in_row(p, r))
+        .any(|r| p.regions[r as usize].kind == RegionKind::Each && !pages(p, r) && !in_row(p, r))
 }
 
 /// Whether the root keeps any list now.
@@ -180,7 +189,8 @@ fn render(
         found: Vec::new(),
         split: Some(split),
     };
-    let (nodes, live) = forest.render(p, scope, previous, writes, &mut Some(&mut nest))?;
+    let (mut nodes, live) = forest.render(p, scope, previous, writes, &mut Some(&mut nest))?;
+    crate::lists::cells::pad(program.program, &mut nodes);
     let lists = nest.found.into_iter().map(|at| List {
         counted: at.rows.size(None),
         at,
@@ -263,7 +273,12 @@ impl Root {
                 };
                 let Some(mut turned) = turned else {
                     // Conditions around a list leave its rows no sites of their own.
-                    if list.at.frames.is_empty() {
+                    if list
+                        .at
+                        .frames
+                        .iter()
+                        .all(|frame| frame.index.is_some() && pages(p, frame.region))
+                    {
                         split.insert(rows.region);
                     }
                     return Ok(None);

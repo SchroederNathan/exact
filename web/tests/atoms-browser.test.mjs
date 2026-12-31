@@ -76,8 +76,7 @@ for(const markdown of [false,true])test('atom faces preserve the source selectio
 `,async(page,field,activate,app)=>{
     const selection=/handlers\.event\.select/;
     const refusals={
-      ios:selection,macos:selection,
-      android:markdown?/draws the atoms of a plain `textarea`/:selection,
+      ios:selection,macos:selection,android:selection,
       linux:/remove `atoms`/i,
     };
     for(const [host,refusal] of Object.entries(refusals)){
@@ -85,8 +84,10 @@ for(const markdown of [false,true])test('atom faces preserve the source selectio
       expect(checked.exitCode).toBe(1);
       expect(checked.stdout.toString()).toMatch(refusal);
     }
+    const path=join(app,'app.contract'),code=readFileSync(path,'utf8');
+    writeFileSync(path,code.replace(' select=pick',''));
+    expect(Bun.spawnSync([cli,'check','android','--json'],{cwd:app}).exitCode).toBe(0);
     if(!markdown){
-      const path=join(app,'app.contract'),code=readFileSync(path,'utf8');
       writeFileSync(path,code.replace(' atoms=', ' markup="none" atoms='));
       expect(Bun.spawnSync([cli,'check','web','--json'],{cwd:app}).exitCode).toBe(0);
     }

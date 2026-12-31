@@ -111,29 +111,44 @@ fn grouped_reorder_links_focus_and_row_lookup_only_for_a_bound_list() {
 fn list_selection_links_only_for_bound_uikit_lists() {
     let app = root().join("apple/tool/tests/list/cards");
     let cards = include_str!("../../tests/list/cards/app.contract");
-    for bound in [false, true] {
-        let source = if bound {
-            cards.to_owned()
-        } else {
-            cards
+    for (bound, primary) in [(false, false), (true, false), (true, true)] {
+        let mut source = cards.to_owned();
+        if !primary {
+            source = source.replace(" press=open", "");
+        }
+        if !bound {
+            source = source
                 .replace(" bind=selected", "")
                 .replace(" bind=picks", "")
-        };
+                .replace(" bind=docs", "");
+        }
         let plan = contract::compile(&source).unwrap();
         let mut own = Selected::of(&BuildAction::Link);
         own.configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, false))
             .unwrap();
         let mut sources = vec![];
-        swift_link::select_opt_in_hosts(&plan, &app, false, false, false, &mut sources, &own)
-            .unwrap();
+        let mut hooks =
+            swift_link::select_opt_in_hosts(&plan, &app, false, false, false, &mut sources, &own)
+                .unwrap();
         assert_eq!(
             sources
                 .iter()
                 .any(|s| s.ends_with("list-selection/ListSelection.swift")),
             bound
         );
+        hooks.select_event_fields(&plan, false);
+        own.config.uikit.press_detail = hooks.press_detail;
+        assert_eq!(hooks.press_detail, primary);
         let archive = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "shown"), false);
         let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_list_primary")),
+            primary
+        );
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_press_detail")),
+            primary
+        );
         assert_eq!(
             args.iter().any(|a| a.contains("exact_list_selection")),
             bound
@@ -303,10 +318,11 @@ fn a_world_refuses_a_strip_at_check_and_build() {
 "#,
     )
     .unwrap();
+    let manifest = serde_json::json!({"worlds": {"world": "exact-game-vector-swarm"}});
     let mut selected = Selected::of(&BuildAction::Link);
     selected.set_worlds(true);
     let failure = selected
-        .configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, false))
+        .configure_plan_providers(&plan, &manifest, (false, false, false))
         .unwrap_err();
     let errors = crate::admit::admit_ios_plan(&plan, dir.path(), false).unwrap_err();
     let refusal = errors

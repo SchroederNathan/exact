@@ -10,6 +10,6 @@ linux_budget_ms = 5400
 
 package = "exact-loop"
 
-paths = ["loop", "owners.toml"]
+paths = ["loop", "owners.toml", "scripts/queue"]
 
 reason = "A change invalidates its reader and reuses the other receipt, and a change to what a passing receipt means, in its key, admission, completion evidence or blocking environment, must bump the receipt version or restate its digest. The full receipt suite runs hourly."

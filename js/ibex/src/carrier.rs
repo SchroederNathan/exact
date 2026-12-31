@@ -41,6 +41,12 @@ pub(crate) struct InstallHttp {
     pub(crate) fetches: bool,
     /// The store and the `secret.keep` lines that reach it.
     keeps: Option<(crate::capsec_secrets::Bind, Vec<String>)>,
+    /// Direct functions (`exact:app`) and tables (`exact:table`) shared with compiled app code.
+    #[cfg(feature = "direct")]
+    pub(crate) direct: Option<(
+        Option<crate::capsec_direct::Mint>,
+        Option<crate::capsec_direct::Mint>,
+    )>,
 }
 
 impl InstallHttp {
@@ -78,7 +84,7 @@ type LocalAllowedMap = BTreeMap<String, (String, Option<Shape>, Shape)>;
 
 /// Session-owned precompiled `.ibc` carrier answering typed [`Plan`] app calls.
 pub struct IbexAppCarrier {
-    plan: Plan,
+    plan: exact_plan::input::PlanRef,
     pub(crate) bytecode: Rc<CompiledModule>,
     sources: BTreeMap<String, SourceSpec>,
     engine: IbexEngine,
@@ -140,7 +146,7 @@ impl JsHttpTransport for Unsent {}
 
 struct Unkept;
 
-impl crate::capsec_secrets::SecretStore for Unkept {
+impl exact_service_secrets::SecretStore for Unkept {
     fn read(&self, _: &str) -> Result<Option<String>, String> {
         Err("a check reads no secret".into())
     }
@@ -182,18 +188,21 @@ impl IbexAppCarrier {
 
     /// Open a carrier from a decoded [`Plan`] and precompiled `ibc_bytes`.
     pub fn from_plan(plan: Plan, ibc_bytes: Vec<u8>, config: EngineConfig) -> Result<Self, String> {
+        Self::from_shared_plan(plan.into(), ibc_bytes, config)
+    }
+
+    /// Bind a fresh runtime to the same immutable plan as its window.
+    pub fn from_shared_plan(
+        plan: exact_plan::input::PlanRef,
+        ibc_bytes: Vec<u8>,
+        config: EngineConfig,
+    ) -> Result<Self, String> {
         crate::check_profile(&ibc_bytes, Some(&config)).map_err(|e| e.to_string())?;
         verify_ibc_bytes(&ibc_bytes).map_err(|e| e.to_string())?;
         let mut sources = BTreeMap::new();
         let mut shapes = PlanShapes::new(&plan);
-        for row in &plan.sources {
+        for row in plan.app_sources() {
             let name = plan.str(row.name);
-            if exact_plan::host_owned_source(name)
-                || plan.module_named(name).is_some()
-                || plan.fetch_named(name).is_some()
-            {
-                continue;
-            }
             let start = row.params.start as usize;
             let end = start + row.params.len as usize;
             let params: Vec<_> = plan
@@ -248,7 +257,8 @@ impl IbexAppCarrier {
     }
 
     /// A call can read the streams of the app's modules. The host answers the requests that
-    /// [`LocalRequest`] describes.
+    /// [`LocalRequest`] describes. It also shows each value of the async iterator that a function
+    /// returns, which [`LocalCall::take_value`] gives.
     pub fn with_local_streams(self) -> Self {
         Self {
             streams: true,
@@ -364,7 +374,7 @@ impl IbexAppCarrier {
     /// its bytecode carries. Without a store, a module that carries those lines is refused.
     pub fn with_secret_store(
         mut self,
-        store: std::sync::Arc<dyn crate::capsec_secrets::SecretStore>,
+        store: std::sync::Arc<dyn exact_service_secrets::SecretStore>,
     ) -> Result<Self, String> {
         self.services.secrets = Some(crate::capsec_secrets::bind(store));
         self.install_services(None)?;
@@ -453,6 +463,8 @@ impl IbexAppCarrier {
             resolver = resolver.with_gated_http(transport, gate.armed.clone());
         }
         #[cfg(feature = "direct")]
+        let actor_direct = direct_mints.clone();
+        #[cfg(feature = "direct")]
         if let Some((app_mint, table_mint)) = direct_mints {
             if let Some(mint) = app_mint {
                 resolver = resolver.with_direct_app(mint);
@@ -494,6 +506,8 @@ impl IbexAppCarrier {
             stateless: Box::new(install),
             fetches,
             keeps,
+            #[cfg(feature = "direct")]
+            direct: actor_direct,
         }));
         Ok(())
     }

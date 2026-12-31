@@ -57,3 +57,20 @@ pub unsafe fn surfaces_on_load<L: exact_game_android::Surfaces>(vm: *mut RawJava
     // SAFETY: caller forwards the live `JavaVM` passed by the Android loader.
     unsafe { exact_android_shell::android::register::<exact_game_android::DrawnProduct<L>>(vm) }
 }
+
+#[cfg(feature = "gles-fallback")]
+/// One startup diagnostic for a game that ships two renderers.
+#[allow(unsafe_code)]
+pub fn log_renderer(message: &str) {
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(
+            priority: i32,
+            tag: *const libc::c_char,
+            message: *const libc::c_char,
+        ) -> i32;
+    }
+    let message = std::ffi::CString::new(message.replace('\0', " ")).unwrap();
+    // SAFETY: both strings remain terminated for the call. Priority 4 is ANDROID_LOG_INFO.
+    unsafe { __android_log_write(4, c"ExactGame".as_ptr(), message.as_ptr()) };
+}

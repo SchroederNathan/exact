@@ -217,7 +217,7 @@ export function registerScrollCommands({modes, page, publisher, temp}) {
   for (const mode of modes)
     test(`${mode} a command does not reach a covered page, nor leave it`, async () => {
       const active = `document.activeElement.dataset.testid ?? document.activeElement.id.split('@')[0]`;
-      const nearestOnly = html => once(html, 'focusRowTargets(rows,key,reached)', 'focusRowTargets(rows,key,nodes)');
+      const nearestOnly = html => once(html, 'focusRowTargets(rows,key,reached)', 'focusRowTargets(rows,key,()=>nodes)');
       const unscoped = html => once(html, 'const holds=page=>', 'const holds=page=>false&&');
       const confined = html => once(html, '(!own(page)||', '(page&&');
       for (const [source, focused, seed] of [
@@ -248,6 +248,48 @@ export function registerScrollCommands({modes, page, publisher, temp}) {
         }});
       }
     });
+
+  test('a shell command checks coverage without looking up a page for its key', async () => {
+    const app = once(splitSource, '  view\n    column height="100vh"', `  action find
+    focus("search")
+  view
+    column height="100vh"
+      button "Find" press=find testId="find"`);
+    await page('release', app, async p => {
+      expect(await p.evaluate(`(() => {
+        const query = Element.prototype.querySelectorAll;
+        let scans = 0;
+        Element.prototype.querySelectorAll = function(selector) {
+          if (selector.includes('data-route-pane') && selector.includes('[inert]')) scans++;
+          return query.call(this, selector);
+        };
+        ${press('find')};
+        return [document.activeElement.id.split('@')[0], scans];
+      })()`)).toEqual(['search', 0]);
+    });
+  });
+
+  test('a routed row can focus its own field without visiting sibling fields', async () => {
+    const app = once(splitSource, '  view\n    column navigationSplit=280', `  action move
+    focus("entry")
+  view
+    column navigationSplit=280
+      for item in range(8) key=item
+        row
+          button "Move" press=move testId=\`move-\${item}\`
+          input id="entry" aria-label="Entry" testId=\`entry-\${item}\``);
+    await page('release', app, async p => {
+      expect(await p.evaluate(`(() => {
+        const closest = HTMLInputElement.prototype.closest, visits = [];
+        HTMLInputElement.prototype.closest = function(selector) {
+          if (this.dataset.testid?.startsWith('entry-')) visits.push(this);
+          return closest.call(this, selector);
+        };
+        ${press('move-7')};
+        return [document.activeElement.dataset.testid, visits.every(node => node === document.activeElement)];
+      })()`)).toEqual(['entry-7', true]);
+    });
+  });
 
   test('a command that opens a detail beside its list prefers the detail', async () => {
     const list = html => once(html, '[data-route-pane=""][inert],[data-route-top="false"]', '[inert]');

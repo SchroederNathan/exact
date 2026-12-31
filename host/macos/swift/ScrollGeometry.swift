@@ -35,14 +35,22 @@
         if previous == largest { settled = document }
         return largest
       }
-      if actual == previous {
+      // A new horizontal track can push a full-height document past the clip.
+      // Let it fit the shorter clip before reserving width for a vertical track.
+      var gutters = actual
+      if previous == .zero, actual.y > 0, document.width > size.width,
+        document.height <= size.height
+      {
+        gutters.x = 0
+      }
+      if gutters == previous {
         passes = 0
         largest = .zero
       } else {
         passes += 1
-        largest = pointwiseMax(largest, actual)
+        largest = pointwiseMax(largest, gutters)
       }
-      return actual
+      return gutters
     }
   }
   private var tilings: [UInt32: Tiling] = [:]

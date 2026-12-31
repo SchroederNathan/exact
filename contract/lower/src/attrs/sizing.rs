@@ -2,7 +2,7 @@ use super::{err, result_arms, Attr, Expr, LowerError};
 use contract_syntax::{BinOp, Node};
 use exact_kernel_style::{ControlSize, NodeType};
 
-const SIZE: &str = "-exact-control-size";
+pub(crate) const SIZE: &str = "-exact-control-size";
 
 fn container(tag: &str) -> bool {
     crate::tags::tag(tag).is_some_and(|t| {
@@ -147,7 +147,7 @@ fn radio_minimum(size: &Attr, attrs: &[Attr]) -> Result<Option<Attr>, LowerError
 
 // Mirror the static checks in RadioSegments.buttons. UIKit checks the
 // mounted views, selection and final frames on each revision.
-fn plain_segment(a: &Attr) -> bool {
+pub(crate) fn plain_segment(a: &Attr) -> bool {
     match a.name.as_str() {
         "gap" | "column-gap" | "row-gap" => matches!(a.value, Expr::Number(0., _)),
         "flex-wrap" => matches!(&a.value, Expr::Str(v, _) if v == "nowrap"),
@@ -178,17 +178,39 @@ impl crate::Lowerer<'_> {
             return false;
         }
         let parent = size.or_else(|| inherited(&self.inherited_styles));
-        self.segment_count(children, parent, &mut None)
+        let mut common = None;
+        let mut plain = |rows: &[&Attr], children: &[Node]| {
+            let own = |a: &&Attr| match a.name.as_str() {
+                "buttonStyle" | "-exact-corner-style" | "accent-color" | "transform" => true,
+                "opacity" => !matches!(a.value, Expr::Number(1., _)),
+                "display" => matches!(&a.value, Expr::Str(v, _) if v == "none"),
+                _ => false,
+            };
+            let faces = crate::controls::face_counts(self, children, false).ok()?;
+            if rows.iter().any(own) || faces != [(1, 0)] {
+                return None;
+            }
+            let size = rows.iter().copied().rfind(|a| sized(a)).or(parent);
+            let known = match size.map(|a| &a.value) {
+                None => Some(ControlSize::default()),
+                Some(Expr::Str(name, _)) => word(name),
+                _ => None,
+            };
+            let same = known.is_none_or(|size| *common.get_or_insert(size) == size);
+            same.then_some(())
+        };
+        self.segment_count(children, "radio", &mut plain)
             .is_some_and(|n| n >= 2)
     }
 
-    // Count the most segments that can appear together. An unknown list
-    // length can supply two, but two alternatives never appear together.
-    fn segment_count(
+    /// Count the most buttons with `role` that can appear together. An unknown list length can
+    /// supply two, but two alternatives never appear together. `None` where something else can
+    /// stand among them, or a button that is not `plain` by its rows and its children.
+    pub(crate) fn segment_count(
         &self,
         nodes: &[Node],
-        parent: Option<&Attr>,
-        common: &mut Option<ControlSize>,
+        role: &str,
+        plain: &mut dyn FnMut(&[&Attr], &[Node]) -> Option<()>,
     ) -> Option<usize> {
         let mut count = 0;
         for node in nodes {
@@ -200,37 +222,15 @@ impl crate::Lowerer<'_> {
                     ..
                 } if tag == "button" => {
                     let class = self.class_rows(attrs).ok()?;
-                    let rows = || class.iter().flat_map(|(_, rows)| rows).chain(attrs);
-                    let role = rows().rfind(|a| a.name == "role")?;
-                    if matches!(&role.value, Expr::Str(v, _) if v != "radio")
-                        || !rows().all(plain_segment)
-                        || rows().any(|a| match a.name.as_str() {
-                            "buttonStyle"
-                            | "-exact-corner-style"
-                            | "accent-color"
-                            | "transform" => true,
-                            "opacity" => !matches!(a.value, Expr::Number(1., _)),
-                            "display" => matches!(&a.value, Expr::Str(v, _) if v == "none"),
-                            _ => false,
-                        })
-                        || crate::controls::face_counts(self, children, false).ok()? != [(1, 0)]
+                    let rows = class.iter().flat_map(|(_, rows)| rows).chain(attrs);
+                    let rows: Vec<_> = rows.collect();
+                    let said = rows.iter().rfind(|a| a.name == "role")?;
+                    if matches!(&said.value, Expr::Str(v, _) if v != role)
+                        || !rows.iter().all(|a| plain_segment(a))
                     {
                         return None;
                     }
-                    let size = rows().rfind(|a| sized(a)).or(parent);
-                    let known = match size.map(|a| &a.value) {
-                        None => Some(ControlSize::default()),
-                        Some(Expr::Str(name, _)) => word(name),
-                        _ => None,
-                    };
-                    if let Some(size) = known {
-                        if common
-                            .replace(size)
-                            .is_some_and(|previous| previous != size)
-                        {
-                            return None;
-                        }
-                    }
+                    plain(&rows, children)?;
                     1
                 }
                 Node::Each { list, body, .. } => {
@@ -238,7 +238,7 @@ impl crate::Lowerer<'_> {
                         Expr::List(items, _) => items.len().min(2),
                         _ => 2,
                     };
-                    n * self.segment_count(body, parent, common)?.min(2)
+                    n * self.segment_count(body, role, plain)?.min(2)
                 }
                 Node::When { .. }
                 | Node::Match { .. }
@@ -247,7 +247,7 @@ impl crate::Lowerer<'_> {
                 | Node::WithStyle { .. } => {
                     let mut most = 0;
                     for arm in node.child_lists() {
-                        most = most.max(self.segment_count(arm, parent, common)?);
+                        most = most.max(self.segment_count(arm, role, plain)?);
                     }
                     most
                 }
@@ -267,7 +267,7 @@ fn inherited(frames: &[Vec<Attr>]) -> Option<&Attr> {
 }
 
 impl crate::Lowerer<'_> {
-    fn resolved_size(
+    pub(crate) fn resolved_size(
         &self,
         tag: &str,
         local: Option<&Attr>,

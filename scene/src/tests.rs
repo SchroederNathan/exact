@@ -593,7 +593,7 @@ fn motion_exka_wire_codec_roundtrips_and_rejects_malformed_payloads() {
         ],
     }];
     let b64 = encode_base64_wire(&valid_enter, &valid_exit).expect("encode EXKA");
-    let crate::motion::WireMotion { enter: dec_enter, exit: dec_exit, timeline } =
+    let crate::motion::WireMotion { enter: dec_enter, exit: dec_exit, timeline, .. } =
         decode_base64_wire(&b64).expect("decode EXKA");
     assert_eq!(dec_enter, valid_enter);
     assert_eq!(dec_exit, valid_exit);
@@ -698,6 +698,20 @@ fn motion_exka_wire_codec_roundtrips_and_rejects_malformed_payloads() {
     assert_eq!(decoded.timeline.as_ref(), Some(&binding));
     assert_eq!(decoded.enter, entries);
     assert!(decoded.exit.is_empty());
+    assert_eq!(decoded.exit_address, None);
+    let address = b"site:2:a/";
+    let keyed = crate::motion::encode_base64_addressed(
+        &entries,
+        &valid_exit,
+        Some(&binding),
+        Some(address),
+    )
+    .unwrap();
+    let restored = decode_base64_wire(&keyed).unwrap();
+    assert_eq!(restored.exit_address.as_deref(), Some(address.as_slice()));
+    assert_eq!(restored.timeline.as_ref(), Some(&binding));
+    assert_eq!(restored.exit, valid_exit);
+    assert!(decode_base64_wire(&keyed[..keyed.len() - 4]).is_err());
     for (horizontal, drag) in [(false, true), (true, true)] {
         let moved = crate::motion::WireTimeline { horizontal, drag, ..binding.clone() };
         let wire = crate::motion::encode_motion(&[], &[], Some(&moved)).unwrap();
@@ -819,21 +833,23 @@ fn snapshot_apply_refuses_invalid_press_feedback_and_keyframe_anim_rows() {
         let mut snap = Snapshot::default();
         assert!(snap.apply(&make_rev(&sides)).is_err(), "expected refusal for {pf:?}");
     }
-    // Invalid KeyframeAnim: flags > 3, corrupt EXKA wire, flags/wire mismatch
+    // Invalid KeyframeAnim: flags > 7, corrupt EXKA wire, flags/wire mismatch
     let mut bad_flags = Sides::default();
     bad_flags
         .keyframe_anims
-        .insert(1, (KeyframeAnim::new(1, 4), encode_base64_wire(&[], &[]).unwrap()));
+        .insert(1, (KeyframeAnim::new(1, 8, 0), encode_base64_wire(&[], &[]).unwrap()));
     assert!(Snapshot::default().apply(&make_rev(&bad_flags)).is_err());
 
     let mut bad_wire = Sides::default();
-    bad_wire.keyframe_anims.insert(1, (KeyframeAnim::new(1, anim_flag::HAS_ENTER), "AAAA".into()));
+    bad_wire
+        .keyframe_anims
+        .insert(1, (KeyframeAnim::new(1, anim_flag::HAS_ENTER, 0), "AAAA".into()));
     assert!(Snapshot::default().apply(&make_rev(&bad_wire)).is_err());
 
     let mut mismatch = Sides::default();
     mismatch.keyframe_anims.insert(
         1,
-        (KeyframeAnim::new(1, anim_flag::HAS_ENTER), encode_base64_wire(&[], &[]).unwrap()),
+        (KeyframeAnim::new(1, anim_flag::HAS_ENTER, 0), encode_base64_wire(&[], &[]).unwrap()),
     );
     assert!(Snapshot::default().apply(&make_rev(&mismatch)).is_err());
 
@@ -853,7 +869,7 @@ fn snapshot_apply_refuses_invalid_press_feedback_and_keyframe_anim_rows() {
     let mut ok = Sides::default();
     ok.keyframe_anims.insert(
         1,
-        (KeyframeAnim::new(1, anim_flag::HAS_ENTER), encode_base64_wire(&enter, &[]).unwrap()),
+        (KeyframeAnim::new(1, anim_flag::HAS_ENTER, 0), encode_base64_wire(&enter, &[]).unwrap()),
     );
     assert_eq!(Snapshot::default().apply(&make_rev(&ok)).is_ok(), motion::KEYFRAME_WIRE);
 }
@@ -999,4 +1015,27 @@ fn uikit_presents_search_and_widget_roles_as_these_containers_and_traits() {
         );
         assert!(ACCESSIBILITY_SWIFT.contains(&case), "{role} is not{case}");
     }
+}
+
+#[test]
+fn in_place_publication_installs_the_staged_text_buffer() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.walked(text("old")).unwrap().unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    let staged = text("new").sides;
+    let buffer = staged.texts[&2].1.as_ptr();
+    let delta = producer
+        .publish_delta_in_place(
+            &[1],
+            &[],
+            staged,
+            vec![],
+            |_, _| {},
+            |tables, rows| tables.sides.texts.extend(rows.texts),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(delta.utf8, b"new");
+    producer.acknowledge(&ack(2)).unwrap();
+    assert_eq!(producer.acknowledged_tables().unwrap().sides.texts[&2].1.as_ptr(), buffer);
 }

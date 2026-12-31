@@ -3,21 +3,36 @@
 use crate::{err, LowerError};
 use contract_syntax::{Attr, Expr};
 
-/// UIKit places only the search field of a header.
 pub(crate) fn check_placement(
     tag: &str,
     in_header: bool,
+    bottom_toolbar_parent: bool,
     attrs: &[Attr],
 ) -> Result<(), LowerError> {
     let Some(a) = attrs.iter().find(|a| a.name == "searchBarPlacement") else {
         return Ok(());
     };
+    if bottom_toolbar_parent && is_search(tag, attrs) {
+        let mut words = Vec::new();
+        crate::values::string_leaves(&a.value, &mut words);
+        if words
+            .iter()
+            .any(|(word, _)| !matches!(*word, "button" | "automatic"))
+        {
+            return err(
+                "lower-attr-value",
+                r#"use searchBarPlacement="button" or "automatic" in a bottom toolbar. Only a header can use "stacked"."#,
+                a.span,
+            );
+        }
+        return Ok(());
+    }
     if in_header && is_search(tag, attrs) {
         return Ok(());
     }
     err(
         "lower-attr-tag",
-        "use searchBarPlacement on an input type=\"search\" in a route’s header",
+        "use searchBarPlacement on an input type=\"search\" in a route’s header or directly inside its bottom toolbar row",
         a.span,
     )
 }

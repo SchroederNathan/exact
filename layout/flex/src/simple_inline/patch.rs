@@ -82,7 +82,7 @@ pub(super) fn resolve_flex_child_container(
         // Kept even when an earlier turn has the answer below: a later resize that leaves
         // this width as it is asks the item's content height again.
         cold.keep_layout(ch, it.child_display.child_solver(), id);
-        cold.note_measured(id, it.obs_serial);
+        cold.note_measured(ctx.tree, id, it.obs_serial);
     }
     let mut child_prev = again;
     if prev.is_some() || cold.has_caches() {
@@ -335,6 +335,7 @@ fn patchable(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
         && cs.writing == Writing::default()
         && cs.block.is_none()
         && cs.aspect_ratio.is_none()
+        && cs.flex_item_keywords == FlexItemKeywords::default()
         && cs.max_size[1].is_auto()
         && !cs.margin.contains(&LengthValue::Auto)
         && holds_boxes(cs, info)
@@ -619,6 +620,7 @@ impl<'a> FlexPatch<'a, '_> {
         let last = dirty[dirty.len() - 1];
         // What the items above on the same line grew by.
         let mut cum_dy = ZERO;
+        let mut shrinks = false;
         let mut baselines = self.old_bl;
         let mut above = None;
         let mut i = dirty[0];
@@ -684,6 +686,7 @@ impl<'a> FlexPatch<'a, '_> {
                 budget,
             )?;
             cum_dy = cum_dy + item.size[1] - old_size.height;
+            shrinks |= item.size[1] < old_size.height;
             boxes[i].outer += i64::from((item.size[1] - old_size.height).raw());
             boxes[i].overflow = item.overflow;
             let new_h = old_h + cum_dy;
@@ -710,7 +713,7 @@ impl<'a> FlexPatch<'a, '_> {
                 height: old_h,
             };
             (old_h, Some(lines.bounds.border_overflow(size)))
-        } else if cum_dy < ZERO && !ctx.arena.holds_overflow(tree, &list, old_h + cum_dy) {
+        } else if shrinks && !ctx.arena.holds_overflow(tree, &list, old_h + cum_dy) {
             return None;
         } else {
             (old_h + cum_dy, None)

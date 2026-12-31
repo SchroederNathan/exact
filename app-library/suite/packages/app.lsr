@@ -1,0 +1,14 @@
+// Laser S gap program for `packages` (LLP 1279 step 5c).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "probePackages, probeRefusal"
+
+record App:
+	_unused: u32
+
+fn probePackages(edit app: App, call: u64):
+	answer_probePackages(call, "unsupported")
+
+fn probeRefusal(edit app: App, call: u64):
+	answer_probeRefusal(call, "unsupported")

@@ -139,3 +139,31 @@ fn background_playback_requires_each_permission_once() {
     .is_err());
     assert!(verify(true, &PERMISSIONS.repeat(2), SERVICE).is_err());
 }
+
+#[test]
+fn library_background_service_tree_requires_private_bind_job_service_and_boot_permission() {
+    let valid = r#"      E: uses-permission (line=3)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="android.permission.RECEIVE_BOOT_COMPLETED"
+      E: application (line=5)
+          E: service (line=6)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="exact.android.LibraryBackgroundService"
+            A: http://schemas.android.com/apk/res/android:permission(0x01010006)="android.permission.BIND_JOB_SERVICE"
+            A: http://schemas.android.com/apk/res/android:exported(0x01010010)=false
+"#;
+    let stripped = crate::hybrid_verify::manifest::library_background_tree(valid).unwrap();
+    assert!(!stripped.contains("LibraryBackgroundService"));
+    assert!(!stripped.contains("RECEIVE_BOOT_COMPLETED"));
+
+    for (old, new) in [
+        ("exported(0x01010010)=false", "exported(0x01010010)=true"),
+        ("BIND_JOB_SERVICE", "INTERNET"),
+        ("LibraryBackgroundService", "OtherService"),
+        ("RECEIVE_BOOT_COMPLETED", "WAKE_LOCK"),
+    ] {
+        assert!(
+            crate::hybrid_verify::manifest::library_background_tree(&valid.replace(old, new))
+                .is_err(),
+            "expected failure for {old} -> {new}"
+        );
+    }
+}

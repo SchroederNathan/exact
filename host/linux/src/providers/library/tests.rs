@@ -118,8 +118,6 @@ fn context(folder: Option<&Path>) -> Context {
         },
         folders: folder.map(|dir| {
             Arc::new(super::super::Folders {
-                #[cfg(feature = "provider-images")]
-                decoder: Default::default(),
                 app: dir.into(),
                 package: dir.into(),
             })
@@ -128,6 +126,10 @@ fn context(folder: Option<&Path>) -> Context {
         output: None,
         owner: None,
         answers_later: Default::default(),
+        #[cfg(feature = "reminders")]
+        clicks: false,
+        #[cfg(feature = "reminder-clicks")]
+        opener: None,
     }
 }
 

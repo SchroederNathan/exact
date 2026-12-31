@@ -1,9 +1,12 @@
 //! What the glyphs of the platform's fonts draw.
 use crate::encoded::Encoded;
+use exact_uniform::Face;
 use exact_vector::record::Seg;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
+use objc2_core_foundation::{CFData, CFNumber, CFRetained, CGPoint, CGRect};
 use objc2_core_graphics::*;
-use objc2_core_text::{CTFont, CTFontOrientation, CTFontSymbolicTraits};
+use objc2_core_text::{
+    CTFont, CTFontManagerCreateFontDescriptorFromData, CTFontOrientation, CTFontSymbolicTraits,
+};
 use std::{
     ffi::c_void,
     ptr::{NonNull, null, null_mut},
@@ -35,6 +38,24 @@ impl Fonts {
         let font = NonNull::new(font.cast_mut().cast::<CTFont>())?;
         Some(unsafe { CFRetained::retain(font) })
     }
+}
+
+/// One of the renderer's own fonts, for a text view that lays the renderer's text out again. None for a
+/// font of the platform.
+pub fn own(face: u32, size: f32) -> Option<CFRetained<CTFont>> {
+    let face = Face::of(face);
+    if face.platform().is_some() {
+        return None;
+    }
+    let file = CFData::from_static_bytes(face.bytes());
+    let mut font = unsafe { CTFontManagerCreateFontDescriptorFromData(&file) }?;
+    for (axis, place) in face.axes(size) {
+        let axis = axis
+            .bytes()
+            .fold(0, |tag, letter| tag << 8 | i32::from(letter));
+        font = unsafe { font.copy_with_variation(&CFNumber::new_i32(axis), place.into()) };
+    }
+    Some(unsafe { CTFont::with_font_descriptor(&font, size.into(), null()) })
 }
 
 /// What a glyph of the font draws. Nothing for one without ink.

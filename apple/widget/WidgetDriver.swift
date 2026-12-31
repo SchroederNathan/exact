@@ -37,8 +37,7 @@ struct WidgetItem: Identifiable, Sendable {
   let gradient: WidgetGradient?
   let paragraph: WidgetParagraph?
   let picture: WidgetPicture?
-  /// How much of a `progress` is done, from 0 to 1.
-  let progress: Double?
+  let progress: WidgetProgress?
   let target: WidgetTarget
   var link: URL? { target.link }
   let name: String
@@ -122,7 +121,7 @@ private func items(
           WidgetGradient.init),
         paragraph: kind == .text ? paragraph(session, snapshot, id, body) : nil,
         picture: picture(snapshot, id),
-        progress: kind == .progress ? Double(authored?.value ?? 0) / 1_000_000 : nil,
+        progress: kind == .progress ? WidgetProgress(session, id, authored?.value ?? 0) : nil,
         target: WidgetTarget(address(snapshot, id)),
         name: string { exact_snapshot_name(snapshot, id, $0) },
         heading: exact_snapshot_role(snapshot, id) == SceneRole.heading.rawValue, hidden: hidden))

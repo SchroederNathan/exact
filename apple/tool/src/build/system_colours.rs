@@ -24,8 +24,15 @@ pub(super) fn attach_colours(
     } else if !canvas {
         hooks.background_colours = exact_core_link::system_backgrounds(plan);
     }
+    if hooks.uniform {
+        // The renderer asks one function for the colours of drawings too.
+        hooks
+            .background_colours
+            .extend(hooks.vector_colours.iter().copied());
+    }
     let background = !hooks.background_colours.is_empty();
     sources.swift(background, "accent/SystemBackground");
+    sources.swift(background && hooks.uniform, "accent/UniformContrast");
     let accent = enabled(exact_core_link::plan_paints_accent);
     sources.swift(accent, "accent/AccentPaint");
 }

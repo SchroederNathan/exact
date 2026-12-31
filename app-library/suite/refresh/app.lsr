@@ -1,0 +1,17 @@
+// Laser S gap program for `refresh` (LLP 1279 step 5c).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "readCounter, bumpOne, bumpAll"
+
+record App:
+	_unused: u32
+
+fn readCounter(edit app: App, call: u64):
+	answer_readCounter(call, "count:1")
+
+fn bumpOne(edit app: App, call: u64):
+	answer_bumpOne(call, "bumped:2")
+
+fn bumpAll(edit app: App, call: u64):
+	answer_bumpAll(call, "bumped-all:3")

@@ -1,7 +1,7 @@
 /* Shared JNI shim core for Kotlin app libraries on Android ART and HotSpot JVM
  * (LLP 1279 D1, D2, D6).
  *
- * Compiled directly for production `app.kt` (exporting `exact_library_app`), and included under
+ * Compiled directly for production `app.kt` (exporting `exact_library_kotlin`), and included under
  * `EXACT_KOTLIN_SHIM_CORE_ONLY` by `exact_kotlin_jni.c` for fixture tests.
  *
  * Threading: each native thread attaches to the JVM/ART once as a daemon and detaches only in its
@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -80,7 +81,7 @@ static JNIEnv *ensure_thread_attached(JavaVM *vm) {
 static JavaVM *get_default_vm(void) {
     JavaVM *vm = atomic_load_explicit(&g_loaded_vm, memory_order_acquire);
     if (vm != NULL) return vm;
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(EXACT_KOTLIN_HOSTLESS_DLOPEN)
     jsize count = 0;
     if (JNI_GetCreatedJavaVMs(&vm, 1, &count) == JNI_OK && count > 0 && vm != NULL) {
         return vm;
@@ -238,10 +239,65 @@ typedef struct {
     jmethodID turn_mid;
     jmethodID release_mid;
     jmethodID close_mid;
+    jmethodID invoke_main_mid;
+    jmethodID drop_main_mid;
     exact_view *out_views;
     size_t out_views_cap;
+    exact_main_closure *out_closures;
+    size_t out_closures_cap;
     jlong last_out_cap;
 } kotlin_app_t;
+
+typedef struct {
+    JavaVM *vm;
+    jobject session_ref;
+    jmethodID invoke_mid;
+    jmethodID drop_mid;
+    jlong closure_id;
+} kotlin_main_job_t;
+
+static void kotlin_main_run(void *user_data, const exact_platform_handles *handles) {
+    kotlin_main_job_t *job = (kotlin_main_job_t *)user_data;
+    if (job == NULL) return;
+    JNIEnv *env = ensure_thread_attached(job->vm);
+    if (env != NULL && !(*env)->ExceptionCheck(env)) {
+        if ((*env)->PushLocalFrame(env, 16) == 0) {
+            jint kind = handles ? (jint)handles->platform_kind : 0;
+            jobject app_obj = handles ? (jobject)handles->android_application : NULL;
+            jobject act_obj = handles ? (jobject)handles->android_activity : NULL;
+            jobject ldr_obj = handles ? (jobject)handles->class_loader : NULL;
+            (*env)->CallVoidMethod(
+                env, job->session_ref, job->invoke_mid, job->closure_id, kind,
+                app_obj, act_obj, ldr_obj
+            );
+            clear_if_exception(env);
+            (*env)->PopLocalFrame(env, NULL);
+        } else {
+            clear_if_exception(env);
+        }
+        (*env)->DeleteGlobalRef(env, job->session_ref);
+        TRACK_GLOBAL_REF_SUB();
+    }
+    free(job);
+}
+
+static void kotlin_main_drop(void *user_data) {
+    kotlin_main_job_t *job = (kotlin_main_job_t *)user_data;
+    if (job == NULL) return;
+    JNIEnv *env = ensure_thread_attached(job->vm);
+    if (env != NULL && !(*env)->ExceptionCheck(env)) {
+        if ((*env)->PushLocalFrame(env, 8) == 0) {
+            (*env)->CallVoidMethod(env, job->session_ref, job->drop_mid, job->closure_id);
+            clear_if_exception(env);
+            (*env)->PopLocalFrame(env, NULL);
+        } else {
+            clear_if_exception(env);
+        }
+        (*env)->DeleteGlobalRef(env, job->session_ref);
+        TRACK_GLOBAL_REF_SUB();
+    }
+    free(job);
+}
 
 static void *kotlin_open_impl(
     kotlin_library_slot_t *slot,
@@ -303,7 +359,16 @@ static void *kotlin_open_impl(
         "(Ljava/nio/ByteBuffer;[J[Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;"
     );
     jmethodID release_mid = get_method_id(env, session_cls, "release", "()V");
-    if (turn_mid == NULL || release_mid == NULL) goto done;
+    jmethodID invoke_main_mid = get_method_id(
+        env,
+        session_cls,
+        "invokeMainClosure",
+        "(JILjava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V"
+    );
+    jmethodID drop_main_mid = get_method_id(env, session_cls, "dropMainClosure", "(J)V");
+    if (turn_mid == NULL || release_mid == NULL || invoke_main_mid == NULL || drop_main_mid == NULL) {
+        goto done;
+    }
 
     jobject session_ref = (*env)->NewGlobalRef(env, session);
     if (clear_if_exception(env) || session_ref == NULL) goto done;
@@ -320,6 +385,8 @@ static void *kotlin_open_impl(
     app->turn_mid = turn_mid;
     app->release_mid = release_mid;
     app->close_mid = close_mid;
+    app->invoke_main_mid = invoke_main_mid;
+    app->drop_main_mid = drop_main_mid;
 
 done:
     if (app == NULL && session != NULL && close_mid != NULL) {
@@ -356,8 +423,34 @@ static uint32_t read_u32_le(const uint8_t *p) {
     return v;
 }
 
+/* Reference-counted 8-byte-aligned IBSL v1 slab allocated for `EXACT_ANSWER_VIEW` and direct
+ * `Table<R>` returns, allowing zero-copy passback and O(1) `drop_view`. */
+typedef struct {
+    _Atomic(size_t) refs;
+    size_t length;
+    _Alignas(8) uint8_t data[];
+} exact_kt_slab_t;
+
+static exact_kt_slab_t *exact_kt_slab_alloc(const uint8_t *src, size_t len) {
+    exact_kt_slab_t *s = NULL;
+    size_t total = offsetof(exact_kt_slab_t, data) + (len ? len : 1u);
+    if (posix_memalign((void **)&s, 8, total) != 0 || s == NULL) return NULL;
+    atomic_init(&s->refs, 1);
+    s->length = len;
+    if (len > 0 && src != NULL) memcpy(s->data, src, len);
+    return s;
+}
+
+static inline void exact_kt_slab_retain(exact_kt_slab_t *s) {
+    if (s != NULL) atomic_fetch_add_explicit(&s->refs, 1, memory_order_relaxed);
+}
+
 static void kotlin_drop_view(uint64_t handle) {
-    free((void *)(uintptr_t)handle);
+    exact_kt_slab_t *s = (exact_kt_slab_t *)(uintptr_t)handle;
+    if (s == NULL) return;
+    if (atomic_fetch_sub_explicit(&s->refs, 1, memory_order_acq_rel) == 1) {
+        free(s);
+    }
 }
 
 static int32_t kotlin_turn(void *open, const exact_batch *events, exact_batch *work) {
@@ -455,6 +548,7 @@ static int32_t kotlin_turn(void *open, const exact_batch *events, exact_batch *w
         app->out_views_cap = view_count;
     }
 
+    size_t closure_idx = 0;
     size_t offset = header_len + rec_len;
     for (uint32_t i = 0; i < view_count; i++) {
         uint32_t vlen = read_u32_le(base + 12u + (size_t)i * 8u);
@@ -463,19 +557,79 @@ static int32_t kotlin_turn(void *open, const exact_batch *events, exact_batch *w
             for (uint32_t j = 0; j < i; j++) {
                 if (app->out_views[j].handle != 0) kotlin_drop_view(app->out_views[j].handle);
             }
+            for (size_t c = 0; c < closure_idx; c++) {
+                kotlin_main_drop(app->out_closures[c].user_data);
+            }
             goto fail;
         }
-        if (vflags & 1u) {
-            void *owned = NULL;
-            if (posix_memalign(&owned, 8, vlen ? (size_t)vlen : 1u) != 0 || owned == NULL) {
+        if (vflags & 2u) {
+            if (vlen != 8u) {
                 for (uint32_t j = 0; j < i; j++) {
                     if (app->out_views[j].handle != 0) kotlin_drop_view(app->out_views[j].handle);
                 }
+                for (size_t c = 0; c < closure_idx; c++) {
+                    kotlin_main_drop(app->out_closures[c].user_data);
+                }
                 goto fail;
             }
-            if (vlen > 0) memcpy(owned, base + offset, vlen);
-            app->out_views[i].handle = (uint64_t)(uintptr_t)owned;
-            app->out_views[i].bytes.data = (const uint8_t *)owned;
+            if (closure_idx == app->out_closures_cap) {
+                size_t next_cap = app->out_closures_cap ? app->out_closures_cap * 2u : 4u;
+                exact_main_closure *grown = (exact_main_closure *)realloc(
+                    app->out_closures, next_cap * sizeof(exact_main_closure)
+                );
+                if (grown == NULL) {
+                    for (uint32_t j = 0; j < i; j++) {
+                        if (app->out_views[j].handle != 0) kotlin_drop_view(app->out_views[j].handle);
+                    }
+                    for (size_t c = 0; c < closure_idx; c++) {
+                        kotlin_main_drop(app->out_closures[c].user_data);
+                    }
+                    goto fail;
+                }
+                app->out_closures = grown;
+                app->out_closures_cap = next_cap;
+            }
+            jlong cid = 0;
+            memcpy(&cid, base + offset, 8u);
+            jobject job_ref = (*env)->NewGlobalRef(env, app->session_ref);
+            kotlin_main_job_t *job = (kotlin_main_job_t *)calloc(1, sizeof(kotlin_main_job_t));
+            if (clear_if_exception(env) || job_ref == NULL || job == NULL) {
+                if (job_ref != NULL) (*env)->DeleteGlobalRef(env, job_ref);
+                free(job);
+                for (uint32_t j = 0; j < i; j++) {
+                    if (app->out_views[j].handle != 0) kotlin_drop_view(app->out_views[j].handle);
+                }
+                for (size_t c = 0; c < closure_idx; c++) {
+                    kotlin_main_drop(app->out_closures[c].user_data);
+                }
+                goto fail;
+            }
+            TRACK_GLOBAL_REF_ADD();
+            job->vm = app->vm;
+            job->session_ref = job_ref;
+            job->invoke_mid = app->invoke_main_mid;
+            job->drop_mid = app->drop_main_mid;
+            job->closure_id = cid;
+            exact_main_closure *slot = &app->out_closures[closure_idx++];
+            slot->run = kotlin_main_run;
+            slot->drop_ctx = kotlin_main_drop;
+            slot->user_data = job;
+            app->out_views[i].handle = 0;
+            app->out_views[i].bytes.data = (const uint8_t *)slot;
+            app->out_views[i].bytes.length = sizeof(exact_main_closure);
+        } else if (vflags & 1u) {
+            exact_kt_slab_t *slab = exact_kt_slab_alloc(base + offset, (size_t)vlen);
+            if (slab == NULL) {
+                for (uint32_t j = 0; j < i; j++) {
+                    if (app->out_views[j].handle != 0) kotlin_drop_view(app->out_views[j].handle);
+                }
+                for (size_t c = 0; c < closure_idx; c++) {
+                    kotlin_main_drop(app->out_closures[c].user_data);
+                }
+                goto fail;
+            }
+            app->out_views[i].handle = (uint64_t)(uintptr_t)slab;
+            app->out_views[i].bytes.data = slab->data;
             app->out_views[i].bytes.length = vlen;
         } else {
             app->out_views[i].handle = 0;
@@ -532,6 +686,7 @@ static void kotlin_close(void *open) {
         TRACK_GLOBAL_REF_SUB();
     }
     free(app->out_views);
+    free(app->out_closures);
     free(app);
 }
 
@@ -586,7 +741,7 @@ static void load_compiled_exports_once(JNIEnv *env, jobject loader, exact_bytes 
 
 /* The process has one Kotlin class loader because an edit restarts the app. Take the first
  * loader, encode exports once, and refuse any later call with a different loader. */
-const exact_library *exact_library_app(const exact_platform *platform) {
+const exact_library *exact_library_kotlin(const exact_platform *platform) {
     jobject incoming = platform ? (jobject)platform->class_loader : NULL;
     const exact_library *result = NULL;
     pthread_mutex_lock(&g_app_slot.lock);

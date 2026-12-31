@@ -539,9 +539,15 @@ fn an_action_replaces_a_range_as_one_step_of_undo() -> Result<()> {
   state note = "a🦊b"
   state inputs = 0
   state secret = "a👍🏽b"
+  state body = "Hello **world**"
   action edit(value: string):
     note = value
     inputs = inputs + 1
+  action selectWord:
+    focus("body")
+    setSelectionRange("body", 0, 5)
+  action bold:
+    format("body", "bold")
   action insert:
     setRangeText("note", "XYZ", 1, 3, "select")
   action choose:
@@ -558,6 +564,10 @@ fn an_action_replaces_a_range_as_one_step_of_undo() -> Result<()> {
       button "Hide" press=hide
       text `Note ${note} ${inputs}`
       text `Replaced ${secret == "axb"}`
+      textarea id="body" bind=body markup="markdown" aria-label="Message" width=200 height=60
+      button "Select word" press=selectWord
+      button "Bold" press=bold retainFocus=true
+      text `Source ${body}`
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
         let window = Window::open_dev(desktop, program)?;
@@ -595,6 +605,14 @@ fn an_action_replaces_a_range_as_one_step_of_undo() -> Result<()> {
         });
         PostMessageW(Some(window.hwnd), WM_LBUTTONUP, WPARAM(0), point)?;
         window.shows("Replaced true");
+        window.press("Select word")?;
+        let composer = selected("Hello");
+        window.press("Bold")?;
+        window.shows("Source **Hello** **world**");
+        assert_eq!(selected("Hello"), composer);
+        PostMessageW(Some(composer), WM_UNDO, WPARAM(0), LPARAM(0))?;
+        window.shows("Source Hello **world**");
+        assert_eq!(selected("Hello"), composer);
         window.close()
     }
     packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)

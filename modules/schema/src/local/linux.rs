@@ -13,10 +13,12 @@ pub fn linux_access(schema: &ModuleSchema) -> Result<LinuxAccess, String> {
     if id == NOTIFICATIONS
         && schema.kind == ModuleKind::FirstParty
         && !schema.slices.is_empty()
-        && schema
-            .slices
-            .iter()
-            .all(|s| matches!(s.name.as_str(), "local" | "dismiss" | "badge"))
+        && schema.slices.iter().all(|s| {
+            matches!(
+                s.name.as_str(),
+                "local" | "dismiss" | "badge" | "status" | "permission"
+            )
+        })
     {
         return Ok(LinuxAccess::Plain);
     }

@@ -331,6 +331,10 @@ pub(crate) fn needs_control(
     site: usize,
     node: &exact_plan::NodesRow,
 ) -> bool {
+    // A module view can supply its own tag.
+    if node.node_type != NodeType::Control as u8 && node.node_type != NodeType::NativeView as u8 {
+        return false;
+    }
     let Ok((tag, _)) = plan_element(plan, node) else {
         return false;
     };
@@ -505,7 +509,7 @@ pub(crate) struct LiveRows {
     pub exits: bool,
     pub symbols: bool,
     pub artwork: bool,
-    pub file_mask: bool,
+    pub file_mask: Option<super::props::artwork::Retry>,
     pub kept: bool,
     pub lines: bool,
 }
@@ -537,7 +541,7 @@ impl LiveRows {
             exits: self.exits && other.exits,
             symbols: self.symbols && other.symbols,
             artwork: self.has_artwork() && other.has_artwork(),
-            file_mask: self.file_mask && other.file_mask,
+            file_mask: self.file_mask.min(other.file_mask),
             kept: false,
             lines: self.lines && other.lines,
         }
@@ -553,7 +557,7 @@ impl LiveRows {
         self.exits |= other.exits;
         self.symbols |= other.symbols;
         self.artwork |= other.artwork;
-        self.file_mask |= other.file_mask;
+        self.file_mask = self.file_mask.max(other.file_mask);
         self.kept |= other.kept;
         self.lines |= other.lines;
     }
@@ -568,6 +572,10 @@ impl LiveRows {
 
     pub fn helpers(self, plan: &crate::plan::Plan, shared: Self, defer_art: bool) -> String {
         let mut helpers = String::new();
+        // A session keeps one parsed copy of each drawing that it painted.
+        if self.has_artwork() && !shared.has_artwork() {
+            helpers.push_str(include_str!("paint-symbol.js"));
+        }
         if defer_art && self.has_artwork() {
             helpers.push_str(super::props::artwork::METHODS);
         }
@@ -624,7 +632,9 @@ pub(crate) fn insert_helpers(html: &mut String, helpers: &str) -> Result<(), Str
     Ok(())
 }
 
-const ART: &str = "else if(row.attrs['data-symbol']){if(node.innerHTML!==row.attrs['data-symbol'])node.innerHTML=row.attrs['data-symbol'];}";
+// A missing live symbol owns an empty drawing. Its paths are outside the list's row map.
+const ART: &str =
+    "else if(row.attrs['data-symbol']!=null)$paintSymbol(node,row.attrs['data-symbol']);";
 const CREATE_NS: &str = "row.ns?document.createElementNS(row.ns,row.tag):";
 
 // Reserve the branch before focus guards and ranges rewrite child traversal.
@@ -716,13 +726,26 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
             if b.kind == exact_plan::BindingKind::Prop {
                 muted |= b.id == PropId::Muted as u16;
                 presence = presence || removes_attribute(site, b);
+            } else if b.kind == exact_plan::BindingKind::Style
+                && b.id == StyleId::AnimationStartTime as u16
+            {
+                presence = true;
             }
         }
         if presence && muted {
             break;
         }
     }
-    if presence || muted {
+    let image = if super::props::image_aliases(plan) {
+        dom.push_str(&super::props::image_writer(false));
+        concat!(
+            "if(name==='$source')continue;",
+            "else if(name==='src'&&row.attrs.$source!=null)image(node,row.attrs.$source,value);else ",
+        )
+    } else {
+        ""
+    };
+    if presence || muted || !image.is_empty() {
         let guard = [
             "if(fresh||node.getAttribute(name)!==String(value))",
             "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))",
@@ -757,7 +780,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
         hook(
             dom,
             &from,
-            &format!("{remove}{guard}{write}"),
+            &format!("{remove}{image}{guard}{write}"),
             "attribute projection",
         )?;
     }

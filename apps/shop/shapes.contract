@@ -27,14 +27,14 @@ type OptionValue = {
 
 type ProductOption = {
   name: string,
-  values: string[],
+  values: string[100],
 }
 
 type Variant = {
   id: string,
   title: string,
   available: bool,
-  options: OptionValue[],
+  options: OptionValue[3],
   price: string,
   compare: string,
 }
@@ -44,9 +44,9 @@ type ProductDetail = {
   status: string,
   title: string,
   description: string,
-  images: string[],
-  options: ProductOption[],
-  variants: Variant[],
+  images: string[10],
+  options: ProductOption[3],
+  variants: Variant[100],
   initialVariant: string,
   recs: Card[],
 }
@@ -61,7 +61,7 @@ type Collection = {
 
 type Home = {
   loaded: bool,
-  collections: Collection[],
+  collections: Collection[20],
   best: Card[],
 }
 
@@ -101,7 +101,7 @@ type Cart = {
   checkoutUrl: string,
   totalQuantity: number,
   subtotal: string,
-  lines: Line[],
+  lines: Line[100],
 }
 
 type CartReply = {
@@ -144,10 +144,10 @@ type APICollection = {
   image: APIImage?,
 }
 type Collections = {
-  nodes: APICollection[],
+  nodes: APICollection[20],
 }
 type Cards = {
-  nodes: APICard[],
+  nodes: APICard[10],
 }
 type HomeData = {
   collections: Collections,
@@ -158,7 +158,7 @@ type PageInfo = {
   endCursor: string?,
 }
 type ProductPage = {
-  nodes: APICard[],
+  nodes: APICard[24],
   pageInfo: PageInfo,
 }
 type APICollectionPage = {
@@ -171,7 +171,7 @@ type CollectionData = {
   collection: APICollectionPage?,
 }
 type APISearch = {
-  nodes: APICard[],
+  nodes: APICard[24],
   totalCount: number,
   pageInfo: PageInfo,
 }
@@ -183,21 +183,21 @@ type APIOptionValue = {
 }
 type APIOption = {
   name: string,
-  optionValues: APIOptionValue[],
+  optionValues: APIOptionValue[100],
 }
 type APIVariant = {
   id: string,
   title: string,
   availableForSale: bool,
-  selectedOptions: OptionValue[],
+  selectedOptions: OptionValue[3],
   price: Money,
   compareAtPrice: Money?,
 }
 type Images = {
-  nodes: APIImage[],
+  nodes: APIImage[10],
 }
 type Variants = {
-  nodes: APIVariant[],
+  nodes: APIVariant[100],
 }
 type APIProduct = {
   id: string,
@@ -205,12 +205,12 @@ type APIProduct = {
   title: string,
   description: string,
   images: Images,
-  options: APIOption[],
+  options: APIOption[3],
   variants: Variants,
 }
 type ProductData = {
   product: APIProduct?,
-  productRecommendations: APICard[],
+  productRecommendations: APICard[10],
 }
 type CollectionVariables = {
   handle: string,
@@ -270,7 +270,7 @@ type APILine = {
   merchandise: Merchandise,
 }
 type Lines = {
-  nodes: APILine[],
+  nodes: APILine[100],
 }
 type APICart = {
   id: string,

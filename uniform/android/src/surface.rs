@@ -1,6 +1,7 @@
 //! What a view shows as tiles: the page, a dialog or a box that moves. One GPU queue draws them all.
 use crate::{
     driver::{Driver, refused_device, refused_driver},
+    first::Look,
     pace::Due,
     screen::{Screen, Shown},
     view::log,
@@ -9,8 +10,8 @@ use exact_gpu_device::*;
 use exact_gpu_vulkan::{LayerMemory, VulkanDevice, read_saved_pipeline_cache};
 use exact_painted::Read;
 use exact_uniform::{
-    Copier, Layer, Place, Plan, QuickMap, QuickSet, RasterKey, Renderer, Scheme, Shape, Shows,
-    Tiles, Whole, uncover,
+    Copier, Layer, Place, Plan, QuickMap, QuickSet, RasterKey, Renderer, Shape, Shows, Tiles,
+    Whole, uncover,
 };
 use std::{
     collections::VecDeque,
@@ -263,19 +264,6 @@ fn draw(device: &mut VulkanDevice, works: &Receiver<Work>, tell: &Sender<Told>, 
     }
 }
 
-/// What a refresh shows a surface as.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Look {
-    pub scheme: Scheme,
-    pub scale: f32,
-    /// How far, in CSS pixels, what it shows is moved from where the scene has it.
-    pub by: [f32; 2],
-    /// The colour of the box that it is for, as 0xRRGGBBAA, if the host gives one.
-    pub fill: Option<u32>,
-    /// Whether it has the text fields in scrollers. The host draws them over tiles itself.
-    pub fields: bool,
-}
-
 pub struct Surface {
     pub tiles: Tiles,
     /// Whether the scene changed since `read`, and how the page of it was lowered. None when that
@@ -283,6 +271,8 @@ pub struct Surface {
     pub changed: bool,
     pub read: Option<Read>,
     pub lowered: Option<Look>,
+    /// When that was, if a drawing in it was on its way then.
+    pub moved: Option<f64>,
     /// The left, top, right and bottom of all that it shows.
     pub extent: [i32; 4],
     /// The pictures that it waits for.
@@ -585,6 +575,7 @@ impl Gpu {
             changed: true,
             read: None,
             lowered: None,
+            moved: None,
             extent: [0; 4],
             asked: QuickSet::default(),
             flying: VecDeque::new(),

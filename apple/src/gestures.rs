@@ -6,7 +6,7 @@
 use crate::{let_or_return, return_if};
 use core::ffi::c_void;
 use exact_motion::gesture::program::SwipeHaptic;
-use exact_motion::gesture::reorder::{ReorderAxis, ReorderViewport};
+use exact_motion::gesture::reorder::{GripActivation, ReorderAxis, ReorderViewport};
 use exact_motion::gesture::{
     observe_style, EdgeDistances, GestureCommit, GestureCommitKind, GestureDsl, GestureEventKind,
     GestureId, GestureProgramEvent, GestureRuntime, HapticCue, HapticKind, PlatformFeel,
@@ -816,19 +816,19 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
     row: Option<ExactReorderListQuery>,
 ) -> u32 {
     let session = gesture_session!(mut raw);
-    // Phase 5 is a reorder release with Option held on a copy-enabled grip.
-    let copy = phase == 5;
-    let_or_return!(Some((phase, hit)) = pointer_input(if copy { 2 } else { phase }, hit_ptr, hit_len) => 0);
-    let slop = PlatformFeel::ios().slop;
-    let (claimed, evs) = session.runtime.reorder_mut().step_pointer_with_copy(
-        pointer_id,
-        phase,
-        root_x,
-        root_y,
-        time_s,
+    let (phase, activation, copy) = match phase {
+        5 => (2, GripActivation::Drag, true), // Option at release
+        6 => (1, GripActivation::Scroll, false),
+        7 => (1, GripActivation::Held, false),
+        other => (other, GripActivation::Drag, false),
+    };
+    let_or_return!(Some((phase, hit)) = pointer_input(phase, hit_ptr, hit_len) => 0);
+    let (claimed, evs) = session.runtime.reorder_mut().step_contact(
+        PointerSample::new(pointer_id, phase, root_x, root_y, time_s),
         hit,
-        slop,
+        PlatformFeel::ios().slop,
         &mut session.engine,
+        activation,
         copy,
     );
     session.record_events(evs);

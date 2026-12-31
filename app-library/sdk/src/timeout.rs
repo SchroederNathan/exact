@@ -30,7 +30,9 @@ impl Request {
     /// Non-zero durations below 1 ms (and `Duration::ZERO`) clamp to 1 ms; use
     /// [`Self::no_timeout`] to disable the timeout.
     pub fn timeout(mut self, limit: Duration) -> Self {
-        let ms = limit.as_millis().clamp(1, (1u128 << 53) - 1) as u64;
+        // Carrier whole-number decoding accepts values strictly below 9e15.
+        const MAX_TIMEOUT_MS: u128 = 8_999_999_999_999_999;
+        let ms = limit.as_millis().clamp(1, MAX_TIMEOUT_MS) as u64;
         self.timeout = Timeout::LimitMs(ms);
         self
     }
@@ -69,5 +71,14 @@ mod tests {
             unlimited.timeout.encode(),
             Value::Option(Some(Box::new(Value::Number(0.0))))
         );
+
+        let huge = http::get("https://example.test/").timeout(Duration::MAX);
+        match huge.timeout.encode() {
+            Value::Option(Some(inner)) => match *inner {
+                Value::Number(n) => assert!(n > 0.0 && n < 9e15, "timeout {n} must be < 9e15"),
+                other => panic!("unexpected inner: {other:?}"),
+            },
+            other => panic!("unexpected timeout: {other:?}"),
+        }
     }
 }

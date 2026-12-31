@@ -6,9 +6,10 @@ use exact_apple_delivery::{
     exact_delivery_mark_abnormal_exit, exact_delivery_mark_clean_exit,
     exact_delivery_mark_first_pixel, exact_delivery_mark_healthy, exact_delivery_open,
     exact_delivery_open_asset, exact_delivery_open_bootstrap, exact_delivery_open_with_prior,
-    exact_delivery_reject_launch, exact_delivery_report_unhealthy, exact_delivery_resume,
-    exact_delivery_stage_blob_file, exact_delivery_stage_metadata, exact_delivery_status,
-    exact_delivery_suspend, BootstrapTrust, HostConfig, SignedUpdateBundle, SignedUpdateMetadata,
+    exact_delivery_read_active_asset, exact_delivery_reject_launch,
+    exact_delivery_report_unhealthy, exact_delivery_resume, exact_delivery_stage_blob_file,
+    exact_delivery_stage_metadata, exact_delivery_status, exact_delivery_suspend, BootstrapTrust,
+    HostConfig, SignedUpdateBundle, SignedUpdateMetadata,
 };
 use exact_delivery::{encode_hex, BinaryEnvelope, Blob, BundleManifest, DeliveryBootstrap, Schema};
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -181,6 +182,7 @@ fn build_release(
         blobs.insert(encode_hex(sha256), bytes.to_vec());
     };
     add("app.plan", plan_bytes);
+    add("plan.bin", plan_bytes);
     if let Some(bytes) = bytecode {
         add("app.ibc", bytes);
     }
@@ -473,6 +475,47 @@ fn apple_c_abi_handles_null_and_empty_inputs_without_ub() {
             &mut p,
             &mut n
         ));
+        assert!(last_error_string(h).contains("null pointer"));
+
+        #[cfg(target_os = "macos")]
+        {
+            use exact_apple_delivery::exact_delivery_check_mac_plan;
+            extern "C" fn accept(_: *const u8, _: usize) -> bool {
+                true
+            }
+            let failed = exact_delivery_open(std::ptr::null(), 0);
+            let reason = last_error_string(failed);
+            let digest = [b'0'; 64];
+            for handle in [std::ptr::null_mut(), failed] {
+                assert!(!exact_delivery_check_mac_plan(
+                    handle,
+                    1,
+                    digest.as_ptr(),
+                    64,
+                    accept
+                ));
+            }
+            assert_eq!(last_error_string(failed), reason);
+            exact_delivery_close(failed);
+            assert!(!exact_delivery_check_mac_plan(
+                h,
+                1,
+                digest.as_ptr(),
+                63,
+                accept
+            ));
+            assert!(last_error_string(h).contains("invalid manifest_sha256 hex"));
+        }
+
+        assert!(!exact_apple_delivery::exact_delivery_stage_bundle(
+            h,
+            std::ptr::null(),
+            4,
+            base_now,
+            &mut p,
+            &mut n
+        ));
+        assert!(p.is_null() && n == 0);
         assert!(last_error_string(h).contains("null pointer"));
 
         // Zero host clock must be loudly refused.
@@ -1094,6 +1137,127 @@ fn apple_delivery_c_abi_lifecycle_crash_marker_rollback_and_seeded_refusals() {
         let (mut p, mut n) = (std::ptr::null(), 0);
         assert!(!exact_delivery_status(h, &mut p, &mut n));
         assert!(last_error_string(h).contains("InsufficientSignatures"));
+        exact_delivery_close(h);
+    }
+
+    // 7. Headless read_active_asset returns embedded plan before updates, staged plan after
+    //    activation, and never records a UI boot attempt.
+    unsafe extern "C" fn capture(ctx: *mut std::ffi::c_void, ptr: *const u8, len: usize) {
+        let out = &mut *(ctx as *mut Vec<u8>);
+        out.clear();
+        if !ptr.is_null() && len > 0 {
+            out.extend_from_slice(std::slice::from_raw_parts(ptr, len));
+        }
+    }
+    let bg_store = tmp.path().join("bg-active-store").display().to_string();
+    let read_active = |name: &[u8]| -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let ok = unsafe {
+            exact_delivery_read_active_asset(
+                bs_json.as_ptr(),
+                bs_json.len(),
+                bg_store.as_ptr(),
+                bg_store.len(),
+                u_emb.as_ptr(),
+                u_emb.len(),
+                ea_json.as_ptr(),
+                ea_json.len(),
+                name.as_ptr(),
+                name.len(),
+                (&mut out as *mut Vec<u8>).cast(),
+                Some(capture),
+            )
+        };
+        ok.then_some(out)
+    };
+    assert_eq!(
+        read_active(b"hello.plan").as_deref(),
+        Some(&b"unified-plan-v1"[..])
+    );
+
+    // Install and activate a signed update with a different hello.plan.
+    let v2_bytes = b"unified-plan-v2-updated";
+    let v2_sha = sha256(v2_bytes);
+    let v2_manifest = BundleManifest {
+        target: TARGET.to_string(),
+        runtime_abi: 1,
+        plan_format: 1,
+        grants: BTreeSet::new(),
+        linked_capabilities: BTreeSet::new(),
+        schema: Schema {
+            min_read: 1,
+            max_read: 2,
+            writes: 1,
+        },
+        assets: BTreeMap::from([(
+            "hello.plan".to_owned(),
+            Blob {
+                sha256: v2_sha,
+                bytes: v2_bytes.len() as u64,
+            },
+        )]),
+        plan_requirements: None,
+    };
+    let v2_manifest_json = serde_json::to_string(&v2_manifest).unwrap();
+    let v2_manifest_sha = encode_hex(sha256(v2_manifest_json.as_bytes()));
+    let v2_targets = sign_envelope(
+        &format!(
+            "exact-trust-v1:targets\ndomain {DOMAIN}\nchannel {CHANNEL}\nsequence 2\n\
+             issued_at {base_now}\nexpires_at {}\ntarget {TARGET}\ncommit {:040x}\n\
+             manifest_sha256 {v2_manifest_sha}\nmanifest_bytes {}",
+            base_now + 3_600,
+            2,
+            v2_manifest_json.len(),
+        ),
+        &keys.targets,
+    );
+    let v2_bundle = SignedUpdateBundle {
+        root_chain: Vec::new(),
+        timestamp: Some(build_timestamp(&keys, 2, base_now, &v2_targets)),
+        targets: v2_targets,
+        manifest: v2_manifest_json,
+        blobs: BTreeMap::from([(encode_hex(v2_sha), v2_bytes.to_vec())]),
+    };
+    let v2_json = serde_json::to_vec(&v2_bundle).unwrap();
+    unsafe {
+        let h = exact_delivery_open_bootstrap(
+            bs_json.as_ptr(),
+            bs_json.len(),
+            bg_store.as_ptr(),
+            bg_store.len(),
+            u_emb.as_ptr(),
+            u_emb.len(),
+            ea_json.as_ptr(),
+            ea_json.len(),
+            0,
+        );
+        assert!(
+            exact_delivery_apply_update(h, v2_json.as_ptr(), v2_json.len(), base_now + 60),
+            "{}",
+            last_error_string(h)
+        );
+        assert!(exact_delivery_mark_clean_exit(h));
+        exact_delivery_close(h);
+    }
+    // Headless reads see v2 repeatedly without demoting it.
+    for _ in 0..4 {
+        assert_eq!(read_active(b"hello.plan").as_deref(), Some(&v2_bytes[..]));
+    }
+    // Subsequent UI launch still sees v2 staged with sequence 2 (not demoted by background wakes).
+    unsafe {
+        let h = exact_delivery_open_bootstrap(
+            bs_json.as_ptr(),
+            bs_json.len(),
+            bg_store.as_ptr(),
+            bg_store.len(),
+            u_emb.as_ptr(),
+            u_emb.len(),
+            ea_json.as_ptr(),
+            ea_json.len(),
+            0,
+        );
+        assert!(exact_delivery_is_staged(h));
+        assert_eq!(exact_delivery_launch_sequence(h), 2);
         exact_delivery_close(h);
     }
 }

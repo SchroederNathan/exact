@@ -13,6 +13,7 @@ pub(crate) use std::collections::HashMap as FastMap;
 
 const BODY_CACHE_LIMIT: usize = 256;
 const BODY_CACHE_STEP_LIMIT: usize = 4096;
+const LARGE_STEP_LIMIT: usize = 128 * 1024;
 type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 
 // Hash the two halves of a code range in a single write.
@@ -66,12 +67,28 @@ impl Bodies {
             Some(steps) => steps,
             None => Rc::from((self.lower.ok_or("missing body lowerer")?)(&bytes)?),
         };
-        if steps.len() > BODY_CACHE_STEP_LIMIT {
+        if steps.len() > LARGE_STEP_LIMIT {
             return Ok(steps);
         }
         let mut cache = self.cache.borrow_mut();
         if let Some(existing) = cache.by_span.get(&key) {
             return Ok(existing.clone());
+        }
+        if steps.len() > BODY_CACHE_STEP_LIMIT {
+            // A key can run both a field handler and a window handler. Retain
+            // these by span alone so neither displaces the view's expressions.
+            let large = |steps: &Rc<[Step]>| steps.len() > BODY_CACHE_STEP_LIMIT;
+            let held: usize = cache
+                .by_span
+                .values()
+                .filter(|s| large(s))
+                .map(|s| s.len())
+                .sum();
+            if held + steps.len() > LARGE_STEP_LIMIT {
+                cache.by_span.retain(|_, s| !large(s));
+            }
+            cache.by_span.insert(key, steps.clone());
+            return Ok(steps);
         }
         while cache.order.len() >= BODY_CACHE_LIMIT
             || cache.steps + steps.len() > BODY_CACHE_STEP_LIMIT

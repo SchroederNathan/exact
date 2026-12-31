@@ -526,6 +526,30 @@ fn covered_ancestors_hide_fixed_and_dialog_controls() {
 }
 
 #[test]
+fn what_the_page_does_not_show_is_apart_from_it() {
+    let source = r#"component App:
+  action show:
+    showModal("card")
+  view:
+    column:
+      button "Notes" testId="placed" -exact-menu="status" popovertarget="tools"
+      column id="tools" testId="tools" popover="auto" role="menu":
+        button "Mute" press=show
+      button "More" testId="more" popovertarget="list"
+      column id="list" testId="list" popover="auto" role="menu":
+        button "Open" press=show
+      dialog id="card" testId="card" width=220:
+        text "Confirm"
+"#;
+    let host = actions_host(contract::compile(source).unwrap());
+    let apart = host.apart();
+    let is_apart = |name| apart.contains(&host.find(name).unwrap());
+    assert!(["tools", "list", "card"].into_iter().all(is_apart));
+    assert!(!is_apart("more"));
+    assert_eq!(is_apart("placed"), cfg!(feature = "status-item"));
+}
+
+#[test]
 fn a_native_key_cancels_only_its_own_default() {
     let source = include_str!("../../tests/desktop/keys.contract");
     let plan = contract::compile(source).unwrap();
@@ -830,5 +854,46 @@ component App
         let [_, outer, rows] = act("row");
         // The scroller around the list moves to the row too.
         assert_eq!((outer, rows), (vec![0., 200.], vec![0., 400.]));
+    }
+}
+
+#[test]
+fn a_still_update_changes_the_desktop_transition_list_once() {
+    use exact_motion::Transitions;
+    let source = r#"component App:
+  state open = false
+  action jump:
+    motion(transition="none")
+    open = true
+  action reset:
+    open = false
+  view:
+    column:
+      button "Jump" testId="jump" press=jump
+      button "Reset" testId="reset" press=reset
+      box testId="card" width=40 height=20 opacity=(open ? 1 : 0) transition="opacity 1s"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut host = actions_host(plan);
+    let timed = Transitions::parse("opacity 1s").unwrap();
+    for (action, expected) in [("jump", Transitions::initial()), ("reset", timed.clone())] {
+        let previous = host.companion().revision;
+        host.press(host.find(action).unwrap()).unwrap();
+        let companion = host.companion();
+        let card = companion.node(host.find("card").unwrap()).unwrap();
+        let style = card.motion.as_ref().unwrap();
+        let declared = Transitions::parse(style.transition.as_deref().unwrap()).unwrap();
+        let list = |previous, drawn| {
+            crate::desktop_transitions(
+                &declared,
+                crate::skip_transitions(companion, previous),
+                drawn,
+            )
+        };
+        assert_eq!(list(previous, false), (expected.clone(), None), "{action}");
+        let restore = (action == "jump").then(|| timed.clone());
+        assert_eq!(list(previous, true), (expected, restore), "{action}");
+        assert_eq!(list(companion.revision, true), (timed.clone(), None));
+        host.frame().unwrap();
     }
 }

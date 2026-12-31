@@ -1,8 +1,6 @@
 //! The scene rows of a field, a press and a presentation.
 use super::*;
 
-mod gradient;
-
 pub(in super::super) fn field(
     sides: &mut Sides,
     node: u32,
@@ -106,9 +104,9 @@ pub(in super::super) fn press_feedback(
 pub(in super::super) fn present<const SELECT: u32>(
     core: &exact_core_plan::paint::Reader<'_>,
     sides: &mut Sides,
-    [w, h]: [f32; 2],
     node: u32,
     kind: Kind,
+    declaration: u32,
     row: &TextNode,
     style: Option<&ComputedStyle>,
     paint: Option<&PaintInputs<'_>>,
@@ -191,39 +189,27 @@ pub(in super::super) fn present<const SELECT: u32>(
             side(sides, edge);
         }
     }
-    if let Some(radius) = paint.and_then(|p| p.foreground_blur) {
-        side(sides, exact_scene::ForegroundBlur::new(node, radius));
+    transform(sides, node, row, paint, presentation);
+    if let Some(press) = crate::carried::press_feedback_row(node, paint) {
+        side(sides, press);
     }
-    if let Some(fill) = paint.and_then(|p| p.gradient.as_ref()) {
-        if w > 0. && h > 0. {
-            let border = style.map_or([0.; 4], |s| s.layout_border());
-            let bottom = gradient::layer(fill, [w, h], border);
-            let ([x, y, u, v], [light, dark]) = (bottom.ends, bottom.ramps);
-            #[cfg_attr(not(exact_background_layers), allow(unused_mut))]
-            let mut row = exact_scene::LinearGradient::new(node, x, y, u, v, light, dark);
-            #[cfg(exact_background_layers)]
-            {
-                let above = fill.above();
-                row.above_count = above.len() as u32;
-                row.stop_source[0] = fill.stop_source();
-                [row.radial, row.conic, row.repeating] = bottom.forms;
-                for (i, (dest, fill)) in row.above.iter_mut().zip(above).enumerate() {
-                    row.stop_source[i + 1] = fill.stop_source();
-                    let layer = gradient::layer(fill, [w, h], border);
-                    let ([x, y, u, v], [light, dark]) = (layer.ends, layer.ramps);
-                    *dest = exact_scene::GradientLayer::new(x, y, u, v, light, dark);
-                    let [radial, conic, repeating] = layer.forms.map(|set| set << (i + 1));
-                    row.radial |= radial;
-                    row.conic |= conic;
-                    row.repeating |= repeating;
-                }
-            }
-            side(sides, row);
-        }
+    if let Some((animation, wire)) = crate::carried::keyframe_anim_row(
+        node,
+        || Some(crate::carried::exit_address(core, row.id, declaration)),
+        paint,
+    )? {
+        insert(sides, animation, wire);
     }
-    if let Some((shadow, wire)) = crate::carried::box_shadow_row(node, row, paint) {
-        insert(sides, shadow, wire);
-    }
+    Ok(())
+}
+
+pub(in super::super) fn transform(
+    sides: &mut Sides,
+    node: u32,
+    row: &TextNode,
+    paint: Option<&PaintInputs<'_>>,
+    presentation: Presentation,
+) {
     // An AppKit swipe moves the box from the place that its transform gives it.
     if cfg!(any(exact_mac_swipes, all(exact_host_appkit, exact_pinch)))
         || presentation.depth != 0
@@ -288,11 +274,4 @@ pub(in super::super) fn present<const SELECT: u32>(
             );
         }
     }
-    if let Some(press) = crate::carried::press_feedback_row(node, paint) {
-        side(sides, press);
-    }
-    if let Some((animation, wire)) = crate::carried::keyframe_anim_row(node, paint)? {
-        insert(sides, animation, wire);
-    }
-    Ok(())
 }

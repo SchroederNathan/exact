@@ -195,6 +195,14 @@ pub(super) trait Backend {
     fn wake(&mut self, _now: f64) -> Result<(), String> {
         Ok(())
     }
+    #[cfg(feature = "app-code")]
+    fn has_pending_latest_streams(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "app-code")]
+    fn flush_latest_streams(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     fn close(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -388,12 +396,23 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             Action::RequestClose => self.request_desktop_close(),
             Action::Key(_, focus, key, answer) => {
                 let node = focus.map(|(node, _)| node);
-                let secure = node
-                    .and_then(|id| self.companion().node(id))
-                    .is_some_and(|m| m.secure);
-                let prevented = !secure
-                    && self.dispatch_key(node, &key.name, key.held, key.repeat, key.locks)?;
+                let prevented =
+                    self.dispatch_key(node, &key.name, key.held, key.repeat, key.locks)?;
                 let _ = answer.send(prevented);
+                Ok(())
+            }
+            Action::Release(key) => {
+                let stroke = key.stroke;
+                let heard = self.engine.dispatch_display_release(
+                    key.focus,
+                    key.dialog,
+                    &stroke.name,
+                    stroke.held.modifiers(),
+                    stroke.locks,
+                )?;
+                if heard {
+                    self.settle()?;
+                }
                 Ok(())
             }
             #[cfg(feature = "activities")]
@@ -433,9 +452,16 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             #[cfg(feature = "tray")]
             Action::Kept(kept, restores) => self.follow_kept(!kept, kept, restores),
             #[cfg(feature = "notifications")]
-            Action::Reminder(url) => {
+            Action::Reminder(reminders::Tap::Open(url)) => {
                 reminders::open(&mut self.engine, &url);
                 self.finish_link(url.split_once('#').map(|(_, part)| part.to_owned()))
+            }
+            #[cfg(feature = "notifications")]
+            Action::Reminder(reminders::Tap::Run(event)) => {
+                reminders::run(&event, |package, name, decode| {
+                    self.engine.module_activation(package, name, decode)
+                });
+                self.settle_from(true)
             }
             #[cfg(feature = "commands")]
             Action::Open(_, url) => {
@@ -501,6 +527,10 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             }
             Action::Resize(t) => {
                 self.engine.terminal_resize(t.node)?;
+                self.settle()
+            }
+            Action::Truncation(t) => {
+                self.engine.terminal_truncation(t.node)?;
                 self.settle()
             }
             Action::Back(_) => self.key(Key::Back).map(|_| ()),
@@ -617,5 +647,13 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             self.settle()?;
         }
         self.wake(now)
+    }
+    #[cfg(feature = "app-code")]
+    fn has_pending_latest_streams(&self) -> bool {
+        self.has_pending_latest_streams()
+    }
+    #[cfg(feature = "app-code")]
+    fn flush_latest_streams(&mut self) -> Result<(), String> {
+        self.flush_latest_streams()
     }
 }

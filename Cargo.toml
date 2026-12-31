@@ -177,7 +177,11 @@ members = [
     "scene/images",
     "secrets",
     "services/authority",
+    "services/files",
     "services/http",
+    "services/secrets",
+    "services/sockets",
+    "services/timers",
     "session",
     "session/api",
     "session/web",
@@ -239,6 +243,7 @@ members = [
     "trust",
     "vector",
     "web",
+    "web/readers",
     "web/sdui",
     "web/tests/routes",
     "sdui/wire",
@@ -313,9 +318,30 @@ opt-level = "z"
 lto = "fat"
 
 # Presenters inside Linux apps. An app waits for the disk to read this code
-# on its first launch, and none of it runs hot enough to repay more.
+# on its first launch, so most of it is small.
 [profile.linux]
 inherits = "web"
+
+# What a page waits for while it opens: its pictures, its rows and its layout.
+[profile.linux.package]
+exact-core.opt-level = 3
+exact-core-engine.opt-level = 3
+exact-core-layout.opt-level = 3
+exact-core-plan.opt-level = 3
+exact-layout.opt-level = 3
+exact-layout-block.opt-level = 3
+exact-layout-flex.opt-level = 3
+exact-layout-grid.opt-level = 3
+exact-linux-api.opt-level = 3
+exact-plan.opt-level = 3
+exact-scene.opt-level = 3
+fdeflate.opt-level = 3
+image.opt-level = 3
+image-webp.opt-level = 3
+jpeg-decoder.opt-level = 3
+png.opt-level = 3
+zune-core.opt-level = 3
+zune-jpeg.opt-level = 3
 
 [profile.dev]
 opt-level = 0

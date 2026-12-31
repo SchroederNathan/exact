@@ -1,4 +1,5 @@
-//! A window without commands opens no app with `decorations`, so it links nothing that paints them.
+//! A window built without `field-decorations` opens no app with `decorations`, so it links nothing
+//! that paints them.
 use super::*;
 
 #[derive(Default)]

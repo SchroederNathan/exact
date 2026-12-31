@@ -2,50 +2,33 @@ import AppKit
 import Foundation
 import os
 
-/// Session-owned AppKit startup controller for local-first Origin apps (`apps/notes/fixtures/local`,
-/// `LLP 1172.026.006`, `LLP 1252` Slice 2). Keeps origin data under the user's Application
-/// Support directory (`<bundleId>/Origin`), never touches UIKit, and pumps
-/// `exact_origin_begin` / `exact_origin_pump` / `exact_origin_session_pump` cleanly on main.
+/// Coalesce writer notifications for one start and the windows it serves.
 private final class MacOriginWake: Sendable {
-  private let state = OSAllocatedUnfairLock(
-    initialState: (current: 0, queued: false, wanted: nil as Int?))
-  private let drain: @MainActor @Sendable (Int) -> Void
+  private let queued = OSAllocatedUnfairLock(initialState: false)
+  private let drain: @MainActor @Sendable () -> Void
 
-  init(_ drain: @escaping @MainActor @Sendable (Int) -> Void) { self.drain = drain }
+  init(_ drain: @escaping @MainActor @Sendable () -> Void) { self.drain = drain }
 
-  func advance() -> Int {
-    state.withLock {
-      $0.current += 1
-      return $0.current
+  func signal() {
+    let pending = queued.withLock { value in
+      defer { value = true }
+      return value
     }
-  }
-
-  func signal(_ attempt: Int) {
-    let shouldEnqueue = state.withLock { s -> Bool in
-      guard s.current == attempt else { return false }
-      s.wanted = attempt
-      guard !s.queued else { return false }
-      s.queued = true
-      return true
-    }
-    guard shouldEnqueue else { return }
+    guard !pending else { return }
     DispatchQueue.main.async {
-      let next = self.state.withLock { s -> Int? in
-        s.queued = false
-        return s.wanted == s.current ? s.current : nil
-      }
-      if let next { self.drain(next) }
+      self.queued.withLock { $0 = false }
+      self.drain()
     }
   }
 }
 
 @MainActor
-final class MacOriginStartup {
+class MacOriginStartup {
   private weak var hostView: SessionView?
   private var start: OpaquePointer?
   private var deadline: DispatchWorkItem?
-  private var attempt = 0
-  private lazy var wake = MacOriginWake { [weak self] in self?.pump($0) }
+  private var first: UInt64 = 1
+  private lazy var wake = MacOriginWake { [weak self] in self?.pump() }
 
   deinit {
     deadline?.cancel()
@@ -54,9 +37,9 @@ final class MacOriginStartup {
 
   func begin(in hostView: SessionView) {
     self.hostView = hostView
-    attempt = wake.advance()
+    first = hostView.sessionId
     guard let planPath = Bundle.main.path(forResource: "origin", ofType: "plan") else {
-      return hostView.presentRefusal("origin refusal: missing Resources/origin.plan")
+      return refuse("origin refusal: missing Resources/origin.plan")
     }
     let dirPath: String
     let args = ProcessInfo.processInfo.arguments
@@ -78,38 +61,48 @@ final class MacOriginStartup {
     let font = Float(NSFont.systemFontSize)
     let ctx = Unmanaged.passRetained(wake).toOpaque()
     start = exact_origin_begin(
-      planPath, dirPath, w, h, font, measureStyledTextMac, attempt, ctx,
-      { Unmanaged<MacOriginWake>.fromOpaque($0!).takeUnretainedValue().signal($1) },
+      planPath, dirPath, w, h, font, measureStyledTextMac, Int(truncatingIfNeeded: first), ctx,
+      { ptr, _ in Unmanaged<MacOriginWake>.fromOpaque(ptr!).takeUnretainedValue().signal() },
       { Unmanaged<MacOriginWake>.fromOpaque($0!).release() })
-    pump(attempt)
+    pump()
   }
 
-  private func pump(_ token: Int) {
-    guard token == attempt, let hostView else { return }
-    if let raw = hostView.session {
-      exact_origin_session_pump(raw)
-      return hostView.take()
-    }
-    guard let start else { return }
+  func resume() {
+    guard let hostView, let raw = hostView.session else { return }
+    exact_origin_session_pump(raw)
+    hostView.take()
+  }
+
+  func mount(_ raw: UnsafeMutableRawPointer, first: UInt64) {
+    guard let hostView, !hostView.retired else { return exact_session_free(raw) }
+    hostView.mountPreparedOriginSession(raw)
+  }
+
+  func refuse(_ message: String) {
+    if let hostView { hostView.presentRefusal(message) }
+  }
+
+  private func pump() {
+    guard let start else { return resume() }
     deadline?.cancel()
     var session: UnsafeMutableRawPointer?
     switch exact_origin_pump(start, &session) {
     case ExactOriginWaiting:
       let ns = exact_origin_deadline_ns(start)
       let clampedNs = Int(min(ns, UInt64(Int.max)))
-      let item = DispatchWorkItem { [weak self] in self?.pump(token) }
+      let item = DispatchWorkItem { [weak self] in self?.pump() }
       deadline = item
       DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(clampedNs), execute: item)
     case ExactOriginReady:
       exact_origin_drop(start)
       self.start = nil
       guard let session else { return }
-      hostView.mountPreparedOriginSession(session)
+      mount(session, first: first)
     default:
       let msg = exact_origin_message(start).map { String(cString: $0) } ?? "origin refused"
       exact_origin_drop(start)
       self.start = nil
-      hostView.presentRefusal("origin refusal: \(msg)")
+      refuse("origin refusal: \(msg)")
     }
   }
 }

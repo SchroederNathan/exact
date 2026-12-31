@@ -423,8 +423,12 @@ fn a_bare_flag_a_prefix_minus_and_a_conditional_keep_their_meaning() {
 /// word and a drag's offsets are signed numbers, not a subtraction.
 #[test]
 fn test_steps_keep_their_viewport_and_signed_offsets() {
-    let src = "epoch \"2026-09-21T12:00:00Z\"\nsize 1200x800\nbefore data\n\ntest \"a\"\n  epoch now\n  time-zone \"America/New_York\"\n  size 420x900\n  tap \"c\" drag 10 -4\n  tap \"c\" drag -4 -10 over 5\n  resize 800x600\n";
+    let src = "epoch \"2026-09-21T12:00:00Z\"\nbefore data\non ios, macos\n  size 390x844\non web\n  size 1200x800\n\ntest \"a\"\n  epoch now\n  time-zone \"America/New_York\"\n  size 420x900\n  tap \"c\" drag 10 -4\n  tap \"c\" drag -4 -10 over 5\n  resize 800x600\n  on macos\n    tap \"c\" drag 10 -4\n    perf\n      tap \"c\" drag -4 -10\n";
     assert_eq!(format(src).unwrap(), src);
+    // The canonical form ends the line of a block with a colon.
+    let block = "test \"a\":\n  on macos, ios\n    tap \"c\" drag 10 -4\n";
+    let canonical = block.replace("ios\n", "ios:\n");
+    assert_eq!(format_canonical(block).unwrap(), canonical);
 }
 
 /// LLP 1104 D3: a part's block (`::placeholder`) is not on its element's

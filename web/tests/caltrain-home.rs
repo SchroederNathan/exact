@@ -1057,19 +1057,24 @@ fn authored_metadata_attachment_publication() {
 }
 
 #[test]
-#[ignore = "publishes scheme effects with a timer and a resource"]
+#[ignore = "publishes scheme effects with a timer, a read and a queued write"]
 fn scheme_late_refusal_publications() {
     sample_publications("scheme-late", |rows| {
         format!(
             r#"type Reply = {{ value: string }}
 source sample() -> Reply[]:
   url "https://sample.example/value"
+source save(value: string) -> Reply:
+  url "https://sample.example/value"
+  method "POST"
+  body json
 component App:
   state timing = false
   state requesting = false
   state beats = 0
   state focused = 0
   resource reply = sample() when requesting as shape Reply[] else empty()
+  mutation saved as shape Reply queue
   action startTimer:
     setScheme("dark")
     timing = true
@@ -1082,16 +1087,21 @@ component App:
   action startRequest:
     setScheme("dark")
     requesting = true
+  action startWrite:
+    setScheme("dark")
+    send saved = save("dark")
   action tick:
     beats = beats + 1
-  task ticker when timing:
-    after(30, tick)
+  task ticker when timing key=focused:
+    after(focused == 0 ? 30 : 15, tick)
   view:
     column:
       button press=startTimer testId="timer":
         text "Start timer"
       button press=startRequest testId="request":
         text "Start request"
+      button press=startWrite testId="write":
+        text "Queue write"
       button press=startDialog testId="open-dialog":
         text "Open dialog"
       dialog id="scheme-dialog" aria-label="Color scheme":
@@ -1099,6 +1109,11 @@ component App:
       text focused.toString() testId="focused"
       text beats.toString() testId="beats"
       text reply.length.toString() testId="reply"
+      match saved:
+        some(answer):
+          text answer.value testId="saved"
+        none:
+          text "Waiting"
       for i in range({rows}) key=i:
         text "Retained" testId="retained"
 "#

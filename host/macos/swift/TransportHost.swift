@@ -29,7 +29,7 @@ final class MacTransportHost {
     let clean = rawId.lowercased().filter {
       ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "." || $0 == "-" || $0 == "_"
     }
-    let dirName = clean.isEmpty ? "exact-macos" : String(clean.prefix(64))
+    let dirName = clean.isEmpty ? "exact-macos" : clean
     return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
       .appendingPathComponent("exact-macos-kept", isDirectory: true)
       .appendingPathComponent(dirName, isDirectory: true)

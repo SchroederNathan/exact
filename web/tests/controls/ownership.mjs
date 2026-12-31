@@ -24,12 +24,16 @@ const accesses = { owned: 0, writes: 0, deliveries: 0 };
 let seeded = false;
 function inspect(source, label, seedHere = false) {
   let mutation;
+  const gates = new Set(Array.from(source.matchAll(/\bgate:([\w$]+)/g), ([, name]) => name));
   function visit(node, parent, owner) {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'FunctionDeclaration') owner = node.id?.name ?? '';
     // Closing a resource gate restores the row or its keyed members to their initial values.
+    // Rows with equal gates name one function.
     if (node.type === 'FunctionExpression') {
-      owner = parent?.type === 'Property' && parent.key.name === 'gate' ? 'resourceGate' : '';
+      const gate = parent?.type === 'Property' && parent.key.name === 'gate'
+        || parent?.type === 'VariableDeclarator' && gates.has(parent.id.name);
+      owner = gate ? 'resourceGate' : '';
     }
     if (node.type === 'MemberExpression') {
       const property = node.computed ? node.property.value : node.property.name;

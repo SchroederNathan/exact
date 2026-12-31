@@ -85,7 +85,7 @@ function referenceSources(records){
       sources.add(target);
     }else{
       for(const node of [...addedNodes,...removedNodes]){
-        if(node.nodeType!==1)continue;
+        if(!('tagName' in node))continue;
         mark(node);
         if(node.firstElementChild)for(const child of node.querySelectorAll(referenceTree))mark(child);
       }

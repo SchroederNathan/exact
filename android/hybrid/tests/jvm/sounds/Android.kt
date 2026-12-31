@@ -5,6 +5,8 @@ import android.os.Bundle
 
 open class MotionActivity : Context() {
     open fun onCreate(savedInstanceState: Bundle?) = Unit
+    open fun onResume() = Unit
+    open fun onPause() = Unit
     open fun onStart() = Unit
     open fun onStop() = Unit
     open fun onDestroy() = Unit
@@ -41,10 +43,15 @@ internal object SoundOutput {
     var voices = 0
     var refuses = false
     var failed = false
+    var latency = 0
+    var disconnected = false
+    fun latency(output: Long, baseline: Boolean): Int { check(output); return latency }
+    fun disconnected(output: Long) = disconnected
+    fun reopen(output: Long): Boolean { check(output); starts++; return true }
 
     private fun check(output: Long) = check(output != 0L && output == live) { "a dead sound handle" }
 
-    @JvmStatic fun open(files: Array<ByteArray>): Long {
+    @JvmStatic fun open(files: Array<ByteArray>, measure: Boolean): Long {
         check(live == 0L && files.single().size == 3)
         opened += 1
         live = 7

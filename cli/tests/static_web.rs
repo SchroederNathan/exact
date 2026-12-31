@@ -542,6 +542,13 @@ fn seeded_typescript_tools_that_cannot_install_or_start_are_no_fault_of_the_app(
             .arg("--json")
             .env_remove("EXACT_TOOLCHAIN_APP")
             .env("EXACT_TS_TOOLS_DIR", root.join(tools))
+            .env_remove("EXACT_TS_CHECKER")
+            // An unpinned build needs a valid selection to reach the broken executable.
+            // A pinned build and a check without bundling ignore the selection.
+            .env(
+                "EXACT_TS_BUNDLER",
+                if tools == "broken" { "" } else { "invalid" },
+            )
             .env("EXACT_TOOLCHAIN_ROOT", root.join("cache/core"))
             .env("EXACT_TOOLCHAIN_ORIGIN", root.join("origin"))
             .env(AIRGAPPED_ORIGIN, root.join("origin"))
@@ -571,6 +578,14 @@ fn seeded_typescript_tools_that_cannot_install_or_start_are_no_fault_of_the_app(
             b"no program",
         );
     }
+    write(
+        &format!("checker/lib/tsc{}", std::env::consts::EXE_SUFFIX),
+        b"no program",
+    );
+    assert_eq!(
+        run("checked", "checker", &["check", "web"]),
+        (Some(3), serde_json::json!("toolchain.execute"))
+    );
     refused("broken", "toolchain.execute");
     // The origin holds no archive for the tools that this core pins.
     core(serde_json::json!({

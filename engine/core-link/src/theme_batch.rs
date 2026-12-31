@@ -139,6 +139,7 @@ fn plan_theme_table(
         } else {
             plan.str(row.value)
         };
+        let raw = exact_core_plan::platform_fallback(raw).unwrap_or(raw);
         let value = match kind {
             Kind::Type | Kind::Family => {
                 typeface::entry(kind, raw, stack).map_or(Cow::Borrowed(raw), Cow::Owned)

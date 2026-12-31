@@ -77,6 +77,8 @@ structure Caller where
   env : Vm.Env
   regions : List InstanceFrame
   machine : Machine
+  /-- The form of the function it waits for; none outside a function call. -/
+  awaits : Option FunctionForm := none
   deriving Inhabited
 
 structure State extends Caller where
@@ -101,19 +103,25 @@ def enter (s : State) (row : Row) (frames : List InstanceFrame) : State :=
 
 /-- A function call: the caller resumes without its arguments, and the
 callee starts with them as its only locals, in the caller's environment.
-Plan validation keeps a function's body to arithmetic over its arguments,
-so the call takes no call budget, as the inline expansion it replaces. -/
-def enterFn (s : State) (code : Code) (args rest : List Value) : State :=
+Plan validation keeps an arithmetic body to number operators over its
+arguments, so its call takes no call budget, as the inline expansion it
+replaces. Any other body can branch and call the functions before it, so its
+call takes the budget of a derive call. -/
+def enterFn (s : State) (form : FunctionForm) (code : Code) (args rest : List Value) : State :=
   { s with
     code
     machine := { Machine.init with locals := args }
-    callers := { s.toCaller with machine := { s.machine with stack := rest } } :: s.callers
+    callers := { s.toCaller with
+      machine := { s.machine with stack := rest }, awaits := some form } :: s.callers
+    calls := if form == .arithmetic then s.calls else s.calls + 1
   }
 
 def resume (s : State) (v : Value) (caller : Caller) (rest : List Caller) : State :=
-  { toCaller := { caller with machine := { caller.machine with
-      pc := caller.machine.pc + 1
-      stack := v :: caller.machine.stack } }
+  { toCaller := { caller with
+      awaits := none
+      machine := { caller.machine with
+        pc := caller.machine.pc + 1
+        stack := v :: caller.machine.stack } }
     callers := rest
     calls := s.calls
     listSteps := s.listSteps
@@ -143,13 +151,20 @@ def advance (rows : List (Option Row)) (s : State) : Except Trap Result := do
     | some (.callFn i) =>
       match s.env.functions[i]? with
       | none => throw Trap.malformed
-      | some (arity, code) =>
+      | some (form, arity, code) =>
         match popN arity s.machine.stack with
         | none => throw Trap.malformed
         | some (args, rest) =>
-          unless args.all (fun v => v matches .num _) do
+          -- An arithmetic body checks its arguments. Any other checks them as it reads them.
+          unless form != .arithmetic || args.all (fun v => v matches .num _) do
             throw (.typeMismatch "CallFn")
-          return .next (enterFn s code args rest)
+          let entered := enterFn s form code args rest
+          -- A function reads no derive, so its calls stack on the deepest derive.
+          if s.callers.length >= 64 + 33 then
+            throw (.unsupported "CallDepth: function calls")
+          if entered.calls > 65536 then
+            throw (.unsupported "CallLimit: function calls")
+          return .next entered
     | _ => pure ()
   let work := if callbackEnd then
       s.machine.cbs.head?.map (fun c => if c.rest.isEmpty then 0 else 1) |>.getD 0
@@ -165,7 +180,10 @@ def advance (rows : List (Option Row)) (s : State) : Except Trap Result := do
   | .done v fx =>
     match s.callers with
     | [] => return .done v fx
-    | c :: cs => return .next (resume s v c cs)
+    | c :: cs =>
+      unless c.awaits.all (·.leaves v) do
+        throw (.typeMismatch "CallFn")
+      return .next (resume s v c cs)
 
 def runFrom (rows : List (Option Row)) : Nat → State → Except Trap (Value × Vm.Effects)
   | 0, _ => .error .outOfFuel
@@ -276,15 +294,52 @@ example :
 /-- A function runs on its arguments and the caller continues after the call. -/
 example :
     (match run [] [.num 0x4008000000000000, .num 0x4010000000000000, .callFn 0, .num 0x3FF0000000000000, .add, .ret]
-      { functions := [(2, [.loadLocal 0, .loadLocal 1, .sub, .ret])] } [] 100 with
+      { functions := [(.arithmetic, 2, [.loadLocal 0, .loadLocal 1, .sub, .ret])] } [] 100 with
       | .ok (.num x, _) => x == 0
       | _ => false) = true := by native_decide
 
 /-- Even an unused parameter must be a number. -/
 example :
     (match run [] [.bool true, .callFn 0, .ret]
-      { functions := [(1, [.num 0, .ret])] } [] 100 with
+      { functions := [(.arithmetic, 1, [.num 0, .ret])] } [] 100 with
       | .error (.typeMismatch "CallFn") => true
+      | _ => false) = true := by native_decide
+
+/-- A general function takes text, branches and calls a function before it. -/
+example :
+    (match run [] [.str "a", .num 0x4008000000000000, .callFn 1, .ret]
+      { functions := [(.arithmetic, 1, [.loadLocal 0, .neg, .ret]),
+          (.number, 2, [.loadLocal 0, .str "a", .eq, .jumpIfFalse 5,
+            .loadLocal 1, .loadLocal 1, .callFn 0, .add, .jump 1,
+            .num 0x3FF0000000000000, .ret])] } [] 100 with
+      | .ok (.num x, _) => x == 0
+      | _ => false) = true := by native_decide
+
+/-- The call refuses a value of another kind than the form names. -/
+example :
+    (match run [] [.bool true, .callFn 0, .ret]
+      { functions := [(.number, 1, [.loadLocal 0, .ret])] } [] 100 with
+      | .error (.typeMismatch "CallFn") => true
+      | _ => false) = true := by native_decide
+
+/-- Each function calls the one before it. -/
+def chain (rows : Nat) : List (FunctionForm × Nat × List Instr) :=
+  (List.range rows).map fun
+    | 0 => (.number, 1, [.loadLocal 0, .ret])
+    | i + 1 => (.number, 1, [.loadLocal 0, .callFn i, .ret])
+
+/-- A chain of 97 calls takes the depth of 64 derives and 33 functions; one more traps. -/
+example :
+    ([97, 98].map fun rows =>
+      (run [] [.num 0, .callFn (rows - 1), .ret] { functions := chain rows } [] 1000).isOk)
+      = [true, false] := by native_decide
+
+/-- A call of a general function spends the budget of derive calls. -/
+example :
+    (match runFrom [] 100
+      { code := [.num 0, .callFn 0, .ret], env := { functions := chain 1 }, regions := [],
+        machine := .init, calls := 65536 } with
+      | .error (.unsupported "CallLimit: function calls") => true
       | _ => false) = true := by native_decide
 
 end Contract.VmRows

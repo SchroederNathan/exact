@@ -70,6 +70,8 @@ func macTemplateImageScale(_ scene: Snapshot, _ id: UInt32) -> CGFloat? {
   view.appearance = owner.effectiveAppearance
   host.refreshAppearances(in: scene.subtree([id]))
   view.layoutSubtreeIfNeeded()
+  let restore = stillMacUniform(host, view, id, scale)
+  defer { restore() }
   view.cacheDisplay(in: view.bounds, to: pixels)
   return pixels
 }

@@ -1,5 +1,5 @@
-//! One connection of a WebSocket source (LLP 1016.000 D14, RFC 6455). One thread connects and
-//! reads. Once the connection is open, a second one writes, so that a server which does not read
+//! One WebSocket of a declared source or of `dataActor` (LLP 1016.000 D14, LLP 1192 D1, RFC 6455).
+//! One thread connects and reads. Once the connection is open, a second one writes, so that a server which does not read
 //! never keeps its own messages waiting.
 use super::{Heard, Mail, Mailbox};
 use base64::engine::{general_purpose::STANDARD, Engine};
@@ -9,8 +9,8 @@ use ring::{
 };
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
-use std::net::{Shutdown, TcpStream};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 use ureq::http::{HeaderValue, Uri};
@@ -18,11 +18,13 @@ use wire::Wire;
 
 mod wire;
 
-/// The longest message, in bytes of UTF-8.
+/// The longest message of a declared source, in bytes of UTF-8.
 const LONGEST: usize = 65_536;
 const LONGEST_HEAD: usize = 16_384;
 /// How long a connection that ends waits for its close frame to leave.
-const GOODBYE: Duration = Duration::from_secs(1);
+pub(crate) const GOODBYE: Duration = Duration::from_secs(1);
+/// How long the server has to answer a close frame.
+const ANSWER: Duration = Duration::from_secs(10);
 
 const CONTINUATION: u8 = 0;
 const TEXT: u8 = 1;
@@ -38,8 +40,34 @@ pub(super) fn takes(url: &str) -> bool {
     url.starts_with("wss://") || url.starts_with("ws://")
 }
 
+pub(crate) enum Message {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// What a connection reports. `End` comes once, last.
+pub(crate) enum Told {
+    /// The server accepted this subprotocol, or none.
+    Open(String),
+    Message(Message),
+    /// Whether a message of this many bytes left.
+    Sent(bool, usize),
+    End(Why),
+}
+
+pub(crate) enum Why {
+    Idle,
+    Closed(u16, String),
+    Failed(String),
+    /// Another connection would bring the same.
+    Refused(String),
+}
+
+/// Hears a connection. Nothing means that nobody listens any more.
+type Tell = Arc<dyn Fn(Told) -> Option<()> + Send + Sync>;
+
 /// The host's end of a connection. It closes with code 1000 when this drops.
-pub(super) struct Socket {
+pub(crate) struct Socket {
     line: Arc<Line>,
     reader: JoinHandle<()>,
     interrupt: fn(&JoinHandle<()>),
@@ -58,17 +86,23 @@ struct Line {
 struct State {
     connected: Option<io::Result<TcpStream>>,
     wire: Option<Arc<Wire>>,
-    texts: VecDeque<String>,
+    messages: VecDeque<Message>,
     /// The answer to the server's latest ping, which also answers the earlier ones.
     pong: Option<Vec<u8>>,
     /// Only the server's echo of this ping renews the idle deadline.
     ping: Option<[u8; 8]>,
-    /// The code of the close frame. No text leaves once it is set.
-    close: Option<u16>,
+    /// The code and the reason of the close frame.
+    close: Option<(u16, String)>,
+    /// The app asked for the end, and hears how the server answers.
+    closing: bool,
+    /// The host dropped its end, so nobody hears how the connection ends.
+    dropped: bool,
     /// The last sign of life. None while the engine has a message.
     heard: Option<Instant>,
     writer: Option<JoinHandle<()>>,
     writing: bool,
+    /// The reader has seen the end of the connection.
+    ended: bool,
 }
 
 impl Line {
@@ -79,16 +113,6 @@ impl Line {
     fn change(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.state());
         self.changed.notify_all();
-    }
-
-    fn close(&self, code: u16) -> bool {
-        let mut state = self.state();
-        if state.close.is_some() {
-            return false;
-        }
-        state.close = Some(code);
-        self.changed.notify_all();
-        true
     }
 
     fn connect(
@@ -136,12 +160,21 @@ impl Line {
             if let Some(body) = state.pong.take() {
                 return (PONG, body);
             }
-            if let Some(code) = state.close {
-                let code = (code != NO_CODE).then(|| code.to_be_bytes().to_vec());
-                return (CLOSE, code.unwrap_or_default());
+            // What the app sent before it closed the connection leaves first.
+            let message = match &state.close {
+                Some(_) if !state.closing => None,
+                _ => state.messages.pop_front(),
+            };
+            match message {
+                Some(Message::Text(text)) => return (TEXT, text.into()),
+                Some(Message::Binary(bytes)) => return (BINARY, bytes),
+                None => {}
             }
-            if let Some(text) = state.texts.pop_front() {
-                return (TEXT, text.into());
+            if let Some((code, reason)) = &state.close {
+                if *code == NO_CODE {
+                    return (CLOSE, Vec::new());
+                }
+                return (CLOSE, [&code.to_be_bytes()[..], reason.as_bytes()].concat());
             }
             state = match state.heard.filter(|_| state.ping.is_none()) {
                 Some(heard) => {
@@ -159,10 +192,11 @@ impl Line {
         }
     }
 
-    fn write(&self, wire: &Wire, idle: Duration, sent: impl Fn(bool)) {
+    fn write(&self, wire: &Wire, idle: Duration, sent: impl Fn(bool, usize)) {
         let mut sequence = 0;
         loop {
             let (kind, body) = self.next(idle, &mut sequence);
+            let length = body.len();
             let left =
                 frame(kind, body).and_then(|frame| wire.write(&frame, Instant::now() + idle));
             if left.is_err() {
@@ -171,18 +205,28 @@ impl Line {
             }
             match kind {
                 // The reader sees how the connection ends, after the messages before it.
-                TEXT => sent(left.is_ok()),
+                TEXT | BINARY => sent(left.is_ok(), length),
                 CLOSE => break,
                 _ => {}
             }
         }
         self.change(|state| state.writing = false);
+        let waits = |state: &mut State| state.closing && !state.dropped && !state.ended;
+        let state = self.state();
+        let answer = self.changed.wait_timeout_while(state, ANSWER, waits);
+        if answer.unwrap().1.timed_out() {
+            // The reader still waits for the close frame of the server.
+            wire.shutdown(Shutdown::Both);
+        }
     }
 }
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        self.line.close(1000);
+        self.line.change(|state| {
+            state.close.get_or_insert((1000, String::new()));
+            (state.closing, state.dropped) = (false, true);
+        });
         let state = self.line.state();
         let wire = state.wire.clone();
         let writing = state.writing;
@@ -200,18 +244,89 @@ impl Drop for Socket {
     }
 }
 
-pub(super) struct Request {
-    pub id: u64,
+/// The addresses that a connection to a URL may dial, or why there are none. It runs for each
+/// connection, off the threads that serve the window, because a name lookup can block.
+pub(crate) type Route = Arc<dyn Fn(&str) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
+
+/// The build fixes the host of a declared source, so its name may lead anywhere.
+fn declared(url: &str) -> io::Result<Vec<SocketAddr>> {
+    let uri: Uri = url.parse().map_err(io::Error::other)?;
+    let default = if url.starts_with("wss:") { 443 } else { 80 };
+    let port = uri.port_u16().unwrap_or(default);
+    Ok((wire::host(&uri), port).to_socket_addrs()?.collect())
+}
+
+pub(crate) struct Request {
     pub url: String,
+    pub route: Route,
     pub headers: Vec<(String, String)>,
+    /// How long the server has to accept the connection.
+    pub connect: Duration,
+    /// How long the connection lasts without a sign of life.
     pub idle: Duration,
+    /// How long to wait before connecting.
     pub wait: Duration,
+    /// The longest message that the server can send, in bytes.
+    pub longest: usize,
+    /// Whether the server can send binary messages.
+    pub binary: bool,
+}
+
+/// The connection of the declared source `id`, which takes texts of 64 KiB.
+pub(super) fn stream(
+    id: u64,
+    url: String,
+    headers: Vec<(String, String)>,
+    (idle, wait): (Duration, Duration),
+    mailbox: &Arc<Mailbox>,
+    interrupt: fn(&JoinHandle<()>),
+) -> io::Result<Socket> {
+    let request = Request {
+        url,
+        route: Arc::new(declared),
+        headers,
+        connect: idle,
+        idle,
+        wait,
+        longest: LONGEST,
+        binary: false,
+    };
+    let mailbox = Arc::downgrade(mailbox);
+    let tell = move |told| {
+        let heard = match told {
+            Told::Open(_) => Heard::Open(101, String::new()),
+            Told::Message(Message::Text(text)) => Heard::Message(text),
+            Told::Message(Message::Binary(_)) => unreachable!("the reader refuses them"),
+            Told::Sent(left, _) => Heard::Sent(left),
+            Told::End(Why::Idle) => Heard::Idle,
+            Told::End(Why::Closed(1000, _)) => Heard::Closed,
+            Told::End(Why::Closed(code, _)) => Heard::Failed(format!("WebSocket closed: {code}")),
+            Told::End(Why::Failed(why)) => Heard::Failed(why),
+            Told::End(Why::Refused(why)) => Heard::Refused(why),
+        };
+        mailbox.upgrade()?.put(Mail::Streamed(id, heard));
+        Some(())
+    };
+    Socket::open(request, Arc::new(tell), interrupt)
+}
+
+/// Drop `sockets`, and give their close frames time to leave.
+#[cfg(feature = "data-actor")]
+pub(crate) fn leave(sockets: Vec<Socket>) {
+    let deadline = Instant::now() + GOODBYE;
+    let lines: Vec<_> = sockets.iter().map(|socket| socket.line.clone()).collect();
+    drop(sockets);
+    for line in lines {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let writing = |state: &mut State| state.writing;
+        drop(line.changed.wait_timeout_while(line.state(), left, writing));
+    }
 }
 
 impl Socket {
-    pub(super) fn open(
+    pub(crate) fn open(
         request: Request,
-        mailbox: &Arc<Mailbox>,
+        tell: Tell,
         interrupt: fn(&JoinHandle<()>),
     ) -> io::Result<Self> {
         let line = Arc::new(Line::default());
@@ -221,7 +336,7 @@ impl Socket {
             line: line.clone(),
             interrupt,
             asked,
-            mailbox: Arc::downgrade(mailbox),
+            tell,
         };
         let thread = Builder::new().name("exact-socket".into());
         Ok(Self {
@@ -232,39 +347,52 @@ impl Socket {
         })
     }
 
-    pub(super) fn read(&self) {
+    /// Ask for one more message.
+    pub(crate) fn read(&self) {
         // A thread that has ended reported why.
         let _ = self.next.send(());
     }
 
-    pub(super) fn send(&self, text: String) {
-        self.line.change(|state| state.texts.push_back(text));
+    pub(crate) fn send(&self, message: Message) {
+        self.line.change(|state| state.messages.push_back(message));
+    }
+
+    /// Start the closing handshake. The connection reports how it ended.
+    #[cfg(feature = "data-actor")]
+    pub(crate) fn close(&self, code: u16, reason: String) {
+        self.line.change(|state| {
+            state.close.get_or_insert((code, reason));
+            state.closing = true;
+            // Without a writer the connection is not open, so no close frame can leave.
+            if let (None, Some(wire)) = (&state.writer, &state.wire) {
+                wire.shutdown(Shutdown::Both);
+            }
+        });
     }
 }
 
-/// How a connection ends: what the engine hears, unless it asked for the end, and the code that
-/// the server gets.
-struct End(Option<Heard>, u16);
+/// How a connection ends: what the app hears, unless the host stopped it, and the code that the
+/// server gets.
+struct End(Option<Why>, u16);
 
 impl End {
     fn failed(why: impl ToString, code: u16) -> Self {
-        Self(Some(Heard::Failed(why.to_string())), code)
+        Self(Some(Why::Failed(why.to_string())), code)
     }
 
     fn broken(why: &str) -> Self {
         Self::failed(format!("WebSocket protocol error: {why}"), 1002)
     }
 
-    /// Another connection would bring the same.
-    fn refused(why: &str, code: u16) -> Self {
-        Self(Some(Heard::Refused(why.into())), code)
+    fn refused(why: impl Into<String>, code: u16) -> Self {
+        Self(Some(Why::Refused(why.into())), code)
     }
 }
 
 impl From<io::Error> for End {
     fn from(error: io::Error) -> Self {
         match error.kind() {
-            ErrorKind::TimedOut => Self(Some(Heard::Idle), 1000),
+            ErrorKind::TimedOut => Self(Some(Why::Idle), 1000),
             ErrorKind::UnexpectedEof => Self::failed("WebSocket closed: 1006", 1000),
             _ => Self::failed(error, 1000),
         }
@@ -276,12 +404,7 @@ struct Reader {
     line: Arc<Line>,
     interrupt: fn(&JoinHandle<()>),
     asked: mpsc::Receiver<()>,
-    mailbox: Weak<Mailbox>,
-}
-
-fn report(mailbox: &Weak<Mailbox>, id: u64, heard: Heard) -> Option<()> {
-    mailbox.upgrade()?.put(Mail::Streamed(id, heard));
-    Some(())
+    tell: Tell,
 }
 
 impl Reader {
@@ -290,11 +413,27 @@ impl Reader {
         if asked != Err(mpsc::RecvTimeoutError::Timeout) {
             return;
         }
-        let Err(End(heard, code)) = self.follow();
-        // A stop from the engine needs no reply and keeps its own close code.
-        let first = self.line.close(code);
-        if let Some(heard) = heard.filter(|_| first) {
-            self.report(heard);
+        let Err(End(why, code)) = self.follow();
+        let mut state = self.line.state();
+        // A stop from the host needs no reply and keeps its own close code.
+        let why = why.filter(|_| !state.dropped);
+        let why = match why {
+            // Only the answer of the server ends a connection cleanly.
+            Some(Why::Failed(_) | Why::Idle) if state.closing => Some(Why::Failed(
+                match state.writer {
+                    Some(_) => "The server did not answer the WebSocket close",
+                    None => "The WebSocket closed before it opened",
+                }
+                .into(),
+            )),
+            why => why,
+        };
+        state.close.get_or_insert((code, String::new()));
+        state.ended = true;
+        drop(state);
+        self.line.changed.notify_all();
+        if let Some(why) = why {
+            (self.tell)(Told::End(why));
         }
         let state = self.line.state();
         let changed = &self.line.changed;
@@ -308,47 +447,43 @@ impl Reader {
         }
     }
 
-    fn report(&self, heard: Heard) -> Option<()> {
-        report(&self.mailbox, self.request.id, heard)
-    }
-
     fn follow(&self) -> Result<std::convert::Infallible, End> {
         const STOPPED: End = End(None, 1000);
-        let Request { url, idle, .. } = &self.request;
+        let url = &self.request.url;
         if !exact_linux_api::socket_url(url) {
             let why = "A WebSocket needs wss:// or numeric loopback ws://";
             return Err(End::failed(why, 1000));
         }
         let uri: Uri = url.parse().map_err(|e| End::failed(e, 1000))?;
-        let deadline = Instant::now() + *idle;
-        let address = uri.clone();
+        let deadline = Instant::now() + self.request.connect;
+        let (address, route) = (url.clone(), self.request.route.clone());
         let tcp = self.line.connect(deadline, move |stopped| {
-            wire::connect(&address, deadline, stopped)
+            wire::connect(&route(&address)?, deadline, stopped)
         })?;
         let secure = (url.starts_with("wss:")).then(wire::config).transpose()?;
         let wire = Arc::new(Wire::new(tcp, secure, &uri)?);
         {
             let mut state = self.line.state();
             if state.close.is_some() {
-                return Err(STOPPED);
+                // As when it closes earlier. The app hears of the end, unless it dropped the socket.
+                return Err(io::Error::from(ErrorKind::Interrupted).into());
             }
             state.wire = Some(wire.clone());
         }
         wire.shake_hands(deadline)?;
         let mut inbox = Inbox::of(&wire, deadline);
-        inbox.upgrade(&uri, &self.request.headers)?;
+        let protocol = inbox.upgrade(&uri, &self.request.headers)?;
         let life = || Some(Instant::now());
         self.start_writer(&wire)?;
         self.line.change(|state| state.heard = life());
-        self.report(Heard::Open(101, String::new()))
-            .ok_or(STOPPED)?;
+        (self.tell)(Told::Open(protocol)).ok_or(STOPPED)?;
         loop {
-            let text = inbox.message(&self.line, *idle)?;
+            let message = inbox.message(&self.line, &self.request)?;
             self.line.change(|state| {
                 state.heard = None;
                 state.ping = None;
             });
-            self.report(Heard::Message(text)).ok_or(STOPPED)?;
+            (self.tell)(Told::Message(message)).ok_or(STOPPED)?;
             self.asked.recv().map_err(|_| STOPPED)?;
             self.line.change(|state| state.heard = life());
         }
@@ -356,9 +491,9 @@ impl Reader {
 
     fn start_writer(&self, wire: &Arc<Wire>) -> io::Result<()> {
         let (line, wire) = (self.line.clone(), wire.clone());
-        let (id, idle, mailbox) = (self.request.id, self.request.idle, self.mailbox.clone());
-        let sent = move |left| {
-            report(&mailbox, id, Heard::Sent(left));
+        let (idle, tell) = (self.request.idle, self.tell.clone());
+        let sent = move |left, length| {
+            tell(Told::Sent(left, length));
         };
         let thread = Builder::new().name("exact-socket-send".into());
         // The thread waits for this lock before it can end.
@@ -403,8 +538,8 @@ impl<'a> Inbox<'a> {
         Ok(bytes.iter().fold(0, number))
     }
 
-    /// Ask for a WebSocket and check the answer (sections 4.1 and 4.2.2).
-    fn upgrade(&mut self, uri: &Uri, headers: &[(String, String)]) -> Result<(), End> {
+    /// Ask for a WebSocket and check the answer (sections 4.1 and 4.2.2). Returns the subprotocol.
+    fn upgrade(&mut self, uri: &Uri, headers: &[(String, String)]) -> Result<String, End> {
         let fail = |why: &str| End::failed(why, 1000);
         let key = STANDARD.encode(random::<16>()?);
         let host = uri.authority().map_or("", |host| host.as_str());
@@ -455,26 +590,34 @@ impl<'a> Inbox<'a> {
         {
             return Err(fail("The server's WebSocket handshake is not valid"));
         }
-        // A browser also fails a connection whose server does not take the subprotocol.
+        // A browser also fails a connection whose server takes none of the subprotocols.
         let protocol = "Sec-WebSocket-Protocol";
-        let mut asked = headers
+        let asked = headers
             .iter()
             .filter(|(n, _)| n.eq_ignore_ascii_case(protocol));
-        if answer(protocol).as_ref() != asked.next().map(|(_, value)| value) {
+        let mut asked = asked.flat_map(|(_, names)| names.split(',')).peekable();
+        let taken = answer(protocol);
+        let valid = match &taken {
+            Some(taken) => asked.any(|name| name.trim() == taken),
+            None => asked.peek().is_none(),
+        };
+        if !valid {
             return Err(fail("The server did not accept the WebSocket subprotocol"));
         }
-        Ok(())
+        Ok(taken.unwrap_or_default())
     }
 
-    /// The next text message. Its fragments can have control frames between them (section 5.4).
-    fn message(&mut self, line: &Line, idle: Duration) -> Result<String, End> {
-        let mut text: Option<Vec<u8>> = None;
+    /// The next message. Its fragments can have control frames between them (section 5.4).
+    fn message(&mut self, line: &Line, rules: &Request) -> Result<Message, End> {
+        let mut text = false;
+        let mut held: Option<Vec<u8>> = None;
         loop {
             if let Some(heard) = line.state().heard {
-                self.deadline = heard + idle;
+                self.deadline = heard + rules.idle;
             }
-            let (last, kind, body) = self.frame(text.as_ref().map_or(0, Vec::len))?;
-            match (kind, &mut text) {
+            let (last, kind, body) =
+                self.frame(held.as_ref().map_or(0, Vec::len), rules.longest)?;
+            match (kind, &mut held) {
                 (CLOSE, _) => return Err(closed(&body)),
                 (PING, _) => line.change(|state| state.pong = Some(body)),
                 (PONG, _) => line.change(|state| {
@@ -487,13 +630,19 @@ impl<'a> Inbox<'a> {
                         state.heard = Some(Instant::now());
                     }
                 }),
-                (BINARY, None) => return Err(End::refused("Binary WebSocket message", 1003)),
-                (TEXT, None) => text = Some(body),
-                (CONTINUATION, Some(text)) => text.extend(body),
+                (BINARY, None) if !rules.binary => {
+                    return Err(End::refused("Binary WebSocket message", 1003))
+                }
+                (TEXT | BINARY, None) => (text, held) = (kind == TEXT, Some(body)),
+                (CONTINUATION, Some(held)) => held.extend(body),
                 _ => return Err(End::broken("a frame out of order")),
             }
             if last && kind < CLOSE {
-                let text = String::from_utf8(text.unwrap_or_default());
+                let bytes = held.unwrap_or_default();
+                if !text {
+                    return Ok(Message::Binary(bytes));
+                }
+                let text = String::from_utf8(bytes).map(Message::Text);
                 return text.map_err(|_| End::failed("The WebSocket text is not UTF-8", 1007));
             }
         }
@@ -501,7 +650,7 @@ impl<'a> Inbox<'a> {
 
     /// Whether the next frame ends its message, its opcode and its bytes. `held` is the length
     /// of the fragments before it.
-    fn frame(&mut self, held: usize) -> Result<(bool, u8, Vec<u8>), End> {
+    fn frame(&mut self, held: usize, longest: usize) -> Result<(bool, u8, Vec<u8>), End> {
         let head = self.take(2)?;
         let (last, kind) = (head[0] & 0x80 != 0, head[0] & 0x0f);
         if head[0] & 0x70 != 0 || !matches!(kind, CONTINUATION..=BINARY | CLOSE..=PONG) {
@@ -521,8 +670,11 @@ impl<'a> Inbox<'a> {
         // A control frame is no part of the message.
         let held = if kind < CLOSE { held } else { 0 };
         match usize::try_from(length) {
-            Ok(length) if length <= LONGEST - held => Ok((last, kind, self.take(length)?)),
-            _ => Err(End::refused("Event exceeds 64 KiB", 1009)),
+            Ok(length) if length <= longest - held => Ok((last, kind, self.take(length)?)),
+            _ => {
+                let why = format!("Event exceeds {} KiB", longest / 1024);
+                Err(End::refused(why, 1009))
+            }
         }
     }
 }
@@ -533,13 +685,12 @@ fn closed(body: &[u8]) -> End {
         [high, low, ..] => u16::from_be_bytes([high, low]),
         _ => 0,
     };
-    if std::str::from_utf8(body.get(2..).unwrap_or_default()).is_err() {
+    let Ok(reason) = std::str::from_utf8(body.get(2..).unwrap_or_default()) else {
         return End::broken("a close reason that is not UTF-8");
-    }
+    };
     match code {
-        1000 => End(Some(Heard::Closed), code),
-        1001..=1003 | NO_CODE | 1007..=1014 | 3000..=4999 => {
-            End::failed(format!("WebSocket closed: {code}"), code)
+        1000..=1003 | NO_CODE | 1007..=1014 | 3000..=4999 => {
+            End(Some(Why::Closed(code, reason.into())), code)
         }
         _ => End::broken("a close frame without a valid code"),
     }
@@ -583,4 +734,4 @@ fn frame(kind: u8, body: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

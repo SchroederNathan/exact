@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -160,7 +160,7 @@
+@@ -194,7 +194,7 @@
              }
              None => {
                  let boot = store.embedded_boot();

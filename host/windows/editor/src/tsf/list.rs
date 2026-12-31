@@ -1,6 +1,6 @@
 //! The fonts of one `font-family` list, for text that the page or a field lays out.
 use crate::share::share;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_core::{Result, HSTRING, PCWSTR};
 
@@ -68,6 +68,34 @@ impl FontList {
     /// The font of the paragraph itself, which gives the line its height.
     pub fn lead(&self) -> &Font {
         &self.0.fonts[0]
+    }
+
+    /// The parts of a text in bytes, each with the font that has it. A part that no font has comes
+    /// without one, unless nothing in it needs a glyph.
+    pub fn parts(&self, text: &str) -> Vec<(Range<usize>, Option<&IDWriteFont>)> {
+        let fonts = &self.0.fonts;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let has = |at: usize, c: char| at != 0 && fonts[at - 1].has(c);
+        let mut named = share(&wide, fonts.len() + 1, has).into_iter().peekable();
+        let mut parts: Vec<(Range<usize>, Option<&IDWriteFont>)> = Vec::new();
+        let mut unit = 0;
+        for (at, c) in text.char_indices() {
+            let end = at + c.len_utf8();
+            named.next_if(|(part, _)| part.end <= unit);
+            let font = named.peek().filter(|(part, _)| part.start <= unit);
+            let font = font.map(|(_, at)| &fonts[at - 1].font);
+            unit += c.len_utf16();
+            match parts.last_mut() {
+                Some((part, last)) if *last == font || font.is_none() && c.is_control() => {
+                    part.end = end;
+                }
+                _ if font.is_none() && c.is_control() => {
+                    parts.push((at..end, Some(&self.lead().font)));
+                }
+                _ => parts.push((at..end, font)),
+            }
+        }
+        parts
     }
 
     /// Set the first font on `range`.

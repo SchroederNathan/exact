@@ -5,7 +5,7 @@ use gtk4::{accessible::Property, pango, prelude::*, DrawingArea, Label};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use super::region::{column, label};
-use exact_linux::desktop::draw_static;
+use crate::desktop::draw_static;
 
 fn record(bytes: &[u8]) -> Result<Arc<Record>, String> {
     let r = decode_runtime(bytes)?;

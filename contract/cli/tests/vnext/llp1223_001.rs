@@ -500,7 +500,7 @@ component App:
     nav = push(nav, path("product"))
   view:
     column(testId="shell"):
-      outlet(nav)
+      outlet
       row(role="tablist", testId="root-tabs"):
         button(role="tab", press=goHome, testId="tab-home"):
           text("Home")
@@ -621,7 +621,7 @@ routes nav
   p "/" P
 component App:
   view:
-    outlet(nav)
+    outlet
 component P:
   chrome:
     scroll-edge = primary
@@ -644,7 +644,7 @@ component App:
     nav = push(nav, path("p"))
   view:
     column:
-      outlet(nav)
+      outlet
       row(role="tablist", display=(shown ? "flex" : "none")):
         button(role="tab", press=goP):
           text("P")
@@ -665,7 +665,7 @@ routes nav
   p "/" P
 component App:
   view:
-    outlet(nav)
+    outlet
 component P:
   chrome:
     tab-bar = false
@@ -683,7 +683,7 @@ routes nav
   p "/" P
 component App:
   view:
-    outlet(nav)
+    outlet
 component P:
   state hide = false
   chrome:
@@ -1062,7 +1062,7 @@ component App:
     nav = push(nav, path("detail", "42"))
   view:
     column:
-      outlet(nav)
+      outlet
       button("Idle", press=goNone, testId="go-idle")
       button("Real", press=goReal, testId="go-real")
 component HomeScreen:

@@ -63,7 +63,7 @@ enum MacAccountStartup {
     pictures?(next)
     next.autoresizingMask = [.width, .height]
     next.appearance = old.appearance
-    window.contentView = next
+    placeMacPage(window, next)
     window.sessionView = next
     window.initialFirstResponder = next
     if next.isPrimaryWindow {

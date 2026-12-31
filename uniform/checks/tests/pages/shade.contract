@@ -1,0 +1,26 @@
+component Shade:
+  view:
+    column width=200 padding=14 gap=12 background-color="#ffffff":
+      row gap=14:
+        text "Sharp" font-size=22 font-weight=700 color="#1c1b19" testId="sharp"
+        text "Glow" font-size=22 color="#0a62d6" testId="glow"
+        text "Soft" font-size=22 color="#1c1b1900" testId="soft"
+      row gap=20:
+        column width=70 height=40 padding=6 border-radius=12 background-color="#ffb000" testId="card":
+          text "Card" font-size=14
+        column width=70 height=40 padding=6 testId="open":
+          text "Open" font-size=20 font-weight=700
+          box width=40 height=14 margin-left=20 border-radius=7 background-color="#22a06b"
+      row gap=16:
+        image "clear" width=60 height=40 alt="" testId="clear"
+        image "photo" width=44 height=44 border-radius=22 object-fit="cover" alt="" testId="round"
+        column width=36 height=36 border-radius=8 border-width=3 border-style="solid" border-color="#1c1b19" opacity=0.6 testId="border":
+          text "In" font-size=15
+      column testId="twice":
+        text "Twice" font-size=26 font-weight=700 color="#ffffff" testId="inner"
+      scroll height=62 width=170 background-color="#eef3f7":
+        column padding=10 gap=10:
+          text "Scrolled under" font-size=18 testId="scrolled"
+          column width=120 height=34 flex-shrink=0 testId="photo":
+            image "photo" width=120 height=34 object-fit="cover" border-radius=10 alt=""
+          text "The end" font-size=18 testId="end"

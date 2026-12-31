@@ -1,6 +1,7 @@
 component App:
   state cards: string[4] = ["A", "B", "C", "D"]
   state selected: string[] = ["C", "A", "B"]
+  state targets: string[] = []
   state pending: string[4] = []
   state requests = 0
   state concealed = false
@@ -16,6 +17,8 @@ component App:
     saved = "*"
   action archive(e: ListActionEvent):
     saved = e.keys.slice(0, 4).join(",")
+  action rename(e: ListActionEvent):
+    saved = e.keys.slice(0, 1).join(",")
   action ask(e: ListActionEvent):
     pending = e.keys.slice(0, 4)
     requests = requests + 1
@@ -30,14 +33,16 @@ component App:
         button "Conceal" press=conceal testId="conceal"
         button "Mark" press=mark testId="mark"
       button "Clear" press=clear testId="clear"
-      column id="actions" role="menu" popover="auto":
+      column id="actions" bind=targets role="menu" popover="auto":
         button id="archive" disabled=locked press=archive -exact-menu="edit" popovertarget="actions" popovertargetaction="hide":
           image "symbol:sf/archivebox" alt=""
           text "Archive"
         button "Delete" id="delete" destructive=true disabled=locked press=ask popovertarget="actions" popovertargetaction="hide"
         button "Save" disabled=locked press=archive popovertarget="actions" popovertargetaction="hide"
         button "Hidden" aria-hidden=true press=archive popovertarget="actions" popovertargetaction="hide"
-        button "Clear all" press=clear popovertarget="actions" popovertargetaction="hide"
+        if targets.length == 1:
+          button "Rename" press=rename popovertarget="actions" popovertargetaction="hide"
+        button (targets.length > 1 ? `Clear ${targets.length} Items` : "Clear all") disabled=(targets.length > 1) press=clear popovertarget="actions" popovertargetaction="hide"
         button "Details" press=archive disabled=locked commandfor="info" command="show-modal"
         button "More" popovertarget="more"
       column id="more" role="menu" popover="auto":
@@ -55,3 +60,20 @@ component App:
         text `Request ${requests}`
         button "Delete" press=remove destructive=true commandfor="confirm" command="close" testId="accept"
         button "Cancel" commandfor="confirm" command="close" testId="cancel"
+      for name in ["Left", "Right"] key=name:
+        Deck(name=name)
+
+component Deck(name: string):
+  state selected: string[] = []
+  state saved = "-"
+  action file(e: ListActionEvent):
+    saved = e.keys.slice(0, 1).join(",")
+  view:
+    column:
+      text `${name} saved ${saved}` testId=`saved-${name}`
+      column id="file-menu" role="menu" popover="auto":
+        button `File ${name}` press=file popovertarget="file-menu" popovertargetaction="hide"
+      list virtualized=true bind=selected contextPopover="file-menu" height=44 estimated-item-height=44:
+        for key in ["A"] key=key:
+          row height=44 testId=name:
+            text `${name} row` testId=`label-${name}`

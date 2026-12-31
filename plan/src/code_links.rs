@@ -20,11 +20,11 @@ pub const FULL_DATES: &str = "// full dates\n";
 /// The units of `formatNumber`'s `"file"`.
 pub const FILE_SIZES: &str = "// file sizes\n";
 
-/// Shared arithmetic in a generated registry or an archive built before its registry.
+/// Shared functions in a generated registry or an archive built before its registry.
 pub const FUNCTIONS: &str = ".with_functions()";
 /// The kinds of the release's own plan, which bound an update that can bring any expression.
 pub const KINDS: &str = ".with_kinds(";
-/// Archive marker for the arithmetic table and opcode.
+/// Archive marker for the function table and opcode.
 pub const FUNCTION_SUFFIX: &str = "+functions";
 
 /// The engine's build input for a plan with a `live` source. Without it a product holds
@@ -78,7 +78,7 @@ pub struct Archive {
     pub paged: bool,
     /// Include the field default table.
     pub defaults: bool,
-    /// Decode compiled arithmetic functions.
+    /// Decode shared function bodies.
     pub functions: bool,
     /// Read live sources again when their inputs change.
     pub live: bool,
@@ -108,6 +108,8 @@ pub struct Archive {
     pub shared_derives: bool,
     /// Keep room beside the text of an element inside a paragraph.
     pub run_room: bool,
+    /// Read the leading requested from a named font.
+    pub font_leading: bool,
     /// Carry the language of a text.
     pub text_language: bool,
     /// Hold the text of a subtree below a text size category.
@@ -130,10 +132,12 @@ pub struct Archive {
     pub confirm_leave: bool,
     /// Run one action's body for several others.
     pub action_calls: bool,
+    /// A bottom bar reserves space on a sibling scroller.
+    pub bottom_bar: bool,
 }
 
 impl Archive {
-    fn markers(&mut self) -> [(&mut bool, &'static str); 27] {
+    fn markers(&mut self) -> [(&mut bool, &'static str); 29] {
         [
             (&mut self.defaults, "+defaults"),
             (&mut self.functions, FUNCTION_SUFFIX),
@@ -151,6 +155,7 @@ impl Archive {
             (&mut self.send_keys, "+send-keys"),
             (&mut self.shared_derives, SHARED_SUFFIX),
             (&mut self.run_room, "+run-room"),
+            (&mut self.font_leading, "+font-leading"),
             (&mut self.text_language, "+text-language"),
             (&mut self.text_size_limit, "+text-size-limit"),
             (&mut self.decoration_ink, "+decoration-ink"),
@@ -162,6 +167,7 @@ impl Archive {
             (&mut self.visit_visible, "+visit-visible"),
             (&mut self.swipe_groups, "+swipe-groups"),
             (&mut self.action_calls, "+action-calls"),
+            (&mut self.bottom_bar, "+bottom-bar"),
         ]
     }
 
@@ -192,6 +198,7 @@ impl Archive {
             FIRST_DAY => self.first_day,
             LOCALE_CHOICE => self.locale_choice,
             RUN_ROOM => self.run_room,
+            FONT_LEADING => self.font_leading,
             TEXT_LANGUAGE => self.text_language,
             TEXT_SIZE_LIMIT => self.text_size_limit,
             DECORATION_INK => self.decoration_ink,
@@ -203,6 +210,7 @@ impl Archive {
             SWIPE_GROUPS => self.swipe_groups,
             DIALS => self.dials,
             ACTION_CALLS => self.action_calls,
+            BOTTOM_BAR => self.bottom_bar,
             _ => true,
         }
     }
@@ -266,6 +274,8 @@ pub const ACTION_CALLS: &str = "op::call_action_prop";
 
 /// Cell insets follow the content of an authored swipe group.
 pub const SWIPE_GROUPS: &str = "// swipe groups\n";
+/// Add the bar’s measured height to its sibling’s scroll policy.
+pub const BOTTOM_BAR: &str = "// bottom bar\n";
 
 /// A replaceable plan or one with a direction-dependent edge needs the inline cascade.
 pub const INLINE_SIDES: &str = "// logical inline sides\n";
@@ -302,6 +312,10 @@ pub const FORMAT_HOURS: &str = "// format hours\n";
 
 /// Datetime and interval progress read the presentation clock.
 pub const LIVE_TIME: &str = "// live time\n";
+/// A visibility deadline updates an Apple scene through its presentation clock.
+pub const VISIBILITY_MOTION: &str = "// visibility motion\n";
+/// A mounted visibility track owns the scene column.
+pub const VISIBILITY_KEYFRAMES: &str = "// visibility keyframes\n";
 /// CSS and layout transitions share a parser.
 pub const TRANSITIONS: &str = "// transition parser\n";
 /// JSON and GraphQL sources encode their arguments in the request body.
@@ -315,6 +329,12 @@ pub const NATIVE_SLOTS: &str = "// native slots\n";
 
 /// Fixed products only keep a size apart from the style when a text can shrink to its box.
 pub const TEXT_FIT: &str = "// shrinking text\n";
+
+/// Fixed products only divide words when a text has `hyphens="auto"`.
+pub const HYPHENS: &str = "// divided words\n";
+
+/// Fixed products only choose among the children of a box when one has `-exact-view-that-fits`.
+pub const VIEW_THAT_FITS: &str = "// first child that fits\n";
 
 /// Fixed products only read `font-variant-caps`, `-exact-symbol-variant` and
 /// `-exact-allows-tightening` when a style sets one of them.
@@ -338,6 +358,9 @@ pub const DECORATION_INK: &str = "// decoration inks\n";
 
 /// Fixed products only keep room beside a run when an element inside a paragraph has padding.
 pub const RUN_ROOM: &str = "// room beside runs\n";
+
+/// A text style with tight or loose leading.
+pub const FONT_LEADING: &str = "// font leading\n";
 
 /// Fixed products only keep a mode on each box when the design has axes.
 pub const THEME_MODES: &str = "// theme modes\n";

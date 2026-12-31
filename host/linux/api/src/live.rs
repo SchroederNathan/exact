@@ -29,6 +29,69 @@ pub fn keeps_files(app: &App) -> bool {
     grants(app).lines().any(|line| line.starts_with("fs."))
 }
 
+/// The window sees the worker's readable files and each linked module's own pictures.
+#[cfg(feature = "saved-pictures")]
+pub fn open_pictures(app: &mut App, _plan: &Plan, folder: Option<std::path::PathBuf>) {
+    #[cfg(feature = "providers")]
+    if receipt(app).is_none() {
+        app.images.open_saved(_plan, folder);
+        return;
+    }
+    #[cfg_attr(not(feature = "providers"), allow(unused_mut))]
+    let mut reads = grants(app)
+        .lines()
+        .filter(|line| line.split_whitespace().next() == Some("fs.read"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    #[cfg(feature = "providers")]
+    for name in images::saving_modules(_plan).collect::<std::collections::BTreeSet<_>>() {
+        reads.push_str(&format!("\nfs.read app:/data/modules/{name}"));
+    }
+    app.images.folder = (!reads.is_empty()).then(|| {
+        Box::new(images::Saved {
+            root: folder,
+            reads: Some(reads.into()),
+            #[cfg(feature = "providers")]
+            decoders: Default::default(),
+        })
+    });
+}
+
+/// Each ends the protocol of a presenter that sends requests beside live queries.
+pub const READS: &str = "+reads";
+pub const SENDS: &str = "+sends";
+
+pub const TRANSFERS: &str = "+transfers";
+
+/// Ends the protocol of a presenter that moves boxes beside live queries.
+pub const MOTION: &str = "+motion";
+
+pub const MOTION_REPAIR: &str = "This presenter was built without transitions, animations, transforms and gestures for Rust queries. Install it again with the `query-motion` Cargo feature.";
+
+/// The optional parts that the window with commands needs for the requests and the motion of an
+/// app with live queries, each with how to get it.
+pub fn window_parts(app: &App, plan: &Plan) -> Vec<(&'static str, &'static str)> {
+    if !app.provider(plan).query_window() {
+        return Vec::new();
+    }
+    let transport = match transport(app, plan) {
+        Transport::Offline => None,
+        Transport::Reads => Some((READS, "This presenter was built without HTTP requests beside Rust queries. Install it again with the `reads` Cargo feature.")),
+        Transport::Sends => Some((SENDS, "This presenter was built without POST and PATCH requests beside Rust queries. Install it again with the `sends` Cargo feature.")),
+    };
+    let moves = interactions(plan, false).motion;
+    let moves = moves.then_some((MOTION, MOTION_REPAIR));
+    let transfers = exact_core_plan::native_tables::plan_uses_transfers(plan).then_some((
+        TRANSFERS,
+        "Install the Linux query presenter with the `transfers` Cargo feature for drop targets.",
+    ));
+    transport
+        .into_iter()
+        .chain(moves)
+        .chain(transfers)
+        .collect()
+}
+
 pub fn receipt(app: &App) -> Option<&Receipt> {
     match &app.payload {
         Some(Payload::Queries(r)) => Some(r),
@@ -89,9 +152,14 @@ pub fn drawing(app: &App) -> Option<(&activity::Drawing, bool)> {
 }
 
 /// A context menu alone is an optional part of the smaller presenters.
-pub(super) fn provider(_plan: &Plan) -> Provider {
+pub(super) fn provider(_app: &App, _plan: &Plan) -> Provider {
     #[cfg(feature = "query-clock")]
-    if presenter::needs_commands(_plan) || cfg!(feature = "tray") && status_item(_plan) {
+    if exact_core_plan::native_tables::plan_uses_transfers(_plan)
+        || presenter::needs_commands(_plan, &interactions(_plan, false))
+        || cfg!(feature = "tray") && status_item(_plan)
+        || interactions(_plan, false).motion
+        || transport(_app, _plan) != Transport::Offline
+    {
         return Provider::QueryCommands;
     } else if services::needs_clock(_plan) {
         return Provider::TimedQueries;
@@ -147,8 +215,8 @@ pub(super) fn check_services(
     } else {
         delivery::unavailable(p, identity, clock)?
     };
-    // The window with commands reports its page.
-    let page = !activities
+    // The window with commands reports its page and sends requests.
+    let window = !activities
         && match &drawers {
             Drawers::Linked(providers) => providers.is_empty(),
             Drawers::Library => true,
@@ -162,21 +230,22 @@ pub(super) fn check_services(
         if exact_plan::host_owned_source(name)
             && !matches!(name, "exactViewport" | "exactGeometry" | exact_plan::FRAMES)
             && !(name == "exactSurface" && matches!(drawers, Drawers::Library))
-            && !(name == "exactPage" && page)
+            && !(name == "exactPage" && window)
             && !delivery::status(name, clock)
         {
             missing.insert(name);
         }
     }
     if let Drawers::Linked(providers) = drawers {
-        // A drawing observes only a focused editor's own keys.
+        // A drawing observes only the presses of a focused editor.
         if !providers.is_empty()
-            && p.nodes.iter().any(|node| {
-                node.node_type != NodeType::TextInput as u8
-                    && exact_core_plan::handles(p, &node, exact_plan::EventKind::Key)
-            })
+            && (key_routes(p)
+                || p.nodes.iter().any(|node| {
+                    node.node_type != NodeType::TextInput as u8
+                        && exact_core_plan::handles(p, &node, exact_plan::EventKind::Key)
+                }))
         {
-            return Err(presenter::KEYDOWN_REFUSAL.into());
+            return Err(presenter::DRAWING_KEYS_REFUSAL.into());
         }
         if !providers.is_empty() && exact_core_plan::plan_reads_orientation(p) {
             return Err(presenter::TURN_REFUSAL.into());
@@ -197,7 +266,7 @@ pub(super) fn check_services(
     if !bundled_page && exact_core_link::reader::selected(p) {
         missing.insert("embedded document");
     }
-    if !p.fetches.is_empty() {
+    if !p.fetches.is_empty() && !(window && clock) {
         missing.insert("HTTP");
     }
     if !p.modules.is_empty() {
@@ -226,7 +295,11 @@ pub(super) fn validate(app: &App, p: &Plan, r: &Receipt) -> Result<(), String> {
         return Err("Linux live Rust requires one declared module".into());
     }
     let drawers = Drawers::of(app.surfaces.as_ref());
-    services(p, drawers, false, false, r.installed.as_ref())
+    services(p, drawers, false, false, r.installed.as_ref())?;
+    if p.fetches.is_empty() {
+        return Ok(());
+    }
+    network(app, p)
 }
 
 pub fn describe(root: &Path, p: &Plan, dev: bool, package: &str) -> Result<App, Refusals> {
@@ -246,6 +319,23 @@ pub fn product(
     services(p, drawers, false, false, installed.as_ref())?;
     let payload = Payload::Queries(Receipt::new(package, installed));
     super::describe_inner(root, p, dev, Some(payload))
+}
+
+#[cfg(feature = "app-code")]
+pub fn product_with_app_code(
+    root: &Path,
+    p: &Plan,
+    dev: bool,
+    package: &str,
+    code: app_code::AppCode,
+    release: Option<delivery::Release<'_>>,
+) -> Result<App, Refusals> {
+    let installed = delivery::read(root, p, release)?;
+    let surfaces = surfaces::Surfaces::declared(&manifest(root)?, p);
+    let drawers = Drawers::of(surfaces.as_ref());
+    services(p, drawers, false, false, installed.as_ref())?;
+    let payload = Payload::Queries(Receipt::new(package, installed));
+    super::describe_with_app_code(root, p, dev, Some(payload), Some(code))
 }
 
 fn fingerprint(
@@ -436,5 +526,8 @@ pub fn decode(bytes: &[u8], file: &Path, presenter: Provider) -> Result<(App, Pl
     let (r, body) = Receipt::read(body, file, presenter)?;
     let p = Plan::decode(body).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(Payload::Queries(r));
-    Ok((validate_header::<false, true>(header, &p)?, p))
+    Ok((
+        validate_header::<{ cfg!(feature = "query-motion") }, true>(header, &p)?,
+        p,
+    ))
 }

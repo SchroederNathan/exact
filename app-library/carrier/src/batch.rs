@@ -1,6 +1,17 @@
 //! The records of a batch (LLP 1279.000 D3).
-use crate::{Reply, Request, Table, Timeout};
-use exact_library_abi::{self as abi, event, work};
+use crate::{
+    net_ops::{
+        decode_net_work, encode_http_stream_event, encode_transfer_event, encode_ws_event,
+        HttpStreamEvent, NetWork, TransferEventWire, WsEventWire,
+    },
+    service_ops::{
+        decode_service_work, encode_clock_record, encode_package_event, encode_service_reply,
+        ClockSample, FileChangeEvent, LifeEvent, PackageEvent, ServiceReply, ServiceWork,
+        StreamKind,
+    },
+    Reply, Request, Table, Timeout,
+};
+use exact_library_abi::{self as abi, event, stream_kind, work};
 use exact_plan::Value;
 
 /// Value tags in the plan's value encoding.
@@ -122,6 +133,102 @@ impl Events {
         self.bool(kept);
     }
 
+    pub fn timer_fired(&mut self, timer_id: u64) {
+        self.begin(event::TIMER_FIRED, 1);
+        self.whole(timer_id);
+    }
+
+    pub fn life(&mut self, life: LifeEvent) {
+        self.begin(event::LIFE, 2);
+        self.whole(u64::from(life.kind));
+        self.whole(life.task_id);
+    }
+
+    pub fn file_changed(&mut self, change: FileChangeEvent) {
+        self.begin(event::FILE_CHANGED, 3);
+        self.whole(change.watch_id);
+        self.whole(u64::from(change.kind));
+        self.text(&change.path);
+    }
+
+    pub fn package_event(&mut self, ev: PackageEvent, last_handle: &mut u64) {
+        let mut add_view = |table: Table| {
+            *last_handle += 1;
+            let place = self.views.len() as u64;
+            self.views.push((*last_handle, table));
+            place
+        };
+        let encoded = encode_package_event(ev, &mut add_view);
+        self.push_encoded_record(&encoded);
+    }
+
+    pub fn stream_demand(&mut self, call: u64, credits: u32) {
+        self.begin(event::STREAM_DEMAND, 2);
+        self.whole(call);
+        self.whole(u64::from(credits));
+    }
+
+    pub fn service_reply(&mut self, request: u64, reply: ServiceReply, last_handle: &mut u64) {
+        let mut add_view = |table: Table| {
+            *last_handle += 1;
+            let place = self.views.len() as u64;
+            self.views.push((*last_handle, table));
+            place
+        };
+        let encoded = encode_service_reply(request, reply, &mut add_view);
+        self.push_encoded_record(&encoded);
+    }
+
+    pub fn http_stream(&mut self, request: u64, ev: HttpStreamEvent, last_handle: &mut u64) {
+        let mut add_view = |table: Table| {
+            *last_handle += 1;
+            let place = self.views.len() as u64;
+            self.views.push((*last_handle, table));
+            place
+        };
+        let encoded = encode_http_stream_event(request, ev, &mut add_view);
+        self.push_encoded_record(&encoded);
+    }
+
+    pub fn transfer_event(&mut self, ev: TransferEventWire) {
+        let encoded = encode_transfer_event(ev);
+        self.push_encoded_record(&encoded);
+    }
+
+    pub fn ws_event(&mut self, socket: u64, ev: WsEventWire, last_handle: &mut u64) {
+        let mut add_view = |table: Table| {
+            *last_handle += 1;
+            let place = self.views.len() as u64;
+            self.views.push((*last_handle, table));
+            place
+        };
+        let encoded = encode_ws_event(socket, ev, &mut add_view);
+        self.push_encoded_record(&encoded);
+    }
+
+    pub fn prepend_clock(&mut self, sample: ClockSample) {
+        let encoded = encode_clock_record(sample);
+        if self.records.is_empty() {
+            self.records.extend_from_slice(&[LIST, 0, 0, 0, 0]);
+        }
+        let mut combined = Vec::with_capacity(self.records.len() + encoded.len());
+        combined.push(LIST);
+        self.count += 1;
+        combined.extend_from_slice(&self.count.to_le_bytes());
+        combined.extend_from_slice(&encoded);
+        combined.extend_from_slice(&self.records[5..]);
+        self.records = combined;
+    }
+
+    fn push_encoded_record(&mut self, encoded: &[u8]) {
+        if self.records.is_empty() {
+            self.records.extend_from_slice(&[LIST, 0, 0, 0, 0]);
+        }
+        self.count += 1;
+        self.records[1..5].copy_from_slice(&self.count.to_le_bytes());
+        self.records.extend_from_slice(encoded);
+    }
+
     pub fn viewed(&self, handle: u64) -> Option<&Table> {
         // A later view has a higher handle.
         let at = self.views.binary_search_by_key(&handle, |view| view.0);
@@ -169,6 +276,17 @@ pub(crate) enum Work {
     Release(u64),
     Again,
     Reopen,
+    StreamOpen {
+        call: u64,
+        kind: StreamKind,
+    },
+    StreamEmit(u64, Vec<u8>),
+    StreamEmitView(u64, Table, bool),
+    StreamEmitHandle(u64, u64, bool),
+    StreamEnd(u64),
+    Refresh(Vec<String>),
+    Service(ServiceWork),
+    Net(NetWork),
 }
 
 /// Takes ownership of a turn's work batch before `release`: copies records and handle-0 views,
@@ -205,10 +323,15 @@ pub(crate) unsafe fn copied(
         error = Some("views without an address");
     } else if batch.view_count > 0 {
         views.reserve(batch.view_count);
+        let mut seen_handles = std::collections::BTreeSet::new();
         for at in 0..batch.view_count {
             // SAFETY: caller's `views` array is aligned and in bounds.
             let view = unsafe { &*batch.views.add(at) };
             if view.handle != 0 {
+                if !seen_handles.insert(view.handle) {
+                    error.get_or_insert("duplicate nonzero view handle in work batch");
+                    continue;
+                }
                 let Some(drop_fn) = drop_view else {
                     error.get_or_insert("a view in work with a handle without drop_view");
                     continue;
@@ -343,6 +466,46 @@ fn one(record: &Value, views: &[Table]) -> Option<Work> {
         (work::RELEASE, [handle]) => Work::Release(whole(handle)?),
         (work::AGAIN, []) => Work::Again,
         (work::REOPEN, []) => Work::Reopen,
-        _ => return None,
+        (work::STREAM_OPEN, [call, kind, capacity]) => {
+            let kind_u8 = u8::try_from(whole(kind)?).ok()?;
+            let cap = u32::try_from(whole(capacity)?).ok()?;
+            let kind = match kind_u8 {
+                stream_kind::LATEST => StreamKind::Latest,
+                stream_kind::EVERY => {
+                    if cap == 0 {
+                        return None;
+                    }
+                    StreamKind::Every { capacity: cap }
+                }
+                _ => return None,
+            };
+            Work::StreamOpen {
+                call: whole(call)?,
+                kind,
+            }
+        }
+        (work::STREAM_EMIT, [call, value]) => Work::StreamEmit(whole(call)?, value.to_bytes()),
+        (work::STREAM_EMIT_VIEW, [call, place, Value::Bool(is_bytes)]) => {
+            let table = views.get(usize::try_from(whole(place)?).ok()?)?.clone();
+            Work::StreamEmitView(whole(call)?, table, *is_bytes)
+        }
+        (work::STREAM_EMIT_HANDLE, [call, handle, Value::Bool(is_bytes)]) => {
+            Work::StreamEmitHandle(whole(call)?, whole(handle)?, *is_bytes)
+        }
+        (work::STREAM_END, [call]) => Work::StreamEnd(whole(call)?),
+        (work::REFRESH, [Value::List(names)]) => {
+            let mut list = Vec::with_capacity(names.len());
+            for item in names {
+                list.push(text(item)?);
+            }
+            Work::Refresh(list)
+        }
+        (kind, fields) => {
+            if let Some(svc) = decode_service_work(kind, fields, views) {
+                Work::Service(svc)
+            } else {
+                Work::Net(decode_net_work(kind, fields, views)?)
+            }
+        }
     })
 }

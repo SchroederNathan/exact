@@ -7,4 +7,5 @@ execution, receipts and tests. Report build, test and overhead costs. Queue
 retries keep package/command identities and display rows; ownership reads
 committed manifests and records unmatched overrides. Requirements run unchanged
 in the tree; blocking units need no optional tools. Hourly records unstarted
-commands. Stdout is one JSON verdict. Reap only recorded groups; never push.
+commands. Stdout is one JSON verdict. Reap only recorded groups. Only
+`queue land` pushes, and never to `main`.

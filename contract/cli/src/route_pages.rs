@@ -199,7 +199,7 @@ pub(crate) fn eval_route_pages(
                 ));
                 continue;
             }
-            if let Some(owner) = page_owners.get(&folded_url) {
+            if let Some((owner, _, _)) = page_owners.get(&folded_url) {
                 let (id, message) = if *owner == item.route_name.as_str() {
                     ("route-pages-duplicate", format!(
                         "`pages=` on route `{owner}` contains duplicate or case-colliding segment {raw:?} (`{canon_url}`)"
@@ -213,7 +213,7 @@ pub(crate) fn eval_route_pages(
                 errors.push(pages_err(id, message, item.span));
                 continue;
             }
-            page_owners.insert(folded_url, item.route_name.as_str());
+            page_owners.insert(folded_url, (item.route_name.as_str(), canon_url, item.span));
             slugs.push(raw.to_owned());
         }
         if errors.is_empty() {
@@ -225,6 +225,40 @@ pub(crate) fn eval_route_pages(
         let mut table = contract_types::routes::table(routes);
         for route in &mut table.routes {
             route.allowed_values = out.get(&route.name).cloned();
+        }
+        // The table check accepts a list that an earlier route takes only in part, and cannot name
+        // the page when it takes the whole list.
+        let index = table.pattern_index(|| {});
+        for (owner, url, span) in page_owners.into_values() {
+            if let Some(i) = index.lookup(&url, || {}) {
+                let row = &routes.rows[i];
+                if row.name != owner {
+                    use exact_route::loc::{decode_url, parts};
+                    let matches =
+                        parts(&table.routes[i].pattern)
+                            .zip(parts(&url))
+                            .all(|(part, value)| {
+                                !part.starts_with(':')
+                                    || contract_types::routes::capture_admits(
+                                        file,
+                                        &row.name,
+                                        part,
+                                        &decode_url(value, false),
+                                    )
+                            });
+                    let first = contract_types::routes::origin(row);
+                    let why = if matches {
+                        format!("{first} and {owner} both match {url}.")
+                    } else {
+                        format!("{url} is an address of {owner}, but {first} comes first and has the same shape. A route is chosen before its parameter types are read.")
+                    };
+                    return Err(vec![pages_err(
+                        "route-pages-collision",
+                        format!("{why} Remove this page from {owner} or declare {owner} first."),
+                        span,
+                    )]);
+                }
+            }
         }
         contract_types::routes::check_table(file, &table)
             .map_err(|e| vec![CompileError::from(e)])?;

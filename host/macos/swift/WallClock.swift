@@ -3,7 +3,9 @@ import AppKit
 @MainActor
 func observeWallClock(_ view: SessionView) {
   let changed = #selector(SessionView.wallClockChanged(_:))
-  for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+  for name in [
+    Notification.Name.NSSystemClockDidChange, .NSCalendarDayChanged, .NSSystemTimeZoneDidChange,
+  ] {
     NotificationCenter.default.addObserver(view, selector: changed, name: name, object: nil)
   }
   NSWorkspace.shared.notificationCenter.addObserver(
@@ -17,8 +19,11 @@ extension SessionView {
       guard let self, !retired, let session else { return }
       NSTimeZone.resetSystemTimeZone()
       tzset()
-      guard refreshSessionWallClock(session) else { return presentRefusal(sessionError()) }
-      take()
+      switch refreshSessionWallClock(session, true) {
+      case 1: take()
+      case 0: break
+      default: presentRefusal(sessionError())
+      }
     }
   }
 }

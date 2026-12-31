@@ -134,7 +134,10 @@ fn alpha_shadows_follow_the_presenter_and_keep_each_declaration() {
         assert!(!exact_core_link::plan_uses_box_shadow(&plan));
         assert!(exact_core_link::plan_uses_alpha_shadow(&plan));
         assert!(!exact_core_link::plan_uses_foreground_blur(&plan));
-        assert!(exact_core_link::emit_appkit(&plan, false, false, true, false).is_err());
+        assert_eq!(
+            exact_core_link::emit_appkit(&plan, false, false, true, false).is_ok(),
+            body.starts_with("text")
+        );
         assert_eq!(
             exact_core_link::emit_android(&plan).is_ok(),
             body.starts_with("text")

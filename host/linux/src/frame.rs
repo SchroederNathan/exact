@@ -700,12 +700,19 @@ impl Frame {
         self.rows(&[], clip.within(rect), |x, y, row| {
             let start = (y - rect.y) * rect.w + x - rect.x;
             for (pixel, &word) in row.iter_mut().zip(&words[start as usize..]) {
+                // Two 16-bit lanes hold the products and the rounding bias.
+                // For n <= 255², (n + 128) * 257 >> 16 rounds n / 255.
+                const PAIR: u32 = 0x00ff_00ff;
                 let rest = 255 - (word >> 24);
-                let channel = |shift: u32| {
-                    let under = (*pixel >> shift & 255) * rest + 127;
-                    ((word >> shift & 255) + under / 255).min(255) << shift
+                let pair = |under: u32, over: u32| {
+                    let n = (under & PAIR) * rest + 0x0080_0080;
+                    let scaled = (n + ((n >> 8) & PAIR)) >> 8;
+                    let sum = (over & PAIR) + (scaled & PAIR);
+                    // Saturate each lane independently on carry into bit eight.
+                    let carry = (sum >> 8) & 0x0001_0001;
+                    (sum | carry * 255) & PAIR
                 };
-                *pixel = channel(24) | channel(16) | channel(8) | channel(0);
+                *pixel = pair(*pixel, word) | (pair(*pixel >> 8, word >> 8) << 8);
             }
         });
     }
@@ -1005,20 +1012,20 @@ impl Frame {
             };
             (mask, clip, circular, draw)
         };
-        if invalid {
+        if invalid || dest.is_empty() {
             return;
         }
         let width = dest.w as usize;
         match sampling {
             #[cfg(feature = "smooth-pictures")]
             Sampling::Smooth if w != width || h != dest.h as usize => {
-                if dest.is_empty() {
-                    return;
-                }
                 return self.smooth(src, tint, dest, mask, clip, draw);
             }
             _ => {}
         }
+        // Round the step up, so that a column on an exact boundary stays on its right side. The
+        // excess after i pixels is below i / 2^64, less than the gap to the next boundary.
+        let step = ((w as u128) << 64).div_ceil(width as u128);
         self.rows(mask, clip.within(dest), |x, y, row| {
             let dy = (y - dest.y) as usize;
             let src_y = dy * h / dest.h as usize;
@@ -1035,8 +1042,10 @@ impl Frame {
                     return;
                 }
             }
+            let mut position = step * start as u128;
             let pixels = (start..).zip(row).map(|(dx, pixel)| {
-                let src_x = if w == width { dx } else { dx * w / width };
+                let src_x = (position >> 64) as usize;
+                position += step;
                 (pixel, samples[src_x], dx)
             });
             #[cfg(not(feature = "smooth-pictures"))]

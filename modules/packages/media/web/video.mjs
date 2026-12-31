@@ -103,12 +103,31 @@ export function createVideoMediaSession(context = {}, { finders = new Set(), bus
       signal.throwIfAborted();
       mine.video = finder.video;
       [mine.camera] = finder.video.srcObject.getVideoTracks();
-      finder.run.signal.addEventListener('abort', end, { signal });
-      const before = mine.camera.getConstraints();
-      // The view may have closed the camera.
-      mine.restore = () => mine.camera.applyConstraints(before).catch(() => {});
+      const run = finder.run;
+      run.signal.addEventListener('abort', end, { signal });
       // A camera that cannot change while it runs keeps its mode.
-      await mine.camera.applyConstraints(wish).catch(() => {});
+      const change = () => mine.camera.applyConstraints(wish).catch(() => {});
+      /*rate{*/
+      run.recording = true;
+      mine.restore = () => {
+        run.recording = false;
+        return run.updateRate(true);
+      };
+      run.pending = run.pending.then(() => signal.aborted ? undefined : change());
+      await run.pending;
+      /*}else{*/
+      const before = mine.camera.getConstraints();
+      mine.restore = async () => {
+        await mine.camera.applyConstraints(before).catch(() => {});
+        /*reports{*/
+        if (!run.signal.aborted) run.report();
+        /*}else{*//*}reports*/
+      };
+      await change();
+      /*}rate*/
+      /*reports{*/
+      if (!signal.aborted) run.report();
+      /*}else{*//*}reports*/
     } else {
       sound = await ask({ audio: true, video: { facingMode, ...wish } });
       [mine.camera] = sound.getVideoTracks();

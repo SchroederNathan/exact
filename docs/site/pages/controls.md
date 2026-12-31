@@ -34,7 +34,7 @@ Write a control in Contract with its HTML name, such as `button`, `select` or `i
 - **Linux:** `GtkButton`, `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkCheckButton`, `GtkDropDown`, `GtkScale`, `GtkProgressBar`, and `GtkSpinner`. A date or time button opens an editable field with a calendar or hour and minute lists. A colour button opens a `GtkColorDialog`. A file button opens a `GtkFileDialog`.
 - **Windows:** drawn by Exact, with a system menu for a `select` and a native text editor over the focused field. A spinner is a still ring. Press a [file button](platforms/windows.md#what-windows-shows) to open the system file dialog. A colour button opens the [Windows colour dialog](https://learn.microsoft.com/en-us/windows/win32/dlgbox/color-dialog-box).
 
-On iOS, macOS, Android and Linux, you can open the file picker from your own button. Keep the filters and handlers on the input. Give it an accessible name even when `display="none"` keeps it out of the focus order.
+On iOS, macOS, Android, Linux and Windows, you can open the file picker from your own button. Keep the filters and handlers on the input. Give it an accessible name even when `display="none"` keeps it out of the focus order. On the web, Linux and Windows, an input with `visibility="hidden"` opens too. iOS, macOS and Android refuse `visibility` on an input, so use `display="none"` in an app for every host.
 
 ```contract
 component App:
@@ -52,7 +52,33 @@ component App:
       text status
 ```
 
-For a file input, call `showPicker` within five seconds of a press, key down or menu choice. Each can open one picker. A disabled or inert input opens nothing. When you choose files, `input` and then `change` receive them. On Cancel, only `cancel` runs. On iOS, macOS and Linux, focus returns to the button if it’s still visible and enabled. For the other pickers, call `showPicker` directly in the press handler. On Linux, a key down does not count, so use a press or a menu choice. Enter or Space on the focused button counts as a press, and so does a shortcut in the button's `aria-keyshortcuts`.
+For a file input, call `showPicker` within five seconds of a press or menu choice. Each can open one picker. Enter or Space on the focused button counts as a press, as does a shortcut in the button’s `aria-keyshortcuts`. A key down counts too, also when a held key repeats. Escape does not count. A Linux app with a collection cannot use `keydown`.
+
+For other pickers, call `showPicker` directly in the press handler. On Linux and Windows a `keydown` action can open them too. On Windows a `color` input and a `select` open this way, but not while they have `display="none"`.
+
+```contract
+component App:
+  state tint = "#336699"
+  state status = "Press O to import or C for a color"
+  action choose(value: string):
+    tint = value
+  action hear(key: string):
+    if key == "o":
+      showPicker("notes")
+    if key == "c":
+      showPicker("tint")
+  action receive(files: Picked[]):
+    status = files.length.toString() + " selected"
+  view:
+    column keydown=hear:
+      text status
+      input id="tint" type="color" value=tint change=choose aria-label="Tint"
+      input id="notes" type="file" change=receive display="none" aria-label="Import notes"
+```
+
+A choice in the menu of a [panel icon on Linux](platforms/linux.md#put-an-icon-in-the-panel) or a [notification area icon on Windows](platforms/windows.md#put-an-icon-in-the-notification-area) brings the window to the front before the picker opens. The choice can remove its own row from the menu in the same action.
+
+A disabled or inert input opens nothing. When you choose files, `input` and then `change` receive them. On Cancel, only `cancel` runs. On iOS, macOS and Linux, focus returns to the button if it’s still visible and enabled. On Windows, using a shortcut leaves focus on the control that had it.
 
 On every host you can [set `accept` from state](contract-grammar.md#records-and-lists). Use `webkitdirectory=true` to choose a folder.
 
@@ -80,7 +106,7 @@ component App:
 
 On macOS, `showPicker` opens only file inputs. The panel opens as a sheet on the input’s window. A second call while the sheet is open does nothing.
 
-On the web, call `showPicker` in the press handler and supply [`pickFiles` in a module](../../@main/web/DATA.md). The browser lets you choose the same file again. Windows refuses `showPicker`.
+On the web, call `showPicker` in the press handler and supply [`pickFiles` in a module](../../@main/web/DATA.md). The browser lets you choose the same file again.
 
 ## Buttons
 
@@ -127,22 +153,7 @@ This app passes `exact check` on the web, iOS, Android, macOS and Linux. "Add on
 
 `destructive=true` marks a button that deletes or discards. On iOS and macOS the native button takes the platform’s destructive role. The platform chooses how to show it. For example, a plain iOS button outside a list can keep its accent color when the role changes. An authored color or tint keeps the role. The web draws its text in the system red, and Linux gives the button GTK's `destructive-action` style. An alert's action on iOS, macOS and Android, and a menu item on iOS, take the platform's destructive style. In a grouped list, the title of a `button` row is red. The value can change while the app runs: with `destructive=archived`, an enabled row turns red when `archived` becomes true.
 
-On iOS and macOS, set `-exact-control-size` once on a row or column of native controls. The nearest size reaches buttons, single-line text inputs and menu pickers (`select`) through child components. On macOS, it also reaches switches and checkboxes. A control can choose its own size. If a conditional class or optional size leaves one arm unset, that arm inherits the surrounding size. With no size, the control keeps the host default.
-
-If a size depends on a resource or local state that a child with `key=` cannot read, the compiler reports `lower-component-style`. Pass the choice as a prop, such as `Edit(compact=(host.platform == "ios")) key=1`, and set the size inside the child.
-
-```contract
-component App:
-  view:
-    row -exact-control-size="mini":
-      button "Edit" buttonStyle="bordered"
-      button "Save" -exact-control-size="small regular"
-      button "Done" -exact-control-size="regular"
-```
-
-Choose `mini`, `small`, `regular` (also called `medium`), `large` or `extra-large`. A pair gives the smallest and largest sizes that fit. Here Save uses small. If the row changes to large, Save uses regular. A pair on a container limits the size it passes down. An explicit size inside still wins.
-
-Each Apple host measures its own controls. UIKit keeps Dynamic Type for text fields and uses large for extra-large buttons. On iOS, switches and checkboxes keep their natural size. Wheel pickers and date pickers ignore this setting. Buttons drawn by the uniform renderer take a single literal size directly on the button. They ignore inherited sizes and ranges. Other hosts do not provide Apple control sizing.
+Set [`-exact-control-size`](#set-the-size-of-a-control) on a button or a group of controls.
 
 Set `buttonStyle` to `plain`, `gray`, `tinted`, `filled`, `borderless`, `bordered`, `bordered-tinted`, `bordered-prominent`, `glass`, `prominent-glass`, `clear-glass` or `prominent-clear-glass`. iOS draws all twelve. Before iOS 26, the four glass styles draw as `bordered` or `bordered-prominent`.
 
@@ -227,7 +238,7 @@ component App:
 - iOS shows [UIKit's own spinner](https://developer.apple.com/documentation/uikit/uibutton/configuration-swift.struct/showsactivityindicator) in the place of the symbol, and macOS a small `NSProgressIndicator`. The title stays, and the button is still one element with the system's disabled look.
 - VoiceOver reads the title and then the `aria-label`. Without an `aria-label`, the system says that the button is in progress. In a browser, the words become part of the button's name.
 - A native button holds one `progress` or one `image`. The `progress` takes only an `aria-label` and a `testId`, and a button without a title needs an `aria-label` of its own.
-- In a navigation bar or a toolbar, the spinner stands alone, as a symbol does there, and the title names the button.
+- In a navigation bar or a toolbar, the spinner stands alone and the title names the button.
 - Android, Linux and Windows refuse it. Put the `progress` beside the button there.
 
 A native button without a width is as wide as its title. In a narrower one, the title takes more lines or ends with an ellipsis:
@@ -238,7 +249,7 @@ A native button without a width is as wide as its title. In a narrower one, the 
 | macOS | It keeps one line, as an [AppKit push button](https://developer.apple.com/documentation/appkit/nsbutton/bezelstyle-swift.enum/push) does, and ends with an ellipsis. With `white-space="normal"` on the button, it wraps and the button grows. |
 | Android, Linux | It keeps one line and ends with an ellipsis. |
 
-A translation or a larger text size can make a title wider, so give a button a `width` only where a second line has room, and none on macOS, Android and Linux. For one line on iOS and Windows too, write `white-space="nowrap"` on the button. Windows refuses `line-clamp` there and takes it on a `text` inside the button. A `height` of your own stays as it is and can cut the title off. For a title that wraps on every host, use `appearance="none"`.
+A translation or a larger text size can make a title wider, so give a button a `width` only where a second line has room, and none on macOS, Android and Linux. For one line on iOS and Windows too, write `white-space="nowrap"` on the button. Windows refuses `line-clamp` there and takes it on a `text` inside the button. A `height` of your own stays as it is and can cut the title off, so write `min-height` instead. For a title that wraps on every host, use `appearance="none"`.
 
 On iOS and macOS, `text-fit` lets a title of one line shrink before it ends with an ellipsis. The button needs a `buttonStyle` or `appearance="auto"`, and a literal `white-space="nowrap"`:
 
@@ -261,6 +272,50 @@ In a browser that supports `text-fit`, a title without a symbol shrinks too. Pas
 A button whose title changes can keep one width: see [Keep a button as wide as its longest title](styles.md#keep-a-button-as-wide-as-its-longest-title).
 
 A `buttonStyle` with a `background-color` is refused on every host (`lower-button-style`).
+
+### Set the size of a control
+
+Set `-exact-control-size` on a native control or on a row or column. Choose `mini`, `small`, `regular` (also called `medium`), `large` or `extra-large`. Press “Change size” to resize the menu on iOS and macOS and the text field on macOS. The button keeps its own size.
+
+```contract
+component App:
+  state title = ""
+  state status = "open"
+  state compact = true
+  action toggle:
+    compact = !compact
+  view:
+    column gap=12 padding=16 -exact-control-size=(compact ? "small" : "regular"):
+      input bind=title aria-label="Title" placeholder="Title"
+      select bind=status aria-label="Status":
+        option "Open" value="open"
+        option "Done" value="done"
+      button "Change size" press=toggle buttonStyle="bordered-prominent" -exact-control-size="large"
+```
+
+The nearest size reaches native controls through child components. If a conditional class or optional size leaves one arm unset, that arm inherits the surrounding size. With no size, the control keeps the host default.
+
+If a size depends on a resource or local state that a child with `key=` cannot read, the compiler reports `lower-component-style`. Pass the choice as a prop, such as `Edit(compact=(host.platform == "ios")) key=1`, and set the size inside the child.
+
+```contract
+component App:
+  view:
+    row -exact-control-size="mini":
+      button "Edit" buttonStyle="bordered"
+      button "Save" -exact-control-size="small regular"
+      button "Done" -exact-control-size="regular"
+```
+
+A pair gives the smallest and largest sizes that fit. Here Save uses small. If the row changes to large, Save uses regular. A pair on a container limits the size it passes down. An explicit size inside still wins.
+
+- **macOS** sizes buttons, single-line text fields, menus (`select`), switches and checkboxes. Before macOS 26, `extra-large` draws as `large`.
+- **iOS** sizes buttons and menus and draws `extra-large` as `large`. Text fields keep Dynamic Type. Switches and checkboxes keep their natural size. To size a button with a glass `buttonStyle`, set [`host.ios.minimumOS`](../../@main/contract/reference/APP-JSON.md#identity-and-install) to `"26.0"` or later, or use `bordered`.
+- **The web, Android and Linux** accept the attribute without effect on native controls.
+- **Windows** refuses the attribute. Leave it out there.
+
+Wheel pickers and date pickers ignore inherited sizes. A button that the uniform renderer draws takes every size, also `extra-large`, on iOS, macOS, Android and Linux.
+
+Use a literal or choose between literals. On iOS, macOS, Android and Linux, `exact check` refuses a size from an editable text field. On every host it refuses the attribute directly on a `textarea`, a colour input, a date input or a button drawn as a plain box (`lower-button-style-attr`).
 
 ## Text fields
 
@@ -342,6 +397,18 @@ A border needs a style. As in CSS, `border-width=1 border-color="-exact-separato
 
 On macOS a field without a `height` is as tall as AppKit draws it, with its border: 24 points at the default size, and more with a larger font. A `textarea` has room for its `rows` inside its border. A `padding` above or below a field shares the room of the border, so a small one changes nothing. With a look of its own, a field is as tall as its line and its padding.
 
+On iOS and macOS an `input` without a `height` keeps the line of its own font whatever it holds, as in a browser, so the page does not move while a person types. Thai vowel and tone marks, stacked Tibetan letters and Arabic with vowel marks can be taller than that line. The field shows them past its line, in the text and in the placeholder. Give it a `padding` to keep them inside its border:
+
+```contract
+component App:
+  state name = ""
+  action typeName(v: string):
+    name = v
+  view:
+    column padding=16:
+      input value=name input=typeName placeholder="ชื่อผู้รับ" aria-label="Name" border="1px solid -exact-separator" padding=8
+```
+
 Put a form in a `scroll`. When the keyboard opens on iOS, the page ends at its top edge, also in a `modal` route, so a row of buttons below the `scroll` stands just above the keys. In an app that reads `keyboardHeight` from `exactViewport()`, a `modal` route keeps its height, and you make that room yourself. The `scroll` moves the focused field up to the middle of the space that is left, or until the form ends. The next field and the button after it then show above the keys, as they do in a phone's browser. In a sheet that grows when its keyboard opens, the field takes its place in the larger space. On Android the `scroll` moves only until the field itself shows, so give the field a `scroll-margin-bottom` as tall as what must stay in view below it. Outside a `scroll`, content that does not fit above the keyboard stays covered.
 
 On iOS, give each editing role a stable name so UIKit can remember the keyboard the user chose. For example, use `input -exact-keyboard-context="word"` and `textarea -exact-keyboard-context="definition"` on every card. Use a nonempty string literal. Keep card text out of the name. Omit the attribute to use the system default. Only text editors on the page can supply a role. Leave it off controls such as date pickers, alert prompts and search fields in system bars.
@@ -375,6 +442,8 @@ iOS and macOS can turn a typed straight quote into a curly one and two hyphens i
 iOS and macOS also add spaces around a pasted word and take the extra space away with a cut one. Where each character counts, as in an answer that is compared or annotated by position, write `-exact-smart-insert-delete=false` on the `input` or `textarea`. That field then inserts exactly what was copied and removes exactly what was selected. Its smart quotes, dashes and correction stay as they are. On the web, the browser decides. Android ignores the attribute, Linux accepts only `false`, and `exact check` refuses it for Windows.
 
 Browsers, iOS, macOS and Windows can offer to finish a sentence as a person types. Where the words must be their own, as in an answer to a question, write HTML's [`writingsuggestions=false`](https://html.spec.whatwg.org/multipage/interaction.html#writing-suggestions) on the `input` or `textarea`. It changes that field only and leaves spelling, correction and smart punctuation as they are. On the web, a field without it follows the page around it, and then the browser. On iOS and macOS it turns off inline predictions and Writing Tools, and the words above the iOS keyboard stay. On Windows, it asks the touch keyboard to turn off text prediction. Other keyboards and input methods may ignore the preference. `exact check` refuses it for Android and Linux.
+
+On iOS and macOS, `-exact-writing-tools` overrides just the Writing Tools part of `writingsuggestions`. For example, write `textarea aria-label="Draft" writingsuggestions=false -exact-writing-tools=true` to type without inline predictions and still use Proofread when the system offers it. To leave predictions alone and disable Writing Tools, write `-exact-writing-tools=false` by itself. `exact check` refuses `-exact-writing-tools` on the web, Android, Linux and Windows.
 
 The web, iOS and macOS accept `resize="none"` on a `textarea`. iOS and macOS take only that literal value and refuse any other, including one chosen by a condition such as `resize=(page.platform == "web" ? "none" : "")`. The web also accepts CSS values such as `"vertical"`.
 
@@ -418,15 +487,30 @@ On iOS and macOS, add `-exact-find=true` to search a long note with the system F
 ```contract
 component App:
   state note = "first match\nsecond match"
+  action findNote:
+    openFind("body")
   view:
-    textarea bind=note -exact-find=true aria-label="Note" height=120
+    column:
+      button "Find" press=findNote
+      textarea id="body" bind=note -exact-find=true aria-label="Note" height=120
 ```
 
-Focus the note, press ⌘F and type `match`. Use ⌘G for the next match and ⇧⌘G for the previous one. Moving between matches leaves the note and its undo history unchanged. Close Find with Escape or the close button. The last match stays selected, so typing replaces it. When focus moves to the list, the page’s ⌘F shortcut works again.
+For the button, build a standalone app from source. In a collection or an iOS Canvas or world app, omit the button and its action and use ⌘F in the focused editor.
+
+Tap Find or focus the note and press ⌘F. Type `match`. With several editors on screen, `openFind("body")` searches only the editor with `id="body"`. Use ⌘G for the next match and ⇧⌘G for the previous one. Moving between matches leaves the note and its undo history unchanged. Close Find with Escape or the close button. The last match stays selected, so typing replaces it. When focus moves to the list, the page’s ⌘F shortcut works again.
 
 `-exact-find` takes a literal `true` or `false` and defaults to `false`. Omit it on the web, Android, Linux and Windows.
 
-With `field-sizing="content"`, an emoji can make a line taller if the font that draws it needs more room. On iOS and macOS, a plain text area in a custom font with a line gap keeps the font’s line height throughout a paragraph that wraps. A paragraph that fits on one line can grow. Set `line-height` to reserve the same height for every line.
+With `field-sizing="content"`, an emoji can make a line taller if the font that draws it needs more room. A letter of a taller script does the same. Set `line-height` to reserve the same height for every line.
+
+On iOS and macOS, leave out `line-height` to give taller glyphs room in a plain text area with a fixed height. This works with a custom font that has a line gap. Leave enough height after padding for one full line of the taller font. If it won’t fit, the editor keeps the original line height and marks can clip. With Poppins loaded, only the middle line can grow here. The editor scrolls inside its 72 px box, so typing leaves the rest of the page in place.
+
+```contract
+component App:
+  state note = "One\n🧩\nthree"
+  view:
+    textarea bind=note aria-label="Note" font-family="Poppins" font-size=16 height=72
+```
 
 On Android, iOS and macOS, `textarea markup="markdown" bind=body` keeps the Markdown source in `body`. The editor shows syntax in a secondary color in the caret’s paragraph. For a selection, it shows syntax from the first selected paragraph through the last. With separate selection ranges, iOS also reveals the paragraphs between them, while macOS reveals only the first range. When the editor loses focus, it hides the marks throughout the draft. Some stay visible, such as the numbers of a numbered list and the `|` of a table.
 
@@ -442,7 +526,7 @@ On Android, outside the selected blocks or when the field loses focus:
 - Each level of a quote shows a vertical bar. A horizontal rule shows a line.
 - Footnote labels and ordered list numbers stay visible in a secondary color. Table separators stay visible.
 
-For a Bold button in a standalone Android app, keep the selection in the field with `retainFocus=true`.
+For a Bold button on Windows or in a standalone Android app, keep the selection in the field with `retainFocus=true`.
 
 ```contract
 component App:
@@ -453,10 +537,13 @@ component App:
     column:
       button "Bold" press=bold retainFocus=true
       textarea id="note" bind=note aria-label="Note" markup="markdown"
-      text note markup="markdown"
 ```
 
-Put the caret in **Plan** to see `# Plan`. Move it into **bold** to see `**bold**` and hide the heading marker. Select `Some` and press **Bold**. The field writes `**Some**` into `note`. Press Undo immediately to restore the source and select `Some` again. Once you type or delete text, Android places the caret on Undo and Redo. Selection offsets count UTF-16 units in the source, including hidden marks.
+On Windows, select `Some` and press **Bold**. The source becomes `**Some**` and the word stays selected. Ctrl+Z restores the text and selection together. You can place the caret on each mark. The editor dims marks throughout the draft unless a high contrast theme uses the system text color. While a keyboard composes a word, the editor waits for the composition to finish before applying formatting. Use literal `markup="markdown"` on the textarea. Windows still refuses it on a separate `text` reader.
+
+Windows leaves room for headings by using a line height of at least 2.1 times the font size throughout a Markdown field. At a font size of 16, allow 34 pixels per visible line, plus padding and borders. A field sized with `rows` can show fewer lines than a plain field.
+
+On Android, put the caret in **Plan** to see `# Plan`. Move it into **bold** to see `**bold**` and hide the heading marker. Select `Some` and press **Bold**. The field writes `**Some**` into `note`. Press Undo immediately to restore the source and select `Some` again. Once you type or delete text, Android places the caret on Undo and Redo. Selection offsets count UTF-16 units in the source, including hidden marks.
 
 ### Format a Markdown draft with a toolbar
 
@@ -497,7 +584,7 @@ See [Events](contract-grammar.md#events) for the names in `formats` and the othe
 
 ### Choose the keyboard type
 
-Set `inputmode` on an `input` to choose the on-screen keyboard: `"numeric"` for a number pad, `"decimal"` for a number pad with a decimal separator, `"tel"`, `"email"`, `"url"` or `"search"`. A string binding keeps the text as typed. `type="email"`, `type="tel"` and `type="url"` choose their keyboard themselves. On iOS, an editable `type="number"` input without `inputmode` requests the decimal pad, with a minus key above it unless `min` is zero or more. See the [number field recipe](../../@main/contract/reference/docs/recipes/number-field.md) for a number pad with a **Done** button.
+Set `inputmode` on an `input` to choose the on-screen keyboard: `"numeric"` for a number pad, `"decimal"` for a number pad with a decimal separator, `"tel"`, `"email"`, `"url"` or `"search"`. It only chooses the keyboard: the field takes every key that the keyboard shows, such as the comma beside the point on an Android number pad, and any pasted text. A string binding keeps the text as typed. `type="email"`, `type="tel"` and `type="url"` choose their keyboard themselves. On iOS, an editable `type="number"` input without `inputmode` requests the decimal pad, with a minus key above it unless `min` is zero or more. See the [number field recipe](../../@main/contract/reference/docs/recipes/number-field.md) for a number pad with a **Done** button.
 
 To edit a number, bind a text input with `inputmode="decimal"` to a state initialized with a number literal or declared as `number`. For a numeric field such as `bind=settings.speed`, initialize the record with its constructor or declare its type, as in `state settings: Settings = makeSettings()`.
 
@@ -692,9 +779,39 @@ Use `for`, `if` or `match` to change the list of options. Give each option a sta
 
 An option can have an empty value, as in `option "All rooms" value=""`, and a person can choose it again after another. On the web, the blank is a hidden, disabled `option` in front of yours, also with an empty value. A browser test that selects by the value `""` finds the blank and cannot choose it, so select your option by its label.
 
+On iOS, macOS and Android, a pop-up `select` with `align-self="flex-start"` in a column reserves room for its widest title after `text-transform`. Here the picker fits `STRASSE` even when it shows `AB`. The values stay `street` and `other`.
+
+```contract
+component App:
+  state choice = "other"
+  view:
+    column:
+      select align-self="flex-start" text-transform="uppercase" bind=choice aria-label="Street":
+        option "Straße" value="street"
+        option "ab" value="other"
+```
+
 In an iOS source build, a pop-up `select` reserves the width and height of its largest choices before the first frame. UIKit measures each title in the menu’s text size and layout direction. A second line appears only in the open menu. With a custom font size or a title that comes from live data, Exact estimates the size from the text. A wheel or a separate page of choices keeps its own layout.
 
 The closed `select` shows its choice on one line. If the choice is too wide, iOS makes it smaller at the accessibility text sizes, down to half, and then ends it with “…”. At the other sizes it ends with “…” at once. Keep the choices short, or put a longer explanation in a text below.
+
+On the web, WebKit browsers such as Safari ignore the `padding` and `border-radius` of a `select` until you write `appearance="none"`, which also removes the arrow. To match the other fields of your app, draw an arrow over the end and let presses through it:
+
+```contract
+component App:
+  state plan = "team"
+  view:
+    column padding=16:
+      row position="relative" align-items="center":
+        select bind=plan aria-label="Plan" appearance="none" flex-grow=1 height=48 padding-left=12 padding-right=36 border-radius=12 background-color="-exact-fill":
+          option "Free" value="free"
+          option "Team" value="team"
+        text "▾" aria-hidden=true position="absolute" right=14 pointer-events="none"
+```
+
+On Android, the choice stands at the start of the closed `select`, with a dropdown arrow in the same `color` at the end. Your `background-color`, border and corners keep the arrow. For the title in the middle without the arrow or the default fill, write `appearance="none"`.
+
+To change the options from state:
 
 ```contract
 component App:
@@ -975,10 +1092,12 @@ Exact supplies no arrow keys for other group roles, such as `listbox` and `tree`
 
 ## Toolbars and grids
 
-On the web, macOS, Linux, Windows and Android, a `role="toolbar"` and a `role="grid"` are each one Tab stop, and the arrow keys move inside them. On iPad with a keyboard, a `role="grid"` has these keys too. For a row of buttons in the page on iOS, use `role="group"` in place of the toolbar below. Exact adds no arrow keys to that group.
+On the web, macOS, Linux, Windows and Android, a `role="toolbar"` and a `role="grid"` are each one Tab stop, and the arrow keys move inside them. On iPad with a keyboard, a `role="grid"` has these keys too. The formatting row below uses `role="group"` on iOS. Each button keeps its own Tab stop there.
 
 ```contract
+type Page = { platform: string }
 component App:
+  resource page = exactPage() as shape Page
   state bold = false
   state day = 2
   action embolden:
@@ -987,11 +1106,11 @@ component App:
     day = n
   view:
     column gap=8 padding=16:
-      row role="toolbar" aria-label="Format" gap=4:
+      row role=(page.platform == "ios" ? "group" : "toolbar") aria-label="Format" gap=4:
         button "Bold" aria-pressed=bold press=embolden
         button "Plain" disabled=(!bold) press=embolden
         link "Help" href="https://example.com/help"
-      column role="grid" aria-label="Days":
+      column role="grid" aria-label="Days" direction="rtl":
         for week in [0, 1] key=week:
           row role="row":
             for n in [1, 2, 3] key=n:
@@ -1006,7 +1125,9 @@ component App:
 - Left and Right follow the writing direction. Disabled and hidden controls are passed over. If the focused control is removed or disabled, the nearest one takes the focus.
 - A text field, a `select`, a slider, and a group inside with its own role each keep their keys and their own Tab stop.
 
-A `keydown`, `keycapture` or `keyup` action on the group supplies its own navigation. The same holds for an action inside the group, except on a text field or, on Android, a pressable member of the group. A grid with its own action inside a toolbar, for example in a popover, leaves the toolbar its arrows. To hear other keys, such as Page Down for the next month, put the action on an element around the group. It hears the arrows too. On Windows and Android, that outer action hears an arrow before the focus moves, and `preventDefault()` keeps the focus where it is. On Linux, write `keydown`, because a window does not run `keycapture` or `keyup` actions. Windows refuses both.
+A `keydown`, `keycapture` or `keyup` action on the group supplies its own navigation. The same holds for an action inside the group, except on a text field or, on Android, a pressable member of the group. A grid with its own action inside a toolbar, for example in a popover, leaves the toolbar its arrows. To hear other keys, such as Page Down for the next month, put the action on an element around the group. It hears the arrows too. On Windows and Android, that outer action hears an arrow before the focus moves, and `preventDefault()` keeps the focus where it is. On Linux, `keycapture` and `keydown` hear an arrow after the focus has moved. Windows refuses `keycapture` and `keyup`.
+
+On iPad, the Days grid above starts each row on the right. From day 2, Left moves to day 3 and Right returns to day 2. Home reaches day 1. Set `direction="rtl"` on the grid or on a column around it. If your language picker [changes the layout direction](styles.md#spacing-that-follows-text-direction), the next arrow follows the new order.
 
 On macOS, set `direction="rtl"` on the toolbar or on a column around it to put the first button on the right. In this row, Left moves from Bold to Italic and Right returns to Bold. Home reaches the first remaining button.
 
@@ -1239,7 +1360,20 @@ A `role` must be an ARIA role: `exact check` refuses a misspelt one, such as `ro
 | `article`, `columnheader`, `complementary`, `main`, `meter`, `navigation`, `note`, `rowheader`, `table` and `tooltip` | iOS |
 | `toolbar`, except with [`toolbarPlacement="bottom"`](navigation.md#put-actions-and-search-at-the-bottom) | iOS |
 | `menu` and `menuitem`, except in a [menu](interactions.md#dialogs-menus-and-sheets) | iOS |
-| `img` and `image`, except on a layout box, `button`, `link` or `image` | macOS |
+| `img` and `image`, except on a button, a link, an `image` or a box that does not scroll | macOS |
+
+To present several texts as one picture, put `role="img"` and an `aria-label` on the box around them:
+
+```contract
+component App:
+  view:
+    row role="img" aria-label="Rated 2 of 3":
+      text "★"
+      text "★"
+      text "☆"
+```
+
+This app passes `exact check` on the web, iOS, macOS, Android, Linux and Windows. On iOS, macOS and Windows, assistive technology gets one image named "Rated 2 of 3" and none of the texts inside. Android exposes the image and also each text. Linux exposes the texts, but does not present the box as an image.
 
 On iOS, put `role="row"` on a layout row and `press` on a button inside it.
 
@@ -1247,9 +1381,15 @@ These roles pass on every host: `alert`, `dialog`, `grid`, `group`, `heading`, `
 
 ## Accent colour on controls
 
-An `accent-color` on a control or on an element around it, or an `AccentColor` token in the app's [Forma design](forma.md), sets a control's accent colour. Some hosts keep the platform's accent on some controls, such as macOS on a switch or a slider. Without an accent from the app, Linux and Windows draw a checkbox, a switch, a slider and a progress bar in the platform's blue. The text cursor takes the accent on iOS only; elsewhere, set `caret-color`, described below. `exact check` warns `forma-unreachable` for each, but only for the hosts that the app ships: the keys under `host` in `app.json`. `exact check <host>`, such as `exact check macos`, limits this warning to that host. If the platform's look is fine there, leave the warning. If the warning says to keep the token, controls of the app take it on the hosts that it names, and go back to the platform's colour without it. To colour only your own boxes and text, name the token otherwise in the design, as in `brand.accent`, because only `AccentColor` reaches the controls.
+An `accent-color` on a control or on an element around it, or an `AccentColor` token in the app's [Forma design](forma.md), sets a control's accent colour. Some hosts keep the platform's accent on some controls, such as macOS on a switch or a slider.
 
-Text, fills, borders, symbols and SVG shapes in the system colour `AccentColor` take the nearest `accent-color` too. `AccentColorText` is then black or white, whichever has more contrast with it.
+On Linux and Windows, painted checkboxes, radio buttons, switches, sliders, progress bars and links use the nearest `accent-color`, then the design’s `AccentColor`, then the desktop accent. An inner `accent-color="auto"` skips the surrounding accent and returns to the design or desktop. A Windows contrast theme supplies its own highlight and link colours. When it ends, the controls and links return to the current accent.
+
+The text cursor takes the accent on iOS only. Elsewhere, set `caret-color`, described below.
+
+When a host keeps its own accent on a control, `exact check` warns `forma-unreachable`. It checks the hosts listed under `host` in `app.json`. `exact check <host>`, such as `exact check macos`, limits this warning to that host. If the platform's look is fine there, leave the warning. If the warning says to keep the token, controls of the app take it on the hosts that it names, and go back to the platform's colour without it. To colour only your own boxes and text, name the token otherwise in the design, as in `brand.accent`, because only `AccentColor` reaches the controls.
+
+Text, fills, borders, symbols and SVG shapes in the system colour `AccentColor` take the nearest `accent-color` too. On Linux and Windows, a box whose design sets `AccentColor` keeps the design’s colour inside a local `accent-color`. Without an accent from the app, text, fills, borders and symbols follow changes to the desktop accent. Unless the design sets `AccentColorText`, the painter chooses black or white for contrast with the accent. On Linux and Windows, `exact check` refuses `AccentColor` in an SVG.
 
 The design's `AccentColor` can [follow a dial](forma.md#let-a-person-change-a-dial), so that a person picks the colour of the controls. In a native app, `accent-color="auto"` inside an element with another accent returns to the design's accent at the current hue. On the web, `auto` asks the browser to choose the accent. On iOS, when the design's accent follows a dial, the window takes the root element's accent. Setting `accent-color` on that element also tints alerts, menus and tab bars.
 

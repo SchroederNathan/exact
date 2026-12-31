@@ -48,14 +48,25 @@ let roads = [
 }
 
 /// Tells the width of each picture, which is 0 for a refused one.
-let pictures = """
-  <img alt="png" src="data:image/png;base64,\(png)">
-  <img alt="svg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7'/%3E">
-  <script>onload = () => {
-    document.title = [...document.images].map(({ alt, naturalWidth }) => alt + " " + naturalWidth);
-    parent.postMessage(document.title, "*");
-  }</script>
-  """
+func pictures(_ port: UInt16) -> String {
+  let origin = "https://127.0.0.1:\(port)"
+  let svg = """
+    <svg xmlns="http://www.w3.org/2000/svg" width="7" height="7">
+      <style>@import url(\(origin)/style);</style>
+      <image href="\(origin)/image" width="7" height="7"/>
+      <script href="\(origin)/script"/>
+    </svg>
+    """
+  return """
+    <img alt="png" src="data:image/png;base64,\(png)">
+    <img alt="svg" src="data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())">
+    <script>onload = () => {
+      document.title = [...document.images].map(({ alt, naturalWidth }) => alt + " " + naturalWidth);
+      parent.postMessage(document.title, "*");
+    }</script>
+    """
+}
+
 private let png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
   + "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="

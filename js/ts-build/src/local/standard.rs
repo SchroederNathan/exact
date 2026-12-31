@@ -3,6 +3,7 @@
 
 use exact_module_schema::{local, ModuleSchema};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 macro_rules! declarations {
@@ -16,6 +17,7 @@ macro_rules! declarations {
 
 /// Every declaration with operations. A view has no call to bind.
 pub(super) const DECLARATIONS: &[(&str, &str)] = declarations![
+    "age-range",
     "app-icon",
     "auth-session",
     "background",
@@ -49,10 +51,31 @@ fn declaration(id: &str) -> Option<&'static str> {
         .find_map(|(name, text)| (*name == id).then_some(*text))
 }
 
+/// The first package whose declaration here does not have the SHA-256 in `hashes`.
+pub fn other_declaration(hashes: &BTreeMap<String, String>) -> Option<&str> {
+    use sha2::{Digest, Sha256};
+    let same = |id: &str, hash: &str| {
+        declaration(id).is_some_and(|text| format!("{:x}", Sha256::digest(text)) == hash)
+    };
+    hashes
+        .iter()
+        .find_map(|(id, hash)| (!same(id, hash)).then_some(id.as_str()))
+}
+
 /// The source of a package that is TypeScript itself. It has no operation that a host performs.
 pub(crate) fn written(id: &str) -> Option<&'static str> {
-    (id == exact_js_admit::CONVEX)
-        .then_some(include_str!("../../../../modules/packages/convex/index.ts"))
+    match id {
+        exact_js_admit::CONVEX => {
+            Some(include_str!("../../../../modules/packages/convex/index.ts"))
+        }
+        exact_js_admit::CONVEX_UPLOAD => Some(include_str!(
+            "../../../../modules/packages/convex/upload.ts"
+        )),
+        exact_js_admit::CONVEX_STORAGE => Some(include_str!(
+            "../../../../modules/packages/convex/storage.ts"
+        )),
+        _ => None,
+    }
 }
 
 /// An option that TypeScript cannot use. The checks of each host read it from the Contract call.
@@ -155,6 +178,10 @@ mod tests {
                 "writeText",
                 "writeUrl"
             ]
+        );
+        assert_eq!(
+            names("@exact/age-range"),
+            ["isEligibleForAgeFeatures", "requiredRegulatoryFeatures"]
         );
         assert_eq!(names("@exact/dictionary"), ["hasDefinition"]);
         assert!(names("@exact/in-app-browser").is_empty());

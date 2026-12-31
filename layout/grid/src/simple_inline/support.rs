@@ -45,7 +45,7 @@ pub(super) struct PlacedGridItem {
     pub(super) widths: Option<(MinMaxSizes, LayoutUnit)>,
     /// The automatic column takes the room, whatever the item contains.
     pub(super) leaves_room: bool,
-    /// The most that its least width, with margins, can be for its flexible column to stay as wide.
+    /// The most that its least width, with margins, can be for its column to stay as wide.
     pub(super) most: Option<LayoutUnit>,
 }
 

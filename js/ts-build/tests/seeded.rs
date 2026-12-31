@@ -346,11 +346,8 @@ fn seeded_checker_variable_names_a_program_on_path() {
     let driver = Path::new(env!("CARGO_BIN_EXE_exact-ts-build"));
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let suffix = env::consts::EXE_SUFFIX;
-    for tool in ["bin/esbuild", "lib/tsc"] {
-        let tool = dir.path().join(format!("{tool}{suffix}"));
-        fs::create_dir_all(tool.parent().unwrap()).unwrap();
-        fs::write(tool, b"").unwrap();
-    }
+    fs::create_dir(dir.path().join("bin")).unwrap();
+    fs::write(dir.path().join(format!("bin/esbuild{suffix}")), b"").unwrap();
     // The driver stands in for a Bun without `check`: it fails and prints only to stderr.
     // Windows tools often report the suffix in capitals.
     let name = format!("Bun{}", suffix.to_uppercase());
@@ -366,23 +363,66 @@ fn seeded_checker_variable_names_a_program_on_path() {
     });
     fs::write(&request, json.to_string()).unwrap();
 
-    let run = |checker: &str| {
+    let run = |checker: &str, bundler: &str| {
         let out = Command::new(driver)
             .env(TOOLS_DIR_ENV, dir.path())
             .env(CHECKER_ENV, checker)
+            .env("EXACT_TS_BUNDLER", bundler)
             .env("PATH", &programs)
             .stdin(fs::File::open(&request).unwrap())
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap()
     };
-    let found = run(&name);
+    let invalid = run(&name, "Bun");
+    assert!(invalid.contains("Unknown TypeScript bundler"), "{invalid}");
+    assert!(invalid.contains(TOOLS_DIR_ENV), "{invalid}");
+    let found = run(&name, "");
     assert!(found.contains("Bun 1.4.5 or later"), "{found}");
-    let missing = run("absent");
+    let missing = run("absent", "");
     assert!(
         missing.contains("no TypeScript checker at `absent`"),
         "{missing}"
     );
+}
+
+#[test]
+fn seeded_request_from_a_newer_exact_is_refused() {
+    let request = tempfile::NamedTempFile::new().unwrap();
+    let json = r#"{"app_dir":"","contract_dts":"","sources":[],"dev":false,"skip_typecheck":false,"later":1}"#;
+    fs::write(&request, json).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
+        .stdin(fs::File::open(&request).unwrap())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(why.contains("unknown field `later`"), "{why}");
+}
+
+#[test]
+fn seeded_request_with_another_package_declaration_is_refused() {
+    use sha2::{Digest, Sha256};
+    let vision = include_bytes!("../../../modules/registry/declarations/vision.json");
+    let same = format!("{:x}", Sha256::digest(vision));
+    let run = |id: &str, hash: &str| {
+        let request = tempfile::NamedTempFile::new().unwrap();
+        let json = serde_json::json!({
+            "app_dir": "", "contract_dts": "", "sources": [], "dev": false,
+            "skip_typecheck": false, "packages": { id: hash }
+        });
+        fs::write(&request, json.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
+            .stdin(fs::File::open(&request).unwrap())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let refused = |id: &str| format!("another declaration of {id}");
+    assert!(run("@exact/vision", "0").contains(&refused("@exact/vision")));
+    assert!(run("@exact/later", &same).contains(&refused("@exact/later")));
+    let why = run("@exact/vision", &same);
+    assert!(!why.contains("another declaration"), "{why}");
 }
 
 #[test]

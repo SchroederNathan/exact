@@ -112,6 +112,7 @@ impl StylePropId {
     pub const CONTENT_TRANSITION: Self = Self(111);
     pub const TEXT_DECORATION_COLOR: Self = Self(110);
     pub const TEXT_UNDERLINE_OFFSET: Self = Self(112);
+    pub const VIEW_THAT_FITS: Self = Self(113);
     pub(super) const INLINE_MASK: u128 =
         (1u128 << Self::INSET_INLINE_END.0) - (1u128 << (Self::PAD_INLINE_START.0 - 1));
     const LAST_SHARED: Self = if cfg!(exact_item_order) {
@@ -125,7 +126,9 @@ impl StylePropId {
     };
 
     const OVERSCROLLS: bool = cfg!(any(not(exact_core_product), exact_host_appkit));
-    pub(super) const LAST: Self = if cfg!(exact_decoration_ink) {
+    pub(super) const LAST: Self = if cfg!(exact_view_that_fits) {
+        Self::VIEW_THAT_FITS
+    } else if cfg!(exact_decoration_ink) {
         Self::TEXT_UNDERLINE_OFFSET
     } else if cfg!(exact_numerals) {
         Self::CONTENT_TRANSITION
@@ -158,6 +161,7 @@ impl StylePropId {
             }
             Self::MAX_TEXT_SIZE => cfg!(exact_text_limit),
             Self::CONTENT_TRANSITION => cfg!(exact_numerals),
+            Self::VIEW_THAT_FITS => cfg!(exact_view_that_fits),
             Self::TEXT_DECORATION_COLOR | Self::TEXT_UNDERLINE_OFFSET => {
                 cfg!(exact_decoration_ink)
             }
@@ -360,6 +364,8 @@ impl StylePropId {
             Self::CONTROL_SIZE => matches!(v, Keyword(1..=5)),
             Self::CONTROL_CORNER_STYLE => matches!(v, Keyword(1..=6)),
             Self::BUTTON_STYLE => matches!(v, Keyword(1..=12)),
+            #[cfg(exact_view_that_fits)]
+            Self::VIEW_THAT_FITS => matches!(v, Keyword(0..=1)),
             #[cfg(exact_numerals)]
             Self::CONTENT_TRANSITION => matches!(v, Keyword(0..=2)),
             Self::TEXT_WRAP_STYLE => matches!(v, Keyword(0..=2)),
@@ -405,6 +411,8 @@ impl StylePropId {
                     && (0.0..=1.0).contains(&f32::from_bits(bits))
             ),
             Self::LINE_HEIGHT => match v {
+                #[cfg(exact_font_leading)]
+                Keyword(0..=1) => true,
                 // Less than zero is the complement of the room between lines.
                 Length(_) => true,
                 Factor(bits) | Rem(bits) => {

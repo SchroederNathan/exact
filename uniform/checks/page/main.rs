@@ -191,7 +191,7 @@ fn main() {
         let count = |is: fn(&Item) -> bool| lowered.items.iter().filter(|item| is(item)).count();
         println!(
             "  drawn: {} boxes, {} glyphs, {} vector parts, {} pictures",
-            count(|item| matches!(item, Item::Quad(_))),
+            count(|item| matches!(item, Item::Quad(_) | Item::Border(_))),
             count(|item| matches!(item, Item::Glyph(_))),
             count(|item| matches!(item, Item::Outlined(_))),
             count(|item| matches!(item, Item::Image(_))),

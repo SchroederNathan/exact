@@ -265,6 +265,10 @@ pub(super) fn apply_window(
         WindowEvent::ResizeWithInsets(viewport, insets, window) => {
             core.apply_pending_fixtures();
             core.advance_loader_clock();
+            #[cfg(exact_mac_sidebar_list)]
+            if let Some(display) = window.as_ref().and_then(|w| w.display) {
+                core.requests.sidebar_size = display & (0b101 << 27);
+            }
             match window {
                 Some(w) => core
                     .loaded
@@ -411,7 +415,16 @@ pub(super) enum WindowUpdate {
     Host((u32, u32)),
     Decision(exact_scene::NativeDecision),
     Menu(u64),
+    #[cfg(exact_mac_toolbar_changes)]
+    Toolbar(u64, bool),
     Shortcut((u64, bool)),
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+enum InputReceipt {
+    Menu(u64),
+    #[cfg(exact_mac_toolbar_changes)]
+    Toolbar(u64),
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
@@ -419,8 +432,10 @@ pub(super) enum WindowUpdate {
 pub(super) struct WindowRequests {
     clears: u64,
     pub(super) resized: bool,
+    #[cfg(exact_mac_sidebar_list)]
+    sidebar_size: u32,
     last_close: u64,
-    aiming: Option<u64>,
+    receipt: Option<InputReceipt>,
     menu: Option<u64>,
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<(u64, bool)>,
@@ -446,7 +461,7 @@ impl WorkerCore {
                     .set_scroll_interactive(record.interaction != 0);
             }
         }
-        let mut menu = None;
+        let mut receipt = None;
         if let Event::Back = event {
             let mut meta = self.meta.0.lock().unwrap();
             self.requests.probe_press = meta.appkit.probe_backs > 0;
@@ -457,7 +472,12 @@ impl WorkerCore {
                 use exact_scene::NativeEvent;
                 let request = (request != 0).then_some(request);
                 match kind {
-                    NativeEvent::Contextmenu => menu = request,
+                    NativeEvent::Contextmenu => receipt = request.map(InputReceipt::Menu),
+                    // Form controls use the low word for their scene kind.
+                    #[cfg(exact_mac_toolbar_changes)]
+                    NativeEvent::ControlChange if request.is_some_and(|r| r >> 32 != 0) => {
+                        receipt = request.map(InputReceipt::Toolbar);
+                    }
                     // An activated shortcut carries the ordered key request above its focus interval.
                     #[cfg(exact_mac_text_export)]
                     NativeEvent::Activate if request.is_some_and(|r| r >> 32 != 0) => {
@@ -475,9 +495,13 @@ impl WorkerCore {
         }
         let verdict = self.post(event);
         if verdict == Verdict::Queued {
-            self.requests.aiming = menu;
+            self.requests.receipt = receipt;
         } else {
             self.finish_press(verdict);
+            #[cfg(exact_mac_toolbar_changes)]
+            if let Some(InputReceipt::Toolbar(request)) = receipt {
+                self.publish_updates([WindowUpdate::Toolbar(request, false)]);
+            }
         }
         verdict
     }
@@ -591,8 +615,18 @@ impl WorkerCore {
 
     pub(super) fn finish_window_input(&mut self, verdict: Verdict) {
         self.finish_press(verdict);
-        if let Some(request) = self.requests.aiming.take() {
-            self.requests.menu = (verdict == Verdict::Accepted).then_some(request);
+        match self.requests.receipt.take() {
+            Some(InputReceipt::Menu(request)) => {
+                self.requests.menu = (verdict == Verdict::Accepted).then_some(request);
+            }
+            #[cfg(exact_mac_toolbar_changes)]
+            Some(InputReceipt::Toolbar(request)) => {
+                self.publish_updates([WindowUpdate::Toolbar(
+                    request,
+                    verdict == Verdict::Accepted,
+                )]);
+            }
+            None => {}
         }
         let decision = self.loaded.engine.native_decision();
         if decision.request > self.requests.last_close {
@@ -713,6 +747,7 @@ worker_ffi! {
     /// Kind zero carries a dialog command (request zero) or a close decision.
     /// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
     /// Kind 9 releases ordered input. Its argument vetoes the editor action when set.
+    /// Kind 134 confirms whether the toolbar change reached its handler.
     #[cfg(all(exact_native, exact_host_appkit))]
     unsafe fn exact_worker_take_window_updates(
         &session,
@@ -733,6 +768,8 @@ worker_ffi! {
                 WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0, core::ptr::null()),
                 WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0, core::ptr::null()),
                 WindowUpdate::Shortcut((request, prevented)) => receive(ctx, 9, u32::from(prevented), 0, request, 0, 0, 0, core::ptr::null()),
+                #[cfg(exact_mac_toolbar_changes)]
+                WindowUpdate::Toolbar(request, accepted) => receive(ctx, 134, u32::from(accepted), 0, request, 0, 0, 0, core::ptr::null()),
                 WindowUpdate::Dialog(c) => {
                     let (action, generation, source, mount) = c.native_arguments();
                     receive(ctx, 0, c.target, action, 0, generation, source, mount, c.source_rect())
@@ -865,6 +902,8 @@ pub(super) struct Frame {
     pub(super) commands_through: u64,
     #[cfg(all(exact_host_appkit, exact_native))]
     resized: bool,
+    #[cfg(all(exact_mac_sidebar_list, exact_native))]
+    sidebar_size: u32,
     #[cfg(all(exact_host_appkit, exact_native))]
     clears: u64,
     #[cfg(all(exact_host_appkit, exact_native))]
@@ -1034,6 +1073,8 @@ impl WorkerCore {
             commands_through: self.modules.issued,
             #[cfg(all(exact_host_appkit, exact_native))]
             resized: std::mem::take(&mut self.requests.resized),
+            #[cfg(all(exact_mac_sidebar_list, exact_native))]
+            sidebar_size: self.requests.sidebar_size,
             #[cfg(all(exact_host_appkit, exact_native))]
             clears: self.requests.clears,
             #[cfg(all(exact_host_appkit, exact_native))]
@@ -1352,6 +1393,16 @@ worker_ffi! {
     #[cfg(all(exact_host_appkit, exact_native))]
     unsafe fn exact_worker_frame_resized(&session) -> bool {
         session.frame_value(|frame| frame.resized)
+    }
+
+    /// The Sidebar icon size bits of the frame being placed. The window may have sampled a
+    /// newer size.
+    ///
+    /// # Safety
+    /// The caller owns this live worker session on the main thread.
+    #[cfg(all(exact_mac_sidebar_list, exact_native))]
+    unsafe fn exact_worker_sidebar_size(&session) -> u32 {
+        session.frame_value(|frame| frame.sidebar_size)
     }
 
     /// # Safety

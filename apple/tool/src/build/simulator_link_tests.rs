@@ -343,6 +343,44 @@ fn simulator_worktrees_share_identical_inputs_and_link_into_the_active_product()
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "links a simulator app with an unselected clipboard provider object"]
+fn an_unselected_clipboard_copy_of_app_files_is_refused() -> crate::Result<()> {
+    use crate::build::{origin_product_tests::build_seed_of, swift_args, swift_link};
+    use crate::{run, run_swift, strings};
+
+    let seed = tempfile::tempdir()?;
+    let out = seed.path();
+    let object = out.join("ExactAppFiles.o");
+    let (target, _) = swift_link::deployment_target(true, None)?;
+    let query = strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]);
+    let sdk = run("xcrun", &query)?;
+    let mut compile = swift_link::module_command("ExactClipboard", "5", &sdk, &target, []);
+    let files = "apple/image-pipeline/ExactAppFiles.swift";
+    compile.extend(strings(&["-emit-object", files, "-o"]));
+    compile.push(object.display().to_string());
+    run_swift(&compile, out)?;
+    // The switch gives this app its own session archive.
+    let app = out.join("app.contract");
+    let source = r#"component App:
+  state enabled = false
+  view:
+    input type="checkbox" switch bind=enabled aria-label="Enabled"
+"#;
+    fs::write(&app, source)?;
+    let result = build_seed_of("plain", &app, false, out, &|args| {
+        args.push(object.display().to_string());
+        // Keep the type descriptor even though the app never opens a file.
+        let descriptor = "_$s14ExactClipboard0A8AppFilesVMn";
+        args.extend(swift_args("-Xlinker", ["-u", descriptor]));
+        Ok(())
+    });
+    let reason = result.unwrap_err().to_string();
+    assert!(reason.contains(r#"reaches ["ExactAppFiles"]"#), "{reason}");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "compiles and runs a Swift source location probe"]
 fn simulator_provider_retains_file_id_and_line() {
     let tmp = tempfile::tempdir().unwrap();
@@ -395,4 +433,39 @@ fn abandoned_simulator_build_preserves_the_previous_icon_catalog_and_executable(
     assert_eq!(std::fs::read(app.join("Hello")).unwrap(), b"signed");
     assert_eq!(std::fs::read(app.join("Assets.car")).unwrap(), b"icons");
     assert!(!staged.exists());
+}
+
+#[test]
+fn a_held_output_names_the_process_that_holds_it() {
+    use super::super::publication::Output;
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+
+    let folder = tempfile::tempdir().unwrap();
+    let refused = || Output::claim(folder.path()).err().unwrap().to_string();
+    let held = format!("holds {}. Wait until it ends", folder.path().display());
+
+    let first = Output::claim(folder.path()).unwrap();
+    let why = refused();
+    assert!(why.contains(&held) && !why.contains("process"), "{why}");
+    drop(first);
+
+    let hold = r#"use Fcntl ":flock"; $| = 1; open(my $f, "<", $ARGV[0]) or die; flock($f, LOCK_EX) or die; print "held\n"; <STDIN>;"#;
+    let mut other = Command::new("/usr/bin/perl")
+        .args(["-e", hold])
+        .arg(folder.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let mut lines = std::io::BufReader::new(other.stdout.take().unwrap());
+    lines.read_line(&mut said).unwrap();
+    let why = refused();
+    drop(other.stdin.take());
+    other.wait().unwrap();
+    assert_eq!(said, "held\n");
+    let owner = format!("this app (process {}) {held}", other.id());
+    assert!(why.contains(&owner), "{why}");
+    Output::claim(folder.path()).unwrap();
 }

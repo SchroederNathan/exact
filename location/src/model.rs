@@ -548,8 +548,18 @@ pub struct PathPattern<'a> {
 /// before they read a type, so of two rows that only their types separate, the shape of the earlier
 /// must match no URL of the later. Returns whether any rows share a URL.
 pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<bool, Refusal> {
+    check_path_patterns_with_pages(rows, &BTreeSet::new())
+}
+
+/// Listed routes participate in the table-wide literal check. Their concrete URLs
+/// are checked separately, so their patterns cannot shadow open routes.
+pub fn check_path_patterns_with_pages(
+    rows: &[PathPattern<'_>],
+    listed: &BTreeSet<&str>,
+) -> Result<bool, Refusal> {
+    let open = |row: &PathPattern<'_>| !listed.contains(row.name);
     if !rows.iter().any(|r| r.pattern.contains('%')) {
-        return index_patterns(rows, |row| *row, |_| true, true, |_, _| {});
+        return index_patterns(rows, |row| *row, open, true, |_, _| {});
     }
     let mut keys = Vec::with_capacity(rows.len());
     for &row in rows {
@@ -561,7 +571,7 @@ pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<bool, Refusal> {
             pattern: key,
             ..*row
         },
-        |_| true,
+        |(row, _)| open(row),
         true,
         |_, _| {},
     )
@@ -588,14 +598,6 @@ pub fn plain_literal(part: &str) -> bool {
 /// All literals must be plain when capture rows overlap (LLP 1172.011 §1).
 pub fn plain_pattern(path: &str) -> bool {
     path.starts_with('/') && parts(path).all(|p| p.starts_with(':') || plain_literal(p))
-}
-
-/// Only a table with intersecting capture rows needs the wider named-path check.
-pub fn overlapping_captures<'a>(patterns: impl Iterator<Item = &'a str>) -> bool {
-    let mut shapes = Shapes::default();
-    patterns
-        .filter(|p| p.starts_with('/') && p.contains("/:"))
-        .any(|p| overlaps(&mut shapes, &parts(p).collect::<Vec<_>>(), || {}))
 }
 
 fn segment_overlaps(a: PathPattern<'_>, sx: &str, b: PathPattern<'_>, sy: &str) -> bool {

@@ -5,8 +5,8 @@ use crate::{
 };
 use exact_gpu_device::{Handle, Size, TextureView};
 use exact_uniform::{
-    Encoded, Kept, Layer, Live, QuickMap, QuickSet, RasterKey, Sheet, State, Tiles, Workers,
-    uncover,
+    Encoded, Kept, Layer, Live, Look, Place, QuickMap, QuickSet, RasterKey, Sheet, State, Tiles,
+    Workers, uncover,
 };
 use std::{collections::VecDeque, mem, path::PathBuf};
 
@@ -16,8 +16,40 @@ const IDLE: usize = 4;
 const READ: u64 = 4;
 /// After how many bytes of pictures a refresh leaves the others for the next.
 const GIVEN: usize = 4 << 20;
+/// A clip that cuts nothing.
+const EVERYWHERE: [i32; 4] = [-(1 << 24), -(1 << 24), 1 << 24, 1 << 24];
 
-/// The tiles of a page, or of a dialog over it.
+/// What to show of a surface.
+#[derive(Clone, Copy)]
+pub struct Sight {
+    /// Its number.
+    pub of: u32,
+    /// In device pixels.
+    pub size: Size,
+    /// Where the left top of what shows is in the surface's page.
+    pub corner: [i32; 2],
+    pub ground: Option<[u8; 3]>,
+    /// Whether the window shows it now, or may soon. For what shows, a refresh waits until it is drawn.
+    pub shows: bool,
+    /// Whether one tile has all of what shows. Two that meet have a line between them when they are
+    /// turned or scaled.
+    pub whole: bool,
+}
+
+/// Gives textures to tiles of which one has all that shows.
+struct Whole<F>(F);
+
+impl<F: FnMut([u32; 2]) -> Handle<TextureView>> exact_uniform::Memory for Whole<F> {
+    const TAKEN: bool = false;
+    const TILES: i32 = 1;
+    const AHEAD: i32 = 1;
+
+    fn target(&mut self, size: [u32; 2]) -> Handle<TextureView> {
+        self.0(size)
+    }
+}
+
+/// The tiles of a page, of a dialog over it, or of a box that moves in one of them.
 struct Surface {
     tiles: Tiles,
     live: Live,
@@ -34,6 +66,17 @@ struct Surface {
 }
 
 impl Surface {
+    /// Whether the GPU or a worker still makes something for it.
+    fn busy(&self) -> bool {
+        !self.flying.is_empty() || !self.asked.is_empty()
+    }
+
+    /// Whether a plan would change nothing.
+    fn rests(&self, sight: &Sight) -> bool {
+        let scrolled = |node: u32| self.scrolled.get(&node).copied().unwrap_or_default();
+        !self.busy() && self.tiles.rests(sight.size, sight.ground, scrolled)
+    }
+
     fn complete(&mut self, done: u64) {
         while let Some((plan, _)) = self.flying.pop_front_if(|(_, by)| *by <= done) {
             self.tiles.done(plan);
@@ -45,7 +88,7 @@ impl Surface {
     fn plan<P: Encoded>(
         &mut self,
         (gpu, workers): (&mut Gpu, &mut Workers<P>),
-        (size, ground): (Size, Option<[u8; 3]>),
+        sight: &Sight,
         (gone, free): (&mut Vec<u32>, &mut Vec<u32>),
     ) -> (bool, bool) {
         self.complete(gpu.done());
@@ -68,7 +111,11 @@ impl Surface {
             into.new.push(at);
             Handle::new(at, 1)
         };
-        let mut plan = self.tiles.plan(size, ground, scrolled, &mut target);
+        let Sight { size, ground, .. } = *sight;
+        let mut plan = match sight.whole {
+            true => (self.tiles).plan(size, ground, scrolled, &mut Whole(target)),
+            false => self.tiles.plan(size, ground, scrolled, &mut target),
+        };
         if let Some((number, frame)) = plan.frame.take() {
             self.flying.push_back((number, gpu.give(frame, into)));
         }
@@ -122,7 +169,12 @@ impl<P: Encoded> View<P> {
         })
     }
 
-    /// Adds a surface with tiles of its own, for the page or a dialog, and gives its number.
+    /// Whether a GPU draws the tiles, and not the processor. This waits until the device is open.
+    pub fn has_gpu(&mut self) -> bool {
+        self.gpu.real()
+    }
+
+    /// Adds a surface with tiles of its own, for the page, a dialog or a box that moves, and gives its number.
     pub fn surface(&mut self) -> u32 {
         let surface = self.spare.pop().unwrap_or_else(|| Surface {
             tiles: Tiles::new(self.gpu.renderer()),
@@ -140,28 +192,45 @@ impl<P: Encoded> View<P> {
         self.next
     }
 
+    /// Lets go of what a surface shows until its next refresh.
+    pub fn drop_tiles(&mut self, surface: u32) {
+        let Some(surface) = self.surfaces.get_mut(&surface) else {
+            return;
+        };
+        let used = !surface.layers.is_empty() || !surface.flying.is_empty();
+        if !used && surface.idle.is_empty() {
+            return;
+        }
+        self.gpu.finish();
+        surface.complete(self.gpu.done());
+        surface.layers.clear();
+        let idle = surface.idle.drain(..).map(|(at, ..)| at);
+        let tiles = surface.tiles.drop_tiles();
+        let old = idle.chain(tiles.into_iter().map(|view| view.index));
+        let old = old.collect();
+        self.end(old);
+    }
+
     /// Lets go of a surface and of what it shows.
     pub fn close(&mut self, surface: u32) {
+        self.drop_tiles(surface);
         let Some(mut closed) = self.surfaces.remove(&surface) else {
             return;
         };
-        self.gpu.finish();
-        closed.complete(self.gpu.done());
         closed.flying.clear();
         closed.scrolled.clear();
         closed.asked.clear();
         closed.live = Live::default();
         closed.states.clear();
-        closed.layers.clear();
-        let idle = closed.idle.drain(..).map(|(at, ..)| at);
         let tiles = closed.tiles.clear().into_iter().map(|view| view.index);
-        let old = idle.chain(tiles).collect();
+        let old = tiles.collect();
         self.end(old);
         self.spare.push(closed);
     }
 
-    /// Shows a page in a surface from its next refresh on.
-    pub fn show(&mut self, surface: u32, sheet: Sheet<P>) -> Result<(), String> {
+    /// Shows a page in a surface from its next refresh on, with what is
+    /// [played](Look::played).
+    pub fn show(&mut self, surface: u32, sheet: Sheet<P>, played: &[Look]) -> Result<(), String> {
         for number in sheet.gone {
             self.workers.remove(number);
         }
@@ -171,17 +240,23 @@ impl<P: Encoded> View<P> {
         let Some(surface) = self.surfaces.get_mut(&surface) else {
             return Ok(());
         };
-        let page = surface.live.take(sheet.page, &surface.states);
+        let page = surface.live.take(sheet.page, &surface.states, played);
         surface.tiles.show(&page)
     }
 
-    /// Takes the states that elements are in now. Whether they change the page of the surface.
-    pub fn turn(&mut self, surface: u32, states: Vec<(State, u32)>) -> Result<bool, String> {
+    /// Takes the states that elements are in now, and what is played. Whether that changes the page of
+    /// the surface.
+    pub fn turn(
+        &mut self,
+        surface: u32,
+        states: Vec<(State, u32)>,
+        played: &[Look],
+    ) -> Result<bool, String> {
         let Some(surface) = self.surfaces.get_mut(&surface) else {
             return Ok(false);
         };
         surface.states = states;
-        let turned = surface.live.turn(&surface.states);
+        let turned = surface.live.turn(&surface.states, played);
         let shown = turned.map(|page| surface.tiles.show(&page));
         shown.map_or(Ok(false), |shown| shown.map(|()| true))
     }
@@ -193,16 +268,9 @@ impl<P: Encoded> View<P> {
         }
     }
 
-    /// Plans and draws one refresh of a surface of `size` device pixels, whose left top is at `corner` of
-    /// the page. Whether to call this again for the next one, though nothing else changes. Fails when
-    /// the GPU draws no more.
-    pub fn refresh(
-        &mut self,
-        surface: u32,
-        size: Size,
-        corner: [i32; 2],
-        ground: Option<[u8; 3]>,
-    ) -> Result<bool, String> {
+    /// Plans and draws one refresh of these surfaces. Whether to call this again for the next one, though
+    /// nothing else changes. Fails when the GPU draws no more.
+    pub fn refresh(&mut self, sights: &[Sight]) -> Result<bool, String> {
         self.workers.give(GIVEN, |key, pixels| {
             let asked = self.surfaces.values_mut();
             let mut asked = asked.filter_map(|it| it.asked.remove(&key).then_some(&mut it.tiles));
@@ -210,25 +278,35 @@ impl<P: Encoded> View<P> {
             asked.for_each(|tiles| tiles.give(key, pixels.clone()));
             first.give(key, pixels);
         });
-        let Some(surface) = self.surfaces.get_mut(&surface) else {
-            return Ok(false);
-        };
-        surface.refreshes += 1;
-        surface.tiles.look_at(corner);
-        let mut free = vec![];
-        let mut plan = |gpu: &mut Gpu, free: &mut Vec<u32>| {
-            let with = (gpu, &mut self.workers);
-            surface.plan(with, (size, ground), (&mut self.gone, free))
-        };
-        let (urgent, mut more) = plan(&mut self.gpu, &mut free);
-        if urgent {
-            // What the first plan drew shows from the second on.
-            self.gpu.finish();
-            (_, more) = plan(&mut self.gpu, &mut free);
+        let (mut free, mut urgent, mut again) = (vec![], vec![], false);
+        for sight in sights {
+            let Some(surface) = self.surfaces.get_mut(&sight.of) else {
+                continue;
+            };
+            surface.tiles.look_at(sight.corner);
+            if surface.rests(sight) {
+                continue;
+            }
+            surface.refreshes += 1;
+            let with = (&mut self.gpu, &mut self.workers);
+            let (waits, more) = surface.plan(with, sight, (&mut self.gone, &mut free));
+            match waits && sight.shows {
+                true => urgent.push(sight),
+                false => again |= more || surface.busy(),
+            }
         }
-        let more = more || !surface.flying.is_empty() || !surface.asked.is_empty();
+        if !urgent.is_empty() {
+            // What the first plans drew shows from the second on.
+            self.gpu.finish();
+        }
+        for sight in urgent {
+            let surface = self.surfaces.get_mut(&sight.of).expect("a planned surface");
+            let with = (&mut self.gpu, &mut self.workers);
+            let (_, more) = surface.plan(with, sight, (&mut self.gone, &mut free));
+            again |= more || surface.busy();
+        }
         self.end(free);
-        self.gpu.lost.take().map_or(Ok(more), Err)
+        self.gpu.lost.take().map_or(Ok(again), Err)
     }
 
     fn end(&mut self, textures: Vec<u32>) {
@@ -242,6 +320,21 @@ impl<P: Encoded> View<P> {
         self.surfaces
             .get(&surface)
             .map_or(&[], |surface| &surface.layers)
+    }
+
+    /// The left, top, right and bottom of all that a surface's page shows, in device pixels.
+    pub fn extent(&self, surface: u32) -> [i32; 4] {
+        let surface = self.surfaces.get(&surface);
+        surface.map_or([0; 4], |surface| surface.tiles.extent())
+    }
+
+    /// Where a surface has the boxes that surfaces of their own show, in the order of [`Layer::over`].
+    pub fn places(&self, surface: u32) -> Vec<Place> {
+        let surface = self.surfaces.get(&surface);
+        surface.map_or(vec![], |surface| {
+            let scrolled = |node: u32| surface.scrolled.get(&node).copied().unwrap_or_default();
+            surface.tiles.places([0; 2], EVERYWHERE, scrolled)
+        })
     }
 
     /// What to show of a tile's texture.
@@ -276,7 +369,7 @@ mod tests {
     use crate::{Memory, Picture};
     use exact_painted::{Clip, Drawing};
     use exact_scene::Paint;
-    use exact_uniform::{Page, Pictures, Scheme, Shows, Vectors, lower};
+    use exact_uniform::{Page, Pictures, Scheme, Shows, Tile, Vectors, lower};
 
     struct Never;
 
@@ -295,11 +388,16 @@ mod tests {
 
     /// Rows of 100 pixels, each with a colour in its left half.
     fn rows() -> Page {
-        let row = |at: i32| Drawing {
-            node: at as u32,
-            rectangle: (0., at as f32 * 100., 100., 100.),
+        let row = |at: i32| ((0., at as f32 * 100., 100., 100.), [red(at), 80, 200]);
+        boxes((0..12).map(row))
+    }
+
+    fn boxes(boxes: impl Iterator<Item = ((f32, f32, f32, f32), [u8; 3])>) -> Page {
+        let row = |(rectangle, [red, green, blue]): (_, [u8; 3])| Drawing {
+            node: 1,
+            rectangle,
             paint: Some(Paint {
-                background_light: u32::from_be_bytes([red(at), 80, 200, 255]),
+                background_light: u32::from_be_bytes([red, green, blue, 255]),
                 ..Paint::default()
             }),
             patterns: 0,
@@ -309,6 +407,7 @@ mod tests {
             font: None,
             heading: None,
             colour: None,
+            roles: Default::default(),
             figure: None,
             drawn_by_role: None,
             unread: None,
@@ -316,9 +415,22 @@ mod tests {
             within: None,
             faded: None,
         };
-        let rows: Vec<_> = (0..12).map(row).collect();
+        let rows: Vec<_> = boxes.map(row).collect();
         let (pictures, vectors) = (Pictures::default(), Vectors::default());
         lower(&rows, &[], &pictures, &vectors, Scheme::Light, 1.).unwrap()
+    }
+
+    fn pixel(view: &View<Never>, tile: &Tile, [x, y]: [i32; 2]) -> [u8; 4] {
+        let drawn = match tile.shows {
+            Shows::Colour([red, green, blue]) => return [red, green, blue, 255],
+            Shows::Drawn(drawn) => drawn,
+        };
+        let Some(Memory::Copied([width, _], pixels)) = view.memory(drawn) else {
+            panic!("a tile without a copy");
+        };
+        let [left, top, ..] = tile.edges;
+        let at = ((y - top) as u32 * width + (x - left) as u32) as usize * 4;
+        pixels.as_ref()[at..at + 4].try_into().unwrap()
     }
 
     /// Checks each pixel that the view shows of the page from `top` on.
@@ -326,17 +438,6 @@ mod tests {
         let mut seen = 0;
         for tile in view.layers(surface).iter().flat_map(|layer| &layer.tiles) {
             let [left, first, right, last] = tile.edges;
-            let shown = |x: i32, y: i32| match tile.shows {
-                Shows::Colour(colour) => colour,
-                Shows::Drawn(drawn) => {
-                    let Some(Memory::Copied([width, _], pixels)) = view.memory(drawn) else {
-                        panic!("a tile without a copy");
-                    };
-                    let pixels = pixels.as_ref();
-                    let at = ((y - first) as u32 * width + (x - left) as u32) as usize * 4;
-                    [pixels[at], pixels[at + 1], pixels[at + 2]]
-                }
-            };
             for y in first.max(top)..last.min(top + SIZE[1] as i32) {
                 for x in left..right {
                     let wanted = if x < 100 {
@@ -344,7 +445,7 @@ mod tests {
                     } else {
                         GROUND
                     };
-                    assert_eq!(shown(x, y), wanted, "{x} {y}");
+                    assert_eq!(pixel(view, tile, [x, y])[..3], wanted, "{x} {y}");
                     seen += u32::from(x < 100);
                 }
             }
@@ -358,22 +459,63 @@ mod tests {
     fn a_window_that_shares_no_memory_shows_copies() {
         let cache = std::env::temp_dir().join(format!("uniform-copies-{}", std::process::id()));
         let mut view = View::<Never>::open(cache.clone(), vec![]).unwrap();
-        let surface = view.surface();
-        let sheet = Sheet {
-            page: rows(),
+        let [surface, moving] = [view.surface(), view.surface()];
+        let sheet = |page| Sheet {
+            page,
             pictures: vec![],
             gone: vec![],
         };
-        view.show(surface, sheet).unwrap();
+        view.show(surface, sheet(rows()), &[]).unwrap();
+        let [green, blue] = [[0, 200, 0], [0, 0, 200]];
+        let halves = [
+            ((-30., 610., 60., 500.), green),
+            ((10., 600., 20., 40.), blue),
+        ];
+        view.show(moving, sheet(boxes(halves.into_iter())), &[])
+            .unwrap();
+        let extent = view.extent(moving);
+        assert_eq!(extent, [-30, 600, 30, 1110]);
         let [width, height] = SIZE;
         // Down and up again, so that textures are drawn into a second time.
         for top in [0, 90, 280, 510, 790, 900, 610, 300, 0] {
-            let mut refresh =
-                || view.refresh(surface, Size { width, height }, [0, top], Some(GROUND));
-            while refresh().unwrap() {
+            let sight = Sight {
+                of: surface,
+                size: Size { width, height },
+                corner: [0, top],
+                ground: Some(GROUND),
+                shows: true,
+                whole: false,
+            };
+            // One that is longer than the page's own window, beside it.
+            let whole = Sight {
+                of: moving,
+                size: Size {
+                    width: 60,
+                    height: 510,
+                },
+                corner: [-30, 600],
+                ground: None,
+                whole: true,
+                ..sight
+            };
+            while view.refresh(&[sight, whole]).unwrap() {
                 std::thread::yield_now();
             }
             check(&view, surface, top);
+            let [layer] = view.layers(moving) else {
+                panic!("other than one layer");
+            };
+            let [tile] = &layer.tiles[..] else {
+                panic!("other than one tile");
+            };
+            assert_eq!(tile.edges, extent);
+            let shown = [[-30, 600], [20, 620], [-1, 1109]].map(|at| pixel(&view, tile, at));
+            let whole = |[red, green, blue]: [u8; 3]| [red, green, blue, 255];
+            assert_eq!(shown, [[0; 4], whole(blue), whole(green)]);
+            if top == 510 {
+                view.drop_tiles(moving);
+                assert!(view.layers(moving).is_empty());
+            }
             view.gone();
         }
         view.rest();

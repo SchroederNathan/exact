@@ -1356,3 +1356,47 @@ mod families;
 
 #[path = "components_verdicts.rs"]
 mod verdicts;
+
+const PAD: &str = include_str!("../tests/fixtures/pad/app.contract");
+
+#[test]
+fn a_shared_component_reads_a_prop_only_passed_to_its_own_action() {
+    let (plan, _) = lower_with_census(PAD, None, crate::ComponentTier::Frames, false);
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+}
+
+#[test]
+fn a_nested_call_reads_its_argument_inside_if_and_match() {
+    let source = PAD.replace(
+        "move(3 * gain)",
+        "if n == 0:
+      match first([3]):
+        case some(step):
+          move(step * gain)
+        case none:
+          move(0)",
+    );
+    assert_ne!(source, PAD);
+    let (plan, _) = lower_with_census(&source, None, crate::ComponentTier::Frames, false);
+    assert_eq!(plan.component_uses.len(), 2);
+}
+
+#[test]
+fn a_send_reads_both_the_request_argument_and_the_local_key() {
+    let file = contract_syntax::parse(
+        r#"component Pad(item: string, token: string):
+  mutation archived as shape string parallel
+  action run:
+    send archived = archive(item) key=token
+  view:
+    button "Archive" press=run
+"#,
+    )
+    .unwrap();
+    let (reads, _) = component_reads(&file.components[0], false);
+    assert!(
+        reads.contains("item") && reads.contains("token"),
+        "{reads:?}"
+    );
+}

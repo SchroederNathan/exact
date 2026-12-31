@@ -3,7 +3,8 @@
 use super::*;
 
 /// The hosts a test's `on` names, as the driver names them.
-const TEST_HOSTS: [&str; 7] = ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
+pub(super) const TEST_HOSTS: [&str; 7] =
+    ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
 const EXPECT_READS: &str = "`expect` reads `screenshot`, `tree`, `text`, `name`, `drag`, `layout`, `state`, `sent`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `fetch`, `request`, `stored secret`, `no requests`, or `no failures`";
 
 impl Parser<'_> {
@@ -114,63 +115,12 @@ impl Parser<'_> {
         let hosts = self.test_hosts()?;
         self.eat_block_colon_newline()?;
         let steps = self.block(|p| p.step())?;
-        let (launch, rest) = Step::split_launch(&steps);
-        // Faults and preferences may also change between steps.
-        let late = rest.iter().find(|s| {
-            is_launch(s)
-                && !matches!(
-                    s,
-                    Step::AnswerEvents { .. }
-                        | Step::AnswerSocket { .. }
-                        | Step::AnswerFetch { .. }
-                        | Step::FailFetch { .. }
-                        | Step::AnswerCall { .. }
-                        | Step::FailCall { .. }
-                        | Step::FailSecret { .. }
-                        | Step::Prefer { .. }
-                )
-        });
-        if let Some(late) = late {
-            return Err(SyntaxError {
-                id: "syntax-expected-step",
-                message: format!(
-                    "`{}` leads a test's steps: its session opens with it, before any other step",
-                    launch_word(late)
-                ),
-                span: late.span(),
-            });
-        }
-        for (i, a) in launch.iter().enumerate() {
-            if matches!(a, Step::StoredSecret { .. })
-                && launch[..i].iter().any(|s| matches!(s, Step::At { .. }))
-            {
-                return Err(SyntaxError {
-                    id: "syntax-expected-step",
-                    message: "Put `stored secret` before the opening path.".into(),
-                    span: a.span(),
-                });
-            }
-            if let Some(first) = launch[..i].iter().find(|b| same_launch(a, b)) {
-                return duplicate("launch line", launch_word(a), a.span(), first.span());
-            }
-        }
-        if let Some(Step::ExpectPerf { span, .. }) = steps
-            .iter()
-            .take_while(|s| !matches!(s, Step::Perf { .. }))
-            .find(|s| matches!(s, Step::ExpectPerf { .. }))
-        {
-            return Err(SyntaxError {
-                id: "syntax-expected-step",
-                message: "`expect perf` reads the counts of a `perf` block before it, and this test has none yet".into(),
-                span: *span,
-            });
-        }
-        super::screenshot::check(&steps)?;
-        super::layout_step::check(&steps)?;
+        super::on_block::check(&hosts, &steps)?;
         Ok(TestDecl {
             name,
             hosts,
             steps,
+            skipped: vec![],
             span,
         })
     }
@@ -208,6 +158,7 @@ impl Parser<'_> {
             let refused = match step {
                 Step::ScreenshotRegion { .. } => Some("measure the work in `perf` and compare screenshots outside the block".into()),
                 Step::Perf { .. } | Step::ExpectPerf { .. } => Some("a `perf` block measures steps; its `expect perf` lines follow it, and blocks do not nest".to_string()),
+                Step::On { .. } => Some("put the `on` block around `perf`, not inside it".into()),
                 Step::Rotate { .. } => Some("`rotate` waits for the scene on the wall clock, so it cannot run in a `perf` block".to_string()),
                 Step::Fold { .. } => Some("`fold` waits for the simulator hinge on the wall clock, so it cannot run in a `perf` block".to_string()),
                 Step::AwaitKeyboard { .. } => Some("`await keyboard` waits on the wall clock, so it cannot run in a `perf` block".to_string()),
@@ -284,11 +235,16 @@ impl Parser<'_> {
 
     /// `on web, macos` after a test's name: the hosts the driver runs it on.
     fn test_hosts(&mut self) -> R<Vec<String>> {
-        let mut hosts = Vec::new();
         if !self.at_ident("on") {
-            return Ok(hosts);
+            return Ok(vec![]);
         }
         self.next();
+        self.host_names()
+    }
+
+    /// A list of hosts, each named once.
+    pub(super) fn host_names(&mut self) -> R<Vec<String>> {
+        let mut hosts = Vec::new();
         loop {
             let host = match self.peek_kind() {
                 TokenKind::Ident(w) if TEST_HOSTS.contains(&w.as_ref()) => w.to_string(),
@@ -333,6 +289,57 @@ impl Parser<'_> {
                 ),
             ),
         }
+    }
+
+    fn capture_step(&mut self, word: &str, span: Span) -> R<Step> {
+        self.next();
+        let id = self.launch_str(word, "the canvas or iframe id")?;
+        let path = self.launch_str(word, "the requested file path")?;
+        let clip = if self.at_ident("clip") {
+            self.next();
+            let mut rect = [0.; 4];
+            for side in &mut rect {
+                *side = self.step_number("the clip's x, y, width and height")?;
+                if !(*side as f32).is_finite() {
+                    return self.err("syntax-expected-step", "use finite clip coordinates");
+                }
+            }
+            Some(rect)
+        } else {
+            None
+        };
+        self.expect_word("with")?;
+        let (width, height, error, message) = if word == "answer" {
+            let (width, height) = self.viewport("answer capture")?;
+            if width > u32::MAX as f64 {
+                return self.err("syntax-expected-step", "use a pixel width up to 4294967295");
+            }
+            (width as u32, height as u32, String::new(), String::new())
+        } else {
+            let error = self.launch_str("fail capture", "an error name")?;
+            if error.is_empty() {
+                return self.err(
+                    "syntax-expected-step",
+                    "give fail capture a nonempty error name",
+                );
+            }
+            let message = if matches!(self.peek_kind(), TokenKind::Str(_)) {
+                self.launch_str("fail capture", "the error message")?
+            } else {
+                String::new()
+            };
+            (0, 0, error, message)
+        };
+        Ok(Step::Capture {
+            id,
+            path,
+            clip,
+            width,
+            height,
+            error,
+            message,
+            span,
+        })
     }
 
     /// A viewport, `1200x800` (the lexer reads `1200` and then the word
@@ -464,7 +471,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-step",
                     format!(
-                    "expected `tap`, `scroll`, `type`, `burst`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `remember layout`, `remember screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `defer send`, `release send`, `defer fetch`, `release fetch`, `defer call`, `release call`, `emit`, `defer emit`, `release emit`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                    "expected `tap`, `scroll`, `type`, `burst`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `remember layout`, `remember screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `defer send`, `release send`, `defer fetch`, `release fetch`, `defer call`, `release call`, `emit`, `defer emit`, `release emit`, `prefer`, `request`, `expect`, `on`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
                     describe(&other)
                 ),
                 )
@@ -921,6 +928,7 @@ impl Parser<'_> {
                 self.next();
                 Step::BeforeData { span }
             }
+            "answer" | "fail" if self.at_ident("capture") => self.capture_step(&word, span)?,
             "answer" if self.at_ident("source") || self.at_ident("call") => {
                 self.next();
                 let source = self.launch_str("answer call", "the declared source or module operation")?;
@@ -951,6 +959,7 @@ impl Parser<'_> {
                 }
                 Step::Back { span }
             }
+            "on" => return self.on_block(span),
             "burst" => return self.burst(span),
             "perf" => return self.perf_block(span),
             "remember" => {
@@ -1231,7 +1240,7 @@ impl Parser<'_> {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                    "expected `tap`, `scroll`, `type`, `burst`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `remember layout`, `remember screenshot`, `defer send`, `release send`, `defer fetch`, `release fetch`, `defer call`, `release call`, `emit`, `defer emit`, `release emit`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
+                    "expected `tap`, `scroll`, `type`, `burst`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `remember layout`, `remember screenshot`, `defer send`, `release send`, `defer fetch`, `release fetch`, `defer call`, `release call`, `emit`, `defer emit`, `release emit`, `prefer`, `request`, `expect`, `on`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
                 ),
                     span,
                 })
@@ -1242,9 +1251,10 @@ impl Parser<'_> {
     }
 }
 
-/// The words of a test's launch lines, which a test file may also write at
+/// The words of a test's launch lines and of a block of them, which a test file may also write at
 /// its top level for every test in it.
-pub(super) const LAUNCH: [&str; 13] = [
+pub(super) const LAUNCH: [&str; 14] = [
+    "on",
     "size",
     "at",
     "open",
@@ -1285,9 +1295,10 @@ pub(super) fn launch_word(step: &Step) -> &'static str {
     }
 }
 
-/// Whether a step is a launch line where it leads a test's steps.
+/// Whether a step, or each step of an `on` block, is a launch line where it leads a test's
+/// steps.
 pub fn is_launch(step: &Step) -> bool {
-    !launch_word(step).is_empty()
+    step.flat().iter().all(|s| !launch_word(s).is_empty())
 }
 
 /// Whether two launch lines set the same fact, including the selector for a fault

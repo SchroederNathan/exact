@@ -11,7 +11,7 @@ component App:
   view:
     column:
       if current(login):
-        text login.status
+        text login.status testId="status"
         button "Open at login" aria-checked=login.enabled press=toggle testId="toggle"
         if login.status == "requiresApproval":
           button "Review in System Settings" press=settings

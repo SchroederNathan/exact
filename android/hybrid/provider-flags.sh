@@ -12,7 +12,8 @@ has_inputs=$(provider_flag single_line_inputs)
 has_keyboard=$(provider_flag keyboard)
 has_image_data=$(provider_flag image_data)
 for name in child_order material_backdrop text_root tap_positions gestures bound_shapes \
-    bound_dashes bound_outlines vector_loops field_length viewport_scheme shared_streams lossless_changes
+    bound_dashes bound_outlines vector_loops field_length viewport_scheme shared_streams lossless_changes \
+    has_data_actor
 do
     eval "$name=\$(provider_flag $name)"
 done

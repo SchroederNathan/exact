@@ -15,6 +15,8 @@ module:
   view reading-text:
     prop runs: ReadingRun[]
     prop revealed: string[]
+    prop hiddenSpans: option<string[]> = null
+    prop placeholder: option<string> = null
     prop highlighted: option<string[]> = null
     prop highlightColor: option<string> = null
     prop lang: option<string> = null

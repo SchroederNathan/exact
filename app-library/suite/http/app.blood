@@ -1,0 +1,51 @@
+// Typed Blood 0.0.28 suite program for `http` (LLP 1279 D2, D6).
+namespace app
+
+pub const EXACT_SOURCES: str = "loadProfile, saveItem"
+
+const TAG_PROFILE: u64 = 1
+const TAG_SAVE: u64 = 2
+const TAG_DENIED: u64 = 3
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn loadProfile(mut app: App, call: exact.Call) needs { exact.Host } {
+    exact.http_send(exact.http_get("https://api.example.test/profile"), call, TAG_PROFILE, 0)
+}
+
+pub fn saveItem(mut app: App, call: exact.Call, kind: str) needs { exact.Host } {
+    if kind == "denied" {
+        exact.http_send(exact.http_get("https://denied.example.test/nope"), call, TAG_DENIED, 0)
+        return
+    }
+    let req = exact.http_json_bytes(
+        exact.http_header(exact.http_post("https://api.example.test/items"), "X-Client", "suite"),
+        "\"tea\""
+    )
+    exact.http_send(req, call, TAG_SAVE, 0)
+}
+
+pub fn on_http(mut app: App, call: exact.Call, tag: u64, ctx: u64, reply: exact.HttpReply) needs { exact.Host } {
+    let _ = ctx
+    if !reply.ok {
+        exact.fail(call, "E_HTTP", exact.reply_error(reply))
+        return
+    }
+    if tag == TAG_PROFILE {
+        exact_types.answer_loadProfile(call, exact.reply_body(reply))
+        return
+    }
+    if tag == TAG_DENIED {
+        exact_types.answer_saveItem(call, exact.reply_body(reply))
+        return
+    }
+    let h = exact.reply_header(reply, "x-tag")
+    let body = exact.reply_body(reply)
+    exact_types.answer_saveItem(call, "${reply.status}:${h}:${body}")
+}

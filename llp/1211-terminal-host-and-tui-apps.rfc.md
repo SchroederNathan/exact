@@ -90,7 +90,10 @@ Both the complete and sparse companions resolve each repeated declaration and it
 
 The companion maps each node number to an `Arc<TerminalNodeMeta>`.
 Repeated occurrences of a declaration share their metadata only when all
-its fields agree. A height owner takes a private copy before its flag changes.
+its fields agree. If the last occurrence differs, compare the fresh metadata
+with that of the same node number in the previous companion. Share only
+on equality because the host can recycle numbers. A height owner takes a
+private copy before its flag changes.
 Check sharing, unequal opacity and height ownership with
 `repeated_display_labels_share_equal_metadata_only` and
 `only_the_height_owner_detaches_from_shared_metadata`.
@@ -109,6 +112,8 @@ In a monospace terminal grid, bold, italic, underline, strikethrough, and color 
 An editable field paints and moves by grapheme cluster. In a textarea, unhandled Up and Down stay in the field and move one displayed row at the same cell column, including across soft wraps. Both cells of a wide glyph target its leading edge. A click uses the field positions in the last flushed frame, including scrolling and password masking. After typing or pasting, the caret follows the resulting cluster even when the edit joins adjacent text. A pasted CRLF counts as one line break in a textarea and one space in a single-line field. Check with `cargo test -p exact-terminal --test regressions`.
 
 The terminal dispatches key presses and repeats. Kitty keyboard flag replies and key releases leave focus unchanged (`kitty_replies_and_releases_do_not_move_focus`).
+
+The plan fixes which actions can pass a key to a parent. Display and authored-test sessions reuse that set until the plan changes. Each key still follows the live focus and its ancestors up to the open dialog. `key_delivery_matches_a_fresh_scan_after_edits` compares the order of delivery with a fresh scan after row edits, a refused turn and a reload that keeps state.
 
 After any bound arguments, a `keydown` action receives the full chord, such as `Control+Space`. Build a `KeyboardEvent` only if the resolved action takes it. Its `key` holds the key without modifiers, including a literal space for `Space`. The modifier flags come from the chord. A chord carries no physical code, repeat flag or composition state, so these fields are empty or false (`a_terminal_key_supplies_the_keyboard_event_an_action_declares`).
 

@@ -1,13 +1,11 @@
-//! One Tab stop, arrow keys and focus recovery in each toolbar and grid of a window that paints
+//! One Tab stop, arrow keys and focus recovery in each keyboard group of a window that paints
 //! itself (LLP 1271.002 D9).
+use super::focus::Mount;
 use super::*;
-use crate::focus_group::{boundary, step, Group, Place};
-use exact_core_engine::recovery::{key_order, recovery_order, GroupKeys};
+use crate::focus_group::{boundary, radio_button, step, Group, Place};
+use exact_core_engine::recovery::{recovery_order, GroupKeys};
 use exact_scene::{state, Authored, Role};
 use std::collections::HashSet;
-
-/// A node and its generation.
-type Mount = (u32, u32);
 
 /// The member that had the focus last, for each group that the focus has left.
 pub(super) type LastStops = Option<Box<HashMap<Mount, Mount>>>;
@@ -30,35 +28,36 @@ struct Read {
 impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u32>
     Host<C, H, D, E, R, S>
 {
-    fn mount(&self, node: u32) -> Option<Mount> {
-        Some((node, self.snapshot.item(node)?.node.generation))
-    }
-
     fn group_role(&self, node: u32) -> Role {
-        let tag = self.companion.node(node);
-        match tag.and_then(|m| m.semantic_tag.as_deref()) {
-            Some("dialog") => Role::Dialog,
-            _ => self.snapshot.role(node).unwrap_or(Role::None),
+        if self.companion.modal_box(node) {
+            return Role::Dialog;
         }
+        self.snapshot.role(node).unwrap_or(Role::None)
     }
 
     /// The kinds that a group moves between. Fields, selects and sliders keep their own keys.
-    fn group_member(&self, node: u32) -> bool {
-        self.button(node) || matches!(self.kind(node), Some(Kind::Checkbox | Kind::Switch))
+    fn group_member(&self, owner: Role, node: u32, role: Role) -> bool {
+        match owner {
+            Role::Radiogroup => self.kind(node).is_some_and(|kind| radio_button(role, kind)),
+            Role::Toolbar | Role::Grid => {
+                self.button(node) || matches!(self.kind(node), Some(Kind::Checkbox | Kind::Switch))
+            }
+            _ => false,
+        }
     }
 
-    /// The toolbar or grid around a member.
+    /// The nearest keyboard group around a member.
     fn group_of(&self, node: u32) -> Option<Mount> {
         let above = |&id: &u32| self.snapshot.parent(id);
         let owner = std::iter::successors(self.snapshot.parent(node), above)
             .find(|&id| boundary(self.group_role(id)))?;
-        let grouped = matches!(self.group_role(owner), Role::Toolbar | Role::Grid);
         self.mount(owner)
-            .filter(|_| grouped && self.group_member(node))
+            .filter(|_| self.group_member(self.group_role(owner), node, self.group_role(node)))
     }
 
     fn read_group(&self, owner: u32) -> Read {
-        let mut group = Group::new(self.group_role(owner) == Role::Grid);
+        let owner_role = self.group_role(owner);
+        let mut group = Group::new(owner_role);
         let mut supplied = false;
         // A node, the place around it, the left edge of what holds it, and whether it is off or
         // hidden there.
@@ -80,10 +79,15 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
                 let states = authored.map_or(0, |(row, _)| row.state);
                 off |= !self.enabled(node);
                 hidden |= states & state::HIDDEN != 0;
-                place = around.child(node, role, states & state::SELECTED != 0, || {
+                let selected = if group.radio() {
+                    state::CHECKED
+                } else {
+                    state::SELECTED
+                };
+                place = around.child(node, role, states & selected != 0, || {
                     (left, left + f64::from(item.node.width))
                 });
-                if !off && self.group_member(node) && !self.inert(node) {
+                if !off && self.group_member(owner_role, node, role) && !self.inert(node) {
                     group.add(place, node, (node, item.node.generation), hidden);
                 }
             }
@@ -101,7 +105,9 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
     pub(super) fn leave_stop(&mut self) {
         let Some(node) = self.focus else { return };
         if let (Some(owner), Some(stop)) = (self.group_of(node), self.mount(node)) {
-            self.last_stops.get_or_insert_default().insert(owner, stop);
+            if self.group_role(owner.0) != Role::Radiogroup {
+                self.last_stops.get_or_insert_default().insert(owner, stop);
+            }
         }
     }
 
@@ -117,7 +123,10 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         let mut entries = Vec::new();
         let mut shown = None;
         for &owner in order {
-            if !matches!(self.group_role(owner), Role::Toolbar | Role::Grid) {
+            if !matches!(
+                self.group_role(owner),
+                Role::Toolbar | Role::Grid | Role::Radiogroup
+            ) {
                 continue;
             }
             let Read { group, supplied } = self.read_group(owner);
@@ -129,7 +138,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             let last = last.and_then(|all| all.get(&self.mount(owner)?));
             let all = &group.stops;
             let entry = (all.iter().find(|stop| Some(stop.0) == self.focus))
-                .or(group.selected.map(|at| &all[at]))
+                .or(group.entry().map(|at| &all[at]))
                 .or(all.iter().find(|stop| Some(*stop) == last))
                 .into_iter()
                 .chain(all)
@@ -143,7 +152,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
     }
 
     /// Move the focus within its group. False leaves the key to the page.
-    pub(super) fn group_key(&mut self, key: &str, held: Held) -> bool {
+    pub(super) fn group_key(&mut self, key: &str, held: Held) -> Result<bool, String> {
         let control = Held {
             control: true,
             ..Held::default()
@@ -164,16 +173,21 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
                 _ => GroupKeys::Row,
             };
             let rtl = self.engine.is_rtl(owner);
-            let order = key_order(&group.cells, at, keys, step, held.control, rtl)?;
+            let order = group.order(at, keys, step, held.control, rtl)?;
             let shown = self.presented_nodes();
             let mut order = order.into_iter().map(|i| group.stops[i].0);
-            Some(order.find(|node| shown.contains(node)))
+            Some((order.find(|node| shown.contains(node)), group.radio()))
         };
-        let Some(next) = moved() else { return false };
+        let Some((next, radio)) = moved() else {
+            return Ok(false);
+        };
         if let Some(next) = next {
             self.focus_by_key(next);
+            if radio {
+                self.press(next)?;
+            }
         }
-        true
+        Ok(true)
     }
 
     /// Before a revision is applied, read what is around each stop that it can take away.
@@ -205,7 +219,8 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
     }
 
     /// After a revision, give the place of a stop that left to its nearest neighbour. An action
-    /// that moved the focus has chosen already.
+    /// that moved the focus has chosen already. A dialog that the stop opened returns the focus
+    /// to the neighbour.
     pub(super) fn recover_stops(&mut self, held: Vec<HeldStop>) {
         if let Some(mut last) = self.last_stops.take() {
             last.retain(|&owner, _| self.mount(owner.0) == Some(owner));
@@ -230,6 +245,8 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             if let Some(last) = &mut self.last_stops {
                 last.entry(held.owner).and_modify(|stop| *stop = next);
             }
+            #[cfg(feature = "dialogs")]
+            self.return_to(held.stop, next);
             // A section that closes gives the focus to its summary.
             if self.focus == Some(held.stop.0) && self.opener(held.stop.0).is_none() {
                 self.set_focus(Some(next.0));

@@ -1,7 +1,7 @@
 //! Select local controls from the application registry. Untrusted data carries no factory.
 use super::*;
+use crate::desktop::regions::{Pane, Projection, Registry};
 use exact_core_plan::remote::{Content, Site};
-use exact_linux::desktop::regions::{Pane, Projection, Registry};
 use exact_sdui_server::assistant;
 use gtk4::{accessible::Property, Entry, Widget};
 use std::{cell::RefCell, rc::Rc};

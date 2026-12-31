@@ -916,6 +916,21 @@ test('aria-details leads to a list that a reader can reach', async () => {
   }
 });
 
+test('a field named nodeType cannot hide references in an inserted form', async () => {
+  const source = referenceApp('aria-controls', {live:true});
+  const out = accepted(await publish('release', source, undefined, undefined, undefined, undefined, {web_mounted_references:true}));
+  await open(out, {ready:active('advance')});
+  expect(await evaluate(`(async () => {
+    const form = document.createElement('form');
+    form.innerHTML = '<input name="nodeType"><span id="inside"></span>' +
+      '<button data-exact-ref-aria-controls="target"></button>' +
+      '<button data-exact-ref-aria-controls="inside"></button>';
+    document.getElementById('target').after(form);
+    await new Promise(requestAnimationFrame);
+    return [...form.querySelectorAll('button')].map(b => b.ariaControlsElements?.[0]?.id);
+  })()`)).toEqual(['target', 'inside']);
+});
+
 test('the reference observer distinguishes a missing target from an unmarked target', async () => {
   for (const mode of modes) {
     const unmarked = accepted(await publish(mode, referenceApp('aria-controls', {marker:false})));
@@ -1448,5 +1463,25 @@ test('Tab returns to the first popover control only while the author opts in', a
     expect(await tab()).toBe('last');
     await click('last');
     expect(await tab()).toBe('outside');
+  }
+});
+
+test('a panel ID made from an alias of the row key gives the tab list one stop', async () => {
+  const source = `component App:
+  view:
+    column:
+      row role="tablist" aria-label="Views":
+        button "One" role="tab" aria-selected=true aria-controls="panel-a"
+        button "Two" role="tab" aria-selected=false aria-controls="panel-b"
+      for item in ["a", "b"] key=item:
+        let local = item
+        column role="tabpanel" id=("panel-" + local):
+          text item
+`;
+  for (const mode of modes) {
+    const out = accepted(await publish(mode, source, undefined, undefined, undefined, undefined,
+      {web_mounted_references:true}));
+    await open(out, {ready:'document.querySelectorAll("[role=tab][aria-controls]").length===2'});
+    expect(await evaluate('[...document.querySelectorAll("[role=tab]")].map(t=>t.tabIndex)'), mode).toEqual([0,-1]);
   }
 });

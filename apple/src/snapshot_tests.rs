@@ -137,6 +137,21 @@ fn a_nodes_place_follows_the_applied_scenes_order() {
             (&exchanged as *const Revision).cast()
         ));
         assert_eq!(places(h), [1, 2, 3, 0, -1]);
+        // The shift for 9 would put 8 at an occupied but incorrect position.
+        let mut mixed = scene(3, [3, 9]);
+        mixed.nodes.swap(1, 2);
+        assert!(exact_snapshot_apply(h, ptr::from_ref(&mixed).cast()));
+        assert_eq!(places(h), [1, 2, 3, 0, -1]);
+        let empty = Revision {
+            header: Header {
+                revision: 4,
+                roots: 0,
+                ..mixed.header
+            },
+            ..Revision::default()
+        };
+        assert!(exact_snapshot_apply(h, ptr::from_ref(&empty).cast()));
+        assert_eq!(places(h), [-1; 5]);
         exact_snapshot_free(h);
     }
 }
@@ -995,8 +1010,9 @@ fn snapshot_delta_entries_dfs_all_and_post_burst_trim_hold() {
         let _ = exact_snapshot_order(snap, &mut ord_len);
         assert_eq!(ord_len, 301);
         let mut name_len = 0usize;
-        let _ = exact_snapshot_name(snap, 3, &mut name_len);
+        let name = exact_snapshot_name(snap, 3, &mut name_len);
         assert_eq!(name_len, 1024);
+        assert_eq!(name, exact_snapshot_text(snap, 3, &mut name_len));
         let mut ent_len = 0usize;
         let ent_ptr = exact_snapshot_entries(snap, &mut ent_len);
         let burst_entries = core::slice::from_raw_parts(ent_ptr, ent_len).to_vec();

@@ -5,11 +5,14 @@ type Token = { id: string, label: string, active: bool }
 
 component App:
   state tokens: Token[32] = [Token(id="deck-1", label="Study", active=true), Token(id="deck-2", label="Study", active=true), Token(id="tag", label="Tag", active=true)]
+  state scope = "deck"
   state query = "海辺"
   state log = ""
   state mounted = true
   state visible = true
   state accept = true
+  action choose(value: string):
+    scope = value
   action mount:
     mounted = !mounted
   action toggle:
@@ -33,18 +36,31 @@ component App:
           header:
             h2 "Decks"
             if mounted:
-              input id="q" type="search" value=query input=edit aria-label="Search" testId="toolbar"
+              input id="q" list="filters" type="search" value=query input=edit aria-label="Search" testId="toolbar"
               select multiple display=(visible ? "flex" : "none") change=filters aria-controls="q" toolbarPlacement="search":
                 for t in tokens key=t.id:
                   option t.label value=t.id selected=t.active
+              select value=scope change=choose aria-label="Search in" aria-controls="q" toolbarPlacement="search":
+                option "This Deck" value="deck"
+                option "All Decks" value="all"
           if mounted:
-            input id="inline" type="search" value=query input=edit aria-label="Inline" testId="inline" width=175 height=32 direction="rtl" letter-spacing=2 decorations=TextDecorations(value=query, spans=[TextDecorationSpan(name="highlight", start=0, end=1)])
+            input id="inline" list="inlineFilters" type="search" value=query input=edit aria-label="Inline" testId="inline" width=175 height=32 direction="rtl" letter-spacing=2 decorations=TextDecorations(value=query, spans=[TextDecorationSpan(name="highlight", start=0, end=1)])
             select multiple display=(visible ? "flex" : "none") change=filters aria-controls="inline" toolbarPlacement="search":
               for t in tokens key=t.id:
                 option t.label value=t.id selected=t.active
+              option "Locked" value="locked" selected=false
+              option "Decline" value="decline" selected=false
+          datalist id="inlineFilters":
+            option "Locked" value="locked" disabled=true
+            option "Tag" value="tag"
+            option "Decline" value="decline"
+            option "海辺仮名候補" value="text"
+          datalist id="filters":
+            option "Tag" value="tag"
           button "Mount" press=mount testId="mount"
           button "Visibility" press=toggle testId="toggle"
           button "Reset" press=reset testId="reset"
+          text scope testId="scope"
           text log testId="log"
           list virtualized=true width=180 height=32 estimated-item-height=32:
             for row in [1] key=row:

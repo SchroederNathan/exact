@@ -8,6 +8,8 @@ export default {
   shaders: 'lit 3D models and tone mapping in fixture.wasm',
   start: options => ({}),
   keys: {},
+  // A person can also give the app a .glb, whose larger pictures the page makes smaller.
+  glb: { large_pictures: 'shrink' },
   // The stable standard library is not built for size.
   allowances: { stable: { sort: 16_682 } },
   // Names a delivery still holds until the engine's owners of them change. Each list only falls.

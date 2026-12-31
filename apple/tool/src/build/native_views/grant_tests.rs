@@ -662,3 +662,59 @@ fn two_providers_cannot_both_receive_a_spotlight_selection() {
         "{error}"
     );
 }
+
+#[test]
+fn age_range_signs_only_for_a_linked_call_and_reads_link_no_sheet() {
+    use exact_module_schema::local::age_range::PACKAGE_ID;
+
+    let app = tempfile::tempdir().unwrap();
+    let fixture = root().join("modules/packages/age-range/tests/search");
+    fs::copy(fixture.join("app.json"), app.path().join("app.json")).unwrap();
+    let entry = app.path().join("app.contract");
+    let compile = |source: &str| {
+        fs::write(&entry, source).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        ios(&plan, app.path()).unwrap()
+    };
+    let signs = |packages: &Packages| {
+        let app = packages.ios_entitlements(
+            &Default::default(),
+            "dev.example.access",
+            SdkTarget::Device,
+            false,
+            false,
+        );
+        serde_json::to_value(&app.devices).unwrap()["com.apple.developer.declared-age-range"]
+            == true
+    };
+    let plain = compile(&format!(
+        "use requestAgeRange from \"{PACKAGE_ID}\"\ncomponent App:\n  view:\n    text \"Local\"\n"
+    ));
+    assert!(!plain.selected() && !signs(&plain));
+    let reads = compile(&format!(
+        r#"use isEligibleForAgeFeatures, AgeEligibility from "{PACKAGE_ID}"
+component App:
+  resource check = isEligibleForAgeFeatures() as shape AgeEligibility
+  view:
+    text check.status
+"#
+    ));
+    assert!(signs(&reads));
+    let provider = &reads.providers[0];
+    assert_eq!(provider.sources.len(), 2);
+    assert!(provider
+        .sources
+        .iter()
+        .any(|p| p.ends_with("Eligibility.swift")));
+    assert!(!provider.bindings.contains("requestAgeRange"));
+    let all = compile(&fs::read_to_string(fixture.join("app.contract")).unwrap());
+    assert!(signs(&all));
+    assert!(all.providers[0]
+        .sources
+        .iter()
+        .any(|p| p.ends_with("Request.swift")));
+}

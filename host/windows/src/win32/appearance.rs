@@ -2,7 +2,8 @@
 //!
 //! The window's thread writes them. The engine reads them at each turn.
 use super::*;
-use display::paint::Contrast;
+use crate::newest::Newest;
+use display::paint::{Contrast, Desktop};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     Arc, Mutex,
@@ -16,7 +17,7 @@ pub(super) const RESCALE: u32 = WM_APP + 45;
 pub(crate) struct Look {
     /// The system's text scale in percent. Zero reads as 100.
     text: AtomicU32,
-    contrast: Mutex<Option<Contrast>>,
+    colours: Newest<Desktop>,
     active: AtomicBool,
     /// The person turned the animations of windows off.
     #[cfg(feature = "motion")]
@@ -175,25 +176,6 @@ fn still() -> bool {
     read != 0 && animates == 0
 }
 
-/// How long the display shows one frame, in milliseconds.
-#[cfg(feature = "motion")]
-pub(super) fn frame_time() -> f64 {
-    use windows_sys::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
-    let mut timing = DWM_TIMING_INFO {
-        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
-        ..Default::default()
-    };
-    let read = unsafe { DwmGetCompositionTimingInfo(null_mut(), &mut timing) };
-    let rate = timing.rateRefresh;
-    let frame = 1000. * f64::from(rate.uiDenominator) / f64::from(rate.uiNumerator);
-    let sane = read >= 0 && (1. ..=100.).contains(&frame);
-    if sane {
-        frame
-    } else {
-        1000. / 60.
-    }
-}
-
 fn contrast() -> Option<Contrast> {
     high_contrast().then(|| Contrast {
         window: system(COLOR_WINDOW),
@@ -263,7 +245,12 @@ impl Look {
     }
 
     /// `turns` is whether the app reads how the display is turned.
-    pub(super) fn watch(self: &Arc<Self>, hwnd: HWND, turns: bool) -> Option<Watch> {
+    pub(super) fn watch(
+        self: &Arc<Self>,
+        settings: Option<UISettings>,
+        hwnd: HWND,
+        turns: bool,
+    ) -> Option<Watch> {
         if turns {
             let shown = monitor(hwnd);
             let now = turn(shown);
@@ -273,12 +260,11 @@ impl Look {
             let now = now.unwrap_or_else(upright) | READS;
             self.turn.store(now, Ordering::Release);
         }
-        *self.contrast.lock().unwrap() = contrast();
         #[cfg(feature = "motion")]
         self.still.store(still(), Ordering::Release);
         self.active
             .store(unsafe { GetForegroundWindow() } == hwnd, Ordering::Release);
-        let settings = theme::settings().ok()?;
+        let settings = settings?;
         self.read_text(&settings);
         let (look, window) = (Arc::downgrade(self), hwnd as usize);
         let changed = TypedEventHandler::<UISettings, _>::new(move |source, _| {
@@ -304,8 +290,32 @@ impl Look {
         (turn != 0).then_some(turn & !READS)
     }
 
+    pub(super) fn read_colours(&self, settings: Option<&UISettings>) -> bool {
+        use windows::UI::ViewManagement::UIColorType;
+        use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
+        crate::colours::update(
+            &self.colours,
+            contrast,
+            || {
+                let colour = settings?.GetColorValue(UIColorType::Accent).ok()?;
+                Some([colour.R, colour.G, colour.B])
+            },
+            || {
+                let mut argb = 0;
+                let mut opaque = 0;
+                (unsafe { DwmGetColorizationColor(&mut argb, &mut opaque) } >= 0).then_some(argb)
+            },
+        )
+    }
+
     /// True when the engine has something new to read.
-    pub(super) fn message(&self, hwnd: HWND, message: u32, wparam: WPARAM) -> bool {
+    pub(super) fn message(
+        &self,
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        settings: Option<&UISettings>,
+    ) -> bool {
         match message {
             // A window can move to a display that is turned another way.
             WM_DISPLAYCHANGE | WM_MOVE if self.turn().is_some() => {
@@ -327,9 +337,11 @@ impl Look {
             }
             #[cfg(feature = "place")]
             WM_TIMECHANGE => !self.moved.swap(true, Ordering::AcqRel),
-            WM_SYSCOLORCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => {
-                let now = contrast();
-                let changed = std::mem::replace(&mut *self.contrast.lock().unwrap(), now) != now;
+            WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_SYSCOLORCHANGE
+            | WM_SETTINGCHANGE
+            | WM_THEMECHANGED => {
+                let changed = self.read_colours(settings);
                 #[cfg(feature = "motion")]
                 let changed = {
                     let now = still();
@@ -350,7 +362,10 @@ impl Look {
         display: &mut Display<C>,
         minimized: bool,
     ) -> Result<(), String> {
-        display.host.set_contrast(*self.contrast.lock().unwrap());
+        let colours = self.colours.get();
+        display.host.set_desktop(colours);
+        #[cfg(feature = "forms")]
+        display.follow_keyboard(self.active.load(Ordering::Acquire));
         #[cfg(feature = "motion")]
         display.reduce_motion(self.stands_still(), minimized)?;
         if let Some(turn) = self.turn() {

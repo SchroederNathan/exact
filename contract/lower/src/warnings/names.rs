@@ -423,6 +423,8 @@ impl<'a> Names<'a> {
                         }
                     }
                     Ok(control) => self.unnamed(control, positional, attrs, children, at),
+                    // The option rows expose a bound list's primary action.
+                    Err(_) if tag == "list" && super::has(attrs, "bind") => None,
                     Err(_) if !super::has(attrs, "press") || hidden_mark(tag, attrs) => None,
                     Err(None) => Some((
                         "lower-press-not-control",

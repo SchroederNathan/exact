@@ -158,11 +158,17 @@ extension SessionView {
     guard let scene = snapshot, let stop = focusedControl(scene),
       let group = focusGrid(self, scene, stop.id), let at = group.around(stop)
     else { return }
-    let rtl = (scene.node(group.id)?.flags ?? 0) & SceneFlag.layoutRtl != 0
+    // The group's layout flag can describe scrolling. Compare the ends of this row in the window.
+    func runsLeft() -> Bool {
+      guard let first = views[(at.before.last ?? stop).id],
+        let last = views[(at.after.last ?? stop).id], first !== last
+      else { return false }
+      return first.convert(first.bounds, to: nil).midX > last.convert(last.bounds, to: nil).midX
+    }
     let next: FocusStop?
     switch key.input {
-    case UIKeyCommand.inputLeftArrow: next = (rtl ? at.after : at.before).first
-    case UIKeyCommand.inputRightArrow: next = (rtl ? at.before : at.after).first
+    case UIKeyCommand.inputLeftArrow: next = (runsLeft() ? at.after : at.before).first
+    case UIKeyCommand.inputRightArrow: next = (runsLeft() ? at.before : at.after).first
     case UIKeyCommand.inputUpArrow: next = at.up.first
     case UIKeyCommand.inputDownArrow: next = at.down.first
     case UIKeyCommand.inputHome:

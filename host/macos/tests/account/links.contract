@@ -1,0 +1,48 @@
+routes nav:
+  notes "/":
+    note "/notes/:id"
+
+type Note = { id: string, title: string, updatedAt: number }
+type Clock = { epochAtZero: number }
+type Account = { state: string, subject: string, error: string }
+type Outcome = { ok: bool, code: string, message: string, retryable: bool }
+collection notes: Note key id origin:
+  order (updatedAt desc)
+  partition account keep-sealed
+
+component Settings:
+  resource wall = exactTime() as shape Clock
+  resource account = exactAccount() as shape Account
+  mutation login as shape Outcome
+  mutation logout as shape Outcome
+  state selected: string? = none
+  state folders = ["Inbox", "Archive"]
+  action enter:
+    send login = exactSignIn()
+  action leave:
+    send logout = exactSignOut()
+  action clear:
+    selected = none
+  action save:
+    let folder = match selected { case some(id) => id, case none => "-" }
+    write saved = notes.add(Note(title=folder, updatedAt=(wall.epochAtZero + performanceNow())))
+  view:
+    column gap=8:
+      if account.state == "signed-in":
+        button "Save" press=save testId="save"
+        list virtualized=true height=120 estimated-item-height=40:
+          for setting in notes:
+            text setting.title height=40
+        button "Sign out" press=leave testId="sign-out"
+      else:
+        button "Sign in" press=enter testId="sign-in"
+      text (match selected { case some(id) => id, case none => "-" }) testId="selection"
+      link href="/notes/new" target="_blank" testId="new":
+        text "New note"
+      list virtualized=true bind=selected height=96 estimated-item-height=48:
+        for folder in folders key=folder:
+          row height=48 testId=folder:
+            text folder width=160
+            link href="/notes/42" target="_blank" testId=`open-${folder}`:
+              text "Open"
+      button "Clear" press=clear testId="clear"

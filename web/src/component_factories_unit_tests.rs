@@ -1100,6 +1100,60 @@ if (!walk(root).includes('1 56 1')) throw Error(walk(root));
     );
 }
 
+/// Both bodies write more than the four slots from which a body on its own queues pairs.
+#[test]
+fn a_shared_action_commits_between_the_many_writes_of_its_caller() {
+    let app = r#"{"app":{"name":"Calls","id":"dev.example.calls"}}"#;
+    let steps = (1..=15)
+        .map(|i| format!("    let v{i} = v{} + 1\n", i - 1))
+        .collect::<String>();
+    let source = format!(
+        r#"component App:
+  state count = 1
+  state before = 0
+  state after = 0
+  state a = 0
+  state b = 0
+  state c = 0
+  state d = 0
+  action add(v0: number):
+{steps}    if count > 0:
+      count = count + v15
+      a = 5
+      b = 6
+      c = 7
+      d = 8
+  action first:
+    let was = count
+    before = was
+    if count > 0:
+      a = 1
+      b = 2
+    add(2)
+    a = 3
+    after = was
+  action second:
+    add(3)
+  view:
+    column:
+      button "First" press=first
+      button "Second" press=second
+      text `${{before}} ${{count}} ${{after}} ${{a}}${{b}}${{c}}${{d}}`
+"#
+    );
+    let js = extract_scripts(&component_page(app, &source));
+    assert_eq!(js.matches("function _a0(").count(), 1);
+    super::component_dom::run(
+        &js,
+        r#"
+buttons(root)[0].onclick(ev());
+if (!walk(root).includes('1 18 1 3678')) throw Error(walk(root));
+buttons(root)[1].onclick(ev());
+if (!walk(root).includes('1 36 1 5678')) throw Error(walk(root));
+"#,
+    );
+}
+
 /// Each page says the same with the call as with the statements of the action in its place.
 #[test]
 fn a_shared_action_call_keeps_the_page_that_its_statements_need() {

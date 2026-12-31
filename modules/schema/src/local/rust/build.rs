@@ -20,6 +20,8 @@ pub const LATER: &str = include_str!("../../../../rust-runtime/later.rs");
 pub const STREAM: &str = include_str!("../../../../rust-runtime/stream.rs");
 /// `json.rs`, for a host that sends a call as text.
 pub const JSON: &str = include_str!("../../../../rust-runtime/json.rs");
+/// `picture.rs`, for a host that shows what the provider decodes.
+pub const PICTURE: &str = include_str!("../../../../rust-runtime/picture.rs");
 
 #[derive(Debug)]
 pub struct Provider {

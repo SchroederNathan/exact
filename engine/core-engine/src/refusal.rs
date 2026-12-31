@@ -13,21 +13,26 @@ use exact_engine_api::{Refusal, Verdict};
 use exact_plan::{ActionsId, Plan};
 
 exact_core::layout_diagnostics! {
-    pub(super) fn describe_insets<const DATA: bool, const SELECT: u32>(
-        error: &mut String, session: &exact_core_plan::Session<DATA, SELECT>,
-    ) {
+    /// The warning for the last turn if a box in it did not settle with the insets it reads.
+    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+    pub(super) fn unsettled_insets<const DATA: bool, const SELECT: u32>(
+        session: &exact_core_plan::Session<DATA, SELECT>,
+    ) -> Option<String> {
         use core::fmt::Write;
-        let Some(driver) = session.core().layout_driver() else { return };
-        for &(id, index, before, after) in driver.inset_changes() {
+        let changes = session.core().layout_driver()?.inset_changes();
+        let key = LayoutRefusalKey::UnstableInsets;
+        let mut line = (!changes.is_empty()).then(|| format!("{}: {}", key.key(), key.fix()))?;
+        for &(id, index, before, after) in changes {
             let edge = ["top", "right", "bottom", "left", "keyboard"][index];
             match session.display_site(id).1 {
-                Some(name) => write!(error, " Reader `{name}`"),
-                None => write!(error, " Reader {}.{}", id.slot, id.generation),
+                Some(name) => write!(line, " Reader `{name}`"),
+                None => write!(line, " Reader {}.{}", id.slot, id.generation),
             }.unwrap();
             let from = f64::from(before) / 64.;
             let to = f64::from(after) / 64.;
-            write!(error, " {edge} {from} → {to} pt.").unwrap();
+            write!(line, " {edge} {from} → {to} pt.").unwrap();
         }
+        Some(line)
     }
 }
 
@@ -78,12 +83,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let name = self.plan.str(self.plan.action(action).name);
             why = format!("Action `{name}` refused because of {why}");
         }
-        let error = format!("turn CommitRefused. {why}");
-        exact_core::layout_diagnostics! {
-            let mut error = error;
-            describe_insets(&mut error, session);
-        }
-        Some(error)
+        Some(format!("turn CommitRefused. {why}"))
     }
 
     /// Why the last turn refused the payload of a module's view event.

@@ -556,8 +556,11 @@ fn seeded_android_rotation_checks_the_guard_and_selects_every_moving_arm() {
 }
 
 #[test]
-fn android_links_transforms_for_the_percentages_of_a_gesture_box() {
+fn android_links_transforms_for_sticky_boxes_and_percentage_translations() {
     for (place, moves) in [
+        (r#"position="sticky" top=0"#, true),
+        (r#"position=(on ? "sticky" : "static") top=0"#, true),
+        (r#"position="absolute" top=0"#, false),
         (r#"translate="50% 3px""#, true),
         (r#"translate=(on ? "9px 3px" : "0px 50%")"#, true),
         ("class=(on ? Share : Plain)", true),

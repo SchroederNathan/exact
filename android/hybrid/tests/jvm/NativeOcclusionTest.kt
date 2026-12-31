@@ -367,7 +367,7 @@ internal object NativeOcclusionTest {
         for (alpha in listOf(0f, 0.5f, 1f)) {
             fade.opacityOverride = alpha
             host.sync()
-            requireEquals(if (alpha < 1f) View.VISIBLE else View.GONE, nvCont.visibility, "card at $alpha")
+            requireEquals(View.VISIBLE, nvCont.visibility, "card at $alpha")
         }
         canvasView.samples = emptyMap()
         // Move native view into circular card's transparent corner -> exposed to TalkBack again!

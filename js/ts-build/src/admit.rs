@@ -36,7 +36,7 @@ const B64_LUT: [i8; 128] = {
     table
 };
 
-fn decode_segment(segment: &str, offsets: &mut [i64; 5]) -> Option<usize> {
+pub(crate) fn decode_segment(segment: &str, offsets: &mut [i64; 5]) -> Option<usize> {
     let (mut value, mut shift, mut field) = (0i64, 0, 0);
     for byte in segment.bytes() {
         if byte >= 128 {
@@ -176,6 +176,12 @@ fn decode_line_origins_compact<'a>(
         }
         let hint = hints.get_mut(line).ok_or_else(malformed_map)?;
         offsets[0] = 0;
+        // Bun starts a line with the place where the line before it ended.
+        let indent: usize = lines[line]
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .map(char::len_utf16)
+            .sum();
         for segment in segments.split(',') {
             let fields = decode_segment(segment, &mut offsets).ok_or_else(malformed_map)?;
             let origin = if fields == 1 {
@@ -189,7 +195,7 @@ fn decode_line_origins_compact<'a>(
             if *hint != Some(AppAuthored) {
                 *hint = Some(origin);
             }
-            if fields >= 4 && locs[line].is_none() {
+            if fields >= 4 && (locs[line].is_none() || offsets[0] <= indent as i64) {
                 locs[line] = Some((
                     offsets[1] as u32,
                     (offsets[2] as u32) + 1,

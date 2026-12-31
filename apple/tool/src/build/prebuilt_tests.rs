@@ -113,6 +113,47 @@ fn authored_inert_is_selected_from_the_compiled_prop() {
 }
 
 #[test]
+#[cfg(unix)]
+fn only_the_host_of_an_app_that_asks_for_it_has_the_uniform_renderer() {
+    for kind in [ResidentKind::Core, ResidentKind::Calls] {
+        let [platform, own] = [false, true].map(|uniform| {
+            let recipe = Recipe {
+                uniform,
+                ..Recipe::new(kind)
+            };
+            let cargo = recipe.cargo_args("out").join(" ");
+            let flags = cargo + " " + &recipe.ordinary_swift_selection();
+            let parts = ["exact_tier2_text", "/uniform-text", "-D UNIFORM", "Metal"];
+            (recipe.archive(), parts.map(|part| flags.contains(part)))
+        });
+        assert_eq!((platform.1, own.1), ([false; 4], [true; 4]));
+        assert_ne!(platform.0, own.0);
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_edit_of_the_uniform_renderer_changes_only_the_key_of_its_host() {
+    let key = |uniform, edited| {
+        let recipe = Recipe {
+            uniform,
+            ..Recipe::LIVE
+        };
+        let read = |file: &Path| {
+            let mut bytes = fs::read(file)?;
+            if edited && file.ends_with("uniform/apple/src/view.rs") {
+                bytes.push(b'\n');
+            }
+            Ok(bytes)
+        };
+        recipe.key(read).unwrap().key
+    };
+    assert_eq!(key(false, false), key(false, true));
+    assert_ne!(key(true, false), key(true, true));
+    assert_ne!(key(true, false), key(false, false));
+}
+
+#[test]
 fn app_specific_canvas_hosts_omit_the_shared_hidden_projection() {
     let caltrain = contract::compile_path(&root().join("apps/caltrain/app.contract")).unwrap();
     assert!(!crate::selection::accessibility_hidden(&caltrain));

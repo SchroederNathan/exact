@@ -1,0 +1,27 @@
+use isEligibleForAgeFeatures, AgeEligibility, requiredRegulatoryFeatures, AgeRequirements, requestAgeRange, AgeRangeResult from "@exact/age-range"
+type Page = { hasFocus: bool }
+
+component App:
+  resource page = exactPage() as shape Page
+  resource eligibility = isEligibleForAgeFeatures() as shape AgeEligibility
+  resource rules = requiredRegulatoryFeatures() as shape AgeRequirements
+  mutation answer as shape AgeRangeResult
+  action recheck:
+    refresh eligibility
+    refresh rules
+  task returned when page.hasFocus key=page.hasFocus:
+    change(recheck)
+  action ask:
+    send answer = requestAgeRange(ageGates=[13, 16, 18])
+  view:
+    column:
+      text eligibility.status testId="eligibility"
+      text rules.status testId="rules"
+      button "Share age range" press=ask testId="ask"
+      match answer:
+        some(value):
+          text value.status testId="result"
+          if value.status == "shared":
+            text `${value.lowerBound ?? 0}` testId="minimum"
+        none:
+          text "Local search"

@@ -14,16 +14,16 @@ internal class SplashExit(
 ) {
     private var ready = false
     private var removeView: (() -> Unit)? = null
+    private var hideCopy: (() -> Unit)? = null
     private val dismiss = Runnable { finish() }
     var backgroundCleared = false
         private set
 
-    // Both windows can commit. A timeout releases only the splash.
+    // Both windows can commit.
     private var firstFrame: Runnable? = Runnable {
         if (!backgroundCleared) {
             backgroundCleared = true
             clearBackground()
-            finish()
         }
     }
 
@@ -38,7 +38,18 @@ internal class SplashExit(
             if (root != null && root.kind == KIND_BOX && !root.isDialogRoot && root.children.isEmpty()) return null
         }
         firstFrame = null
+        hideCopy?.invoke()
+        hideCopy = null
+        finish()
         return frame
+    }
+
+    /**
+     * Android added its splash to the window, which `hide` hides. It gives that to the app some frames later, in
+     * [handoff], and the page can be there before.
+     */
+    fun attached(hide: () -> Unit) {
+        if (hasPage) hide() else hideCopy = hide
     }
 
     fun handoff(separateWindow: Boolean = false, remove: () -> Unit) {
@@ -60,14 +71,14 @@ internal class SplashExit(
 }
 
 /**
- * Hides the splash that Android adds to a window that `hasPage` already. Android can take its own splash window away a
- * frame before this one is drawn, and the page would show, then be covered again.
+ * Hides the splash that Android adds to a window once that has the page. Android can take its own splash window away a
+ * frame before this one is drawn, and a page that is there already would show, then be covered again.
  */
 @TargetApi(31)
-internal fun hideLateSplash(window: Window, hasPage: () -> Boolean) {
+internal fun hideLateSplash(window: Window, exit: SplashExit) {
     (window.decorView as ViewGroup).setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
         override fun onChildViewAdded(parent: View, child: View) {
-            if (child is SplashScreenView && hasPage()) child.visibility = View.INVISIBLE
+            if (child is SplashScreenView) exit.attached { child.visibility = View.INVISIBLE }
         }
 
         override fun onChildViewRemoved(parent: View, child: View) = Unit

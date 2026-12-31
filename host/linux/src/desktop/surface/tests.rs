@@ -486,10 +486,10 @@ theme
     assert_eq!(runs[0], runs[1]);
 }
 
-/// `auto` gives up the accent around it: a box and a canvas go back to the design's accent, or
-/// to the desktop's when the design has none. Outside a scope both show the default blue.
+/// The desktop's accent is `AccentColor` where neither the design nor an `accent-color` gives one.
+/// A box, a canvas and the ink on the accent agree, and a new accent reaches them with one page.
 #[test]
-fn seeded_a_canvas_in_an_automatic_accent_matches_its_box() {
+fn seeded_a_canvas_and_its_box_take_the_accent_of_the_desktop() {
     let source = r##"component App:
   view:
     column:
@@ -504,12 +504,21 @@ component Pair:
     column:
       box width=20 height=10 background-color="AccentColor"
       canvas surface=left(tint=color("AccentColor")) width=20 height=10
+      box width=20 height=10 background-color="AccentColorText"
+      canvas surface=left(tint=color("AccentColorText")) width=20 height=10
 "##;
-    let own = "forma t\n\ntheme\n  AccentColor = light-dark(#ffffff, #0055cc)\n";
+    const BLACK: u32 = 0x000000ff;
+    const WHITE: u32 = 0xffffffff;
+    let own = "forma t\n\ntheme\n  AccentColor = -exact-platform-color(ios systemTealColor, light-dark(#ffffff, #0055cc))\n  AccentColorText = #fefefe\n";
     let none = "forma t\n\ntheme\n  board = #fafafa\n";
-    for (design, colours) in [
-        (own, [0x0055ccff, 0x0055ccff]),
-        (none, [0x68a5feff, 0xe95420ff]),
+    for (design, first, second) in [
+        (own, [0x0055ccff, 0xfefefeff], None),
+        (
+            "forma t\n\ntheme\n  AccentColor = #0055cc\n",
+            [0x0055ccff, WHITE],
+            None,
+        ),
+        (none, [0xffcc00ff, BLACK], Some([0x9141acff, WHITE])),
     ] {
         plan_worker(designed(design, source), |input, pages| {
             let mut window = Window {
@@ -519,16 +528,63 @@ component Pair:
                 passed: Vec::new(),
             };
             // A page has its boxes only when one of them changed, so the scheme changes too.
-            let system = appearance::System {
-                dark: true,
-                accent: Some(0xe95420ff),
-                ..Default::default()
+            let accent = |rgba| {
+                let system = appearance::System {
+                    dark: true,
+                    accent: Some(rgba),
+                    ..Default::default()
+                };
+                input.send(Action::Appearance(system)).unwrap();
             };
-            input.send(Action::Appearance(system)).unwrap();
-            window.until(|page| page.palette.system_accent.is_some());
-            assert_eq!(window.colours(), [colours, colours].map(Vec::from));
+            accent(0xffcc00ff);
+            window.until(|page| page.palette.dark);
+            let twice = |pair: [u32; 2]| [pair, pair].concat();
+            assert_eq!(window.colours(), [twice(first), twice(first)]);
+            let Some(second) = second else { return };
+            assert!(window.next().is_none());
+            window.passed.clear();
+            accent(0x9141acff);
+            window.until(|page| !boxes(page).is_empty());
+            assert!(window.next().is_none());
+            let heard = window.passed.iter().map(|pass| match pass {
+                Pass::Args(_, args) => colour(args),
+                _ => panic!("only colours changed"),
+            });
+            assert_eq!(heard.collect::<Vec<_>>(), twice(second));
+            assert_eq!(boxes(&window.page), twice(second));
         });
     }
+}
+
+/// A token with a colour of another platform is its fallback here, in a box and in a canvas.
+#[test]
+fn seeded_a_canvas_gets_the_fallback_of_a_platform_colour_as_its_box_does() {
+    let design = "forma t
+
+theme
+  board = -exact-platform-color(ios systemTealColor, macos systemTealColor, light-dark(#30b0c7, #40c8e0))
+";
+    let source = r#"component App:
+  view:
+    column:
+      text "Ready"
+      box width=20 height=10 background-color="board"
+      canvas surface=left(tint=color("board")) width=20 height=10
+      column color-scheme="dark":
+        box width=20 height=10 background-color="board"
+        canvas surface=left(tint=color("board")) width=20 height=10
+"#;
+    plan_worker(designed(design, source), |input, pages| {
+        let mut window = Window {
+            input,
+            pages,
+            page: Frame::default(),
+            passed: Vec::new(),
+        };
+        window.shows("Ready");
+        let colours = vec![0x30b0c7ff, 0x40c8e0ff];
+        assert_eq!(window.colours(), [colours.clone(), colours]);
+    });
 }
 
 /// A state that changes an argument and the scheme around the canvas reaches the surface as one,

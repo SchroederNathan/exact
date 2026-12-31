@@ -426,17 +426,20 @@ impl Body {
     }
 }
 
+pub(crate) type Memo = HashMap<(u32, usize), Checked<Expr>>;
+
 #[derive(Default)]
 struct Lowering {
     used: BTreeMap<usize, usize>,
     // Cache pure values and refusals. A refusal stops the enclosing body,
     // so there are no stages to replay. Depth keeps the expansion limit.
-    memo: HashMap<(u32, usize), Checked<Expr>>,
+    memo: Memo,
     live: bool,
+    called_function: bool,
 }
 
 pub(crate) fn lower(plan: &Plan, code: Code) -> Checked<Body> {
-    lower_at(plan, code, None, 0, &mut Lowering::default())
+    root(plan, code, None, false)
 }
 
 /// The witness lowers all derives without arguments. Reuse pure values and
@@ -459,16 +462,31 @@ pub(crate) fn text(plan: &Plan, code: Code) -> Checked<Option<String>> {
 }
 
 pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body> {
-    lower_at(plan, code, Some(args), 0, &mut Lowering::default())
+    root(plan, code, Some(args), false)
 }
 
 /// Lower for the script of a page without a router, which also prints the calls in `live_call`.
 pub(crate) fn live(plan: &Plan, code: Code, args: Option<&[Expr]>) -> Checked<Body> {
+    root(plan, code, args, plan.router.is_none())
+}
+
+fn root(plan: &Plan, code: Code, args: Option<&[Expr]>, live: bool) -> Checked<Body> {
     let mut ctx = Lowering {
-        live: plan.router.is_none(),
+        live,
         ..Lowering::default()
     };
-    lower_at(plan, code, args, 0, &mut ctx)
+    if args.is_some() {
+        return lower_at(plan, code, args, 0, &mut ctx);
+    }
+    // A live script accepts extra calls. Keep those expressions out of ordinary labels.
+    let cache = &plan.facts.scalar_derives[usize::from(live)];
+    ctx.memo = cache.take();
+    let result = lower_at(plan, code, None, 0, &mut ctx);
+    // A function can select helpers for the script that asks for it.
+    if !ctx.called_function {
+        cache.set(ctx.memo);
+    }
+    result
 }
 
 fn scalar_slot(plan: &Plan, id: u32) -> bool {
@@ -514,6 +532,7 @@ fn live_call(f: Stdlib) -> bool {
             | ToUpperCase
             | Normalize
             | FoldAccents
+            | FoldLatinAccents
             | ReplaceAll
             | EncodeURIComponent
             | ToFixed
@@ -889,6 +908,7 @@ fn lower_at(
                 continue;
             }
             Opcode::CallFn => {
+                ctx.called_function = true;
                 let row = plan.functions.get(id as usize).ok_or("function index")?;
                 let args = operands(&mut frame.stack, usize::from(row.arity))?;
                 Expr::ArithmeticFn(expr::arithmetic_fn(plan, row)?, args)

@@ -15,7 +15,7 @@ gate = false
 daily = true
 
 package = "exact-static-web"
-paths = ["web/src", "web/tests/run_time_dial.rs", "web/tests/run-time-dial-browser.test.mjs", "web/tests/mode-pins/publications.mjs", "color/src/dial.rs", "contract/syntax/src/scope/dials.rs", "contract/cli/src/dials.rs", "tools/browser", "package.json", "bun.lock"]
+paths = ["web/src", "web/tests/run_time_dial.rs", "web/tests/run-time-dial-browser.test.mjs", "web/tests/mode-pins/publications.mjs", "web/tests/support/differential.mjs", "color/src/dial.rs", "contract/syntax/src/scope/dials.rs", "contract/cli/src/dials.rs", "tools/browser", "package.json", "bun.lock"]
 requires = ["command -v bun"]
 
 reason = "Check in browsers that a slider changes the colours that follow a design's dial, to the colours the design was checked with, with one style write for each step, and that a kept hue is on the first painted frame."

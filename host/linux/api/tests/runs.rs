@@ -21,3 +21,22 @@ fn a_shared_run_takes_no_transition() {
     assert!(expanded.contains("Text inside a paragraph"), "{expanded}");
     assert_eq!(check("text", 2).unwrap_err().to_string(), expanded);
 }
+
+#[test]
+fn visibility_fade_plays_on_desktop() {
+    let source = r#"keyframes fadeAway:
+  from opacity=1 visibility="visible"
+  to opacity=0 visibility="hidden"
+
+component App:
+  view:
+    column:
+      text "x" animation="fadeAway 600ms both"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let missing = exact_linux_api::window_links(&plan)
+        .admit(&plan)
+        .unwrap()
+        .missing;
+    assert!(missing.is_empty(), "{missing:?}");
+}

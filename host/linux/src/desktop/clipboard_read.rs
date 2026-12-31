@@ -860,7 +860,7 @@ mod tests {
     #[ignore = "requires a GTK display with xdotool"]
     #[cfg(all(feature = "clipboard", feature = "clipboard-rich", feature = "origin"))]
     fn another_app_reads_what_a_window_with_a_collection_copies() {
-        use crate::desktop::{origin::tests::clipboard::Notes, worker::Action};
+        use crate::desktop::{origin::tests::linked::Notes, worker::Action};
         if let Some(file) = std::env::var_os(READER) {
             return read_as_another_app(&file);
         }

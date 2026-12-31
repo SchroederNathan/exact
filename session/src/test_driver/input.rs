@@ -37,7 +37,11 @@ pub(super) fn run(
     hint: impl Fn(&str) -> String,
 ) -> Result<(), String> {
     if requests
-        && (target(step).is_some() || matches!(step, Step::Back { .. } | Step::Burst { .. }))
+        && (target(step).is_some()
+            || matches!(
+                step,
+                Step::Back { .. } | Step::Burst { .. } | Step::Capture { .. }
+            ))
     {
         take_requests(client, faults)?;
     }
@@ -106,6 +110,9 @@ pub(super) fn post(client: &Client, step: &Step, event: Event, wait: bool) -> Re
                 "picking several files on {target:?} requires multiple=true"
             ))
         }
+        (Step::Capture { id, path, clip, .. }, Answer::Verdict(Verdict::Dropped)) => Err(format!(
+            "No pending captureScreenshot matches {id:?} and {path:?} with clip {clip:?}. Check the element id, its capture handler, the path and the clip."
+        )),
         (Step::Emit { .. }, Answer::Verdict(verdict)) => Err(emit::refusal(client, verdict)?),
         // Only a refused commit ties a recorded cause to this input.
         (_, Answer::Verdict(Verdict::CommitRefused)) => Err(match refusal_cause(client)? {

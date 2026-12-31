@@ -152,9 +152,9 @@ impl<C: Cipher> KeptFiles<C> {
 mod installed {
     use super::{Cipher, KeptFiles};
     #[cfg(feature = "ibex-carrier")]
-    use exact_core_engine::ibex_carrier::capsec_secrets::SecretStore;
-    #[cfg(feature = "ibex-carrier")]
     use exact_core_engine::ibex_carrier::IbexAppCarrier;
+    #[cfg(feature = "ibex-carrier")]
+    use exact_service_secrets::SecretStore;
     use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
 

@@ -17,7 +17,7 @@ final class ReadingTextModule: ExactModule {
   }
 }
 
-private struct Part {
+private struct Part: Equatable {
   let id: String
   let range: NSRange
 }
@@ -63,6 +63,62 @@ private final class Document {
   }
 }
 
+// TextKit lays out the original paragraph. Selection and accessibility read the backing
+// store, which has a square for each hidden UTF-16 unit to preserve range offsets.
+private final class Blanks: NSObject, NSTextContentStorageDelegate {
+  let source: NSString
+  let parts: [Part]
+  let placeholder: String
+
+  init(_ document: Document, parts: [Part], placeholder: String) {
+    source = document.text as NSString
+    self.parts = parts
+    self.placeholder = placeholder
+  }
+
+  var storageText: String {
+    var units = Array((source as String).utf16)
+    for part in parts {
+      for index in part.range.location..<NSMaxRange(part.range) {
+        // Keep the paragraph boundaries that TextKit requests from its delegate.
+        if let scalar = UnicodeScalar(units[index]), CharacterSet.newlines.contains(scalar) {
+          continue
+        }
+        units[index] = 0x25A1
+      }
+    }
+    return String(decoding: units, as: UTF16.self)
+  }
+
+  func textContentStorage(_ storage: NSTextContentStorage, textParagraphWith range: NSRange)
+    -> NSTextParagraph?
+  {
+    guard NSMaxRange(range) <= source.length, let text = storage.textStorage else { return nil }
+    let paragraph = NSMutableAttributedString(string: source.substring(with: range))
+    text.enumerateAttributes(in: range) { attributes, subrange, _ in
+      paragraph.setAttributes(
+        attributes,
+        range: NSRange(
+          location: subrange.location - range.location, length: subrange.length))
+    }
+    return NSTextParagraph(attributedString: paragraph)
+  }
+
+  func label(_ range: NSRange) -> String {
+    guard range.location != NSNotFound, NSMaxRange(range) <= source.length else { return "" }
+    let result = NSMutableString(string: source.substring(with: range))
+    for part in parts.reversed() {
+      let overlap = NSIntersectionRange(part.range, range)
+      if overlap.length > 0 {
+        result.replaceCharacters(
+          in: NSRange(
+            location: overlap.location - range.location, length: overlap.length), with: placeholder)
+      }
+    }
+    return result as String
+  }
+}
+
 final class Sentence: LocalReadingText_ReadingText {
   private let page = ReadingView()
   private var props: Props?
@@ -81,6 +137,7 @@ final class Sentence: LocalReadingText_ReadingText {
   private var body: BodyFont?
   private var label: (line: NSAttributedString, visible: Int)?
   private var reported = CGSize.zero
+  private var blanks: Blanks?
   private var marks: [Part] = []
   private var color: Ink?
   override var view: ExactNativeView { page }
@@ -111,29 +168,59 @@ final class Sentence: LocalReadingText_ReadingText {
       #endif
     case let raw?: ink = try paint(raw, field: "color")
     }
-    // Canonically equivalent bases can have different span offsets.
-    let sameRuns = props?.runs.elementsEqual(next.runs) {
-      $0 == $1 && $0.base.utf16.elementsEqual($1.base.utf16)
+    // Contract keys preserve their bytes. Span offsets refer to the original UTF-16 base.
+    let sameRuns = props?.runs.elementsEqual(next.runs) { old, new in
+      old.id.utf8.elementsEqual(new.id.utf8) && old.base.utf16.elementsEqual(new.base.utf16)
+        && old.reading == new.reading
+        && old.spans.elementsEqual(new.spans) {
+          $0.start == $1.start && $0.end == $1.end && $0.id.utf8.elementsEqual($1.id.utf8)
+        }
     }
     let replace = sameRuns != true || props?.singleLine != next.singleLine
     if replace { document = try Document(next.runs) }
+    let previousBlanks = blanks
+    updateBlanks(next, replace: replace)
+    let replaceText = replace || blanks !== previousBlanks
     let restyle =
-      replace || props?.scale != next.scale || typography != nextFont
+      replaceText || props?.scale != next.scale || typography != nextFont
       || props?.color != next.color
     typography = nextFont
     foreground = ink
-    let reveal = restyle || props?.revealed != next.revealed
+    let reveal =
+      restyle
+      || props?.revealed.elementsEqual(next.revealed) {
+        $0.utf8.elementsEqual($1.utf8)
+      } != true
     props = next
     guard let document else { return }
-    let marked = Set(next.highlighted ?? [])
-    marks = (document.bases + document.spans).filter { marked.contains($0.id) }
+    let marked = Set((next.highlighted ?? []).map { Data($0.utf8) })
+    marks =
+      marked.isEmpty
+      ? [] : (document.bases + document.spans).filter { marked.contains(Data($0.id.utf8)) }
     color = fill
     if restyle || (reveal && next.singleLine) {
-      style(replace: replace)
+      style(replace: replaceText)
     } else if reveal {
       annotate()
     }
     page.refresh()
+  }
+
+  private func updateBlanks(_ next: Props, replace: Bool) {
+    guard let document, let hidden = next.hiddenSpans, !hidden.isEmpty else {
+      blanks = nil
+      return
+    }
+    let sameIDs = props?.hiddenSpans?.elementsEqual(hidden) { $0.utf8.elementsEqual($1.utf8) }
+    if !replace, sameIDs == true, props?.placeholder == next.placeholder { return }
+    let ids = Set(hidden.map { Data($0.utf8) })
+    let parts = document.spans.filter { ids.contains(Data($0.id.utf8)) }
+    let placeholder = next.placeholder.flatMap { $0.isEmpty ? nil : $0 } ?? "□"
+    if parts.isEmpty {
+      blanks = nil
+    } else if replace || blanks?.parts != parts || blanks?.placeholder != placeholder {
+      blanks = Blanks(document, parts: parts, placeholder: placeholder)
+    }
   }
 
   private func style(replace: Bool, traitsChanged: Bool = false) {
@@ -148,7 +235,11 @@ final class Sentence: LocalReadingText_ReadingText {
     paragraph.lineSpacing = room
     page.inset(room)
     let storage = page.storage
-    if replace { page.clearSelection() }
+    if replace {
+      page.clearSelection()
+      let content = page.text.textLayoutManager?.textContentManager as? NSTextContentStorage
+      content?.delegate = props.singleLine ? nil : blanks
+    }
     page.setSingleLine(props.singleLine)
     storage.beginEditing()
     if props.singleLine {
@@ -162,7 +253,7 @@ final class Sentence: LocalReadingText_ReadingText {
             return unit
           }, as: UTF16.self))
     } else if replace {
-      storage.mutableString.setString(document.text)
+      storage.mutableString.setString(blanks?.storageText ?? document.text)
     }
     var attributes: [NSAttributedString.Key: Any] = [
       .font: font, .foregroundColor: foreground ?? page.ink, .paragraphStyle: paragraph,
@@ -179,15 +270,17 @@ final class Sentence: LocalReadingText_ReadingText {
 
   private func annotate() {
     guard let document, let props else { return }
-    let visible = Set(props.revealed)
+    let visible = Set(props.revealed.map { Data($0.utf8) })
     let storage = page.storage
     storage.beginEditing()
     var spoken: [String] = []
     for (base, reading) in document.readings {
       var attributes: [CFString: Any] = [kCTRubyAnnotationSizeFactorAttributeName: props.scale]
-      if visible.contains(base.id) {
+      if !visible.isEmpty && visible.contains(Data(base.id.utf8)) {
         if !props.singleLine {
-          spoken.append("\((document.text as NSString).substring(with: base.range)) \(reading)")
+          let name =
+            blanks?.label(base.range) ?? (document.text as NSString).substring(with: base.range)
+          spoken.append("\(name) \(reading)")
         }
       } else {
         attributes[kCTForegroundColorAttributeName] = Ink.clear.cgColor
@@ -255,6 +348,14 @@ final class Sentence: LocalReadingText_ReadingText {
       let visible = fit(line, document: document, width: page.bounds.width)
       label?.visible = visible
     }
+    if let blanks, let manager = page.text.textLayoutManager {
+      // A foreground attribute in storage would break one ruby into separate annotations.
+      for part in blanks.parts {
+        if let range = textRange(part, manager) {
+          manager.addRenderingAttribute(.foregroundColor, value: Ink.clear, for: range)
+        }
+      }
+    }
     let size = CGSize(width: page.bounds.width, height: max(1, ceil(page.measuredHeight)))
     if reported != size {
       reported = size
@@ -262,13 +363,19 @@ final class Sentence: LocalReadingText_ReadingText {
     }
   }
 
-  private func boxes(_ part: Part, _ visit: (CGRect) -> Void) {
+  private func textRange(_ part: Part, _ manager: NSTextLayoutManager) -> NSTextRange? {
     let end = label?.visible ?? page.storage.length
-    guard part.range.location < end, let manager = page.text.textLayoutManager,
+    guard part.range.location < end,
       let a = manager.location(manager.documentRange.location, offsetBy: part.range.location),
-      let b = manager.location(a, offsetBy: min(part.range.length, end - part.range.location)),
-      let range = NSTextRange(location: a, end: b)
-    else { return }
+      let b = manager.location(a, offsetBy: min(part.range.length, end - part.range.location))
+    else { return nil }
+    return NSTextRange(location: a, end: b)
+  }
+
+  private func boxes(_ part: Part, _ visit: (CGRect) -> Void) {
+    guard let manager = page.text.textLayoutManager, let range = textRange(part, manager) else {
+      return
+    }
     manager.enumerateTextSegments(in: range, type: .standard, options: .rangeNotRequired) {
       _, rect, _, _ in
       visit(rect.offsetBy(dx: self.page.origin.x, dy: self.page.origin.y))
@@ -277,6 +384,19 @@ final class Sentence: LocalReadingText_ReadingText {
   }
 
   func draw(_ context: CGContext, accent: Ink) {
+    drawHighlights(context, accent: accent)
+    if let blanks {
+      context.setFillColor((foreground ?? page.ink).cgColor)
+      for part in blanks.parts {
+        boxes(part) { rect in
+          context.fill(
+            CGRect(x: rect.minX + 1, y: rect.maxY - 2, width: max(0, rect.width - 2), height: 1))
+        }
+      }
+    }
+  }
+
+  private func drawHighlights(_ context: CGContext, accent: Ink) {
     guard !marks.isEmpty, let font = body else { return }
     context.setFillColor((color ?? accent.withAlphaComponent(0.25)).cgColor)
     for part in marks {
@@ -290,6 +410,12 @@ final class Sentence: LocalReadingText_ReadingText {
     context.fillPath()
   }
 
+  var accessibleText: String? {
+    blanks.map { $0.label(NSRange(location: 0, length: $0.source.length)) }
+  }
+
+  var maskedText: ((NSRange) -> String)? { blanks?.label }
+
   func lookupActions<Action>(
     addingTo actions: [Action]?, make: (String, @escaping () -> Bool) -> Action
   ) -> [Action]? {
@@ -297,7 +423,7 @@ final class Sentence: LocalReadingText_ReadingText {
     let text = document.text as NSString
     var result = actions ?? []
     for (index, span) in document.spans.enumerated() {
-      let name = "\(text.substring(with: span.range)) \(index + 1)"
+      let name = "\(blanks?.label(span.range) ?? text.substring(with: span.range)) \(index + 1)"
       result.append(
         make(name) { [weak self, weak document] in
           // VoiceOver can keep an action after the view has changed sentences.

@@ -1,0 +1,21 @@
+[package]
+name = "exact-service-files"
+description = "Engine-free app folders, bundled assets, picked-file leases, OPFS-compatible private files, and OS file/folder watchers for compiled app code (LLP 1279 step 5)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+bench = false
+
+[features]
+default = ["watch"]
+watch = ["dep:notify"]
+
+[dependencies]
+notify = { version = "9.0.0", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

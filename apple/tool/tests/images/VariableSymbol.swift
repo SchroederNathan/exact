@@ -1,5 +1,6 @@
 extension ImageLoadMain {
   static func checkVariableSymbol() {
+    checkSymbolModes()
     checkSymbol("wifi", variable: true)
     checkSymbol("star", variable: false)
   }
@@ -66,6 +67,75 @@ extension ImageLoadMain {
     }
     check(image(1).size.height < image(2).size.height, "small is not smaller")
     check(image(2).size.height < image(3).size.height, "large is not larger")
+  }
+
+  @MainActor static func checkSymbolModes() {
+    guard #available(iOS 26, macOS 26, *) else {
+      var style = ExactSceneImageStyle()
+      style.symbol_rendering = 2 << 5 | 2 << 7
+      precondition(symbolPaint(style, .red, "heart", nil) == nil)
+      return
+    }
+    let frame = CGRect(x: 0, y: 0, width: 64, height: 64)
+    let host = SessionView(frame: frame)
+    let snap = host.snapshot!
+    let view = SceneImageView(frame: frame)
+    host.addSubview(view)
+    host.views[1] = view
+    snap.nodes[1] = ExactSceneNode(node: 1, generation: 1)
+    snap.names[1] = "Progress"
+    snap.fonts[1] = .systemFont(ofSize: 48)
+    let renderer = UIGraphicsImageRenderer(size: frame.size)
+    func pixels(_ name: String, _ level: Float, _ flags: UInt32) -> Data {
+      snap.setSource(1, kind: 2, source: name)
+      snap.styles[1] = ExactSceneImageStyle(
+        tint: 1, light: 0xff00_00ff, dark: 0x00ff_00ff, symbol_rendering: flags,
+        palette_count: (level.bitPattern + 1) << 2)
+      if name == "flame.fill" {
+        snap.styles[1]?.tint = 0
+        snap.styles[1]?.symbol_ink = (1...255).map { UInt32($0) }.first {
+          nativeSymbolInk($0) == .systemOrange
+        }!
+      }
+      host.imageFace(1)
+      check(host.views[1] === view && view.frame == frame, "mode replaced or moved the image")
+      check(view.accessibilityLabel == "Progress", "mode lost the label")
+      return renderer.image { view.layer.render(in: $0.cgContext) }.pngData()!
+    }
+    let draw: UInt32 = 2 << 5
+    let first = SceneButton(type: .system)
+    let second = SceneButton(type: .system)
+    func update(_ button: SceneButton, _ name: String, _ value: Float) {
+      snap.setSource(1, kind: 2, source: name)
+      snap.styles[1] = ExactSceneImageStyle(
+        tint: 1, light: 0xff00_00ff, dark: 0xff00_00ff, symbol_rendering: draw,
+        palette_count: (value.bitPattern + 1) << 2)
+      var ids: [UInt32] = [100, 1]
+      check(host.buttonSymbolUpdate(snap, &ids, button), "button lost the level")
+      check(!button.symbolPainted && button.symbolTint != nil, "draw took over button ink")
+    }
+    update(first, "heart", 0)
+    let probe = SymbolDrawingSupport.check("heart", host)
+    update(second, "wifi", 0.5)
+    update(first, "heart", 1)
+    check(
+      SymbolDrawingSupport.check("heart", host) === probe,
+      "a level change repeated the draw probe")
+    let frames = [Float(0), 1, 0.5].map { pixels("heart", $0, draw) }
+    precondition(Set(frames).count == 3, "draw ignored progress")
+    precondition(pixels("heart", 0.5, 1 << 5) != frames.last!, "mode kept the drawn heart")
+    precondition(pixels("heart", 0.5, draw) == frames.last!, "draw did not return")
+    let wifi = pixels("wifi", 0.5, 1 << 5)
+    precondition(pixels("wifi", 0.5, draw) == wifi, "a color-only symbol lost its level")
+    for appearance in [UIUserInterfaceStyle.light, .dark] {
+      host.traitOverrides.userInterfaceStyle = appearance
+      host.updateTraitsIfNeeded()
+      view.updateTraitsIfNeeded()
+      check(view.traitCollection.userInterfaceStyle == appearance, "wrong symbol appearance")
+      let flat = pixels("flame.fill", 0.5, 1 << 7)
+      precondition(pixels("flame.fill", 0.5, 2 << 7) != flat, "gradient stayed flat")
+      precondition(pixels("flame.fill", 0.5, 1 << 7) == flat, "flat kept the gradient")
+    }
   }
 
   static func checkSymbol(_ name: String, variable: Bool) {

@@ -142,7 +142,11 @@ impl Cells {
             return;
         }
         for node in nodes {
-            if let Some(mask) = mask_for(&self.fields, node.declaration) {
+            // A kept row brings its implied fields, which are its last.
+            let last = node.fields.last().map(|(field, _)| *field);
+            let mask = mask_for(&self.fields, node.declaration)
+                .filter(|&mask| last != properties(mask).last().map(|p| Field::Style(p, false)));
+            if let Some(mask) = mask {
                 for prop in properties(mask) {
                     let value = match prop {
                         P::SHRINK => Value::Number(0.0),
@@ -161,6 +165,13 @@ pub(crate) fn authored(program: &dyn Any) -> &dyn Any {
     program
         .downcast_ref::<Cells>()
         .map_or(program, |c| c.program.as_ref())
+}
+
+/// Supply the implied fields of `nodes`, which the authored program rendered.
+pub(crate) fn pad(program: &dyn Any, nodes: &mut [Node<Value>]) {
+    if let Some(cells) = program.downcast_ref::<Cells>() {
+        cells.apply(nodes);
+    }
 }
 
 /// The margins of a windowed section between two others. No margin collapses across the slots.

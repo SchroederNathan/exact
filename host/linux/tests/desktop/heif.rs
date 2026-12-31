@@ -60,6 +60,22 @@ fn seeded_photo_turns_and_mirrors_as_its_file_says() {
 }
 
 #[test]
+fn seeded_photo_shows_the_colours_of_its_profile() {
+    // 64 by 64 of (62, 130, 127) in sRGB, stored in Display P3 as (80, 128, 126).
+    let bytes = include_bytes!("../photos/wide.heic");
+    if !available("HEIC", bytes) {
+        return;
+    }
+    let (raster, _) = installed(bytes, 32).unwrap();
+    let right = |pixel: &[u8; 4]| {
+        let expected = [62_u8, 130, 127, 255];
+        pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3)
+    };
+    let pixels = raster.rgba.as_chunks::<4>().0;
+    assert!(pixels.iter().all(right), "{:?}", pixels[0]);
+}
+
+#[test]
 fn seeded_photo_above_the_limit_is_refused_before_a_decoder_sees_it() {
     // 6000 by 4000. A decoder that ran would name the packages or succeed.
     let error = installed(include_bytes!("../photos/large.heic"), 32);
@@ -262,6 +278,8 @@ fn seeded_window_decodes_one_photo_at_a_time() {
             source: serial.to_string(),
             serial,
             cover: (0, 0),
+            #[cfg(not(feature = "uniform"))]
+            far: false,
             #[cfg(feature = "providers")]
             decoder: None,
             codec: codec.clone(),
@@ -292,6 +310,8 @@ fn seeded_photo_still_decodes_after_a_decoder_panicked() {
         source: "a.heic".into(),
         serial: 0,
         cover: (0, 0),
+        #[cfg(not(feature = "uniform"))]
+        far: false,
         #[cfg(feature = "providers")]
         decoder: None,
         codec,
@@ -320,6 +340,8 @@ fn a_module_gets_a_photo_only_if_the_installed_codec_cannot_read_it() {
             source: "app:/data/modules/still/photo.heic".into(),
             serial: 1,
             cover: (100, 100),
+            #[cfg(not(feature = "uniform"))]
+            far: false,
             codec: Codec::decoding(codec),
             decoder: Some(decoder.clone()),
             events: events.clone(),

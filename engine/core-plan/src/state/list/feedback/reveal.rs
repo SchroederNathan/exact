@@ -28,14 +28,17 @@ fn align(block: &str, from: f64, [start, end]: [f64; 2]) -> f64 {
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
-    /// A scroller's scroll padding, or a target's scroll margin, above and below. For a
-    /// horizontal list, left and right.
-    pub(super) fn clearance(&self, id: SlotId, margin: bool, across: bool) -> [f64; 2] {
-        let [above, right, below, left] = scroll_edges(&self.core, id, margin);
-        let edges = if across {
-            [left, right]
-        } else {
+    /// The scroll padding of a list, or the scroll margin of a target in it, at the edge where
+    /// the list starts and at its end.
+    pub(super) fn clearance(&self, list: SlotId, target: Option<SlotId>) -> [f64; 2] {
+        let id = target.unwrap_or(list);
+        let [above, right, below, left] = scroll_edges(&self.core, id, target.is_some());
+        let edges = if !self.lists_across(list) {
             [above, below]
+        } else if self.strip_leftward(list) {
+            [right, left]
+        } else {
+            [left, right]
         };
         edges.map(|edge| f64::from(edge) / 64.)
     }
@@ -77,7 +80,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // The host needs the target in the window that a longer margin would take it out of.
         let [above, below] = margins.map(|edge| edge.min(height).max(top - bottom));
         let span = [top - above, bottom + below];
-        let clear = self.clearance(id, false, self.list(id)?.options.across());
+        let clear = self.clearance(id, None);
         Some(edges(height, span, clear))
     }
 
@@ -150,7 +153,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let margins = if bare {
             [0.; 2]
         } else {
-            self.clearance(target, true, across)
+            self.clearance(id, Some(target))
         };
         // The answer to a request in flight moves AppKit's clip and mounts the rows there. During
         // a gesture AppKit puts off following the end, and the reveal's frame has to cancel that.

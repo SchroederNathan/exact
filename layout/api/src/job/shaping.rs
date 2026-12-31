@@ -100,25 +100,12 @@ impl ShapePost for Posting {
     }
 }
 
-impl<T: LayoutTree> LayoutJob<T> {
-    /// Attach a session-local synchronous shaper used by transactional revalidation
-    /// when a Tier-2 inline frame requests glyph shaping (`LLP 1186.003` D4).
-    /// Leaving this `None` preserves the Tier-1 `UnlinkedSolver("shaping")` refusal.
-    pub fn set_shaper(&mut self, shaper: Option<Box<dyn Shaper>>) {
-        self.state.shaper = shaper;
-    }
-
-    /// Borrow interned line records from the job's fragment arena.
-    pub fn with_lines<R>(&self, id: LinesId, read: impl FnOnce(&[LineRecord]) -> R) -> R {
-        self.state.arena.with_lines(id, read)
-    }
-
+impl JobState {
     fn reset_frame_shaping(&self, frame: &mut ActiveFrame, cap: usize) {
         if frame.shaping.len() <= 8 {
             frame.shaping.clear();
         } else {
-            self.state
-                .arena
+            self.arena
                 .retire_values(core::mem::take(&mut frame.shaping));
         }
         frame.shaping.reserve(cap);
@@ -127,13 +114,13 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// Resolve a `FrameStep::Shape` synchronously through the session-local shaper.
     /// Returns `false` when no shaper is linked so callers emit `UnlinkedSolver("shaping")`.
     pub(crate) fn shape_sync(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) -> bool {
-        if self.state.shaper.is_none() {
+        if self.shaper.is_none() {
             return false;
         }
         let frame = w.stack.last_mut().unwrap();
         self.reset_frame_shaping(frame, inputs.len());
-        let shaper = self.state.shaper.as_mut().unwrap();
-        let serial = self.state.serial;
+        let shaper = self.shaper.as_mut().unwrap();
+        let serial = self.serial;
         for (_, input) in inputs {
             let req = input.request();
             let result = if !req.is_valid() {
@@ -151,10 +138,24 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
         true
     }
+}
+
+impl<T: LayoutTree> LayoutJob<T> {
+    /// Attach a session-local synchronous shaper used by transactional revalidation
+    /// when a Tier-2 inline frame requests glyph shaping (`LLP 1186.003` D4).
+    /// Leaving this `None` preserves the Tier-1 `UnlinkedSolver("shaping")` refusal.
+    pub fn set_shaper(&mut self, shaper: Option<Box<dyn Shaper>>) {
+        self.state.shaper = shaper;
+    }
+
+    /// Borrow interned line records from the job's fragment arena.
+    pub fn with_lines<R>(&self, id: LinesId, read: impl FnOnce(&[LineRecord]) -> R) -> R {
+        self.state.arena.with_lines(id, read)
+    }
 
     pub(super) fn start_post(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) {
         let frame = w.stack.last_mut().unwrap();
-        self.reset_frame_shaping(frame, inputs.len());
+        self.state.reset_frame_shaping(frame, inputs.len());
         w.requested = inputs.len();
         w.received = 0;
         w.posting = Some(Box::new(Posting {

@@ -25,6 +25,8 @@ use std::{
 
 /// What a view reaches of its origin.
 pub(crate) trait Shown {
+    #[cfg(feature = "account-modules")]
+    fn modules(&mut self, mount: u64) -> Option<&mut dyn crate::modules::Modules>;
     #[cfg(feature = "account-streams")]
     fn connect(
         &mut self,
@@ -45,6 +47,12 @@ pub(crate) trait Shown {
 impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> Shown
     for AccountOrigin<B, D, W>
 {
+    #[cfg(feature = "account-modules")]
+    fn modules(&mut self, mount: u64) -> Option<&mut dyn crate::modules::Modules> {
+        self.engine_for(mount).ok()?;
+        Some(self)
+    }
+
     fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String> {
         AccountOrigin::engine_for(self, mount)
     }
@@ -227,6 +235,68 @@ pub use streams::*;
 
 include!("../../src/origin_view.rs");
 
+#[cfg(feature = "account-modules")]
+pub(crate) mod modules {
+    use super::*;
+    use crate::modules::{Modules, Operation};
+    use exact_apple_session::app_modules::{Cancel, Receive};
+
+    impl View {
+        fn modules(&mut self) -> Option<&mut dyn Modules> {
+            let mount = self.mount;
+            self.origin().modules(mount)
+        }
+    }
+
+    entry!(exact_account_view_registration(v, len: &mut usize) -> *const u8 {
+        // A null pointer asks the host to retry at the door's deadline. An
+        // empty slice refuses the call and all actions queued for it.
+        v.output = match v.modules().map(|m| m.registration()) {
+            Some(Ok(login)) => login.into_bytes(),
+            Some(Err(exact_auth_door::Unheld::Busy)) => {
+                *len = 0;
+                return ptr::null();
+            }
+            _ => Vec::new(),
+        };
+        *len = v.output.len();
+        v.output.as_ptr()
+    });
+
+    entry!(exact_origin_modules_take(v, owner: *mut c_void, _activated: bool, receive: Receive, cancel: Cancel) -> () {
+        if let Some(m) = v.modules() {
+            for notice in m.take() {
+                notice.send(owner, receive, cancel);
+            }
+        }
+    });
+
+    entry!(exact_origin_modules_live(v, ticket: u64) -> bool {
+        v.modules().is_some_and(|m| m.perform(ticket, Operation::Live))
+    });
+
+    entry!(exact_origin_modules_issuer(v, ticket: u64, len: &mut usize) -> *const u8 {
+        let name = v.modules().and_then(|m| m.issuer(ticket)).unwrap_or_default();
+        v.output = name.as_bytes().to_vec();
+        *len = v.output.len();
+        v.output.as_ptr()
+    });
+
+    entry!(exact_origin_modules_retire(v, ticket: u64) -> bool {
+        v.modules().is_some_and(|m| m.perform(ticket, Operation::Retire))
+    });
+
+    entry!(exact_origin_modules_publish(v, ticket: u64, bytes: *const u8, len: usize, take: &mut bool) -> bool {
+        *take = !bytes.is_null() && v.modules().is_some_and(|m| m.perform(ticket, Operation::Sample(slice::from_raw_parts(bytes, len))));
+        *take
+    });
+
+    entry!(exact_origin_modules_reply(v, ticket: u64, success: bool, bytes: *const u8, len: usize) -> bool {
+        let body = if bytes.is_null() { &[] } else { slice::from_raw_parts(bytes, len) };
+        v.modules().is_some_and(|m| m.perform(ticket, Operation::Reply(success, body)))
+    });
+}
+
 #[cfg(any(test, exact_restoration_state))]
 entry!(exact_account_view_waiting_for_login(v) -> bool {
     v.origin().waiting_for_login()
@@ -273,6 +343,8 @@ entry!(exact_account_view_live_clock(v, now: extern "C" fn() -> f64) -> bool {
     v.verdict(remedy, |engine| engine.live_clock(Box::new(clock)), &[Verdict::Accepted])
 });
 
+entry!(exact_account_view_clock_origin(view) -> f64 { view.base });
+
 entry!(exact_account_view_deadline(v, now: f64, at: *mut f64, leeway: *mut f64) -> bool {
     let due = v.call(|engine| {
         if !engine.is_open() {
@@ -314,13 +386,18 @@ entry!(exact_account_view_frame_counts(v, counts: *const exact_apple_session::Fr
 });
 
 #[cfg(exact_wall_clock)]
-entry!(exact_account_view_refresh_wall_clock(v) -> i32 {
+entry!(exact_account_view_refresh_wall_clock(v, clock_changed: bool) -> i32 {
     let mut ran = false;
     let changed = v.call(|engine| {
         let before = engine.next_turn_index();
         let mut sample = Ok(false);
         engine.measured(|core| {
-            sample = core.refresh_place();
+            // Pair both clock readings after measured has drained pending input.
+            sample = if clock_changed {
+                core.refresh_wall_clock()
+            } else {
+                core.refresh_place()
+            };
             match sample {
                 Ok(true) => Verdict::Accepted,
                 Ok(false) => Verdict::Idle,

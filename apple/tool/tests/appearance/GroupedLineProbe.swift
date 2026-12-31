@@ -4,8 +4,17 @@ let groupedSeparatorEnd: CGFloat = 20
 
 func suppressLayerActions(_ layer: CALayer) {}
 
-enum SceneTable: UInt32 { case site, imagesource, href, entry }
+enum SceneTable: UInt32 { case site, imagesource, href, entry, routesource, paint }
+struct ExactSceneRouteSource {
+  var node: UInt32 = 20
+  var source: UInt32
+}
+struct SceneRevision {
+  var sites: [ExactSceneSite] = []
+  var route_sources: [ExactSceneRouteSource] = []
+}
 struct ExactSceneEntry {
+  var node: UInt32 = 20
   var visit: UInt64
   var modal_group: UInt32 = 0
 }
@@ -62,6 +71,7 @@ final class Snapshot {
   func role(_ id: UInt32) -> SceneRole { id == 11 ? .listitem : .none }
   var raw: Snapshot { self }
   let visit = UInt64.max - 7
+  var source: UInt32?
   var path = "/one"
   var links: [UInt64: String] = [2: "/one", 3: "/two"]
   var rows: [UInt32] = [2, 3, 4]
@@ -88,13 +98,17 @@ final class Snapshot {
     }
   }
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
+  var filledCount = false
   var arrow = false
   var disclosure = "chevron.forward+fill"
   var boxed = false
   var sourceKind: UInt32 = 2
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .paint: return id == 18 && filledCount ? ExactScenePaint() as? T : nil
     case .entry: return nil
+    case .routesource:
+      return id == 20 ? source.map { ExactSceneRouteSource(source: $0) } as? T : nil
     case .href: return links[UInt64(id)].map { _ in ExactSceneHref(external: 0) } as? T
     case .site: return marks[id].map { ExactSceneSite(node: id, grouped_edges: $0) } as? T
     case .imagesource:
@@ -112,7 +126,7 @@ extension GroupedLines {
   @MainActor func apply(
     _ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>
   ) {
-    apply(host, snapshot, touched, ancestors, [])
+    apply(host, snapshot, touched, ancestors, SceneRevision())
   }
 }
 
@@ -217,7 +231,7 @@ final class List: UIScrollView {
     // A border that only hides a line names its row in the site records and nowhere else.
     for (mark, line) in [(UInt32(1), 76..<342), (5, nil), (1, 76..<342)] {
       scene.marks[3] = mark
-      painter.apply(host, scene, [], [], [scene.row(3, .site)!])
+      painter.apply(host, scene, [], [], SceneRevision(sites: [scene.row(3, .site)!]))
       check(20..<342, line)
     }
     scene.marks[4] = 3
@@ -398,6 +412,21 @@ final class List: UIScrollView {
       detail.pushViewController(UIViewController(), animated: false)
       refreshSidebar(host, primary, detail, force: false)
       precondition(first.subviews.first === plate)
+      scene.path = "/one/cards?q=owl"
+      refreshSidebar(host, primary, detail, force: true)
+      precondition(!first.accessibilityTraits.contains(.selected))
+      scene.source = 2
+      painter.apply(
+        host, scene, [], [], SceneRevision(route_sources: [scene.row(20, .routesource)!]))
+      precondition(first.accessibilityTraits.contains(.selected), "cards lost the selected deck")
+      scene.source = 4
+      painter.apply(
+        host, scene, [], [], SceneRevision(route_sources: [scene.row(20, .routesource)!]))
+      precondition(!first.accessibilityTraits.contains(.selected))
+      scene.source = nil
+      scene.path = "/one"
+      painter.apply(host, scene, [20], [])
+      precondition(first.accessibilityTraits.contains(.selected))
       host.chromeRow.implicit_backgrounds = 1
       scene.links[3] = "/one"
       painter.apply(host, scene, [3], [9])
@@ -442,6 +471,34 @@ final class List: UIScrollView {
           }
         }
       }
+      scene.filledCount = true
+      count.textColor = .white
+      count.backgroundColor = .systemRed
+      count.textAlignment = .center
+      count.frame = CGRect(x: 0, y: 0, width: 42, height: 22)
+      count.layer.cornerRadius = 11
+      count.clipsToBounds = true
+      let renderer = UIGraphicsImageRenderer(size: count.bounds.size)
+      for style in [UIUserInterfaceStyle.light, .dark] {
+        for contrast in [UIAccessibilityContrast.normal, .high] {
+          count.overrideUserInterfaceStyle = style
+          count.traitOverrides.accessibilityContrast = contrast
+          count.traitCollection.performAsCurrent {
+            func pixels() -> Data {
+              renderer.pngData { count.layer.render(in: $0.cgContext) }
+            }
+            refreshSidebar(host, primary, nil, force: true)
+            let plain = pixels()
+            refreshSidebar(host, primary, detail, force: true)
+            precondition(first.accessibilityTraits.contains(.selected))
+            precondition(!count.isHighlighted && pixels() == plain, "selected badge changed")
+          }
+        }
+      }
+      count.backgroundColor = nil
+      scene.filledCount = false
+      refreshSidebar(host, primary, detail, force: true)
+      precondition(count.isHighlighted)
       resetInspectorCard(host, 18, count)
       precondition(!count.isHighlighted && count.highlightedTextColor == nil, "recycled count")
       refreshSidebar(host, primary, detail, force: true)

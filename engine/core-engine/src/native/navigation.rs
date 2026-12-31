@@ -1,5 +1,6 @@
 //! The navigation tree of a scene: its routes, their bars and the controls in them.
 use super::*;
+use std::rc::Rc;
 
 mod items;
 #[cfg(exact_route_flights)]
@@ -74,7 +75,8 @@ pub(crate) struct NavUpdate {
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavProps>,
+    /// A staged copy shares each node with the published tree until an update changes it.
+    pub(crate) nodes: BTreeMap<u32, Rc<NavProps>>,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -362,7 +364,7 @@ impl Navigation {
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
-        let held = self.nodes.entry(node).or_default();
+        let held = Rc::make_mut(self.nodes.entry(node).or_default());
         if held.name != update.props.name {
             remove_named_node(&mut self.names, held.name.take(), node);
             if let Some(name) = &update.props.name {
@@ -381,7 +383,7 @@ impl Navigation {
         #[cfg(exact_route_flights)]
         self.shared.set(node, None);
         self.routes.remove(&node);
-        let name = self.nodes.remove(&node).and_then(|n| n.name);
+        let name = self.nodes.remove(&node).and_then(|n| n.name.clone());
         remove_named_node(&mut self.names, name, node);
     }
 
@@ -400,22 +402,6 @@ impl Navigation {
         })
     }
 
-    /// The page beneath the page `key` in the same stack.
-    fn beneath(key: u64, sides: &Sides) -> Option<&exact_scene::Entry> {
-        let page = &sides.entries.get(&key)?.0;
-        sides
-            .entries
-            .values()
-            .map(|(entry, _)| entry)
-            .filter(|entry| {
-                entry.outlet == page.outlet
-                    && entry.modal_group == page.modal_group
-                    && entry.presented_stack == page.presented_stack
-                    && entry.stack_order() < page.stack_order()
-            })
-            .max_by_key(|entry| entry.stack_order())
-    }
-
     /// The element that a route's page grows out of, on the page beneath in the same stack.
     fn source_beneath(
         &self,
@@ -426,7 +412,7 @@ impl Navigation {
         sides: &Sides,
     ) -> Option<u32> {
         let named = self.names.get(name)?;
-        let beneath = Self::beneath(route.key?, sides)?;
+        let beneath = crate::routing::source_page(route.key?, &sides.entries, true)?;
         let root = numbers.resolve(reader, beneath.node)?;
         let mut found = named.iter().copied();
         found.find(|&node| node_in_subtree(reader, numbers, node, root))
@@ -606,7 +592,25 @@ impl Navigation {
             let large = shape.as_ref().is_some_and(|s| s.level == 1);
             let heading = shape.as_ref().and_then(|s| s.heading);
             let subtitle = shape.as_ref().and_then(|s| s.subtitle).unwrap_or(0);
-            let title_mode = if large {
+            let style = if cfg!(any(not(exact_core_product), exact_bar_placement)) && header != 0 {
+                numbers.resolve(reader, header).and_then(|slot| {
+                    let props = reader.get(slot)?.properties.carried()?;
+                    match props.get(PropId::ToolbarPlacement as u16) {
+                        Some(Value::Str(s)) if *s == "editor" => Some(3),
+                        Some(Value::Str(s)) if *s == "browser" => Some(4),
+                        _ => None,
+                    }
+                })
+            } else {
+                None
+            };
+            let customization = tree.customization_id(header);
+            // UIKit draws the editor title itself. Keep the ordinary inline title on iPhone.
+            let title_mode = if customization.is_some() {
+                0
+            } else if let Some(mode) = style {
+                mode
+            } else if large {
                 1
             } else if LEADING_TITLES
                 // The segments take the title's place.
@@ -689,7 +693,7 @@ impl Navigation {
                             {
                                 continue;
                             }
-                            if let Some((mut item, spec)) =
+                            if let Some((mut item, mut spec)) =
                                 tree.bar_item(sides, id, r.node, header, ordinal, flags)
                             {
                                 if cfg!(any(not(exact_core_product), exact_header_default))
@@ -699,6 +703,14 @@ impl Navigation {
                                         .is_some_and(|row| is_return_default(&row.properties))
                                 {
                                     item.flags |= 1 << 12;
+                                }
+                                if let Some(scope) = customization {
+                                    add_customization(
+                                        &mut item,
+                                        &mut spec,
+                                        scope,
+                                        &self.nodes[&id],
+                                    );
                                 }
                                 insert(sides, item, spec);
                             }
@@ -814,6 +826,24 @@ impl Navigation {
 }
 
 impl RouteTree<'_> {
+    fn customization_id(&self, header: u32) -> Option<&str> {
+        if !cfg!(any(
+            test,
+            exact_bar_customization,
+            all(target_os = "ios", not(exact_core_product))
+        )) {
+            return None;
+        }
+        let name = self.nav.nodes.get(&header)?.name.as_deref()?;
+        let BarRows {
+            reader, numbers, ..
+        } = self.rows;
+        let row = reader.get(numbers.resolve(reader, header)?)?;
+        let columns = row.properties.carried()?;
+        let placement = crate::carried::column_text(columns.as_ref(), PropId::ToolbarPlacement)?;
+        (*placement == "customizable").then_some(name)
+    }
+
     // An unresolved relation still declares placement. Its controller may
     // already be active when the app first mounts the result list.
     fn search_item(&self, field: u32, route: u32, header: u32) -> (u32, u32, Option<String>) {
@@ -832,7 +862,11 @@ impl RouteTree<'_> {
         };
         let is =
             |id: PropId, word| matches!(props.get(id as u16), Some(Value::Str(s)) if *s == word);
-        let stacked = u32::from(is(PropId::SearchBarPlacement, "stacked")) << 16;
+        let placement = match props.get(PropId::SearchBarPlacement as u16) {
+            Some(Value::Str(value)) if *value == "stacked" => 1 << 16,
+            Some(Value::Str(value)) if *value == "button" => 1 << 28,
+            _ => 0,
+        };
         let keep_bar = matches!(
             props.get(PropId::HidesNavigationBar as u16),
             Some(Value::Bool(false))
@@ -841,7 +875,7 @@ impl RouteTree<'_> {
         // from the implicit keyboard of an ordinary search input.
         let authored = |id: PropId| u32::from(matches!(props.get(id as u16), Some(Value::Str(_))));
         let flags = sticky
-            | stacked
+            | placement
             | (u32::from(keep_bar) << 27)
             | (authored(PropId::InputMode) << 3)
             | (authored(PropId::Autocorrect) << 4);
@@ -904,6 +938,18 @@ impl RouteTree<'_> {
             }
         }
         (texts.join(" "), symbol, label)
+    }
+}
+
+fn add_customization(item: &mut ChromeItem, spec: &mut String, scope: &str, node: &NavProps) {
+    use core::fmt::Write;
+    // Pinned and overflow commands stay outside the set UIKit can rearrange.
+    if item.flags & (3 << 23) != 0 {
+        return;
+    }
+    if let Some(key) = &node.name {
+        item.flags |= 1 << 29;
+        write!(spec, "{}:{scope}{}:{key}", scope.len(), key.len()).unwrap();
     }
 }
 

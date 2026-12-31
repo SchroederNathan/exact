@@ -96,6 +96,8 @@ pub enum ActorRead {
 
 pub(crate) enum Delivery {
     Reply(Reply),
+    #[cfg(feature = "account-modules")]
+    Module(u64, exact_plan::Value),
     #[cfg(feature = "account-actor")]
     Read(ActorRead, Box<dyn FnOnce(bool)>),
 }
@@ -113,6 +115,10 @@ impl Delivery {
             return engine.deliver(&cap.inner, retired);
         }
         match self {
+            #[cfg(feature = "account-modules")]
+            Self::Module(sequence, value) => {
+                engine.publish_module_value(&cap.inner, sequence, value)
+            }
             Self::Reply(reply) => {
                 #[cfg(feature = "account-actor")]
                 if let Some(fetch) = &cap.fetch {

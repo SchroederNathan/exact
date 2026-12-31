@@ -3,12 +3,14 @@ package exact.android.app
 import android.app.Activity
 import android.os.Handler
 import android.os.TransactionTooLargeException
+import android.util.Log
 import exact.android.CommandTargets
 import exact.android.ExactCallFailure
 import exact.android.ExactCommand
 import exact.android.ExactModuleContext
 import exact.android.ExactOperationEntry
 import exact.android.ExactPermissionDenied
+import exact.android.ExactPromptSlot
 import exact.android.LocalCalls
 import exact.android.OwnerGate
 import java.nio.ByteBuffer
@@ -20,7 +22,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
 class GeneratedLocalCalls : ExactOperationEntry {
-    override fun presentation(packageId: String, operation: String) = if (operation in listOf("now", "ink.undo", "raw", "sys", "off", "own", "nul")) null else emptySet<String>()
+    override fun presentation(packageId: String, operation: String) = if (operation in listOf("now", "ink.undo", "raw", "sys", "off", "own", "nul", "cam")) null else emptySet<String>()
+
+    override fun prompts(packageId: String, operation: String, slot: ExactPromptSlot) = slot.allow(emptySet())
 
     override suspend fun invoke(
         context: ExactModuleContext,
@@ -37,6 +41,7 @@ class GeneratedLocalCalls : ExactOperationEntry {
         if (operation == "off") throw ExactPermissionDenied("Allow notifications in Settings")
         if (operation == "own") throw ExactCallFailure("Unavailable", "The caf\u00e9 is closed")
         if (operation == "nul") throw Exception()
+        if (operation == "cam") return byteArrayOf(if (context.requestPermission("android.permission.CAMERA")) 1 else 0)
         if (operation == "ink.undo") return byteArrayOf((command("ink", "a", "undo", emptyMap()) as Int).toByte())
         // A prompt over the screen, until the person answers or the call ends.
         return suspendCoroutine { reply ->
@@ -58,6 +63,44 @@ fun main() {
     commands()
     for (answered in listOf(false, true)) presents(answered)
     fails()
+    undeclared()
+}
+
+/** A request for a permission that the module does not declare fails its call, and the log says where to declare it. */
+private fun undeclared() {
+    val posts = LinkedBlockingQueue<() -> Unit>()
+    var failed: Int? = null
+    var sent = false
+    val calls = object : LocalCalls(Activity()) {
+        override fun take(handle: Long): ByteArray? = if (sent) null else {
+            sent = true
+            ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN).putInt(32).putLong(3).putLong(1)
+                .putInt(5).put("guard".toByteArray()).putInt(3).put("cam".toByteArray()).array()
+        }
+
+        override fun complete(handle: Long, id: Long, reply: ByteArray?, failure: Int, now: Long): Boolean {
+            check(reply == null)
+            failed = failure
+            return true
+        }
+    }
+    try {
+        calls.resumeCalls()
+        calls.drainCalls(5, OwnerGate(posts::offer), { 5L }, { 100L }, false) {}
+        val deadline = System.nanoTime() + 20_000_000_000
+        while (failed == null) {
+            check(System.nanoTime() < deadline) { "no reply" }
+            Handler.drain()
+            posts.poll(10, TimeUnit.MILLISECONDS)?.invoke()
+        }
+        check(failed == 0) { "code $failed" }
+        val line = Log.lines.last()
+        for (part in listOf("android.permission.CAMERA", "android/AndroidManifest.xml", "app.json android.permissions")) {
+            check(part in line) { line }
+        }
+    } finally {
+        calls.closeCalls()
+    }
 }
 
 /** A prompt ends with the screen that asked, even if its answer is already on the way. */
@@ -124,7 +167,7 @@ private fun fails() {
         }
     }
     try {
-        // Without a press, a prompt fails for another reason.
+        // No press started the last call, which shows a prompt.
         repeat(6) { count ->
             calls.drainCalls(5, OwnerGate(posts::offer), { 5L }, { 100L }, false) {}
             val deadline = System.nanoTime() + 20_000_000_000
@@ -134,8 +177,9 @@ private fun fails() {
                 posts.poll(10, TimeUnit.MILLISECONDS)?.invoke()
             }
         }
-        check(codes == listOf(2, 2, 3, 4, 0, 0)) { "codes $codes" }
+        check(codes == listOf(2, 2, 3, 4, 0, 5)) { "codes $codes" }
         check(replies == listOf(null, null, null, "Unavailable The caf\u00e9 is closed", null, null)) { "replies $replies" }
+        check(Log.lines.last() == "ask: Presentation needs a foreground user action") { "logged ${Log.lines}" }
         for (code in listOf("", "two words", "caf\u00e9", "x".repeat(65))) {
             check(runCatching { ExactCallFailure(code, "") }.isFailure) { "took the code $code" }
         }
@@ -188,6 +232,8 @@ private fun commands() {
             calls.closeCalls()
         }
     }
+    val gone = "ink.undo: View command target is gone"
+    check(Log.lines == listOf(gone, gone)) { "logged ${Log.lines}" }
 }
 
 private fun samples() {

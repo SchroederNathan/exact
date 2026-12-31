@@ -88,7 +88,7 @@ fn authored_refusals_name_the_fix() {
     says(
         "component App\n  state f = 1\n  view\n    match f\n      case 1\n        text \"one\"\n      case none\n        text \"none\"\n",
         "syntax-expected",
-        "expected a `match` case, found number 1: write `some(x)` or `none` for an option, a name for an enum or a resource, a quoted string, or `_`; compare any other value with `==`",
+        "expected a `match` case, found number 1: write `some(x)` or `none` for an option, a name for an enum or a resource, a quoted string, or `_`. Compare a number or a bool instead: `if n == -1:` in an action or a view, `n == -1 ? a : b` in an expression",
     );
     says(
         "component App\n  state f = \"a\"\n  state n = 0\n  action go\n    match f\n      case some(x)\n        n = 1\n      case _\n        n = 2\n  view\n    button \"go\" press=go\n",

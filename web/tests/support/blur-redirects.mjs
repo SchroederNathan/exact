@@ -73,15 +73,18 @@ export function blurRedirectTests(page,once){
     await e("click('push')");
     await frame(e);
     expect(await e("[location.pathname,get('shared').scrollTop]")).toEqual(['/detail',0]);
-    await e(`(${refuseStamp})(1,'/');click('back')`);
+    const pending=await e(`(${refuseStamp})(1,'/');click('back');
+     Promise.resolve().then(()=>[document.activeElement.dataset.testid,get('shared').scrollTop,readStamp()[0]])`);
+    expect(pending).toEqual(['draft-0',0,[]]);
     await fixtureReady({evaluate:e},name,"location.pathname==='/'");
     await frame(e);
     return e(`[location.pathname,get('route').textContent,get('draft-0').value,
      document.activeElement.dataset.testid??null,get('shared').scrollTop,readStamp(),pageErrors]`);
    },mutate,"!!navigation.currentEntry?.getState()?.router");
    expect(await run()).toEqual(['/','/','kept','draft-0',230,[[false,false],1,'/',true],[]]);
+   // Back focuses the draft before the receipt. Without a retry the throw skips the scroll restore.
    const lost=await run(s=>once(s,'||received)',')'));
-   expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
+   expect(lost).toEqual(['/','/','kept','draft-0',0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
   });
  }
  test('embedded links navigate only the current frame for same-tab targets',async()=>{
@@ -538,17 +541,24 @@ export function blurRedirectTests(page,once){
   for(const fallback of [false,true]){
    test(name+' gives dialog autofocus its own navigation after Back redirects'+(fallback?' without the Navigation API':''),async()=>{
     const run=mutate=>autofocusAfterBack(name,fallback,mutate);
-    const writes=fallback?['/detail',null,'/redirect',null,null,'/detail',null]:['/detail','/redirect','/detail'];
-    const visit=['/detail','/detail','1',writes,[['/redirect','redirect']],['modal-blur'],[]];
-    const outcome=id=>[visit,id,[replace?'/detail':'/redirect','/detail'],replace?0:1];
+    // A visit does not record the field of a dialog outside it. A flat page has no such frame.
+    const flat=name.includes('-flat-'),departing=flat?[null]:[];
+    const writes=fallback?['/detail',null,'/redirect',null,...departing,'/detail',null]:['/detail','/redirect','/detail'];
+    const visit=log=>['/detail','/detail','1',log,[['/redirect','redirect']],['modal-blur'],[]];
+    const outcome=id=>[visit(writes),id,[replace?'/detail':'/redirect','/detail'],replace?0:1];
     expect(await run()).toEqual(outcome('dialog-field'));
-    if(replace||fallback){
-     const stale=await run(s=>once(s,'else if(changed)routeBlur.restore=null;',''));
-     expect(stale).toEqual(outcome('caption'));
-    }else{
+    if(!replace){
      const inherited=await run(s=>once(s,'routeBlur.arrival=null;traversing=false;',''));
-     expect(inherited).toEqual([visit,'caption',['/detail','/detail'],0]);
-     const stale=await run(s=>once(s,'if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
+     // Inheriting Back replaces the redirect and skips the departing capture.
+     const replaced=fallback?['/detail',null,'/redirect',null,'/detail',null]:writes;
+     expect(inherited).toEqual([visit(replaced),flat?'caption':'dialog-field',['/detail','/detail'],0]);
+    }
+    // A dialog outside the visit frames keeps focus. Only a flat page exposes
+    // a stale restore that moves focus to the caption.
+    if(flat){
+     const stale=await run(s=>replace||fallback
+      ?once(s,'else if(changed)routeBlur.restore=null;','')
+      :once(s,'if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
      expect(stale).toEqual(outcome('caption'));
     }
    });

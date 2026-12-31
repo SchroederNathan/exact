@@ -328,3 +328,65 @@ fn placement_is_a_logical_sheet_preference() {
     assert!(contract::compile(&source.replace("trailing", "right")).is_err());
     assert!(contract::compile(&source.replace("modal -exact", "-exact")).is_err());
 }
+
+#[test]
+fn inspector_widths_are_independent_of_splits_and_sheet_stops() {
+    let path = entry();
+    let source = SOURCE.replace(
+        r#"home "/""#,
+        r#"home "/" split width=220:
+    article "/read":
+      details "/read/info" inspector width=320 minPane=260 maxPane=420 detents="large""#,
+    );
+    let (plan, map) = contract::compile_path_source_mapped(&path, &source).unwrap();
+    assert_eq!(plan.route_splits.len(), 1);
+    assert_eq!(plan.route_splits[0].width, 220);
+    assert_eq!(plan.str(plan.routes[2].detents), "large");
+    let mut decoded = Plan::decode(&plan.encode()).unwrap();
+    let row = &decoded.route_inspector_widths[0];
+    assert_eq!(
+        (row.route.0, row.width, row.min_pane, row.max_pane),
+        (2, 320, 260, 420)
+    );
+    decoded.route_inspector_widths[0].width = 421;
+    assert!(Plan::decode(&decoded.encode()).is_err());
+    let fixed = contract::compile(&source.replace(" minPane=260 maxPane=420", "")).unwrap();
+    let row = &fixed.route_inspector_widths[0];
+    assert_eq!((row.min_pane, row.max_pane), (320, 320));
+    let native =
+        contract::compile(&source.replace(" width=320 minPane=260 maxPane=420", "")).unwrap();
+    assert!(native.route_inspector_widths.is_empty());
+    let mut session = CompileSession::new();
+    session.set_contract_overlay(&path, source.as_str());
+    for &host in contract::MODULE_TARGETS {
+        let checked = session.check_target(&path, Some(host), &mut Default::default());
+        let built = contract::check_plan_target(&plan, host, Some(&map), &path);
+        let saved = contract::check_plan_target(&plan, host, None, &path);
+        if matches!(host, "ios" | "macos") {
+            checked.unwrap();
+            built.unwrap();
+            saved.unwrap();
+        } else {
+            let errors = built.unwrap_err();
+            assert_eq!(errors[0].span.line, 4);
+            assert_eq!(checked.err().unwrap()[0].span, errors[0].span);
+            assert_eq!(saved.unwrap_err()[0].message, errors[0].message);
+            assert!(errors[0].message.contains("minPane"));
+        }
+    }
+    for field in ["minWidth=0", r#"minWidth="wide""#] {
+        let error =
+            contract::compile(&source.replace("minPane=260 maxPane=420", field)).unwrap_err();
+        assert_eq!(error.span.line, 4);
+        assert_eq!(error.id, "route-split-field");
+    }
+    for bad in [
+        "minPane=421 maxPane=420",
+        "minPane=330 maxPane=420",
+        "minPane=260 maxPane=310",
+        "minPane=260",
+    ] {
+        let error = contract::compile(&source.replace("minPane=260 maxPane=420", bad)).unwrap_err();
+        assert_eq!(error.span.line, 4);
+    }
+}

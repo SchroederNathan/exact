@@ -19,11 +19,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     /// Pair the wall sample with the session's elapsed reading without advancing
-    /// the session clock or spending its armed deadline.
+    /// the session clock or spending its armed deadline. Return whether the view changed.
     #[cfg(any(exact_wall_clock, feature = "development"))]
-    pub fn refresh_wall_clock(&mut self) -> Result<(), &'static str> {
+    pub fn refresh_wall_clock(&mut self) -> Result<bool, &'static str> {
         let Some(session) = &self.session else {
-            return Ok(());
+            return Ok(false);
         };
         let now = session.now();
         #[cfg(not(exact_core_no_std))]
@@ -32,9 +32,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     #[cfg(any(exact_wall_clock, feature = "development"))]
-    pub(crate) fn sample_wall_clock(&mut self, elapsed: f64) -> Result<(), &'static str> {
+    pub(crate) fn sample_wall_clock(&mut self, elapsed: f64) -> Result<bool, &'static str> {
         let Some(sample) = self.timing.wall_clock else {
-            return Ok(());
+            return Ok(false);
         };
         self.try_update_host_facts(|facts| {
             let (epoch, offset) = sample(facts)?;
@@ -42,7 +42,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             facts.utc_offset = offset;
             Ok(())
         })
-        .map(drop)
     }
 
     /// Publish a change to the place, host resources or live time elements in one turn.

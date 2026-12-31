@@ -283,3 +283,44 @@ fn a_press_offers_the_granted_file_and_title_to_the_viewer() {
         [("app:/data/sent.pdf".to_owned(), "Plan.pdf".to_owned())]
     );
 }
+
+#[test]
+fn clipboard_package_uses_the_standard_windows_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("app.contract");
+    use exact_core_plan::clipboard_identity::PACKAGE_ID;
+    let manifest = serde_json::json!({
+        "app": {"id": "dev.exact.copy", "name": "Copy"},
+        "packages": [PACKAGE_ID],
+        "grants": ["clipboard.write"]
+    });
+    std::fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+    let source = format!(
+        r#"use writeText as put from "{PACKAGE_ID}"
+component App:
+  action copy:
+    put(text="Tea")
+  view:
+    button "Copy" press=copy testId="copy"
+"#
+    );
+    std::fs::write(&path, source).unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&path, "windows").unwrap()
+    else {
+        panic!()
+    };
+    assert!(admit(&plan, &app(&[]))
+        .unwrap_err()
+        .iter()
+        .any(|r| r.message.contains("clipboard.write")));
+    let mut display = launch(root, app(&["clipboard.write"]), plan, None, || {});
+    let copies = Rc::new(RefCell::new(Vec::new()));
+    let output = copies.clone();
+    display
+        .host
+        .on_copy(move |text| output.borrow_mut().push(text.to_owned()));
+    click(&mut display, "copy");
+    assert_eq!(copies.take(), ["Tea"]);
+}

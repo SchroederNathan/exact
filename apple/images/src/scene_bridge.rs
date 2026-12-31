@@ -92,7 +92,7 @@ impl CoreImageScene {
     pub fn project_live(&self, engine: &CoreEngine) -> Result<Option<scene::Tables>, String> {
         let_or_return!(Some(core_tables) = engine.project_tables()? => Ok(None));
         let (images, vectors) = engine.image_and_vector_rows()?;
-        let tables = exact_core_scene::project_image_tables!(core_tables, scene);
+        let tables = image_tables(core_tables);
         Ok(Some(with_image_rows(tables, images, &vectors, true)))
     }
 
@@ -120,7 +120,7 @@ impl CoreImageScene {
         paired: bool,
     ) -> Result<Option<scene::Revision>, String> {
         return_if!(self.producer.taken => Ok(None));
-        let (delta, image_edits) = engine.take_image_update()?;
+        let (delta, full_comparison) = engine.take_image_update()?;
         #[cfg(exact_motion_transaction)]
         let still = delta.as_ref().is_some_and(|rev| rev.still_transitions);
         let inner = delta.as_ref().map(|rev| {
@@ -137,8 +137,8 @@ impl CoreImageScene {
             return Ok(None);
         }
         let direct = match delta {
-            Some(delta) if !image_edits && self.accessible == accessible => {
-                self.publish_nodes(engine, &delta)?
+            Some(delta) if !full_comparison && self.accessible == accessible => {
+                self.publish_edits(engine, &delta)?
             }
             _ => None,
         };
@@ -187,9 +187,9 @@ impl CoreImageScene {
         Ok(Some(rev))
     }
 
-    /// A node-only edit can reuse every side row. Verify the core and image bases
-    /// still agree on placement before publishing against the image revision.
-    fn publish_nodes(
+    /// Verify the core and image bases still agree on placement. Text and
+    /// accessibility labels map directly between the two scenes.
+    fn publish_edits(
         &mut self,
         engine: &CoreEngine,
         delta: &exact_core_scene::Revision,
@@ -197,8 +197,11 @@ impl CoreImageScene {
         use exact_core_scene::{Header, Table};
         let producer = &mut self.producer.inner;
         let_or_return!(Some(held) = producer.acknowledged_tables() => Ok(None));
+        let nodes = Header::table_bit(Table::Node as u32);
+        let text = Header::table_bit(Table::Text as u32) | Header::table_bit(Table::Label as u32);
         if delta.header.whole != 0
-            || delta.header.tables != Header::table_bit(Table::Node as u32)
+            || delta.header.tables == 0
+            || delta.header.tables & !(nodes | text) != 0
             || !delta.removals.is_empty()
             || self.inner_shown != Some((producer.snapshot().header.revision, delta.header.base))
             || delta.children.get(..delta.header.roots as usize) != Some(held.roots.as_slice())
@@ -221,18 +224,37 @@ impl CoreImageScene {
                 edits.push((index, item));
             }
         }
+        let sides = if delta.header.tables & text != 0 {
+            let_or_return!(Some(current) = engine.companion_sides() => Ok(None));
+            let mut changed = exact_core_scene::Tables::default();
+            for row in &delta.texts {
+                let key = u64::from(row.node);
+                let_or_return!(Some(value) = current.texts.get(&key) => Ok(None));
+                changed.sides.texts.insert(key, value.clone());
+            }
+            for row in &delta.labels {
+                let key = u64::from(row.node);
+                let_or_return!(Some(value) = current.labels.get(&key) => Ok(None));
+                changed.sides.labels.insert(key, value.clone());
+            }
+            image_tables(changed).sides
+        } else {
+            scene::Sides::default()
+        };
         let roots = held.roots.clone();
         let rows: Vec<_> = edits.iter().map(|(_, item)| item).collect();
         producer.publish_delta_in_place(
             &roots,
             &rows,
-            &scene::Sides::default(),
+            sides,
             Vec::new(),
             |_, _| {},
-            |tables| {
+            |tables, sides| {
                 for (index, item) in &edits {
                     tables.items[*index].node = item.node;
                 }
+                tables.sides.texts.extend(sides.texts);
+                tables.sides.labels.extend(sides.labels);
             },
         )
     }
@@ -499,6 +521,10 @@ impl exact_apple_session::LifecyclePublisher<CoreEngine> for CoreImageScene {
     fn refuse(&mut self, engine: &mut CoreEngine, shown: Acknowledgement) -> Verdict {
         CoreImageScene::refuse(self, engine, shown)
     }
+}
+
+fn image_tables(core: exact_core_scene::Tables) -> scene::Tables {
+    exact_core_scene::project_image_tables!(core, scene)
 }
 
 fn with_image_rows(

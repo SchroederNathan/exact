@@ -72,3 +72,43 @@ fn a_token_cannot_hold_a_gap() {
     compile(&themed("24px")).unwrap();
     assert!(compile(&themed("-exact-gap(4px)")).is_err());
 }
+
+#[test]
+fn font_leading_is_an_apple_line_height() {
+    let files = crate::diagnostics::App::new();
+    for (index, height) in [
+        r#""-exact-tight""#,
+        r#""-Exact-Loose""#,
+        r#"(open ? "-exact-tight" : "normal")"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("component App:\n  state open = true\n  view:\n    text \"A short note\" font=\"-exact-footnote\" line-height={height} user-select=\"text\"\n");
+        let path = files.write(&format!("leading{index}.contract"), &source);
+        for target in ["ios", "macos"] {
+            let result = compile_path_ported_for_target(&path, target);
+            let Ok(contract::PortCompiled::Ordinary(plan, _)) = result else {
+                panic!("{height} for {target}: {:?}", result.err());
+            };
+            let (links, host) = contract::target_links(target, &plan);
+            assert!(links
+                .admit_on(host, &plan, |_, _| {})
+                .unwrap()
+                .missing
+                .is_empty());
+        }
+        for target in ["web", "android", "windows", "linux"] {
+            let errors = compile_path_ported_for_target(&path, target).err().unwrap();
+            assert!(
+                errors.iter().any(|e| e.span.line == 4
+                    && e.message.contains("-exact-tight")
+                    && e.message.contains("line-height=1.5")),
+                "{target}: {errors:?}"
+            );
+        }
+        let error = contract::compile_terminal(&source).unwrap_err();
+        assert!(error.to_string().contains("-exact-tight"), "{error}");
+    }
+    assert!(compile(&app(r#"width="-exact-tight""#)).is_err());
+}

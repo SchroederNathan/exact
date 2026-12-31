@@ -51,7 +51,8 @@ import AppKit
         return views
       })
     let views = (parts ?? []).filter { !$0.isHidden && $0.alphaValue > 0 }
-    guard !views.isEmpty, views.allSatisfy(macPictureReady),
+    let drawn = drawnMacUniform(host, id, frame.size)
+    guard drawn != nil || !views.isEmpty, views.allSatisfy(macPictureReady),
       let pixels = parent.bitmapImageRepForCachingDisplay(in: frame),
       let context = NSGraphicsContext(bitmapImageRep: pixels)?.cgContext
     else { return nil }
@@ -63,6 +64,14 @@ import AppKit
     if parent.isFlipped {
       context.translateBy(x: 0, y: frame.height)
       context.scaleBy(x: 1, y: -1)
+    }
+    if let drawn = drawn?.cgImage {
+      // An image is drawn from its bottom row up.
+      context.saveGState()
+      context.translateBy(x: 0, y: frame.height)
+      context.scaleBy(x: 1, y: -1)
+      context.draw(drawn, in: CGRect(origin: .zero, size: frame.size))
+      context.restoreGState()
     }
     context.translateBy(x: -frame.minX, y: -frame.minY)
     for view in views {
@@ -93,7 +102,7 @@ import AppKit
       if let scene = host.snapshot, let scale = macTemplateScale(scene, id) {
         pixels = macTemplatePixels(host, id, owner, scale)
       } else if let view = host.mountedPictureView(id, in: owner) {
-        pixels = picturePixels(view)
+        pixels = picturePixels(host, id, view)
         size = view.bounds.size
       } else {
         pixels = boxPixels(host, id, owner)

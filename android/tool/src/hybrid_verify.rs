@@ -16,7 +16,7 @@ mod collection;
 pub(crate) mod delivery;
 mod identity;
 pub(crate) mod jni;
-mod manifest;
+pub(crate) mod manifest;
 pub(crate) mod native;
 mod options;
 pub(crate) mod sounds;
@@ -246,12 +246,12 @@ pub fn check_play_input(stage: &Path) -> Result<()> {
     native::check_stage(stage, receipt.as_deref(), |name, _| {
         sdk.dynamic_section(&stage.join(name), &format!("read {name} dynamic section"))
     })?;
-    jni::product(
-        &plan,
-        false,
-        &dex,
-        &dynamic_symbols(&sdk, &stage.join(HYBRID_LIB))?,
-    )
+    let hybrid_lib = if stage.join(HYBRID_LIB).is_file() {
+        stage.join(HYBRID_LIB)
+    } else {
+        stage.join("lib/armeabi-v7a/libexact_android.so")
+    };
+    jni::product(&plan, false, &dex, &dynamic_symbols(&sdk, &hybrid_lib)?)
 }
 
 fn descriptor_entry(
@@ -383,7 +383,7 @@ impl HybridTools for ApkTools<'_, Option<&Path>> {
             .transpose()?;
         let mut cmd = crate::build::cargo(workspace, self.sdk);
         world.verify_command(&mut cmd, &path, assets.as_deref());
-        run(&mut cmd, "verify Vulkan shader bundle and SPIR-V modules").map(drop)
+        run(&mut cmd, "verify the game shader bundle").map(drop)
     }
 }
 
@@ -608,6 +608,13 @@ fn verify_folder(
         (Some(manifest), Some(app)) => manifest.assets(app, "android")?,
         _ => Default::default(),
     };
+    let allow_app_code_assets = match (&expected.manifest, &options.app_dir) {
+        (Some(manifest), Some(app)) => {
+            crate::app_code::present(app)
+                && exact_library_build::services_need(app, &manifest.json).files
+        }
+        _ => false,
+    };
     let mut entries = HashMap::with_capacity(dir.count);
     let mut contents = HashMap::new();
     let mut core_entries = 0usize;
@@ -625,6 +632,11 @@ fn verify_folder(
     let mut services = native_views::Services::new();
     let mut natives = BTreeMap::new();
     let mut library_assets = BTreeMap::new();
+    let fallback = expected
+        .world
+        .as_ref()
+        .is_some_and(|w| w.spec.gles_fallback);
+    let mut gles_entry = None;
     let mut shader_entry = None;
     let mut asset_entry = None;
     // Keep real paths in the signed content index. The host checks use one set of keys per ABI.
@@ -799,7 +811,9 @@ fn verify_folder(
             name if name.starts_with("assets/")
                 && (name.ends_with(".shaders") || name.ends_with(".assets")) =>
             {
-                let (kind, ext, slot) = if name.ends_with(".shaders") {
+                let (kind, ext, slot) = if fallback && name.ends_with(".gles.shaders") {
+                    ("OpenGL ES shader", "gles.shaders", &mut gles_entry)
+                } else if name.ends_with(".shaders") {
                     ("shader", "shaders", &mut shader_entry)
                 } else {
                     ("asset", "assets", &mut asset_entry)
@@ -816,6 +830,13 @@ fn verify_folder(
             }
             name if name.starts_with("assets/") && !assets::is_host_asset(name) => {
                 library_assets.insert(name, item);
+                sizes.resources += len;
+                continue;
+            }
+            name if allow_app_code_assets
+                && name.starts_with(BUNDLED_ASSET_PREFIX)
+                && !name.contains("..") =>
+            {
                 sizes.resources += len;
                 continue;
             }
@@ -929,9 +950,10 @@ fn verify_folder(
         reject_if!(recorded.is_empty() || !ids.eq(recorded) || release.target != Target::Android =>
             "{MODULES} disagrees with the linked Android providers");
         if let Some(app) = options.app_dir.as_deref() {
-            let expected = native_views::push::record(app, &decoded_plan)?;
-            reject_if!(expected.as_deref() != Some(bytes) =>
-                "{MODULES} disagrees with current Android provider inputs");
+            let now = native_views::push::record(app, &decoded_plan)?;
+            reject_if!(now.as_deref() != Some(bytes) =>
+                "{} changed while the app was built. Build again, and edit its files after the build has ended",
+                native_views::push::changed(&release, now.as_deref()));
         }
         routes = release.protocol_routes;
     } else {
@@ -1139,7 +1161,13 @@ fn verify_folder(
         &dex_classes,
         &android_dynsym,
     )?;
-    collection::check(records.as_deref(), raw_plan, &dex_classes, &android_dynsym)?;
+    collection::check(
+        records.as_deref(),
+        raw_plan,
+        &dex_classes,
+        &android_dynsym,
+        options.all_features,
+    )?;
     // Native-view P9 isolation / presence check (LLP 1024).
     let uses_native_views = local_views || exact_core_link::plan_uses_native_views(&decoded_plan);
     if let Some(expected_nv) = options.expect_native_views {
@@ -1260,6 +1288,14 @@ fn verify_folder(
         tools
             .verify_shader_bundle(source, shader_name, shader_bytes, asset_entry)
             .map_err(|e| format!("{package}: {e}"))?;
+        if fallback {
+            let (name, bytes) = gles_entry
+                .ok_or_else(|| format!("{package} is missing assets/{world}.gles.shaders"))?;
+            game::shader_bundle(name, bytes).map_err(|e| format!("{package}: {e}"))?;
+            tools
+                .verify_shader_bundle(source, name, bytes, asset_entry)
+                .map_err(|e| format!("{package} OpenGL ES: {e}"))?;
+        }
     } else if let Some(leaked) = [WORLD_SURFACE_CLASS, WORLD_GLYPHS_CLASS]
         .into_iter()
         .find(|class| !surfaces && defined(class))
@@ -1293,7 +1329,10 @@ fn verify_folder(
     check_cleartext(&tree, expected.allow_cleartext)?;
     if draws {
         // An app whose library draws only shaders runs without Vulkan too.
-        check_vulkan(&tree, expected.world.is_some() || expected.surfaces)?;
+        check_vulkan(
+            &tree,
+            (expected.world.is_some() && !fallback) || expected.surfaces,
+        )?;
     }
     manifest::check_languages(
         &decoded_plan,
@@ -1377,6 +1416,12 @@ fn verify_folder(
     } else {
         tree
     };
+    let tree = app_code::check_services(
+        tree,
+        &dex_classes,
+        expected.manifest.as_ref().map(|manifest| &manifest.json),
+        options.app_dir.as_deref(),
+    )?;
     let tree = if rtl_locale(&decoded_plan) {
         rtl_tree(&tree)?
     } else {

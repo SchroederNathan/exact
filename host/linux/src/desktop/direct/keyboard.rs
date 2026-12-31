@@ -91,6 +91,7 @@ impl Keyboard {
     }
     pub fn held(&self) -> crate::Held {
         crate::Held {
+            locks: 0,
             shift: self.shift(),
             control: self.1 & CONTROL != 0,
             alt: self.1 & ALT != 0,

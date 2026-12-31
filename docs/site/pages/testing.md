@@ -55,6 +55,8 @@ Each step replaces that page’s whole list. Separate regions with commas. Give 
 
 | Step | What it does |
 | --- | --- |
+| `answer capture "ink" "app:/data/picture.png" with 64x32` | Delivers the requested path and PNG dimensions to the capture handler. |
+| `fail capture "ink" "app:/data/picture.png" with "UnknownError" "Disk full"` | Delivers an error and an optional message instead. |
 | `stored secret "auth.token" "abc"` | Seeds a declared secret before launch. Use a made-up value. |
 | `expect stored secret "auth.token" none` | Checks that the secret is absent. |
 | `fail secret "totp.entries" as unavailable` | Fails the next `exact:secrets` operation on that name and keeps its value. The test fails when no operation uses it. |
@@ -204,6 +206,12 @@ test "Look up a label":
   expect no failures
 ```
 
+To check what the app passed to an operation, add the argument's name after `.0`, as in `expect sent normalize.0.value == "bar"`.
+
+A source with a `url` or in an `api` block sends a request instead. Answer
+that with [`answer fetch`](#answer-requests), as in [Answer the server of
+an `api`](#answer-the-server-of-an-api).
+
 These steps answer one-shot calls that Contract or `app.ts` makes. In an
 app with a [collection](data.md#keep-records-in-a-collection), run the test
 without `--target` or with `--target web`: no other platform can call a
@@ -226,6 +234,37 @@ with `PermissionDenied`, and `clearAppBadge` still succeeds.
 An app that hears [`notificationshow`](../../@main/modules/PACKAGES.md#hear-that-a-reminder-appeared)
 hears each granted reminder at once, or when `clock` reaches its `at`. After
 `prefer visibility-state hidden` the reminder appears unheard.
+
+**Answer a screenshot request**
+
+Suppose Save calls `captureScreenshot("ink", "app:/data/picture.png")`. Its
+`capture` handler sets `result = e.error == "" ? e.path : e.error` and
+calls `writeImage` only on success. Run these tests with `exact test`.
+They need no window, pixels or files.
+
+```text
+test "a completed capture delivers its path":
+  answer call "writeImage" with null
+  tap "save"
+  clock settle
+  expect state result == "pending"
+  answer capture "ink" "app:/data/picture.png" with 64x32
+  expect state result == "app:/data/picture.png"
+  expect sent writeImage times == 1
+
+test "a failed render copies nothing":
+  tap "save"
+  fail capture "ink" "app:/data/picture.png" with "UnknownError" "Disk full"
+  expect state result == "UnknownError"
+  expect sent writeImage times == 0
+```
+
+Use the canvas or iframe’s `id`. Each reply takes the oldest pending
+request with that ID, path and clip. Omit the clip for the whole element.
+For a crop, put `clip 1 2 20 10` before `with` to check x, y, width and
+height in layout units. A full capture then fails the step. The size
+after `with` is in pixels. On failure the handler gets the requested
+path, zero dimensions, the error name and the message (empty if omitted).
 
 ### Test a local view
 
@@ -418,13 +457,13 @@ names. Use `exact test` without a browser or device for both secret steps.
 
 If `exact verify` reports `requests` as unknown and asks for a named
 failure view, give each failed call its own visible message and test ID.
-In release Notes, add these two guards inside the outer `column`, before
-the sign-in button. The verifier can then replay each failure and check
-that its message appears.
+The release Notes editor uses these guards before the sign-in button.
+The verifier replays each failure and checks that its message appears.
 
 ```text
 if failed(account):
   text "Account unavailable" role="status" testId="account-failed"
+  button "Retry" press=retryAccount testId="retry-account"
 if failed(signInAttempt):
   text "Sign-in unavailable" role="status" testId="sign-in-failed"
 ```
@@ -509,6 +548,17 @@ End with `close at 101` for a clean close or `error at 101` for a broken connect
 
 Closing the gate or leaving the page discards the remaining events. A fresh subscription starts the list again. An event `at 0` that opens its own stream again would repeat forever, so the test fails after 1,000 starts at one time. A stream without `reconnect` in `app.json` stays closed after it ends. To test recovery, put another `answer events` before the action that refreshes the resource. With `reconnect`, `close at` and `error at` drop the connection instead. The next one opens after 1, 2, 4, 8, 16 and then 30 seconds of test time and plays the list that the test has set by then. Count HTTP subscriptions with `expect fetch`. For a local module or standard package stream named `samples`, use `expect sent samples times == 1`.
 
+If `app.ts` [reads the stream itself](../../@main/modules/AUTHORING.md#show-each-value-while-the-loop-runs) with `for await`, name the stream instead of a resource, and write `bytes` in Base64. Each loop starts the list again when it opens the stream. The function takes the next event only after the page has the last value it yielded.
+
+```contract-test
+test "Two packets":
+  answer events "packets" with [at 0 {"room":"birds","body":"AAEC"}, at 100 {"room":"birds","body":"Aw=="}]
+  expect text "size" == "3 bytes"
+  clock +100
+  expect text "size" == "4 bytes"
+  expect sent packets times == 1
+```
+
 A chat app could send earlier messages with a new prompt and still make just one call. In a hostless test, check the prompt against a synthetic value as well as counting subscriptions.
 
 ```contract-test
@@ -566,7 +616,7 @@ If an answer does not match the type that the app declares, the resource fails. 
 
 A reply can hold up to 8 MiB, so a test can load as many rows as the app will have after a year of use. The [evaluation limits](contract.md#evaluation-limits) apply in the test as they do on iOS and Android. If a reply takes a derive or a list past them, the app cannot use the reply and `exact test` prints a warning that names it and its line. The test fails only if one of its steps does. A text whose own expression passes the limit is left empty without a warning, so check the texts too. Write such a test file with a script.
 
-Each launch, reload or user input starts a new batch of HTTP requests. `expect request` and `expect no requests` read and clear that batch, including requests a fixture answered.
+Each launch, reload, user input or capture reply starts a new batch of HTTP requests. `expect request` and `expect no requests` read and clear that batch, including requests a fixture answered.
 
 While any `answer fetch` rule is active, every one-shot HTTP request needs a matching `answer fetch` or `fail fetch`. A missing reply fails the test and names the method, the URL and the body. To inspect requests without answering them, leave out the replies. Use `pass fetch "prefix"` to clear all rules at that prefix.
 
@@ -620,6 +670,75 @@ test "A reply that is no picture":
 ```
 
 The file is a PNG, JPEG, GIF or WebP. In a hostless test `src` is that path, and `width` and `height` are the picture's size. In `exact test web` the page receives the file's bytes. Any other body fails the resource, as it does in the app.
+
+### Answer the server of an `api`
+
+For a source of an `api` block, answer the block's `url` followed by the path of the source's `get` or `post` line. Give every field that the reply's type declares, except those with a default. An optional field with no value is `null`. For an enum, use one of its words.
+
+Snapback 7 generates such a block, and each of its replies has a `kind`:
+
+| Reply | `kind` | Other fields |
+| --- | --- | --- |
+| `open` | `"Opened"` | `scope`: any text except `""`, because the app waits for one |
+| A list | `"Page"` | `rows`, and `next`, which is `null` on the last page |
+| One record | `"Point"`, or `"Empty"` if there is none | `value`, which is `null` for `"Empty"` |
+| An accepted write | `"Accepted"` | |
+| A refused write | `"Refused"` | `code`: the word that the server refuses with |
+
+This app loads a list from a server and adds to it:
+
+```contract
+enum Kind = *"" | "Accepted" | "Refused" | "Page" | "Busy"
+type Decision = { kind: Kind, code: string = "" }
+type NotesRow = { id: string, text: string }
+type NotesAnswer = { kind: Kind, rows: NotesRow[40]?, next: string? }
+
+api sb7:
+  url "https://notes.example.com"
+  body json
+  refusal "error"
+  source notes(cursor: string?) -> NotesAnswer:
+    post "/sb7/1/data/query/notes"
+    readonly
+  source addNote(text: string) -> Decision:
+    post "/sb7/1/data/call/addNote"
+
+component App:
+  state why = ""
+  resource notes = sb7.notes(none)
+  mutation sent as shape Decision refreshes notes
+    then landed
+    on failed(e):
+      why = "No connection"
+  action add():
+    send sent = sb7.addNote("Milk")
+  action landed():
+    why = sent?.code ?? ""
+  view:
+    column:
+      for n in notes.rows ?? [] key=n.id:
+        text n.text testId=`note-${n.id}`
+      button "Add" press=add testId="add"
+      text why testId="why"
+```
+
+```contract-test
+answer fetch "https://notes.example.com/sb7/1/data/query/notes" with 200 {"kind": "Page", "rows": [{"id": "n1", "text": "Bread"}], "next": null}
+
+test "Adding a note shows it":
+  answer fetch "https://notes.example.com/sb7/1/data/call/addNote" with 200 {"kind": "Accepted"}
+  expect text "note-n1" == "Bread"
+  answer fetch "https://notes.example.com/sb7/1/data/query/notes" with 200 {"kind": "Page", "rows": [{"id": "n1", "text": "Bread"}, {"id": "n2", "text": "Milk"}], "next": null}
+  tap "add"
+  clock settle
+  expect text "note-n2" == "Milk"
+
+test "A refused note says why":
+  answer fetch "https://notes.example.com/sb7/1/data/call/addNote" with 200 {"kind": "Refused", "code": "FULL"}
+  tap "add"
+  clock settle
+  expect text "why" == "FULL"
+```
 
 ### Tell requests to one URL apart
 
@@ -737,9 +856,9 @@ In `exact test`, `app.ts` has no global `fetch`. A test of a function that calls
 
 ### Answer a request from compiled app code
 
-`exact test` runs the compiled code file beside `app.contract`: `app.rs`, `app.c` or, on a Mac, `app.swift`. An app can have only one of these files. It can also have an `app.ts`, which can call [direct Rust functions](rust.md#call-rust-from-typescript) in `app.rs`. A second run without an edit skips compilation.
+`exact test` runs the compiled code files beside `app.contract` — `app.rs`, `app.c`, `app.cpp`, `app.zig`, `app.lsr`, `app.blood`, `app.swift` (on a Mac), and `app.kt` (through the JVM) — alone or in any combination alongside `app.ts`. `app.ts` can call [direct functions](rust.md#call-rust-from-typescript) exported by any of them. A second run without an edit skips compilation.
 
-`exact test` refuses `app.kt`. Test it on Android or with `exact test web`, which runs the WebAssembly build of `app.rs`, `app.c` or `app.kt` in Chrome. There, [the same steps answer its requests](#answer-the-requests-of-appts-in-a-browser).
+`exact test web` runs the WebAssembly build of `app.rs`, `app.c`, `app.cpp`, `app.zig`, `app.lsr`, `app.blood`, or `app.kt` in Chrome. There, [the same steps answer its requests](#answer-the-requests-of-appts-in-a-browser).
 
 In `exact test`:
 
@@ -771,7 +890,7 @@ test "Two callers share a refresh":
 - The actor answers other calls while its requests are out. A function outside `dataActor` that waits in `fetch` keeps the actor waiting too.
 - `clock +5000` runs the actor’s timers as their time comes. `clock settle` runs only those that are due now. `Date` keeps the real time.
 - [`answer socket`](#answer-a-websocket-from-typescript) plays the server of a `WebSocket`.
-- `exact test` cannot answer a request from [`exact:fetch`](typescript.md#read-a-reply-as-it-arrives). The call fails even with a matching `answer fetch`, so try that source in a standalone iOS or macOS development app.
+- `exact test` cannot answer a request from [`exact:fetch`](typescript.md#read-a-reply-as-it-arrives). The call fails even with a matching `answer fetch`, so try that source in a Linux app or a standalone iOS or macOS development app.
 - The actor can [keep a secret](typescript.md#keep-a-secret). A `reload` starts a new module and keeps the store, so a test can check that a sign-in outlives the app. `stored secret` seeds a token before launch.
 - `expect no failures` allows every caller of a request to fail with it.
 - For an [iOS or macOS account app](sign-in.md#keep-records-per-account) with `dataActor`, pass `--target ios` or `--target macos`, because `exact test` without a target refuses it.
@@ -940,7 +1059,19 @@ If a step names a test ID that no element on screen has, the message says why. I
 
 Add `--json` for each test's file, inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
 
-On Windows, run `exact test windows` in the app folder to open a real window on a private desktop. Each test starts with fresh app storage. Install the [Windows build tools](platforms/windows.md) and the matching Windows host source. Exact builds a test program for the app.
+On Windows, run `exact test windows` in the app folder. Each test without `on` or with `windows` in its list opens a real window on a private desktop. Each test starts with fresh app storage. Install the [Windows build tools](platforms/windows.md#install-the-tools) and the matching Windows host source. Exact builds a test program for the app.
+
+If a step cannot find its target, the failure lists up to 12 painted test IDs in order and counts any others. It also tells you if the target is mounted without a visible box and gives the last failed app call’s message, if any. Password fields stay out of the list.
+
+For an overlay that calls [`captureScreens()`](platforms/windows.md#take-a-picture-of-every-display), put a PNG beside the test file. Give the answer first so the app can capture at startup. Use the installed `local/screen-capture` interface. The test can name `captureScreens` or the alias the app uses for it. The PNG can be up to 32 MiB, with at most 8192 pixels per side and 16,777,216 pixels in total.
+
+```contract-test
+test "Select part of the display" on windows:
+  answer call "captureScreens" with {"image":"display.png"}
+  tap "stage" drag 360 220 from 40 40 mouse
+```
+
+The test build replaces `local/screen-capture` for the whole case. Every call returns the same picture as one primary display at (0, 0), with scale 1 and the pointer at its center. The PNG dimensions are physical pixels. The window keeps its own size and scale, so use a picture the size of the desktop for a full-screen overlay. Without an answer the call fails. Neither case reads the desktop.
 
 Use a plain `tap` to press the center of a visible element by `testId`, including a Rust canvas. Check the text the window presented after the tap. For example, in the meter app, run this test.
 
@@ -951,6 +1082,28 @@ test "The meter receives the tap":
 ```
 
 A tap waits for the window to present after pointer down and again after release. For a link that wraps, the tap lands on its first visible fragment. A Rust surface or an app call can reply later. If the next tap depends on that reply, put an `expect text` between the taps to wait for the update. Exact reads the visible text inside the named element and reports a mismatch after three seconds without a change. Each wait has a 15-second limit.
+
+Use `type` to replace a writable field’s text. Add `append` to write at the end. For a Rust canvas with `inputmode="text"`, omit `append`. The canvas receives one `Edit::Commit` at its cursor and decides how to insert the text. Exact taps the target first if it needs focus. It refuses read-only fields before tapping. Password fields stay out of the test.
+
+Keys go to the focused field or the app window. They cannot reach a page inside an `iframe`. For example, suppose an input updates an echo as you type. Its `submit` action removes the field and disables the Close button. Check both sides of Enter in the same window.
+
+```contract-test
+test "Enter closes the editor":
+  expect enabled "close"
+  tap "field"
+  type "field" "Ink"
+  expect focused "field"
+  expect text "echo" == "Ink"
+  type "field" key "Enter"
+  expect disabled "close"
+  expect text "status" == "Closed"
+```
+
+Hold a modifier across steps with `type "pad" key "Control" down`, `type "pad" key "z"` and `type "pad" key "Control" up`. If the press closes the field, use the same test ID for `up`. The other modifiers are `Shift`, `Alt` and `Meta` (the Windows key). Use `for 200` to hold a key for 200 milliseconds without repeating it.
+
+To move a crop handle, write `tap "pad" drag 24 -8 from 12 16 mouse`. The left button goes down 12 logical pixels right and 16 down from the top left of the canvas. It moves 24 right and 8 up, then lifts. Omit `from` to start in the center. Windows uses the mouse with or without `mouse`. With `tap "pad" drag to "bin" from 12 16`, Exact waits until the starting point and the destination are visible in the same frame. You can also use `then`, `press`, `over` and `hold`. Each key or drag time can be at most 20,000 milliseconds.
+
+Exact waits for the window to present after an edit, each key transition and each drag movement. Like `expect text`, `expect focused`, `expect enabled` and `expect disabled` wait for the named element in the presented frame. A visible control inside an `inert` container counts as disabled. While a modal dialog is open, only targets in the dialog are available.
 
 To check what a canvas or a control draws, compare a part of it before and after an action. In the meter app with `width=320` on its canvas, the bar ends at 128 pixels, left of this crop. A tap changes the counter and leaves the bar alone:
 
@@ -966,9 +1119,9 @@ To see that the test can fail, add `tap "high"` before the last line. The bar th
 
 The [offsets, sizes and `within N`](../../@main/contract/reference/docs/contract-grammar.md#steps-that-need-a-host) are those of `exact test web`. At a display scale such as 150%, Exact compares every physical pixel of the crop and names the first difference in CSS pixels. The picture includes native fields, so keep the caret outside the crop. Exact waits until each canvas in the crop shows its latest arguments and input. A canvas in the crop that draws on every display frame makes the test `unknown` after 15 seconds. One that draws at later times, such as a clock, is compared as it looks in between. If a canvas starts to draw later by itself, for example after it has read a file, first wait with `expect text` for something it reports.
 
-Windows gives no picture of an `iframe` on the private desktop, nor of an app with the uniform renderer. A crop over one makes the test `unknown`, as does a crop over a password field.
+Windows gives no picture of an `iframe` on the private desktop. A crop over one makes the test `unknown`, as does a crop over a password field.
 
-The Windows driver supports these steps. It reports other steps as `unknown` before opening the window. Use `exact test --target windows` to exercise Windows branches without opening a window.
+The Windows driver supports these steps. It reports a test for other hosts or a test with an unsupported step as `unknown` before opening the window. Use `exact test --target windows` to exercise Windows branches without opening a window.
 
 ### Run the tests as another platform
 
@@ -995,7 +1148,32 @@ macos: 1 tests, 0 failed
 
 Without `--target`, a step such as `answer call "openBrowser"` is refused if the app makes that call on other platforms only. The refusal names those platforms and the option to add.
 
+To share a test between platforms, indent the steps that only some of them need under `on`. Here the Mac app saves through a package and the web app edits its own rows:
+
+```contract-test
+test "Edit a word":
+  on macos
+    answer call "saveWord" with {"ok":true}
+  tap "edit"
+  type "word" "Tokyo"
+  tap "save"
+  expect text "title" == "Tokyo"
+```
+
+```sh
+exact test --target macos --target web
+```
+
+```text
+macos: 1 tests, 0 failed
+web: 1 tests, 0 failed
+```
+
+The web run skips the answer. With `--json`, its `skipped` list gives the line of each skipped step. The Mac run still refuses a misspelled call. Without `--target`, the steps for `web` run. Put the block above the first test to share its launch lines among all tests. A list such as `on macos, ios` names several platforms. See [the rules for these blocks](../../@main/contract/reference/docs/contract-grammar.md#steps-for-some-platforms).
+
 The platforms are those of [`by platform`](styles.md#give-a-platform-its-own-styles): `ios`, `macos`, `tvos`, `android`, `web`, `linux` and `windows`. The target also decides `formatShortcut` labels, and the app does not run if it uses an element, attribute or package call that the platform does not support. To check everything that a build for the platform refuses, run `exact check macos`. If `host` in `app.json` names platforms and leaves this one out, a warning says so. Repeat the option to run the files once for each platform, as in `exact test --target ios --target macos`. Each line of the report then starts with its platform.
+
+For `ios`, `macos` and `android`, a call that opens a system screen fails unless the action of an input step, such as `tap`, sends it. A call that a reply or a timer sends fails with `Presentation needs a foreground user action`, as it does in the app.
 
 The run still has no host. No simulator or device starts, and a test marked `on ios` stays `unknown`. On a Mac with Xcode, [`exact test ios`](#run-a-file-on-the-iphone-simulator) runs that test in UIKit if it uses only the steps listed there.
 
@@ -1206,7 +1384,7 @@ To let a command or an agent act in the app, press `a` in the `exact dev` termin
 
 ```sh
 exact press ios increment
-exact type ios search --text "Milk"
+exact type ios search "Milk"
 exact scroll ios list --to end
 exact back ios
 ```
@@ -1217,15 +1395,54 @@ Other commands that name `ios`, such as `open`, `clock`, `reopen`, `answer`, `re
 
 This works for an app that runs in the prebuilt host of `exact dev ios`, when the `exact dev` terminal says that `exact show ios` reads the app. If the app uses something that this host lacks, such as a Swift or Rust provider (including one from a standard package) or [`keep-mounted`](platforms/ios.md#link-the-whole-app-from-a-checkout), `exact dev ios` links the whole app. It then prints that `exact show ios` and `exact press ios` cannot reach the app, and those commands refuse with the same reason. Use the app by hand, and run `xcrun simctl io booted screenshot screen.png` for a picture. For commands that read and press, run the app in a browser with `exact open web /`, `exact show web` and `exact press web`.
 
-For the Mac app that `exact dev macos` or the `m` key opened, name `macos`, as in `exact show macos`. `show`, `inspect` and `requests` read the window you are using, or the app's main window while another app is in front. With input on, `press` and `type` act in it. The `a` key changes input for the iOS or Mac app you opened last, and `exact dev macos --agent-input` starts with it on. `exact close macos` stops sharing the app and leaves it open. Press `m` to share it again.
+### Measure scrolling in the iOS Simulator
+
+`exact record ios --frames` times the frames of a list while it scrolls. Give the list a `testId`, here `letters`, and open the app with `--live`, so that it runs in real time:
+
+```sh
+exact open ios / --live
+exact record ios scroll-letters --frames start --scroll letters
+exact scroll ios letters --by 120 --drag-ms 300
+exact record ios scroll-letters --frames stop --json
+exact close ios
+```
+
+With `--drag-ms`, `exact scroll` drags the list as a finger does. In the result, `scroll_late_share` is the share of late frames while the list was dragged or coasting, and `scroll_worst_ms` is the longest time between two of them. A frame is late if it took more than 1.5 times as long as the display allows.
+
+- If `scroll_frames` is 0, no drag reached the list and the two values are `null`. Record again. `exact scroll` then says `UIKit did not finish a pan`, which can happen on a busy Mac.
+- The numbers are for the Simulator on your Mac. A phone can be slower.
+- `exact open ios / --live` refuses an app with a gesture such as `pan`, or with a drag handle. Measure a copy of the app without them, or install the app on an iPhone and use the Animation Hitches template of Xcode's Instruments.
+
+### Look inside the Mac app
+
+Open the app with `exact dev macos`, or press `m` in the `exact dev` terminal. In a second terminal in the same folder, these commands read the app without bringing it forward. They read the window you are using, or the app's main window while another app is in front.
+
+```sh
+exact show macos
+exact inspect macos count
+exact requests macos
+```
+
+To let commands act in the app, press `a` in the `exact dev` terminal. The key applies to the iOS or Mac app that you opened last. You can also start with `exact dev macos --agent-input`. Then these commands work, with your account and your data:
+
+```sh
+exact press macos increment
+exact type macos search "Milk"
+```
+
+- Include `macos` to reach the Mac app. When both apps are shared, these five commands ask you to choose `ios` or `macos` if you omit the host.
+- `exact inspect macos` needs a test ID. `exact press macos` refuses `--action`, so omit it for an ordinary press.
+- In an app with a [collection](data.md#keep-records-in-a-collection), `exact show macos` works, but `inspect`, `requests`, `press` and `type` are refused.
+- `exact close macos` stops sharing the app and leaves it open. Press `m` to share it again.
+- `scroll`, `back`, `style`, `lookup` and `wait` do not take `macos`. To scroll or go back from a script, [send commands to a build's socket](platforms/macos.md#capture-and-measure-a-hidden-window).
 
 ## Walk the app with exact verify
 
 `exact verify` opens the app at every route its walk reaches, presses each control, scrolls each list and goes Back. In separate runs it fails each request, and delivers replies late, twice and out of order. It prints one claim for each fact:
 
 - `no-runtime-error`: no input made the engine fail.
-- `termination`: every loop the view renders has a bound. When it is `unknown`, the claim lists each cause once with its places, those that an edit can bound first. An `outlet` keeps every visit and takes no limit, so an app with an `outlet` never has this claim `held`. When nothing else is open, the claim is `not proven`.
-- `urls`: each state the walk reached matches a cold open at its URL. When a [guard](sign-in.md#show-screens-only-to-signed-in-people) redirects a new visitor, the walk opens the URL again with the values that the state keeps with `persist`, as the app's next launch does. If the guard still redirects, the claim holds and names those URLs, because the walk has not shown that their pages open again. A URL that opens another page fails, and so does a redirect that loses the address. If the page is blank, the claim is `unknown`.
+- `termination`: every loop the view renders has a bound. When it is `unknown`, the claim lists each cause once with its places, those that an edit can bound first. An `outlet` keeps every visit and takes no limit. The number of pages in `routes` is no limit either, because each `push` adds a visit, as when two pages open each other. So an app with an `outlet` never has this claim `held`. When nothing else is open, the claim is `not proven`.
+- `urls`: each state the walk reached matches a cold open at its URL. It compares the screens in the router, not what they show, so it does not find a screen that [reads its item from an ordinary state](contract.md#keep-the-item-in-the-route). When a [guard](sign-in.md#show-screens-only-to-signed-in-people) redirects a new visitor, the walk opens the URL again with the values that the state keeps with `persist`, as the app's next launch does. If the guard still redirects, the claim holds and names those URLs, because the walk has not shown that their pages open again. A URL that opens another page fails, and so does a redirect that loses the address. If the page is blank, the claim is `unknown`.
 - `reachability`: the walk or a passing test in `app.test.contract` reached every declared route. The walk types nothing and gets no answers, so it cannot sign in with a form. In an app with a [guard](sign-in.md#show-screens-only-to-signed-in-people), write a test that signs in and opens each page behind it. Until then the claim is `unknown` and names the pages that are left. One of them can be the not-found page: open an address that no route has.
 - `controls`: every control has a role and a name.
 - `requests`: each request the walk reaches fails once in a separate run, with each kind of failure.
@@ -1442,4 +1659,4 @@ ok: List · Dark, large text (5 nodes)
 2. `exact test` reports 0 failed.
 3. `exact verify` reports `verified (hostless)`, or each unknown claim is one you can explain.
 4. `contract verify` reports every property held, when the test file has properties.
-5. The app works on each host it ships to. `exact dev` runs it on the web, iOS, macOS, Android, Linux and Windows. You can also [try a Mac app from a script](platforms/macos.md#try-the-app-from-a-script).
+5. The app works on each host it ships to. `exact dev` runs it on the web, iOS, macOS, Linux and Windows. On a Mac or Linux computer, a CLI built from an Exact checkout also runs it on [Android](platforms/android.md). You can also [try a Mac app from a script](platforms/macos.md#try-the-app-from-a-script).

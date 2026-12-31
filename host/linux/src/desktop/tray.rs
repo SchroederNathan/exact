@@ -5,6 +5,7 @@ use crate::host::status::{Row, Status};
 use exact_core_plan::vocab::PropId;
 use glib::variant::{ObjectPath, ToVariant, Variant};
 use gtk4::gio::{self, DBusConnection, DBusConnectionFlags as Flags};
+use std::time::Duration;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -208,7 +209,12 @@ pub(super) struct Spec {
     /// The menu ends with a row that ends the app.
     pub quit: bool,
     pub launches: Option<Launches>,
+    /// The login started the app, so its window opens from the item.
+    pub hidden: bool,
 }
+
+/// How long a window that the login started waits for a panel, which can start after the app.
+const PANEL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
 
 /// A connection of its own, so that closing it takes back what it offers.
 fn connect() -> Result<DBusConnection, glib::Error> {
@@ -243,8 +249,9 @@ pub(super) struct Launches {
 
 impl Launches {
     /// Take the name, or let the copy that has it show its window and return nothing. That copy
-    /// may still be opening. Without a session bus no window can hide, and the app starts.
-    pub fn first(with_url: bool) -> Result<Option<Option<Self>>, String> {
+    /// may still be opening. A login leaves its window as it is. Without a session bus no window
+    /// can hide, and the app starts.
+    pub fn first(entry: &LaunchUrl) -> Result<Option<Option<Self>>, String> {
         let (Ok(launches), Some(name)) = (Self::listen(), Self::name()) else {
             return Ok(Some(None));
         };
@@ -252,12 +259,16 @@ impl Launches {
             match launches.claim(&name) {
                 Err(_) => break,
                 Ok(true) => return Ok(Some(Some(launches))),
-                Ok(false) if with_url => {
+                Ok(false) if entry.explicit() => {
                     return Err("Close the running Linux app before launching with --url.".into())
                 }
                 Ok(false) => {}
             }
-            match launches.show(&name) {
+            let asked = match entry.at_login() {
+                true => launches.ping(&name),
+                false => launches.show(&name),
+            };
+            match asked {
                 Ok(()) => return Ok(None),
                 Err(e) if e.matches(gio::IOErrorEnum::TimedOut) => {
                     return Err("This app is open already, but does not answer. Wait for its window, or end its process.".into());
@@ -320,6 +331,13 @@ impl Launches {
         Ok(reply.child_value(0).get() == Some(1u32))
     }
 
+    /// Whether the copy with this name still answers.
+    fn ping(&self, name: &str) -> Result<(), glib::Error> {
+        let ping = ("org.freedesktop.DBus.Peer", "Ping");
+        self.call(name, APPLICATION_PATH, ping, ().to_variant())
+            .map(drop)
+    }
+
     /// Ask the copy with this name for its window.
     fn show(&self, name: &str) -> Result<(), glib::Error> {
         // GTK takes the token from the environment.
@@ -341,7 +359,6 @@ impl Launches {
                     return;
                 };
                 shared.token.replace(token);
-                shared.window.unminimize();
                 shared.show();
             }
         });
@@ -361,6 +378,7 @@ impl Spec {
             id: id.into(),
             quit: !plan.bindings.iter().any(|b| removes(&b)),
             launches: None,
+            hidden: false,
         })
     }
 }
@@ -371,6 +389,8 @@ struct Shared {
     spec: Spec,
     /// A panel shows an item, so that the person can bring the window back.
     kept: Rc<Cell<bool>>,
+    /// The window has not shown yet, and may still find a panel.
+    waits: Cell<bool>,
     restores: Cell<u16>,
     hidden: Cell<bool>,
     /// The number that `setAppBadge` put on the app's icon, and its picture.
@@ -395,6 +415,7 @@ impl Shared {
         if let Some(token) = self.token.take() {
             self.window.set_startup_id(&token);
         }
+        self.window.unminimize();
         self.window.present();
     }
 
@@ -412,6 +433,7 @@ impl Shared {
             return;
         }
         if !hidden {
+            self.waits.set(false);
             self.restores.set(self.restores.get().saturating_add(1));
         }
         let _ = self.input.send(Action::Kept(hidden, self.restores.get()));
@@ -690,12 +712,16 @@ impl Tray {
         quit: Box<dyn Fn()>,
     ) -> Self {
         let launches = spec.launches.take();
-        let (ground, tx) = (ground.downgrade(), input.clone());
+        let (ground, tx, hidden) = (ground.downgrade(), input.clone(), spec.hidden);
         let skip_paint = move |receipt: Option<u64>| {
             let Some(ground) = ground.upgrade() else {
                 return;
             };
             let pending = &ground.imp().pending;
+            // Its item shows, so the app can ask before it closes.
+            if hidden {
+                ground.imp().first.set(true);
+            }
             if receipt.is_none_or(|id| pending.get() == Some(id)) {
                 if let Some(id) = pending.take() {
                     let _ = tx.send(Action::Presented(id));
@@ -705,10 +731,12 @@ impl Tray {
         let shared = Rc::new(Shared {
             window: window.clone(),
             input,
-            spec,
             kept,
+            waits: Cell::new(spec.hidden),
             restores: Cell::default(),
-            hidden: Cell::default(),
+            // The app opens with this.
+            hidden: Cell::new(spec.hidden),
+            spec,
             badge: Cell::default(),
             overlay: RefCell::default(),
             token: RefCell::default(),
@@ -734,6 +762,26 @@ impl Tray {
             items: Rc::default(),
             failed: false,
         }
+    }
+
+    /// Open without showing the window. It shows if the first frame has no item, or if no panel
+    /// takes the item in time. Returns whether the window waits. `size` gets the window's size.
+    pub fn open_hidden(&self, size: impl FnOnce(i32, i32)) -> bool {
+        if !self.shared.waits.get() {
+            return false;
+        }
+        let window = &self.shared.window;
+        WidgetExt::realize(window);
+        // GTK gives a hidden window no size, and the first frame needs one.
+        let (width, height) = window.default_size();
+        size(width, height);
+        let shared = Rc::downgrade(&self.shared);
+        glib::timeout_add_local_once(PANEL, move || {
+            if let Some(shared) = shared.upgrade().filter(|shared| shared.waits.take()) {
+                shared.show();
+            }
+        });
+        true
     }
 
     /// Show each number that the app puts on its icon.
@@ -799,6 +847,9 @@ impl Tray {
         }
         refresh(&self.shared, &self.items);
         if self.items.borrow().is_empty() {
+            if self.shared.waits.get() {
+                self.shared.show();
+            }
             return;
         }
         // A hidden or minimized window paints nothing, and the menu must go on.
@@ -909,6 +960,9 @@ impl Tray {
 /// Bring the window back when the last panel that shows an item goes.
 fn refresh(shared: &Shared, items: &RefCell<Vec<Placed>>) {
     let kept = items.borrow().iter().any(|p| p.export.hosted.get());
+    if kept {
+        shared.waits.set(false);
+    }
     if shared.kept.replace(kept) && !kept && !shared.window.is_visible() {
         shared.show();
     }

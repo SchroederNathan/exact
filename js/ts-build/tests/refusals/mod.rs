@@ -250,7 +250,11 @@ fn corpus_refuses_additional_css_output() {
         |req| {
             let err = build(&tools, &req).unwrap_err();
             assert_eq!(err.code(), "contract-ts-bundle", "{err}");
-            assert!(err.message.contains("app.bundle.css"), "{err}");
+            let named = [
+                "app.bundle.css",
+                "Multiple files share the same output path",
+            ];
+            assert!(named.iter().any(|said| err.message.contains(said)), "{err}");
         },
     );
 }
@@ -348,12 +352,18 @@ export function other(): string { return window.name; }
     // The first reason keeps its code and place.
     assert_eq!(error.code(), "contract-ts-typecheck");
     let said = error.to_string();
+    // Bun leaves out a `new` that changes nothing.
+    let constructed = if bundles_with_bun() {
+        "`Function` in app at words.ts:1:40"
+    } else {
+        "`new Function` in app at words.ts:1:36"
+    };
     for reason in [
         "TS2322",
         "other (app.ts:6)",
         "`window` in app at app.ts:4:28",
         "Also at app.ts:6:42",
-        "`new Function` in app at words.ts:1:36",
+        constructed,
     ] {
         assert!(said.contains(reason), "{reason}: {said}");
     }
@@ -469,7 +479,7 @@ export async function read(): Promise<string> {{
         "TS2322",
         "'node:path'",
         "[contract-ts-bundle]",
-        "Could not resolve \"exact:fs\"",
+        "\"exact:fs\"",
     ] {
         assert!(unresolved.contains(reason), "{reason}: {unresolved}");
     }

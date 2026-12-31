@@ -17,6 +17,7 @@ paths = [
     "android/hybrid/src/delta/whole.rs",
     "android/hybrid/src/dynamic_colours_tests.rs",
     "android/hybrid/src/tests.rs",
+    "android/hybrid/src/tests/visibility.rs",
     "android/hybrid/tests/all.rs",
     "android/hybrid/tests/dynamic_colours.rs",
     "android/hybrid/tests/image_placeholder.rs",

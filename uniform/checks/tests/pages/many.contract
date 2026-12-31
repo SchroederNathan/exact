@@ -1,0 +1,8 @@
+component Many:
+  view:
+    column width=200 padding=4 gap=2 background-color="#ffffff":
+      for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key=line:
+        row gap=2:
+          for cell in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] key=cell:
+            column width=10 height=10 border-radius=4 overflow="hidden" background-color="#cfd9e6" flex-shrink=0:
+              box width=14 height=6 flex-shrink=0 background-color="#0a62d6"

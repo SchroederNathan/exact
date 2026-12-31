@@ -2,7 +2,7 @@
 //! segment is two seconds of blue at one resolution, and the smaller rendition is listed first.
 use super::{
     player::{Player, Said},
-    stream::{best, Room},
+    stream::{Guide, Rates, Room},
     tests::{number, part, NUMBERS},
 };
 use exact_core_engine::VideoFacts;
@@ -21,7 +21,13 @@ use std::{
 const SMALL: &str =
     "#EXT-X-STREAM-INF:CODECS=\"avc1.42c01e,mp4a.40.2\",BANDWIDTH=900000,RESOLUTION=640x360\n360.m3u8\n";
 const LARGE: &str = "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\n1080.m3u8\n";
+/// The same renditions with averages that match the files.
+const SMALL_MEAN: &str =
+    "#EXT-X-STREAM-INF:BANDWIDTH=900000,AVERAGE-BANDWIDTH=70000,RESOLUTION=640x360\n360.m3u8\n";
+const LARGE_MEAN: &str =
+    "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=200000,BANDWIDTH=6000000,RESOLUTION=1920x1080\n1080.m3u8\n";
 const WHOLE: [f64; 2] = [0., f64::INFINITY];
+const CONTAIN: u32 = 2;
 
 fn segment(height: u32) -> Vec<u8> {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apple/tool/tests/video");
@@ -31,9 +37,12 @@ fn segment(height: u32) -> Vec<u8> {
     out.stdout
 }
 
-struct Server {
-    address: String,
-    asked: Arc<Mutex<Vec<String>>>,
+/// Answers a file below `/data/` for the server at an address with its type and its bytes.
+type Data = fn(&str, &str) -> Option<(&'static str, Vec<u8>)>;
+
+pub(in crate::desktop) struct Server {
+    pub address: String,
+    pub asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Server {
@@ -41,24 +50,32 @@ impl Server {
     /// play. Below `/late`, the fourth one comes after the others have played. Below
     /// `/second`, a player gets segments only once it has asked for the master twice. Below `/turned`, the
     /// large rendition is listed first. Below `/broken`, the fourth segment and the ones after it are missing.
-    /// Below `/long`, the master is over 128 KiB.
+    /// Below `/long`, the master is over 128 KiB. Below `/brisk` and `/crawl`, the master has averages, which
+    /// the connection carries with ease below `/brisk` and not below `/crawl`.
     fn open(segments: usize) -> Self {
+        Self::with(segments, |_, _| None)
+    }
+
+    pub fn with(segments: usize, data: Data) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let log = asked.clone();
+        let (log, own) = (asked.clone(), address.clone());
         let files = Arc::new([segment(360), segment(1080)]);
         std::thread::spawn(move || {
             for socket in listener.incoming() {
-                let (log, files) = (log.clone(), files.clone());
-                std::thread::spawn(move || answer(socket.unwrap(), segments, &log, &*files));
+                let (log, files, own) = (log.clone(), files.clone(), own.clone());
+                std::thread::spawn(move || {
+                    let data = |file: &str| data(&own, file);
+                    answer(socket.unwrap(), segments, &log, &files, &data);
+                });
             }
         });
         Self { address, asked }
     }
 
     /// The heights of the segments that the player has asked for, in order.
-    fn heights(&self) -> Vec<u32> {
+    pub fn heights(&self) -> Vec<u32> {
         let asked = self.asked.lock().unwrap();
         let heights = asked.iter().filter_map(|path| {
             let file = path.rsplit('/').next()?.strip_suffix(".ts")?;
@@ -68,7 +85,13 @@ impl Server {
     }
 }
 
-fn answer(socket: TcpStream, segments: usize, log: &Mutex<Vec<String>>, files: &[Vec<u8>; 2]) {
+fn answer(
+    socket: TcpStream,
+    segments: usize,
+    log: &Mutex<Vec<String>>,
+    files: &[Vec<u8>; 2],
+    data: &dyn Fn(&str) -> Option<(&'static str, Vec<u8>)>,
+) {
     let mut lines = BufReader::new(&socket).lines().map_while(Result::ok);
     let Some(path) = lines
         .next()
@@ -89,10 +112,13 @@ fn answer(socket: TcpStream, segments: usize, log: &Mutex<Vec<String>>, files: &
     };
     let file = path.rsplit('/').next().unwrap();
     let height = file.split(['-', '.']).next().unwrap();
-    let (kind, body) = if file == "master.m3u8" {
-        let order = match path.starts_with("/turned/") {
-            true => [LARGE, SMALL],
-            false => [SMALL, LARGE],
+    let (kind, body) = if let Some(found) = path.strip_prefix("/data/").and_then(data) {
+        found
+    } else if file == "master.m3u8" {
+        let order = match path.split('/').nth(1) {
+            Some("turned") => [LARGE, SMALL],
+            Some("brisk" | "crawl") => [SMALL_MEAN, LARGE_MEAN],
+            _ => [SMALL, LARGE],
         };
         let comment = match path.starts_with("/long/") {
             true => format!("# {}\n", "-".repeat(128 << 10)),
@@ -147,9 +173,10 @@ fn answer(socket: TcpStream, segments: usize, log: &Mutex<Vec<String>>, files: &
         std::thread::sleep(Duration::from_secs(8));
     }
     // A segment that comes at once can fail in GStreamer (`RETRIES` in the player).
-    let wait = Duration::from_millis(match path.starts_with("/slow/1080-") {
-        true => 250,
-        false => 10,
+    let wait = Duration::from_millis(match path.split('/').nth(1) {
+        Some("slow") if height == "1080" => 250,
+        Some("crawl") if file.ends_with(".ts") => 100,
+        _ => 10,
     });
     for piece in body.chunks(body.len().div_ceil(16)) {
         std::thread::sleep(wait);
@@ -171,9 +198,14 @@ struct Stream {
 
 impl Stream {
     fn open(uri: String, room: Option<(u32, u32)>, facts: VideoFacts) -> Self {
+        let guide =
+            room.map(|size| Guide::new(Room { size, fit: CONTAIN }, true, Rates::default()));
+        Self::guided(uri, guide.unwrap_or_default(), facts)
+    }
+
+    fn guided(uri: String, guide: Guide, facts: VideoFacts) -> Self {
         let (tx, said) = channel();
-        let room = room.map(|size| Room { size, cover: false });
-        let player = Player::open(uri, room, facts, move |said| drop(tx.send(said)));
+        let player = Player::open(uri, guide, facts, move |said| drop(tx.send(said)));
         Self {
             player,
             said,
@@ -285,6 +317,31 @@ fn seeded_a_stream_waits_for_its_data_and_goes_on() {
 }
 
 #[test]
+fn seeded_a_stream_plays_at_double_speed_from_its_start_or_later() {
+    let whole = |rate| VideoFacts {
+        rate,
+        ..part(WHOLE[0], WHOLE[1])
+    };
+    std::thread::scope(|all| {
+        for first in [1., 2.] {
+            all.spawn(move || {
+                let server = Server::open(5);
+                let master = format!("{}/plain/master.m3u8", server.address);
+                let mut stream = Stream::open(master, None, whole(first));
+                stream.until("start", |s| s.heard(Playing) > 0);
+                let start = Instant::now();
+                stream.player.follow(whole(2.));
+                stream.until("end", |s| s.heard(Ended) > 0);
+                assert!(start.elapsed() < Duration::from_secs(9), "{first}");
+                assert_eq!(stream.heard(Ended) + stream.heard(Error), 1);
+                let last = stream.events.iter().rfind(|event| event.0 == Timeupdate);
+                assert_eq!(last, Some(&(Timeupdate, Some(10.))));
+            });
+        }
+    });
+}
+
+#[test]
 fn seeded_a_stream_repeats_a_part_and_goes_to_the_next() {
     let server = Server::open(2);
     let master = format!("{}/plain/master.m3u8", server.address);
@@ -361,20 +418,96 @@ fn seeded_a_file_from_the_web_shows_only_what_the_app_asks_for_while_it_opens() 
 }
 
 #[test]
-fn seeded_a_picture_that_covers_its_box_needs_one_side_that_fits() {
-    let master = format!("#EXTM3U\n{SMALL}{LARGE}").replace('\n', "\r\n");
-    let choice = |size, cover| best(&master, Room { size, cover });
-    assert_eq!(choice((1080, 1080), false), Some(900_000));
-    assert_eq!(choice((1080, 1080), true), Some(6_000_000));
-    assert_eq!(choice((1079, 1079), true), Some(900_000));
-    assert_eq!(
-        best(
-            "#EXTM3U\n#EXTINF:2,\n1.ts\n",
-            Room {
-                size: (9, 9),
-                cover: false
-            }
-        ),
-        None
-    );
+fn seeded_a_stream_starts_at_what_the_last_one_measured() {
+    let rates = Rates::default();
+    let server = Server::open(3);
+    let room = Room {
+        size: (1920, 1080),
+        fit: CONTAIN,
+    };
+    // Nothing is measured before the first one. The last follows a fast transfer.
+    for (list, height) in [("crawl", 1080), ("brisk", 360), ("brisk", 1080)] {
+        let before = server.heights().len();
+        let master = format!("{}/{list}/master.m3u8", server.address);
+        let guide = Guide::new(room, true, rates.clone());
+        let mut stream = Stream::guided(master, guide, part(WHOLE[0], WHOLE[1]));
+        // The demuxer reports a rate before it asks for the next segment.
+        stream.until("second segment", |_| server.heights().len() > before + 1);
+        drop(stream);
+        assert_eq!(server.heights()[before], height, "{list}");
+    }
+}
+
+#[test]
+fn seeded_a_stream_needs_more_of_the_measured_rate_at_double_speed() {
+    let room = Room {
+        size: (1920, 1080),
+        fit: CONTAIN,
+    };
+    std::thread::scope(|all| {
+        // 1080p needs 200 kbit/s, which is 500 of the measured rate at double speed.
+        for (rate, measured, height) in
+            [(1., 300_000, 1080), (2., 300_000, 360), (2., 600_000, 1080)]
+        {
+            all.spawn(move || {
+                let (server, rates) = (Server::open(2), Rates::default());
+                rates.record(Instant::now(), measured);
+                let master = format!("{}/brisk/master.m3u8", server.address);
+                let facts = VideoFacts {
+                    rate,
+                    ..part(WHOLE[0], WHOLE[1])
+                };
+                let mut stream = Stream::guided(master, Guide::new(room, true, rates), facts);
+                stream.until("picture", |s| !s.sizes.is_empty());
+                assert_eq!(server.heights()[0], height, "{rate} {measured}");
+            });
+        }
+    });
+}
+
+#[test]
+fn seeded_a_stream_goes_no_higher_than_its_box_shows() {
+    let open = |size, rate| {
+        let server = Server::open(12);
+        let master = format!("{}/brisk/master.m3u8", server.address);
+        let guide = Guide::new(Room { size, fit: CONTAIN }, false, Rates::default());
+        let facts = VideoFacts {
+            rate,
+            ..part(WHOLE[0], WHOLE[1])
+        };
+        (server, guide.clone(), Stream::guided(master, guide, facts))
+    };
+    let asks = |server: &Server, what: &str, ready: &dyn Fn(&[u32]) -> bool| {
+        let start = Instant::now();
+        while !ready(&server.heights()) {
+            let heights = server.heights();
+            assert!(start.elapsed().as_secs() < 30, "no {what}: {heights:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    std::thread::scope(|all| {
+        all.spawn(|| {
+            let (server, guide, _stream) = open((640, 360), 1.);
+            asks(&server, "third segment", &|heights| heights.len() > 2);
+            assert!(!server.heights().contains(&1080));
+            // The window fills the screen. A box without a size changes nothing.
+            guide.fit(Room {
+                size: (1920, 1080),
+                fit: CONTAIN,
+            });
+            guide.fit(Room {
+                size: (0, 0),
+                fit: CONTAIN,
+            });
+            asks(&server, "1080p", &|heights| heights.contains(&1080));
+        });
+        all.spawn(|| {
+            // The demuxer divides the limit by the speed, which it hears of after its first segments.
+            let (server, _guide, _stream) = open((1920, 1080), 2.);
+            asks(&server, "sharp end", &|_| {
+                let asked = server.asked.lock().unwrap();
+                asked.iter().any(|path| path.ends_with("/1080-11.ts"))
+            });
+        });
+    });
 }

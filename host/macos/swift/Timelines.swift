@@ -26,15 +26,18 @@
         if view == nil, rows[source]?.timeline.drag == true, drags.bind(id, source) { continue }
         if scrolls.bind(id, source, view, host) { continue }
       }
-      host.fades.seek(id, nil)
+      host.fades.seek(id, nil, host)
     }
     scrolls.sample(host)
   }
 }
 
 extension MacFades {
-  fileprivate func seek(_ id: UInt32, _ progress: Double?, byFinger: Bool = false) {
+  fileprivate func seek(
+    _ id: UInt32, _ progress: Double?, _ host: SessionView, byFinger: Bool = false
+  ) {
     guard var state = states[id], let layer = state.layer else { return }
+    defer { move(id, host) }
     guard let progress else {
       if state.clocks.isEmpty { return }
       state.clear()

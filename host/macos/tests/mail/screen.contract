@@ -18,6 +18,9 @@ component App:
     setWindowOpacity(1 - next / 20)
   view:
     column:
+      row role="toolbar" toolbarPlacement="window" id="viewer":
+        button "Enter" id="start" press=enter
+        button "Toggle" id="switch" press=toggle
       button "Toggle" testId="toggle" press=toggle
       button "Enter" testId="enter" press=enter
       text `${view.fullscreen ? "full" : "window"} ${view.displayMode}` testId="fact"

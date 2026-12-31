@@ -80,10 +80,10 @@ impl Map {
         (!integrity.is_empty()).then(|| Self::new(integrity, None))
     }
 
-    pub(super) fn new(integrity: impl serde::Serialize, url_module: Option<&str>) -> Self {
+    pub(super) fn new(integrity: impl serde::Serialize, alias: Option<(&str, &str)>) -> Self {
         let mut imports = serde_json::json!({"regions/": "/regions/"});
-        if let Some(module) = url_module {
-            imports["regions/url"] = format!("/{module}").into();
+        if let Some((name, module)) = alias {
+            imports[name] = format!("/{module}").into();
         }
         let map = serde_json::json!({"imports": imports, "integrity": integrity}).to_string();
         let map = crate::sanitize::escape_inline_script(&map);
@@ -276,21 +276,26 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     }
     let kinds = scroll_kinds(plan);
     let places = crate::route_scroll::places(plan);
+    let (nodes, inert, _) = crate::route_scroll::capture_nodes(
+        plan,
+        &kinds,
+        Some("r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers)"),
+        "[routePath(n),n.scrollLeft,n.scrollTop,null]",
+        false,
+    );
     if places {
-        let selector = resource::quote(&scroll_selector(plan, &kinds, true));
+        let mut selector = scroll_selector(plan, &kinds, !inert);
+        if inert {
+            let blocked = crate::route_scroll::CAPTURE_BLOCKED;
+            selector = crate::route_scroll::within_page(&selector, blocked);
+        }
+        let selector = resource::quote(&selector);
         script.push_str(&format!("const regionScrollers={selector};"));
     }
     let private = private_paths(plan).then(|| private_pattern(plan)).flatten();
     if let Some(pattern) = &private {
         script.push_str(&format!("const privateKey={pattern};"));
     }
-    let nodes = crate::route_scroll::capture_nodes(
-        plan,
-        &kinds,
-        "r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers)",
-        "[routePath(n),n.scrollLeft,n.scrollTop,null]",
-        false,
-    );
     let capture = crate::control_emission::parts(
         include_str!("region-capture.js"),
         &[("capture-nodes", &nodes)],

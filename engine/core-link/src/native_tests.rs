@@ -1,6 +1,7 @@
 use super::*;
 
 mod android_media_tests;
+mod apple_visibility_tests;
 mod native_format_tests;
 mod native_frame_tests;
 mod native_grouped_tests;
@@ -463,8 +464,8 @@ fn android_links_refuse_missing_canvas_effects() {
             r#"transform-origin="top left" scale=1.2 transition="translate 1s""#,
             "translate",
         ),
-        (r#"transition="all 1s, translate 0s, rotate 0s""#, "opacity"),
-        (r#"transition="all 1s, translate 0s, opacity 0s""#, "rotate"),
+        (r#"transition="all 1s""#, "visibility"),
+        (r#"transition="rotate 1s steps(2)""#, "rotate"),
         (
             r#"transition=(on ? "opacity 2s steps(2)" : "none")"#,
             "opacity",
@@ -585,7 +586,9 @@ fn android_link_checks_both_animation_bindings() {
 }
 
 #[test]
-fn open_and_baked_button_families_preserve_explicit_inheritance() {
+fn open_and_baked_families_keep_inheritance_and_the_implied_title() {
+    use exact_core::style_ir::TITLE_FAMILY;
+    use exact_core_plan::{parse_scalar_open, Declaration, StyleValue};
     let plan = contract::compile(
         r#"component App:
   state fam = "inherit"
@@ -594,27 +597,22 @@ fn open_and_baked_button_families_preserve_explicit_inheritance() {
 "#,
     )
     .unwrap();
-    let binding = plan
+    let mut binding = plan
         .bindings
         .iter()
         .find(|b| b.is_style(StyleId::FontFamily))
         .unwrap();
-    for family in ["inherit", "unset", ""] {
+    let check = |b: &BindingsRow, family, face| {
         let value = exact_plan::Value::str(family);
-        let inherited = Some(exact_core_plan::Declaration::Set(
-            exact_core_plan::StyleValue::Auto,
-        ));
-        assert_eq!(
-            crate::parse_style(&plan, &binding, &value),
-            inherited,
-            "{family}"
-        );
-        assert_eq!(
-            exact_core_plan::parse_scalar_open(&plan, &binding, &value),
-            inherited,
-            "{family}"
-        );
+        let expected = Some(Declaration::Set(face));
+        assert_eq!(crate::parse_style(&plan, b, &value), expected, "{family}");
+        assert_eq!(parse_scalar_open(&plan, b, &value), expected, "{family}");
+    };
+    for family in ["inherit", "unset", ""] {
+        check(&binding, family, StyleValue::Auto);
     }
+    binding.written = false;
+    check(&binding, "-exact-title", StyleValue::Keyword(TITLE_FAMILY));
 }
 
 #[test]
@@ -806,6 +804,11 @@ component App:
     check(&plan, [0xffffff80, 0x000000ff]);
     update(&mut plan, "rgba(1, 2, 3, .5)");
     check(&plan, [0x01020380; 2]);
+    update(
+        &mut plan,
+        "-exact-platform-color(ios systemTealColor, light-dark(#30b0c7, #40c8e0))",
+    );
+    check(&plan, [0x30b0c7ff, 0x40c8e0ff]);
     // A role has a pair on UIKit. One that follows the tint has none.
     update(&mut plan, "-exact-label");
     let links = emit_uikit(&plan, false, false, true, false).unwrap();
@@ -1026,12 +1029,35 @@ fn only_a_declared_language_or_a_replaceable_plan_selects_text_language() {
 }
 
 #[test]
+fn only_automatic_hyphens_or_a_replaceable_plan_select_divided_words() {
+    use exact_plan::code_links::HYPHENS;
+    for (style, divides) in [
+        ("", false),
+        (r#"hyphens="none""#, false),
+        (r#"hyphens="auto""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    text \"Wednesday\" {style}\n"
+        ))
+        .unwrap();
+        let mut links = emit_uikit(&plan, false, false, true, false).unwrap();
+        assert_eq!(links.contains(HYPHENS), divides);
+        // AppKit's own drawing divides no word.
+        let links_of_mac = emit_appkit(&plan, false, false, true, false).unwrap();
+        assert!(!links_of_mac.contains(HYPHENS));
+        enable_plan_updates(&mut links);
+        assert_eq!(links.matches(HYPHENS).count(), 1);
+    }
+}
+
+#[test]
 fn only_a_shrinking_text_or_a_replaceable_plan_selects_text_fit() {
     use exact_plan::code_links::TEXT_FIT;
     for (style, measures, shrinks) in [
         ("", false, false),
         (r#"white-space="nowrap""#, true, false),
         (r#"white-space="nowrap" text-fit="shrink 90%""#, true, true),
+        (r#"text-fit="shrink 90%""#, true, true),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    text \"Wednesday\" {style}\n"
@@ -1225,6 +1251,9 @@ fn only_a_plan_that_calls_an_action_links_the_call() {
         let archive = crate::archive_code(&plan);
         assert_eq!(archive.links(ACTION_CALLS), linked);
         assert!(archive.with_any_expression().links(ACTION_CALLS));
+        // Development links serve the next edit too, which can cross the limit.
+        let development = emit_module_development(&plan, false, false).unwrap();
+        assert!(development.contains(ACTION_CALLS));
         for emit in [emit_uikit, emit_appkit] {
             let links = emit(&plan, false, false, true, false).unwrap();
             assert_eq!(links.contains(ACTION_CALLS), linked);
@@ -1338,4 +1367,47 @@ component App:
         }
     }
     assert!(admitted.is_empty(), "admitted {admitted:?}");
+}
+
+#[test]
+fn only_a_bottom_bar_links_the_sibling_lookup() {
+    use exact_plan::code_links::BOTTOM_BAR;
+    for (bar, linked) in [
+        ("", false),
+        (r##" -exact-scroll-content-inset="bottom #books""##, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column position="relative" height=120:
+      scroll id="books" flex=1 -exact-scroll-content-inset="4px"
+      row position="absolute" bottom=0{bar}:
+        text "Review"
+"#
+        ))
+        .unwrap();
+        assert_eq!(crate::archive_code(&plan).links(BOTTOM_BAR), linked);
+        for emit in [emit_uikit, emit_appkit] {
+            let mut links = emit(&plan, false, false, true, false).unwrap();
+            assert_eq!(links.contains(BOTTOM_BAR), linked);
+            enable_plan_updates(&mut links);
+            assert_eq!(links.matches(BOTTOM_BAR).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn only_timed_keyframes_link_the_session_clock() {
+    for (value, timed) in [("", false), ("1000", true), ("count", true)] {
+        let start = if value.is_empty() {
+            String::new()
+        } else {
+            format!(" -exact-animation-start-time={value}")
+        };
+        let plan = feedback_plan(&format!(r#"text "C" animation="breathe 1s"{start}"#));
+        assert_eq!(
+            crate::command::answer(&plan, "--has-animation-start"),
+            Some(timed)
+        );
+    }
 }

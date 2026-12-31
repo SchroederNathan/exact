@@ -625,7 +625,16 @@ fn tempfile_app(name: &str, contract: &str) -> Fixture {
 #[test]
 #[ignore = "drives a native scroll pan, button and field on an iPhone simulator"]
 fn ios_tests_read_the_presented_title_and_edit_a_native_field() {
+    for renderer in ["platform", "uniform"] {
+        reads_and_edits(renderer);
+    }
+}
+
+fn reads_and_edits(renderer: &str) {
     let app = tempfile_app("authored", include_str!("support/authored/app.contract"));
+    let manifest = serde_json::json!({"name": "Fixture", "renderer": renderer,
+        "app": {"id": "org.exact.authored", "name": "Fixture"}});
+    std::fs::write(app.0.join("app.json"), manifest.to_string()).unwrap();
     std::fs::write(
         app.0.join("app.test.contract"),
         include_str!("support/authored/app.test.contract"),

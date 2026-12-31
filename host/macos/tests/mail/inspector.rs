@@ -26,7 +26,26 @@ pub(super) fn exercise_inspector(worker: bool) {
             worker,
             "Inspector",
             contract,
-            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
+            &format!("private let checksWidths = false\nprivate let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
         );
     }
+}
+
+#[test]
+#[ignore = "moves an AppKit inspector divider and reopens the route"]
+fn inspector_column_widths() {
+    let source = include_str!("inspector.contract")
+        .replace(r#"home "/":"#, r#"home "/" split width=220 minWidth=460:"#)
+        .replace(r#" navigationSplit="split""#, "")
+        .replace(
+            r#"info "/detail/info" detents"#,
+            r#"info "/detail/info" inspector width=320 minPane=260 maxPane=420 detents"#,
+        );
+    let window = include_str!("InspectorWindow.swift");
+    exercise_list_fixture(
+        false,
+        "Inspector",
+        &source,
+        &format!("private let checksWidths = true\nprivate let checksChain = true\nprivate let padded = false\n{window}"),
+    );
 }

@@ -717,9 +717,46 @@ fn a_reminder_opens_its_page_once_for_each_delivery() {
 #[ignore = "hourly: compiles PushAnswer.swift with swiftc"]
 fn a_press_never_claims_an_outcome_the_server_did_not_give() {
     let probe = include_str!("../tests/PushAnswerProbe.swift");
-    let source = include_str!("../swift/PushAnswer.swift").replace("import UIKit\n", "");
+    let clock = |source: &str| {
+        source
+            .replace("import UIKit", "")
+            .replace("DispatchTime.now()", "testTime()")
+    };
+    let buttons = clock(include_str!("../swift/PushAnswer.swift"));
+    let wake = clock(include_str!("../swift/PushWake.swift"));
+    let source = format!("{buttons}\n{wake}");
     run_slice_probe("settings", &source, probe, "answer").unwrap();
+
+    // Without the concrete overload a button still posts its notice, but no action runs.
+    let missing = run_slice_probe("settings", &buttons, probe, "answer-no-wake").unwrap_err();
+    assert!(missing.contains("lost the server reply"), "{missing}");
     let seeds = [
+        (
+            "data, deadline, task.finish",
+            "data, testTime() + 25, task.finish",
+            "reported success after the press deadline",
+        ),
+        (
+            "testTime() < deadline",
+            "true",
+            "started a wake after the press deadline",
+        ),
+        (
+            "if testTime() >= deadline",
+            "if testTime() > deadline",
+            "reported success after the press deadline",
+        ),
+        (
+            "beginBackgroundTask { [weak self] in self?.finish() }",
+            "beginBackgroundTask()",
+            "kept an expired background task",
+        ),
+        (
+            "String?.none",
+            "String?.some(\"null\")",
+            "delivered an unconfirmed answer",
+        ),
+        ("!text.contains(0), ", "", "confirmed a non-UTF-8 reply"),
         (
             "options: .authenticationRequired",
             "options: []",
@@ -732,7 +769,7 @@ fn a_press_never_claims_an_outcome_the_server_did_not_give() {
         ),
         (", !reply.body.isEmpty", "", "claimed an outcome"),
         (
-            "    if status == 204 { return nil }\n",
+            "    if status == 204 { return (nil, \"null\") }\n",
             "",
             "an empty answer shows a notice",
         ),

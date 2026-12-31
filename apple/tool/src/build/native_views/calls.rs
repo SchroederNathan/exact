@@ -137,13 +137,18 @@ fn integer_predicate(ty: &TypeRef, optional: bool) -> Option<String> {
 }
 
 pub(super) fn encode(schema: &ModuleSchema, ty: &TypeRef) -> String {
+    if matches!(ty, TypeRef::Bytes { .. }) {
+        return "ExactByteLayout.reply(result, beside: bytes.first == 0xfe)".into();
+    }
     let value = match integer_predicate(ty, false) {
         Some(predicate) => format!("_ExactUnsafeInteger.checked(result) {{ {predicate} }}"),
         None => "result".into(),
     };
     let json = format!("JSONEncoder().encode({value})");
     match layout(schema, ty, 0) {
-        Some(layout) => format!("ExactByteLayout{layout}.transcode({json}, toProvider: false)"),
+        Some(layout) => format!(
+            "ExactByteLayout{layout}.transcode({json}, toProvider: false, beside: bytes.first == 0xfe)"
+        ),
         None => json,
     }
 }

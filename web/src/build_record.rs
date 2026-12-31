@@ -1,7 +1,7 @@
-//! An accepted standalone bake's receipt is in `.exact/web-builds` beside its served directory, so
-//! `why DIR` finds it without the app. A person may publish that parent directory, so the receipt
-//! holds no source text and no absolute path. The text a later build compares with is kept in the
-//! app's `.exact/web-sources`, named by its SHA-256.
+//! An accepted standalone bake's receipt is in the app's `.exact/web-builds`, so a build leaves
+//! nothing beside the served directory. An app that cannot be written to has it there instead, and
+//! a person may publish that folder, so the receipt holds no source text and no absolute path. The
+//! text a later build compares with is in the app's `.exact/web-sources`, named by its SHA-256.
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 use serde::{Deserialize, Serialize};
@@ -76,16 +76,19 @@ fn record_name((device, inode, seconds, nanos): Directory) -> String {
     format!(".exact-build-{device:x}-{inode:x}-{seconds:x}-{nanos:x}.json")
 }
 
-/// The folder for the record of a build to `out`. Earlier toolchains wrote it beside `out`.
-fn records(out: &Path) -> PathBuf {
-    out.with_file_name(".exact").join("web-builds")
+/// The folders that can hold the record of a build to `out`: the app's, then the one beside `out`,
+/// where earlier toolchains wrote it.
+fn records(app: Option<&Path>, out: &Path) -> [PathBuf; 2] {
+    let beside = out.parent().unwrap_or(Path::new(""));
+    [app.unwrap_or(beside), beside].map(|folder| folder.join(".exact/web-builds"))
 }
 
 /// The newest record of a build that made this directory. A record's name ends in the time of the
 /// directory's last change, so one from before a file was added or removed has an older name.
-fn latest(out: &Path, (device, inode, ..): Directory) -> Option<PathBuf> {
+fn latest(app: Option<&Path>, out: &Path, (device, inode, ..): Directory) -> Option<PathBuf> {
     let made = format!(".exact-build-{device:x}-{inode:x}-");
-    let entries = [&records(out), out.parent()?].map(fs::read_dir);
+    let [own, beside] = records(app, out);
+    let entries = [&own, &beside, out.parent()?].map(fs::read_dir);
     let own = (entries.into_iter().flatten().flatten().flatten())
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&made));
     own.max_by_key(fs::DirEntry::file_name)
@@ -118,11 +121,17 @@ fn read(out: &Path, app: Option<&Path>, toolchain: Option<&str>) -> Result<Recei
     let actual = directory(&out).map_err(|_| "The output has no build record")?;
     // Only a build that replaces the output compares each file with the record.
     let replacing = toolchain.is_none();
-    let earlier = replacing.then(|| latest(&out, actual)).flatten();
-    let record = earlier.unwrap_or_else(|| records(&out).join(record_name(actual)));
+    let earlier = replacing.then(|| latest(app, &out, actual)).flatten();
+    let [own, beside] = records(app, &out).map(|folder| folder.join(record_name(actual)));
+    let record = earlier.unwrap_or(if own.exists() { own } else { beside });
     let bytes = fs::read(&record).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => match unpublished(&out, "", &BTreeMap::new()) {
-            Ok(Some(name)) if replacing => format!("The output holds {name} but has no record"),
+            Ok(Some(name)) if replacing => {
+                format!("The output holds {name} but this app has no record of building it")
+            }
+            _ if app.is_none() => {
+                "No build record is beside the output. Run this command in the folder of the app that built it".into()
+            }
             _ => "The output has no build record, or files were added or removed since the build"
                 .into(),
         },
@@ -346,10 +355,13 @@ impl Receipt {
         self.directory = directory(stage).map_err(write_refusal)?;
         self.files = files;
         self.keep_sources();
-        let records = records(&out);
-        fs::create_dir_all(&records).map_err(write_refusal)?;
-        fs::write(records.join(".gitignore"), "*\n").map_err(write_refusal)?;
-        let mut staged = tempfile::NamedTempFile::new_in(&records).map_err(write_refusal)?;
+        let open = |folder: &Path| {
+            fs::create_dir_all(folder)?;
+            fs::write(folder.join(".gitignore"), "*\n")?;
+            tempfile::NamedTempFile::new_in(folder)
+        };
+        let [own, beside] = records(Some(&self.root), &out);
+        let mut staged = (open(&own).or_else(|_| open(&beside))).map_err(write_refusal)?;
         let mut writer = BufWriter::new(&mut staged);
         serde_json::to_writer(&mut writer, &self).map_err(write_refusal)?;
         writer
@@ -357,7 +369,7 @@ impl Receipt {
             .map_err(write_refusal)?
             .flush()
             .map_err(write_refusal)?;
-        let record = records.join(record_name(self.directory));
+        let record = staged.path().with_file_name(record_name(self.directory));
         staged.persist_noclobber(&record).map_err(write_refusal)?;
         tempfile::TempPath::try_from_path(record).map_err(write_refusal)
     }

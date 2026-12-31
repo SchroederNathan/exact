@@ -1,5 +1,4 @@
-//! The control of a search field: a `button` or a `select` beside an `input type="search"`, with
-//! `toolbarPlacement="search"` (LLP 1263.002 D1).
+//! Controls beside an `input type="search"` with `toolbarPlacement="search"` (LLP 1263.002 D1).
 
 use crate::lowered::word;
 use contract_lower::LowerError;
@@ -169,7 +168,8 @@ pub(crate) fn check(file: &File, host: Option<&str>) -> Result<(), LowerError> {
             None => {}
         }
         for siblings in std::iter::once(root).chain(Node::walk(root).flat_map(Node::child_lists)) {
-            let mut placed = false;
+            let mut has_scopes = false;
+            let mut has_tokens = false;
             for node in siblings {
                 let Node::Element {
                     tag,
@@ -199,10 +199,10 @@ pub(crate) fn check(file: &File, host: Option<&str>) -> Result<(), LowerError> {
                 }
                 let tokens = contract_syntax::select_multiple(tag, attrs);
                 if tokens && !matches!(host, None | Some("ios" | "macos")) {
-                    return Err(refuse("on `select multiple` requires iOS or macOS. Omit the placement on the web, or use a switch for each choice on other hosts."));
+                    return Err(refuse("on `select multiple` requires iOS or macOS. Put the choices on the page. Omit the placement on the web, or use a switch for each choice on other hosts."));
                 }
                 if !matches!(host, None | Some("ios" | "macos")) {
-                    return Err(refuse("requires iOS or macOS. Omit the placement and put the control beside the field."));
+                    return Err(refuse("requires iOS or macOS. Omit the placement and put the control beside the field on the page."));
                 }
                 let has = |name| attrs.iter().any(|a| a.name == name);
                 match tag.as_str() {
@@ -239,7 +239,7 @@ pub(crate) fn check(file: &File, host: Option<&str>) -> Result<(), LowerError> {
                             return Err(refuse("needs options with one title and distinct literal values. Give each option its own value."));
                         }
                     }
-                    _ => return Err(refuse("needs a button with aria-pressed and press or a single select with value and change.")),
+                    _ => return Err(refuse("needs a button with aria-pressed and press, a select with value and change, or a select multiple with change.")),
                 }
                 let owner = word(attrs, "aria-controls").filter(|id| !id.trim().is_empty());
                 let mut fields = siblings.iter().filter_map(|n| match n {
@@ -250,16 +250,24 @@ pub(crate) fn check(file: &File, host: Option<&str>) -> Result<(), LowerError> {
                     }
                     _ => None,
                 });
-                if placed
-                    || owner.is_none()
+                if owner.is_none()
                     || fields.next().and_then(|a| word(a, "id")) != owner
                     || fields.next().is_some()
                 {
                     return Err(refuse(
-                        r#"needs one control beside one input type="search". Set aria-controls to that input's id."#,
+                        r#"needs one sibling input type="search". Set aria-controls to that input's id."#,
                     ));
                 }
-                placed = true;
+                // A button stands alone. Two selects can share the field in either order.
+                let scopes = !tokens;
+                let filters = tokens || tag == "button";
+                if (has_scopes && scopes) || (has_tokens && filters) {
+                    return Err(refuse(
+                        "allows one `select` for scopes and one `select multiple` for tokens, or a button alone. Move extra controls onto the page without toolbarPlacement.",
+                    ));
+                }
+                has_scopes |= scopes;
+                has_tokens |= filters;
             }
         }
     }

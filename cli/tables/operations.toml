@@ -85,7 +85,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 57 # Serve editor sessions over LSP (LLP 1209.009 D3).
+verbs = 58 # Export Swift inputs to a native host (LLP 1172.025 A4).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -125,7 +125,9 @@ verbs = 57 # Serve editor sessions over LSP (LLP 1209.009 D3).
 # +236 covers the action that `press` runs by its spoken name (LLP 1114.008).
 # +186 covers the commands that read and act in the app `dev ios` opened (LLP 1172.025 A2a).
 # +63 lists the remaining installable providers and host coverage on `module`.
-help_bytes = 52135
+# +706 covers Swift source selection and its SDK input (LLP 1172.025 A4).
+# +33 covers `--release` on `dev` (LLP 1177.022.000 D6).
+help_bytes = 52874
 
 [[flag]]
 name = "json"
@@ -179,15 +181,14 @@ verbs = ["test", "verify"]
 
 [[section]]
 title = "Build and release"
-verbs = ["build", "cache", "release", "keys", "sign", "push", "symbolicate"]
+verbs = ["build", "swift", "cache", "release", "keys", "sign", "push", "symbolicate"]
 
 [[operation]]
 verb = "help"
 summary = "Print help for exact or for one verb."
 description = """
-Without a target, lists every verb with its summary, the hosts and the global
-flags. With a verb, prints its usage, hosts, target, flags, effects and
-refusals. `exact <verb> --help` is the same."""
+Lists verbs, hosts and global flags. With a verb, describes it, as
+`exact <verb> --help` does."""
 handler = "crate::ops::help::run"
 hosts = []
 target = { name = "verb", required = false, help = "The verb to describe." }
@@ -2116,6 +2117,9 @@ output = """
     "properties":{"file":{"type":"string"},"name":{"type":"string"},"failures":{"type":"array","items":{"type":"string"}},
       "platform":{"type":"string","description":"The platform that --target names."},
       "unknown":{"type":"string","description":"Why the test could not run."},
+      "skipped":{"type":"array","description":"Each step left out by an on block, with the platforms of the block.",
+        "items":{"type":"object","additionalProperties":false,"required":["line","on"],
+          "properties":{"line":{"type":"integer"},"on":{"type":"array","items":{"type":"string"}}}}},
       "injected":{"type":"array","items":{"type":"object"}},"carrier_asks":{"type":"integer"},
       "held_sends":{"type":"object","description":"Pending reply counts by clock settle line and mutation slot.",
         "additionalProperties":{"type":"object","additionalProperties":{"type":"integer"}}},
@@ -2343,8 +2347,10 @@ flags = [
   { name = "once", help = "Build only." },
   { name = "agent-input", help = "Allow Apple input." },
   { name = "lan", help = "Share web on trusted LAN." },
+  { name = "release", help = "Serve the web release build." },
 ]
 args = [
+  { name = "variant", type = "string", required = false, omit_if_absent = true, help = "One of `variants`." },
   { name = "port", type = "integer", required = false, min = 0, max = 65535, help = "Web port, 0 for any." },
   { name = "data-dir", type = "string", required = false, omit_if_absent = true, help = "Mac provider folder." },
   { name = "preview", type = "string", required = false, help = "Mac or Simulator preview." },
@@ -2435,10 +2441,9 @@ output = '{"type":"object","required":["capabilities"],"properties":{"capabiliti
 
 [[operation]]
 verb = "check"
-summary = "Check Contract and hosts or emit editor grammars."
+summary = "Check Contract and hosts."
 description = """
-Checks imports and configured hosts by default. Use --strict for preview
-and --stdin with --stdin-as for editor buffers."""
+Use --strict for preview and --stdin with --stdin-as for editor buffers."""
 handler = "crate::ops::check::run"
 hosts = ["web", "ios", "macos", "android", "linux", "windows"]
 without_host = "checks Contract and configured hosts"
@@ -2447,15 +2452,16 @@ flags = [
   { name = "release", help = "Check release providers, streams and packaging. Compile app.ts for release." },
   { name = "unsigned", help = "Unsigned device build." },
   { name = "stdin", help = "Contract on stdin." },
-  { name = "overlays-stdin", help = "Read web buffers as JSON on stdin." },
+  { name = "overlays-stdin", help = "Web buffers as JSON on stdin." },
   { name = "grammar-textmate", help = "Emit TextMate grammar JSON." },
   { name = "grammar-treesitter", help = "Emit Tree-sitter grammar.js." },
 ]
 args = [
+  { name = "variant", type = "string", required = false, omit_if_absent = true, help = "One of `variants`." },
   { name = "sdk", type = "string", required = false, help = "iOS SDK for dataActor." },
   { name = "profile", type = "string", required = false, help = "Distribution profile for dataActor." },
   { name = "host-pack", type = "string", required = false, help = "Required host pack." },
-  { name = "jobs", type = "integer", required = false, min = 1, max = 9223372036854775807, help = "Web thread limit including the active caller (max 8)." },
+  { name = "jobs", type = "integer", required = false, min = 1, max = 9223372036854775807, help = "Web threads, up to 8 with the caller." },
   { name = "stdin-as", type = "string", required = false, help = "Virtual path for relative imports." },
 ]
 side_effects = []
@@ -2562,6 +2568,37 @@ output = '''
 '''
 
 [[operation]]
+verb = "swift"
+summary = "Select Swift inputs for an app-owned session."
+description = """
+From the app root, use --json for sources, defines and Rust flags.
+Decode each base64 resource to its path in the bundle.
+With no app.ts or app.ibc, answer app-source calls."""
+handler = "crate::ops::release::swift"
+hosts = ["ios", "macos"]
+args = [
+  { name = "out", type = "string", required = true, help = "New output directory." },
+  { name = "sdk", type = "string", required = false, help = "iOS SDK directory." },
+]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["check.finding"]
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sources", "defines", "rustflags", "resources"],
+  "properties": {
+    "sources": { "type": "array", "items": { "type": "string" } },
+    "defines": { "type": "array", "items": { "type": "string" } },
+    "resources": { "type": "object", "additionalProperties": { "type": "string" } },
+    "rustflags": { "type": "array", "items": { "type": "string" } }
+  }
+}
+'''
+
+[[operation]]
 verb = "build"
 summary = "Build an app."
 description = """
@@ -2581,6 +2618,7 @@ flags = [
   { name = "dmg", help = "Mac release disk image." },
 ]
 args = [
+  { name = "variant", type = "string", required = false, omit_if_absent = true, help = "One of `variants`." },
   { name = "abis", type = "string", required = false, help = "Android ABIs, comma-separated." },
   { name = "store-input", type = "string", required = false, help = "Play module or App Store archive." },
   { name = "expect", type = "string", required = false, help = "Approved input.json SHA-256." },
@@ -2692,11 +2730,14 @@ output = '''
 
 [[operation]]
 verb = "keys"
-summary = "Create a trust root and release keys."
-description = "Keep keys private outside the app. Back up root.pk8 offline. Ship only delivery.json."
+summary = "Create root and release keys."
+description = "Ship only delivery.json. Keep root.pk8 offline."
 handler = "crate::ops::signing::keys"
+flags = [
+  { name = "signed-head", help = "Static hosting, up to 30 days (default 24h)." },
+]
 hosts = []
-target = { name = "config", required = true, help = "Bootstrap JSON without root_text or root_version." }
+target = { name = "config", required = true, help = "JSON without root_text or root_version." }
 args = [
   { name = "out", type = "string", required = true, help = "New folder for unencrypted keys." },
 ]
@@ -2709,15 +2750,15 @@ output = '''{"type":"object","required":["bootstrap"],"properties":{"bootstrap":
 [[operation]]
 verb = "sign"
 summary = "Sign an update manifest offline."
-description = "Verify, reserve the sequence and write update.json beside the manifest."
+description = "Reserve the sequence. Write update.json beside the manifest."
 handler = "crate::ops::signing::sign"
 hosts = []
-target = { name = "manifest", required = true, help = "Unsigned manifest.json." }
+target = { name = "manifest", required = true, help = "manifest.json." }
 args = [
-  { name = "keys", type = "string", required = true, help = "Release folder from exact keys." },
+  { name = "keys", type = "string", required = true, help = "Release keys folder." },
   { name = "bootstrap", type = "path", required = true, help = "Bundled delivery.json." },
   { name = "sha256", type = "string", required = true, help = "Approved SHA-256 in lowercase hex." },
-  { name = "sequence", type = "integer", required = true, min = 1, max = 9223372036854775807, help = "Higher than the last signed sequence." },
+  { name = "sequence", type = "integer", required = true, min = 1, max = 9223372036854775807, help = "Above the last signed value." },
   { name = "commit", type = "string", required = true, help = "Source revision." },
 ]
 side_effects = ["writes-files"]
@@ -2915,20 +2956,21 @@ output = '''
 verb = "module"
 summary = "Manage modules."
 description = """
-`new NAME` adds modules/NAME and edits app.json.
-`test NAME` runs Swift tests in modules/NAME/tests on Mac.
+`new NAME` adds modules/NAME to app.json.
+`test NAME` runs modules/NAME/tests on Mac.
 `install NAME`
 Apple contacts, fit-actions, group-storage, live-text, reading-editor, reminders, scanner, window-resize
-iOS alarms, face-tracking, scenes, watch-pulse
+iOS alarms, scenes, watch-pulse
 watchOS watch-workout
-iOS/Android gallery
+iOS/Android face-tracking, gallery
 Web maps
 Windows global-shortcuts, screen-capture, screenshots
 Mac/Linux process
-Mac desktop-accessibility, shortcut-holds, system-audio
-Mac/Windows desktop-window, global-pointer, login-item, window-capture
-Apple/Android documents, speech, storage
-Apple/Android/web audio, camera, kv-storage, microphone, midi, speech-synthesis
+Mac desktop-accessibility, process-speech, shortcut-holds, system-audio
+Mac/Windows desktop-window, global-pointer, window-capture
+Desktop login-item
+Apple/Android documents, storage
+Apple/Android/web audio, camera, kv-storage, microphone, midi, speech, speech-synthesis
 Apple/web gamepad, reading-text
 `inspect HOST` lists members and grants."""
 handler = "crate::ops::module::run"

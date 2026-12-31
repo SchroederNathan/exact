@@ -30,6 +30,18 @@ nonisolated enum ClipboardPicture {
       let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
     else { throw invalid }
     guard width <= 64_000_000 / height else { throw tooLarge }
+    // Image I/O can produce a thumbnail even when the PNG's pixels cannot be decoded.
+    // Check the original pixels once and keep the animation.
+    if CGImageSourceGetType(source) == UTType.png.identifier as CFString,
+      (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1
+    {
+      let options = [kCGImageSourceShouldCache: false] as CFDictionary
+      guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+        image.dataProvider?.data != nil,
+        CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+      else { throw invalid }
+      return try sanitized(data, image)
+    }
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
@@ -39,23 +51,18 @@ nonisolated enum ClipboardPicture {
     guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
       CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
     else { throw invalid }
-    // Keep an upright PNG's original pixels and animation.
-    let bytes: Data
-    if CGImageSourceGetType(source) == UTType.png.identifier as CFString,
-      (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1
-    {
-      bytes = data
-    } else {
-      let output = NSMutableData()
-      guard
-        let destination = CGImageDestinationCreateWithData(
-          output, UTType.png.identifier as CFString, 1, nil)
-      else { throw invalid }
-      CGImageDestinationAddImage(destination, image, nil)
-      guard CGImageDestinationFinalize(destination) else { throw invalid }
-      guard output.length <= limit else { throw tooLarge }
-      bytes = output as Data
-    }
+    let output = NSMutableData()
+    guard
+      let destination = CGImageDestinationCreateWithData(
+        output, UTType.png.identifier as CFString, 1, nil)
+    else { throw invalid }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { throw invalid }
+    guard output.length <= limit else { throw tooLarge }
+    return try sanitized(output as Data, image)
+  }
+
+  private static func sanitized(_ bytes: Data, _ image: CGImage) throws -> (Data, Int, Int) {
     do {
       return (try exactClipboardPNG(Array(bytes)), image.width, image.height)
     } catch {

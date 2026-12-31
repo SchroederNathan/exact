@@ -10,9 +10,23 @@ publish = false
 doctest = false
 bench = false
 
+[[example]]
+name = "bench_services"
+required-features = ["timers", "secrets"]
+
 [features]
 http = ["dep:exact-grants", "dep:exact-service-authority", "dep:exact-service-http"]
+sockets = ["dep:exact-grants", "dep:exact-service-authority", "dep:exact-service-sockets"]
 host-load = ["dep:libloading"]
+timers = ["dep:exact-service-timers"]
+life = []
+secrets = ["dep:exact-service-secrets"]
+files = ["dep:exact-service-files"]
+background = ["dep:exact-pkg-background"]
+packages = []
+platform = []
+streams = []
+refresh = []
 
 [dependencies]
 exact-engine-api = { path = "../../engine/api" }
@@ -22,11 +36,19 @@ exact-slab = { path = "../slab", features = ["plan"] }
 exact-grants = { path = "../../grants", optional = true }
 exact-service-authority = { path = "../../services/authority", optional = true }
 exact-service-http = { path = "../../services/http", optional = true }
+exact-service-sockets = { path = "../../services/sockets", optional = true }
+exact-service-timers = { path = "../../services/timers", optional = true }
+exact-service-secrets = { path = "../../services/secrets", optional = true }
+exact-service-files = { path = "../../services/files", optional = true }
+exact-pkg-background = { path = "../../modules/packages/background", optional = true }
 libloading = { version = "0.8", optional = true }
 
 [dev-dependencies]
 exact-app = { path = "../sdk" }
 exact-slab = { path = "../slab", features = ["plan", "test-golden"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_app_library)'] }

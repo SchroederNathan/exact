@@ -57,6 +57,7 @@ fn load_record((width, height): (f32, f32)) -> exact_plan::Value {
 fn image_site((k, s): &(exact_scene::Kind, exact_core_plan::Site)) -> bool {
     s.node_type == NodeType::Image as u8
         || matches!(k, exact_scene::Kind::Svg | exact_scene::Kind::SvgPart)
+        || cfg!(feature = "gtk-video") && s.node_type == NodeType::Video as u8
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -213,10 +214,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (session, target, resource, source): (u64, Target, u32, &str),
         event: exact_plan::EventKind,
         state: [bool; 3],
-        texts: [&str; 5],
+        mut texts: [&str; 5],
     ) -> Result<(), String> {
         if self.webview_current(session, target, resource, source) {
-            let record = crate::input::frames::navigation(state, texts);
+            let mut kind = "";
+            if event == exact_plan::EventKind::Navigate && texts[0] == "about:blank" {
+                (kind, texts[1]) = crate::input::frames::followed(texts[1]);
+            }
+            let record = crate::input::frames::navigation(0, kind, state, texts);
             let done = self.companion_event(target.node, event, Some(record));
             // The host has already decided where the page goes, so no later event hears this.
             if let Some(session) = self.session.as_mut() {
@@ -322,20 +327,40 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.take_image_update().map(|(revision, _)| revision)
     }
 
-    /// Return whether an image or vector was edited, even if only another node
-    /// changed in the core tables. The image publisher needs both facts from one take.
+    /// The companion needs a full comparison when an image or vector changes or
+    /// composition or deferred rows can hide projected text from the revision.
     pub fn take_image_update(&mut self) -> Result<(Option<Revision>, bool), String> {
-        let mut changed = false;
+        #[cfg(exact_native)]
+        let composing = self.receiver.needs_text_comparison();
+        #[cfg(all(exact_native, exact_later_rows))]
+        let waiting = self.view.scene.waits();
+        let mut compare = false;
         let next = self.take_revision_observing_edits(|e| {
             let core = e.session.as_ref().expect("open session").core();
-            changed = core
+            compare |= core
                 .pending_edit_ids()
                 .any(|slot| e.view.sites.site(core, slot).filter(image_site).is_some());
         })?;
-        if changed && next.is_none() {
+        // A field can return to its original text when composition ends. The core
+        // still shows that text, but the companion may have published an interim value.
+        #[cfg(exact_native)]
+        if composing && !self.receiver.needs_text_comparison() {
+            compare = true;
+        }
+        if compare && next.is_none() {
             return Ok((Some(self.metadata_revision()?), true));
         }
-        Ok((next, changed))
+        #[cfg(exact_native)]
+        let compare = compare || composing;
+        #[cfg(all(exact_native, exact_later_rows))]
+        let compare = compare || waiting || self.view.scene.waits();
+        Ok((next, compare))
+    }
+
+    /// Read side rows from the same projection as [Self::companion_item].
+    #[cfg(not(target_os = "android"))]
+    pub fn companion_sides(&self) -> Option<&exact_scene::Sides> {
+        Some(&self.current_image_projection()?.tables.sides)
     }
 
     /// Position in the same preorder borrowed by the full image conversion.
@@ -446,6 +471,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(exact_accent_roles)]
             let row = accented.map_or(row, |accented| accented.row);
             let paint = paint.as_ref();
+            // A poster is a picture of its video, which hears neither how it loads nor its size.
+            #[cfg(feature = "gtk-video")]
+            if site.node_type == NodeType::Video as u8 {
+                let columns = row.properties.carried();
+                let poster = crate::terminal_companion::VideoFacts::poster(columns.as_deref());
+                images.extend(poster.map(|source| ImageNodeRow {
+                    node,
+                    kind: 1,
+                    source,
+                    fit: paint.map_or(0, |p| p.object_fit),
+                    extend: 0,
+                    tint: None,
+                    tint_role: None,
+                    symbol_rendering: 0,
+                    symbol_value: 0,
+                    palette: None,
+                    lazy: false,
+                    observes_result: false,
+                }));
+                continue;
+            }
             if site.node_type != NodeType::Image as u8 {
                 let data = crate::border::resolve_vector_paint(
                     sites.uikit,

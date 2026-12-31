@@ -21,7 +21,7 @@
     if(index>=0){
       const slot=list.slots.get(index),{port,rail}=list;
       if(slot)slot.scrollIntoView({block:'nearest',behavior:'instant'});
-      else /*across{*/if(list.across)/*snaps{*/port.scrollTo({left:port.scrollLeft+rail.getBoundingClientRect().left-node.getBoundingClientRect().left+list.offsetAt(index),behavior:'instant'});/*}else{*/port.scrollLeft+=rail.getBoundingClientRect().left-node.getBoundingClientRect().left+list.offsetAt(index);/*}snaps*/else /*}else{*//*}across*/port.scrollTop+=rail.getBoundingClientRect().top-(port===node?node.getBoundingClientRect().top:0)+list.offsetAt(index);
+      else /*across{*/if(list.across)/*snaps{*/port.scrollTo({left:port.scrollLeft+rail.getBoundingClientRect()[list.edge]-node.getBoundingClientRect()[list.edge]+(list.turn??1)*list.offsetAt(index),behavior:'instant'});/*}else{*/port.scrollLeft+=rail.getBoundingClientRect()[list.edge]-node.getBoundingClientRect()[list.edge]+(list.turn??1)*list.offsetAt(index);/*}snaps*/else /*}else{*//*}across*//*snaps{*/if(port===node)port.scrollTo({top:port.scrollTop+rail.getBoundingClientRect().top-node.getBoundingClientRect().top+list.offsetAt(index),behavior:'instant'});else /*}else{*//*}snaps*/port.scrollTop+=rail.getBoundingClientRect().top-(port===node?node.getBoundingClientRect().top:0)+list.offsetAt(index);
       return !!slot;
     }
 /*}else{*//*}windows*/    return 'no virtualized list here has a row with the key '+JSON.stringify(key);

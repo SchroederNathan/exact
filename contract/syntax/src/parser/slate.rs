@@ -135,7 +135,7 @@ impl Parser<'_> {
                 let sm = self.mark();
                 self.next();
                 let _ = self.discarding(|p| {
-                    let _ = p.field_name()?;
+                    let _ = p.record_field()?;
                     p.expect_punct(":")?;
                     let ty = p.type_expr()?;
                     let _ = p.parse_optional_refinement(
@@ -152,7 +152,7 @@ impl Parser<'_> {
                 self.finish(sm, crate::cst::SyntaxKind::SlashdashItem);
                 continue;
             }
-            let (fname, fspan) = self.field_name()?;
+            let (fname, fspan) = self.record_field()?;
             self.expect_punct(":")?;
             let ty = self.type_expr()?;
             self.parse_optional_refinement(crate::ast::vnext::RefinementTarget::ShapeField {

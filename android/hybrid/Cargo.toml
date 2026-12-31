@@ -31,8 +31,10 @@ tier2-text = ["dep:exact-text-android", "dep:exact-layout"]
 # The uniform renderer draws the page, so layout measures its font (LLP 1172.023.007 D4).
 uniform = ["tier2-text", "dep:exact-uniform-text"]
 ibex-carrier = ["exact-core-engine/ibex-carrier", "dep:exact-js-api", "dep:exact-js-ibex"]
+data-actor = ["ibex-carrier", "app-modules", "dep:sha2"]
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
 exact-uniform-text = { path = "../../uniform/text", optional = true }
 exact-text-android = { path = "../../text/android", optional = true }
@@ -61,13 +63,51 @@ exact-library-session = { path = "../../app-library/session" }
 [target.'cfg(all(exact_app_library, exact_app_http))'.dependencies]
 exact-library-session = { path = "../../app-library/session", features = ["http"] }
 
+[target.'cfg(all(exact_app_library, exact_app_sockets))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["sockets"] }
+exact-service-sockets = { path = "../../services/sockets" }
+
+# Step 5a compiled app services on Android (pay-for-what-you-use, zero JS engine pulled, P9).
+[target.'cfg(all(exact_app_library, exact_app_timers))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["timers"] }
+exact-service-timers = { path = "../../services/timers" }
+
+[target.'cfg(all(exact_app_library, exact_app_life))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["life"] }
+
+[target.'cfg(all(exact_app_library, exact_app_library_secrets))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["secrets"] }
+exact-service-secrets = { path = "../../services/secrets" }
+
+[target.'cfg(all(exact_app_library, exact_app_files))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["files"] }
+exact-service-files = { path = "../../services/files" }
+
+[target.'cfg(all(exact_app_library, exact_app_background))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["background"] }
+exact-pkg-background = { path = "../../modules/packages/background" }
+
+# Step 5c compiled app services on Android (packages, platform handles, streams, refresh; P9).
+[target.'cfg(all(exact_app_library, exact_app_packages))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["packages"] }
+
+[target.'cfg(all(exact_app_library, exact_app_platform))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["platform"] }
+
+[target.'cfg(all(exact_app_library, exact_app_streams))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["streams"] }
+exact-core-engine = { path = "../../engine/core-engine", features = ["app-modules"] }
+
+[target.'cfg(all(exact_app_library, exact_app_refresh))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["refresh"] }
+
 [target.'cfg(exact_app_direct)'.dependencies]
 exact-js-ibex = { path = "../../js/ibex", features = ["direct"] }
 
 [target.'cfg(exact_app_http)'.dependencies]
 exact-service-http = { path = "../../services/http" }
 
-[target.'cfg(not(exact_core_product))'.dependencies]
+[target.'cfg(any(not(exact_core_product), exact_core_dynamic))'.dependencies]
 exact-core-link = { path = "../../engine/core-link" }
 
 [target.'cfg(all(exact_vectors, not(exact_core_product)))'.dependencies]
@@ -113,6 +153,7 @@ exact-engine-carrier = { path = "../../engine/carrier" }
 
 [target.'cfg(exact_app_secrets)'.dependencies]
 exact-grants = { path = "../../grants" }
+exact-service-secrets = { path = "../../services/secrets" }
 
 [target.'cfg(any(exact_root_settings, exact_widget_values))'.dependencies]
 exact-plan-observe = { path = "../../plan/observe" }
@@ -133,6 +174,10 @@ exact-schema = { path = "../../kernel/schema" }
 exact-vector = { path = "../../vector" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 exact-service-http = { path = "../../services/http" }
+exact-service-timers = { path = "../../services/timers" }
+exact-service-secrets = { path = "../../services/secrets", features = ["memory-keys"] }
+exact-service-files = { path = "../../services/files" }
+exact-library-session = { path = "../../app-library/session", features = ["timers", "secrets", "files", "background", "packages", "platform", "streams", "refresh"] }
 serde_json = "1"
 tempfile = "3"
 
@@ -165,6 +210,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_android_image_sizes)',
   'cfg(exact_android_surfaces)',
   'cfg(exact_core_product)',
+  'cfg(exact_core_dynamic)',
   'cfg(exact_reminder_clicks)',
   'cfg(exact_activities)',
   'cfg(exact_app_secrets)',
@@ -191,6 +237,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_media_seek)',
   'cfg(exact_video_picture)',
   'cfg(exact_canvas_capture)',
+  'cfg(exact_share_files)',
   'cfg(exact_show_file)',
   'cfg(exact_file_cancel)',
   'cfg(exact_file_error)',
@@ -262,9 +309,11 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_material_backdrop)',
   'cfg(exact_layout_motion)',
   'cfg(exact_exit_motion)',
+  'cfg(exact_android_animation_start)',
   'cfg(exact_android_keyframes)',
   'cfg(exact_android_drag_timelines)',
   'cfg(exact_android_canvas)',
+  'cfg(exact_android_pointer_facts)',
   'cfg(exact_android_world)',
   'cfg(exact_android_diagnostics)',
   'cfg(exact_list_reveals)',
@@ -276,7 +325,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_no_gestures)',
   'cfg(exact_no_markdown)',
   'cfg(exact_text_root)',
-  'cfg(exact_android_frames)', 'cfg(exact_field_commands)', 'cfg(exact_event_facts)', 'cfg(exact_focus_pairs)',
+  'cfg(exact_android_frame_forms)', 'cfg(exact_android_frames)', 'cfg(exact_field_commands)', 'cfg(exact_set_range_text)', 'cfg(exact_event_facts)', 'cfg(exact_focus_pairs)',
   'cfg(exact_hrefs)',
   'cfg(exact_press_detail)',
   'cfg(exact_swipe_rows)',
@@ -288,6 +337,16 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_no_module_calls)',
   'cfg(exact_app_library)',
   'cfg(exact_app_direct)',
+  'cfg(exact_app_timers)',
+  'cfg(exact_app_life)',
+  'cfg(exact_app_library_secrets)',
+  'cfg(exact_app_files)',
+  'cfg(exact_app_background)',
+  'cfg(exact_app_packages)',
+  'cfg(exact_app_platform)',
+  'cfg(exact_app_streams)',
+  'cfg(exact_app_refresh)',
+  'cfg(exact_app_sockets)',
   'cfg(exact_app_code_dev)',
   'cfg(exact_app_http)',
   'cfg(exact_app_upload)',
@@ -396,6 +455,10 @@ name = "orientation_requests"
 path = "tests/orientation_requests.rs"
 
 [[test]]
+name = "phone_check_emulator"
+path = "tests/phone_check_emulator.rs"
+
+[[test]]
 name = "predictive_back"
 path = "tests/predictive_back/main.rs"
 
@@ -412,5 +475,13 @@ name = "updates"
 path = "tests/updates.rs"
 
 [[test]]
+name = "core_product_ibex"
+path = "tests/core_product_ibex.rs"
+
+[[test]]
 name = "vectors"
 path = "tests/vectors.rs"
+
+[[test]]
+name = "writes_once"
+path = "tests/writes_once.rs"

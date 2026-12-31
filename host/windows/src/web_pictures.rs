@@ -140,6 +140,7 @@ impl Web {
 
 pub(crate) fn open(
     codec: Codec,
+    #[cfg(feature = "provider-images")] artwork: Option<Arc<crate::Artwork>>,
     detail: Detail,
     sources: Option<Arc<SourcePictures>>,
     wake: Weak<impl Fn() + Send + Sync + 'static>,
@@ -174,7 +175,24 @@ pub(crate) fn open(
             detail.forget(source);
         }));
         let codec = codec.clone();
+        #[cfg(feature = "provider-images")]
+        let art = artwork.clone().filter(|art| art.decoders.is_some());
+        #[cfg(feature = "provider-images")]
+        if let Some(art) = art.clone() {
+            // The codec below has asked for a HEIC or AVIF already.
+            sources.ask_modules(Some(Arc::new(move |bytes, _| {
+                (!exact_linux_api::heif(bytes))
+                    .then(|| crate::own_pictures::answered(&art, bytes))?
+            })));
+        }
         sources.decode_with(Box::new(move |bytes| {
+            #[cfg(feature = "provider-images")]
+            if let Some(answer) = art
+                .as_ref()
+                .and_then(|art| crate::own_pictures::answered(art, bytes))
+            {
+                return answer.map(|(_, size)| size);
+            }
             let decode = codec.0.lock().unwrap();
             decode(bytes, 1).map(|(_, width, height)| (width, height))
         }));
@@ -220,9 +238,20 @@ pub(crate) fn open(
         } else {
             File::Named
         };
+        #[cfg(feature = "provider-images")]
+        let art = artwork.clone();
         let done = move |bytes: Option<Arc<Vec<u8>>>| {
             let decoded = bytes.map(|file| {
-                let shown = shown(file.clone(), kind, &codec, &detail.cover(&key, false))?;
+                let decode = || {
+                    #[cfg(feature = "provider-images")]
+                    if let Some(answer) = art.as_ref().and_then(|art| {
+                        crate::own_pictures::module(art, &key, &file, detail.target(&key))
+                    }) {
+                        return answer;
+                    }
+                    shown(file.clone(), kind, &codec, &detail.cover(&key, false))
+                };
+                let shown = decode()?;
                 // The resource already holds the file that a source answered.
                 let file = (shown.limit.is_some() && !answered).then_some(file);
                 Ok::<_, String>(State::Ready(shown, true, file))

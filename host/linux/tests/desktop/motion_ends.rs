@@ -105,7 +105,11 @@ impl Live {
             )
         });
         let mut state = super::super::semantics::button_window(input.clone());
-        let player = player(&state.window, Some(input.clone()));
+        let player = player(
+            &state.window,
+            state.groups.groups.clone(),
+            Some(input.clone()),
+        );
         player.held.set(true);
         state.motion = Some(Box::new(player.clone()));
         let mut live = Self {

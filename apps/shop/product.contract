@@ -11,6 +11,7 @@ component ProductScreen(detail: ProductDetail, busy: bool, add: action(string), 
   state variantId = detail.initialVariant
   state page = 0
   derive selected = detail.variants.find(v => v.id == variantId) ?? noVariant()
+  derive available = selected.id != "" && selected.available
 
   action choose(name: string, value: string):
     let exact = detail.variants.find(v => v.options.every(o => o.name == name ? o.value == value : o.value == valueOf(selected, o.name)))
@@ -21,7 +22,7 @@ component ProductScreen(detail: ProductDetail, busy: bool, add: action(string), 
     page = e.clientWidth > 0 ? round(x / e.clientWidth) : 0
 
   action addSelected:
-    if selected.id != "" && !busy:
+    if available && !busy:
       add(selected.id)
 
   view:
@@ -29,7 +30,7 @@ component ProductScreen(detail: ProductDetail, busy: bool, add: action(string), 
       scroll(flex=1, min-height=0):
         column(padding-bottom=24):
           view(
-            width="100%", aspect-ratio="3 / 4", position="relative", background-color="#F4F1EC"
+            width="100%", aspect-ratio="3 / 4", position="relative", background-color="surface"
           ):
             scroll(
               testId="product-carousel", overflow-x="auto", overflow-y="hidden",
@@ -54,29 +55,29 @@ component ProductScreen(detail: ProductDetail, busy: bool, add: action(string), 
                   ):
                     view(
                       width=8, height=8, border-radius=999,
-                      background-color=(i == page ? "#1C1B19" : "rgba(28, 27, 25, 0.25)")
+                      background-color=(i == page ? "photo.dot" : "photo.dim")
                     )
           column(padding-top=20, padding-left=16, padding-right=16, gap=6):
             text(
-              detail.title, role="heading", aria-level=1, font-size=22, line-height="28px",
+              detail.title, role="heading", aria-level=1, font-size="1.375rem", line-height="1.75rem",
               font-weight=700, text-wrap="balance", testId="product-title"
             )
             row(gap=6, align-items="baseline"):
               text(
-                selected.price, font-size=20, font-weight=700,
-                color=(selected.compare != "" ? "#B4361E" : "#1C1B19"), testId="product-price"
+                selected.price, font-size="1.25rem", font-weight=700,
+                color=(selected.compare != "" ? "sale" : "ink"), testId="product-price"
               )
               if selected.compare != "":
                 text(
-                  selected.compare, font-size=15, color="#6E6A63",
+                  selected.compare, font-size="0.9375rem", color="muted",
                   text-decoration-line="line-through", testId="product-compare"
                 )
           for o in detail.options key=o.name:
             column(padding-top=24, padding-left=16, padding-right=16):
               row(padding-bottom=12, gap=4):
-                text(`${o.name}:`, font-size=15, font-weight=600)
+                text(`${o.name}:`, font-size="0.9375rem", font-weight=600)
                 text(
-                  valueOf(selected, o.name), font-size=15, color="#6E6A63",
+                  valueOf(selected, o.name), font-size="0.9375rem", color="muted",
                   testId=`option-label-${o.name}`
                 )
               row(gap=8, flex-wrap="wrap"):
@@ -87,21 +88,21 @@ component ProductScreen(detail: ProductDetail, busy: bool, add: action(string), 
                     aria-label=`${o.name} ${v}`, aria-pressed=active, appearance="none",
                     min-width=56, height=44, padding-left=16, padding-right=16,
                     box-sizing="border-box", border-radius=12, border-style="solid",
-                    border-width=(active ? 2 : 1), border-color=(active ? "#1C1B19" : "#E6E1D9"),
-                    background-color="#FFFFFF", display="flex", align-items="center",
+                    border-width=(active ? 2 : 1), border-color=(active ? "ink" : "divider"),
+                    background-color="paper", display="flex", align-items="center",
                     justify-content="center"
                   ):
                     text(
-                      v, font-size=15, font-weight=(active ? 600 : 500), color="#1C1B19",
+                      v, font-size="0.9375rem", font-weight=(active ? 600 : 500), color="ink",
                       white-space="nowrap"
                     )
           column(padding-top=24, padding-left=16, padding-right=16, gap=8):
-            text("Description", role="heading", aria-level=2, font-size=15, font-weight=600)
-            text(detail.description, font-size=15, line-height="22px", color="#3D3A35")
+            text("Description", role="heading", aria-level=2, font-size="0.9375rem", font-weight=600)
+            text(detail.description, font-size="0.9375rem", line-height="1.375rem", color="copy")
           if detail.recs.length > 0:
             column(padding-top=32):
               text(
-                "You may also like", role="heading", aria-level=2, font-size=17, font-weight=700,
+                "You may also like", role="heading", aria-level=2, font-size="1.0625rem", font-weight=700,
                 padding-left=16, padding-right=16, padding-bottom=12
               )
               scroll(overflow-x="auto", overflow-y="hidden"):
@@ -111,18 +112,18 @@ component ProductScreen(detail: ProductDetail, busy: bool, add: action(string), 
       button(
         id="back", press=back, testId="back", aria-label="Back", appearance="none",
         position="absolute", top="env(safe-area-inset-top)", left=12, width=40, height=40,
-        border-radius=999, background-color="#FFFFFF", display="flex", align-items="center",
-        justify-content="center", color="#1C1B19"
+        border-radius=999, background-color="paper", display="flex", align-items="center",
+        justify-content="center", color="ink"
       ):
         BackIcon(size=22)
       column(
         padding-top=12, padding-left=16, padding-right=16,
-        padding-bottom="calc(12px + env(safe-area-inset-bottom))", background-color="#FFFFFF",
-        border-top-width=1, border-top-style="solid", border-top-color="#E6E1D9"
+        padding-bottom="calc(12px + env(safe-area-inset-bottom))", background-color="paper",
+        border-top-width=1, border-top-style="solid", border-top-color="divider"
       ):
         button(
-          press=addSelected, disabled=(busy || selected.id == ""), testId="add-to-cart",
-          appearance="none", height=52, border-radius=12, background-color="#1C1B19",
-          opacity=(busy ? 0.6 : 1), display="flex", align-items="center", justify-content="center"
+          press=addSelected, disabled=(busy || !available), testId="add-to-cart",
+          appearance="none", height=52, border-radius=12, background-color="ink",
+          opacity=(busy || !available ? 0.6 : 1), display="flex", align-items="center", justify-content="center"
         ):
-          text(`Add to cart · ${selected.price}`, font-size=16, font-weight=600, color="#FFFFFF")
+          text((available ? `Add to cart · ${selected.price}` : "Sold out"), font-size="1rem", font-weight=600, color="paper")

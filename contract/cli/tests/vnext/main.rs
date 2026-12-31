@@ -621,7 +621,7 @@ component App
     nav = push(nav, path("home"))
   view
     column(testId="shell")
-      outlet nav
+      outlet
       row(role="tablist", testId="root-tabs")
         button(role="tab", press=goHome)
           text("Home")

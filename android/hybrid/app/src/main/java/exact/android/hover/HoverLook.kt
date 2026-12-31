@@ -46,6 +46,9 @@ internal class HoverLook(
     val fills get() = flags and HAS_BACKGROUND != 0
     val inks get() = flags and HAS_INK != 0
 
+    fun colours(side: Int, over: Boolean, inked: Boolean) =
+        over && flags and (1 shl OWN_SIDES + side) != 0 || inked && flags and (1 shl INK_SIDES + side) != 0
+
     fun side(at: Int, resting: Int, over: Boolean, inked: Boolean) = when {
         over && flags and (1 shl OWN_SIDES + at) != 0 -> sides[at]
         inked && flags and (1 shl INK_SIDES + at) != 0 -> ink
@@ -224,6 +227,19 @@ internal class HoverFeedback(
             }
         }
 
+        /** Adds what the uniform renderer takes of [look]: the node, a bit for each colour of it, and the colours. */
+        fun tell(look: HoverLook, filled: Boolean, to: IntArray, at: Int) = with(node) {
+            to[at] = id
+            to[at + 1] = (if (over && look.fills && !filled) 1 else 0) or (if (inked) 32 else 0) or
+                (0..3).sumOf { if (look.colours(it, over, inked)) 2 shl it else 0 }
+            to[at + 2] = look.background
+            to[at + 3] = borderColorTop
+            to[at + 4] = borderColorRight
+            to[at + 5] = borderColorBottom
+            to[at + 6] = borderColorLeft
+            to[at + 7] = look.ink
+        }
+
         fun restore() = with(node) {
             if (!painted) return
             painted = false
@@ -355,6 +371,19 @@ internal class HoverFeedback(
     fun endDraw() {
         for (track in tracks.values) track.restore()
         branches.clear()
+    }
+
+    /** Each element whose opacity or scale the look changes now. */
+    fun forEachMoved(visit: (Int) -> Unit) = tracks.values.forEach { if (it.fade.level != 0f || it.size.level != 0f) visit(it.id) }
+
+    /** The colours that are on the scene until [endDraw], eight numbers for each element. Not the background of one that is [filled]. */
+    fun colours(filled: (Int) -> Boolean): IntArray {
+        val shown = tracks.values.filter { it.over || it.inked }
+        val colours = IntArray(shown.size * 8)
+        shown.forEachIndexed { at, track ->
+            scene.hoverLooks[track.node]?.let { track.tell(it, filled(track.id), colours, at * 8) }
+        }
+        return colours
     }
 
     /** True for an element with a look and each box around it, which cannot replay a recorded display list. */

@@ -18,41 +18,17 @@ pub const MAX_ARTIFACT_EVENT_BYTES: usize = 4_096;
 pub const MAX_VIEWPORT_HEIGHT_FRACTION: f32 = 0.60;
 pub const MIN_RESIZE_INTERVAL_MS: u64 = 100;
 
-/// The CSP of the Web sandbox origin and, with a sandbox, of the Android sheet. A
-/// [source](https://www.w3.org/TR/CSP3/#framework-directive-source-list) cannot name a media type,
-/// so a browser ignores the four of `img-src` and shows no picture.
-pub const ARTIFACT_SANDBOX_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:image/png data:image/jpeg data:image/webp data:image/gif; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-
-/// The CSP of a document in WebKit, where [`WEBKIT_DOCUMENT_RULES`] choose among `data:` pictures.
-pub const WEBKIT_DOCUMENT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/// The sandbox policy shared by the web and native documents (LLP 1020 §2).
+pub const ARTIFACT_SANDBOX_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /// Only images from this document may bypass the network block (LLP 1253.002 D10).
 pub const READER_IMAGE_POLICY: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: exact-reader://DOCUMENT; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-/// `WKContentRuleList` JSON that blocks every load but the raster `data:` pictures and `$more`.
-/// A `url-filter` has no alternation, so each type has its own rule.
-macro_rules! webkit_rules {
-    ($($more:literal)?) => {
-        concat!(
-            r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}"#,
-            webkit_rules!(@image "^data:image/png[;,]"),
-            webkit_rules!(@image "^data:image/jpeg[;,]"),
-            webkit_rules!(@image "^data:image/webp[;,]"),
-            webkit_rules!(@image "^data:image/gif[;,]"),
-            $(webkit_rules!(@image $more),)?
-            "]"
-        )
-    };
-    (@image $filter:literal) => {
-        concat!(
-            r#",{"trigger":{"url-filter":""#,
-            $filter,
-            r#"","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}"#
-        )
-    };
-}
-pub const WEBKIT_DOCUMENT_RULES: &str = webkit_rules!();
-pub const READER_IMAGE_RULES: &str = webkit_rules!("^exact-reader://DOCUMENT/");
+/// WebKit applies these rules to network requests. The CSP governs `data:` pictures.
+pub const WEBKIT_DOCUMENT_RULES: &str =
+    r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#;
+pub const READER_IMAGE_RULES: &str = r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+{"trigger":{"url-filter":"^exact-reader://DOCUMENT/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}]"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SheetDetent {
@@ -158,7 +134,7 @@ impl IosWkWebViewJail {
         Self {
             non_persistent_data_store: true,
             document_url: "exact:document".into(),
-            csp: format!("{WEBKIT_DOCUMENT_CSP}; sandbox allow-scripts allow-forms"),
+            csp: format!("{ARTIFACT_SANDBOX_CSP}; sandbox allow-scripts allow-forms"),
             content_rule_list_json: WEBKIT_DOCUMENT_RULES.into(),
             js_can_open_windows: false,
             allows_link_preview: false,
@@ -184,7 +160,11 @@ impl IosWkWebViewJail {
         if self.quarantined {
             return Err(ArtifactJailError::QuarantinedAfterCrash);
         }
-        if is_allowed_raster_data_uri(url) {
+        if url
+            .get(.."data:image/".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+            && url.contains(',')
+        {
             return Ok(());
         }
         Err(ArtifactJailError::NetworkEgressBlocked(url.to_owned()))
@@ -492,10 +472,6 @@ fn parse_canonical_https_origin(raw: &str) -> Option<(String, String, u16)> {
 }
 
 fn validate_zero_egress_csp(csp: &str) -> Result<(), ArtifactJailError> {
-    let lower = csp.to_ascii_lowercase();
-    if lower.contains("svg+xml") {
-        return Err(ArtifactJailError::NetworkEgressBlocked("weak csp".into()));
-    }
     let mut directives: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for raw_dir in csp.split(';') {
         let mut parts = raw_dir.split_whitespace();
@@ -513,7 +489,10 @@ fn validate_zero_egress_csp(csp: &str) -> Result<(), ArtifactJailError> {
             .get(name)
             .is_some_and(|vals| vals.len() == 1 && vals[0] == "'none'")
     };
-    if !is_none("default-src")
+    if directives
+        .get("img-src")
+        .is_some_and(|sources| sources != &["data:"] && sources != &["'none'"])
+        || !is_none("default-src")
         || !is_none("connect-src")
         || !is_none("frame-src")
         || !is_none("object-src")
@@ -523,12 +502,4 @@ fn validate_zero_egress_csp(csp: &str) -> Result<(), ArtifactJailError> {
         return Err(ArtifactJailError::NetworkEgressBlocked("weak csp".into()));
     }
     Ok(())
-}
-
-fn is_allowed_raster_data_uri(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("data:image/png;base64,")
-        || lower.starts_with("data:image/jpeg;base64,")
-        || lower.starts_with("data:image/webp;base64,")
-        || lower.starts_with("data:image/gif;base64,")
 }

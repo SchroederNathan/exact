@@ -1,0 +1,16 @@
+test "opens a library-owned WebSocket, holds back unread frames, sends, closes, and enforces grants":
+  answer socket "wss://chat.example.test/live" with [
+    at 0 "hi-1",
+    at 0 "hi-2"
+  ] close 1000 at 500
+  tap "open"
+  expect text "step" == "chat.v1:hi-1"
+  clock +200
+  tap "exchange"
+  expect sent "wss://chat.example.test/live" == "ping-from-app"
+  expect text "step" == "hi-2"
+  tap "close"
+  expect text "step" == "closed:4001:done"
+  tap "denied"
+  expect text "step" == "denied"
+  expect no failures

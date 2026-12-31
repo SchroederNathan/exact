@@ -16,6 +16,7 @@ component App:
           input aria-label="Draft" testId="draft"
       column inert=!open:
         if open:
-          video src="/none.mp4" muted=true testId="player"
+          column:
+            video src="/none.mp4" muted=true testId="player"
         video src="/none.mp4" muted=true testId="stays"
       text `${count}` testId="count"

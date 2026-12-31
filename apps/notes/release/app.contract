@@ -49,6 +49,8 @@ component Notes:
   resource wall = exactTime() as shape Clock
   mutation signInAttempt as shape AuthOutcome
   mutation signOutAttempt as shape AuthOutcome
+  derive signInWhy = match signInAttempt { case some(r) => r.ok ? "" : r.message, case none => "" }
+  derive signOutWhy = match signOutAttempt { case some(r) => r.ok ? "" : r.message, case none => "" }
   derive signedIn = account.state == "signed-in"
   derive draft = signedIn && draftOwner == account.subject ? draftText : ""
   derive editing = signedIn && owner == account.subject && opened != "" && top(nav).name == "note" && top(nav).params.id == opened
@@ -86,6 +88,8 @@ component Notes:
   action home:
     if !pending(saved):
       closeEditor()
+  action retryAccount:
+    refresh account
   action signIn:
     send signInAttempt = exactSignIn()
   action signOut:
@@ -95,15 +99,26 @@ component Notes:
     send signOutAttempt = exactSignOut()
   view:
     column gap=8:
-      if !signedIn && !pending(signInAttempt):
+      if failed(account):
+        text "Account unavailable" role="status" testId="account-failed"
+        button "Retry" press=retryAccount testId="retry-account"
+      if failed(signInAttempt):
+        text "Sign-in unavailable" role="status" testId="sign-in-failed"
+      elif !signedIn && !pending(signInAttempt) && signInWhy != "":
+        text signInWhy role="status" testId="sign-in-refused"
+      if failed(signOutAttempt):
+        text "Sign-out unavailable" role="status" testId="sign-out-failed"
+      elif signedIn && !pending(signOutAttempt) && signOutWhy != "":
+        text signOutWhy role="status" testId="sign-out-refused"
+      if !signedIn && !failed(account) && !pending(account) && !pending(signInAttempt) && !pending(signOutAttempt):
         button "Sign in" press=signIn testId="sign-in"
       if !signedIn && pending(signInAttempt):
-        button "Cancel sign in" press=signOut testId="cancel-sign-in"
+        button "Cancel sign in" press=signOut disabled=pending(signOutAttempt) testId="cancel-sign-in"
       if signedIn:
         text `Signed in as ${account.subject}` font-weight=500
         if current(profile) && profile.subject == account.subject:
           text `Profile ${profile.subject}`
-        button "Sign out" press=signOut testId="sign-out"
+        button "Sign out" press=signOut disabled=pending(signOutAttempt) testId="sign-out"
         if failed(notes):
           text "Notes are unavailable." role="status" testId="unavailable"
         if top(nav).name == "note" && !editing:
@@ -111,7 +126,7 @@ component Notes:
           button "All notes" press=home testId="all-notes"
         if !pending(notes) && !editing:
           input value=draft input=typeDraft aria-label="New note" testId="draft"
-          button "Add note" press=add testId="add"
+          button "Add note" press=add disabled=(draft.trim() == "" || pending(added)) testId="add"
           if pending(added):
             text "Adding…" role="status" testId="adding"
           if failed(added):
@@ -119,7 +134,7 @@ component Notes:
         if editing:
           if !pending(saved):
             input value=title input=typeTitle aria-label="Title" testId="title"
-            button "Save" press=save testId="save"
+            button "Save" press=save disabled=(title.trim() == "") testId="save"
             button "Done" press=home testId="done"
           if pending(saved):
             text title

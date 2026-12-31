@@ -3,6 +3,7 @@ import {afterAll, beforeAll, expect, test} from 'bun:test';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {decodePng} from '../../tools/browser/png.mjs';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {webPublisher} from './support/browser.mjs';
 
@@ -127,6 +128,57 @@ async function open(name, source, {width = 900, flags = [], path = '/', init} = 
     },
   };
 }
+
+test('a fullscreen page paints over the default detail and Back reveals it', async () => {
+  const at = await open('default-detail', `routes nav:
+  root "/" split Sidebar width=280 minPane=240 maxPane=360 default=detail render=build:
+    detail "/detail" Detail render=request
+    focus "/focus" fullscreen Focus render=request
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  provide:
+    show = follow
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow width="100%" height="100%" position="relative":
+      outlet
+component Sidebar:
+  view:
+    text "Sidebar"
+component Detail:
+  inject:
+    show: action(string)
+  view:
+    column height="100%" background-color="red" testId="detail":
+      button "Open" testId="open" press=show("/focus")
+component Focus(entry: Entry):
+  view:
+    column navigationKey=\`\${entry.id}\` position="absolute" inset=0 background-color="green":
+      text "Focus" testId="focus"
+`, {width: 1180});
+  const pixel = async () => {
+    await at.page.waitForFunction(() => !document.activeViewTransition && !document.getAnimations().length);
+    const shot = await at.page.screenshot({clip: {x: 700, y: 350, width: 1, height: 1}});
+    return [...decodePng(shot).data];
+  };
+  await at.press('open');
+  await at.node('focus').waitFor();
+  expect(await at.drawn('detail')).toBe('div 280 1180 shown inert');
+  expect(await at.page.evaluate(() => getComputedStyle(document.elementFromPoint(700, 350)).backgroundColor)).toBe('rgb(0, 128, 0)');
+  expect(await pixel()).toEqual([0, 128, 0, 255]);
+  await at.page.goBack();
+  await at.node('open').waitFor();
+  expect(await pixel()).toEqual([255, 0, 0, 255]);
+  // A direct load must paint the same frame before the session starts.
+  await at.page.route('**/focus', route => route.fulfill({
+    path: join(dir, 'default-detail/site/focus/index.html'),
+    headers: {'Content-Security-Policy': "script-src 'none'"},
+  }));
+  await at.page.goto('https://app.test/focus');
+  await at.node('focus').waitFor();
+  expect(await pixel()).toEqual([0, 128, 0, 255]);
+  await at.close();
+}, 60000);
 
 const home = '  home "/" Home:\n';
 const split = '  home "/" split Home width=320:\n';
@@ -446,3 +498,179 @@ for (const flags of [[], ['--dev']]) {
     await at.close();
   }, 60000);
 }
+
+for (const name of ['stack', 'split', 'tabs', 'flow', 'wide', 'late', 'window', 'resize', 'split-late']) {
+  test.concurrent(`three sheets over a page (${name})`, async () => {
+    const ids = ['home', 'note', 'next', 'last'];
+    const tabs = name === 'tabs', wide = name === 'wide', split = name === 'split', bound = name === 'split-late';
+    const windowOnly = name === 'window', flow = name === 'flow' || windowOnly;
+    const boxes = windowOnly ? '' : 'position="absolute" inset=0 overflow="auto"';
+    const outlet = tabs ? `column height="100%" position="relative":
+        outlet
+      row role="tablist":
+        button "Home" role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home") testId="return"
+        button "Other" role="tab" aria-controls="panel-other" aria-selected=(nav.tab == "other") press=pick("other")` : 'outlet';
+    const source = `routes nav:
+  ${tabs ? 'tab ' : ''}home "/" ${split ? 'split Home width=320' : 'Home'} render=build:
+    detail "/detail" Detail
+    note "/note" ${name === 'resize' ? 'modal-on-compact' : 'modal'} detents="${split ? 'medium large' : 'large'}" Note render=build:
+      next "/note/next" ${wide ? 'modal-on-compact' : 'modal'} detents="medium" Next render=build:
+        last "/note/next/last" modal detents="180" Last render=build
+${tabs ? '  tab other "/other" Detail render=build' : ''}
+
+component App:
+  action open(path: string):
+    nav = push(nav, path)
+  action leave:
+    nav = back(nav)
+${tabs ? '  action pick(name: string):\n    nav = select(nav, name)' : ''}
+  provide:
+    open = open
+    leave = leave
+${tabs ? '    pick = pick' : ''}
+  view:
+    main navigationKey=\`\${top(nav).id}\` width="100%" height="100%":
+      ${outlet}
+
+component Detail:
+  view:
+    column:
+      text "Detail"
+` + ['Home', 'Note', 'Next', 'Last'].map((component, i) => {
+      const layout = flow && !i ? 'min-height=1500' : boxes;
+      const attrs = bound && !i ? 'navigationSplit=320' : split && i === 1 ? 'navigationDetent="large"' : wide && i === 2 ? 'navigationPresentation="modal"' : '';
+      const switchTab = tabs && i === 2;
+      return `
+component ${component}:
+  inject:
+    open: action(string)
+    leave: action
+${switchTab ? '    pick: action(string)' : ''}
+  view:
+    column ${layout} ${attrs} testId="${ids[i]}":
+${switchTab ? '      button "Other" press=pick("other") testId="other"' : ''}
+      button "Close" press=leave testId="close-${i}"
+      button "Open" press=open("/${ids.slice(1, i + 2).join('/')}") testId="open-${i}"
+      text "End" min-height=1500
+`;
+    }).join('');
+    const at = await open(name, source, {width: split || bound || wide || name === 'resize' ? 1000 : 520});
+    const check = async depth => {
+      for (const [i, id] of ids.slice(0, depth + 1).entries()) {
+        expect(await at.drawn(id)).toEndWith(i === depth ? ' shown live' : ' shown inert');
+        if (i) expect(await at.node(id).evaluate(n => n.matches('dialog:modal'))).toBe(true);
+        if (i < depth && (!i || !windowOnly)) {
+          const offset = await at.node(id).evaluate((n, win) => win ? scrollY : n.scrollTop, !i && flow);
+          expect(offset).toBe(12 + i);
+        }
+      }
+    };
+    await at.settled();
+    if (name === 'stack') {
+      await at.node('home').evaluate(n => n.scrollTop = 8);
+      await at.press('open-0');
+      await at.page.goBack();
+      await at.settled();
+      await at.node('home').evaluate(n => n.scrollTop = 12);
+      await at.page.goForward();
+      await at.settled();
+      await check(1);
+      await at.page.goBack();
+      await at.settled();
+    }
+    if (name === 'resize') {
+      await at.press('open-0');
+      await at.press('open-1');
+      await at.page.setViewportSize({width: 520, height: 700});
+      await at.settled();
+      expect(await at.page.locator('dialog:modal').count()).toBe(2);
+      expect(await at.node('next').evaluate(n => n.contains(document.elementFromPoint(260, 600)))).toBe(true);
+      await at.close();
+      return;
+    }
+    for (let i = 0; i < 3; i++) {
+      if (!i && flow) await at.page.evaluate(() => scrollTo(0, 12));
+      else if (!windowOnly) await at.node(ids[i]).evaluate((n, y) => n.scrollTop = y, 12 + i);
+      await at.press(`open-${i}`);
+      await at.settled();
+      await check(i + 1);
+    }
+    await at.press('close-3');
+    await check(2);
+    expect(await at.node('open-2').evaluate(n => n === document.activeElement)).toBe(true);
+    if (tabs) {
+      await at.press('other');
+      expect(await at.page.locator('dialog:modal').count()).toBe(0);
+    }
+    const delayed = bound ? 'note' : 'home';
+    if (name.endsWith('late')) await at.page.addInitScript(id => {
+      document.addEventListener('readystatechange', () => {
+        if (document.readyState !== 'interactive') return;
+        const style = document.createElement('style');
+        style.textContent = `[data-testid=${id}] > * {min-height:0!important;height:0!important}`;
+        document.head.append(style);
+        window.delay = style;
+      });
+    }, delayed);
+    await at.page.reload();
+    await at.settled();
+    if (name.endsWith('late')) {
+      expect(await at.node(delayed).evaluate(n => n.scrollTop)).toBe(0);
+      if (bound) {
+        await at.page.setViewportSize({width: 520, height: 700});
+        await at.settled();
+      }
+      await at.page.evaluate(() => window.delay.remove());
+      await at.settled();
+    }
+    if (tabs) {
+      await at.page.evaluate(() => {
+        document.querySelector('[data-testid=return]').click();
+        document.querySelector('[data-testid=other]').click();
+      });
+      await at.settled();
+      expect(await at.page.locator('dialog:modal').count()).toBe(0);
+      await at.press('return');
+      await at.settled();
+    }
+    if (split) expect(await at.node('note').getAttribute('navigationdetent')).toBe('large');
+    await check(2);
+    await at.press('close-2');
+    await check(1);
+    expect(await at.node('open-1').evaluate(n => n === document.activeElement)).toBe(true);
+    await at.close();
+  }, 60000);
+}
+
+test('a large route publishes its first link to a sheet', async () => {
+  const at = await open('links', `routes nav:
+  home "/" render=build:
+    note "/note" modal render=build:
+      next "/note/next" modal render=build
+
+component App:
+  derive page = top(nav).name
+  state n = 0
+  action increment:
+    n = n + 1
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow height="100%":
+      button "Increment" press=increment
+      text n
+      if page == "home":
+        link "Note" href="/note" testId="open"
+${'        text "Row"\n'.repeat(90)}
+      if page == "note":
+        link "Next" href="/note/next" testId="more"
+${'        text "Row"\n'.repeat(90)}
+      if page == "next":
+        text "Next"
+`);
+  await at.settled();
+  await at.press('open');
+  await at.node('more').waitFor();
+  expect(await at.page.evaluate(() => navigation.currentEntry.getState().router.stack.at(-1)[1])).toBe('note');
+  await at.close();
+}, 15000);

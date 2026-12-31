@@ -67,6 +67,12 @@ impl SourceMap {
         errors.extend(crate::pictures::refusals(full, target, Some(map)));
         errors.extend(crate::surface_colors::refusals(full, target, Some(map)));
         if selected {
+            errors.extend(crate::module_targets::visible_visits_refusal(
+                plan,
+                target,
+                Some(self),
+            ));
+            check_tilts(plan, target, Some(self), &mut errors);
             check_window_placement(plan, target, Some(self), &mut errors);
             check_sidebar(plan, target, Some(self), &mut errors);
             check_templates(plan, target, Some(self), &mut errors);
@@ -93,6 +99,12 @@ impl SourceMap {
         if let Some(error) = sites
             .sheet_placement
             .and_then(|span| crate::module_targets::placement_refusal(target, span))
+        {
+            errors.push(error);
+        }
+        if let Some(error) = sites
+            .inspector_width
+            .and_then(|span| crate::module_targets::inspector_width_refusal(target, span))
         {
             errors.push(error);
         }
@@ -139,12 +151,6 @@ impl SourceMap {
         {
             errors.push(crate::module_targets::dialog_bind_refusal(target, span));
         }
-        if let Some(error) = sites
-            .access_actions
-            .and_then(|span| crate::module_targets::access_actions_refusal(target, span))
-        {
-            errors.push(error);
-        }
         use exact_core_plan::SuggestionKind;
         for (site, kind) in [
             (sites.slider_marks, SuggestionKind::Range),
@@ -164,6 +170,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
+        errors.extend(
+            sites
+                .bottom_bar
+                .and_then(|span| crate::module_targets::bottom_bar_refusal(target, span)),
+        );
         errors.extend(
             sites
                 .scroller_style
@@ -199,7 +210,7 @@ impl SourceMap {
                 .and_then(|span| system_spacing_error(target, span)),
         );
         let apple = matches!(target, "ios" | "macos");
-        let reads = (apple || target == "windows")
+        let reads = (apple || matches!(target, "windows" | "android"))
             .then(|| map.share_reads(full, target))
             .unwrap_or_default();
         // An Apple collection app has no file reader: its host's own refusal says so.
@@ -227,7 +238,7 @@ impl SourceMap {
         }
         if !apple {
             for (&call, &span) in &sites.share_previews {
-                if !skips_share(full, call, target, target == "web") {
+                if !skips_share(full, call, target, target == "web" || !reads.is_empty()) {
                     errors.push(refusal(
                         "share-preview-target",
                         span,
@@ -250,7 +261,7 @@ impl SourceMap {
                 if skips_share(full, call, target, !reads.is_empty()) {
                     continue;
                 }
-                if !apple || map.collection_source().is_some() {
+                if collection {
                     unavailable.extend(paths.iter().map(|(span, _)| *span));
                 } else {
                     for (span, path) in paths {
@@ -261,12 +272,11 @@ impl SourceMap {
                 }
             }
             for span in unavailable {
-                let target = if apple { "a collection app" } else { target };
                 errors.push(refusal(
                     "share-file-target",
                     span,
                     format!(
-                        "`{target}` cannot share files yet. Share them only where the `canShareFiles` \
+                        "`{target}` cannot share files yet in an app with a collection. Share them only where the `canShareFiles` \
                          field of `exactPage()` is true. It is false here, even with `fs.read`. \
                          Share text with `text=` or a picture with `files=[\"#id\"]`."
                     ),
@@ -324,15 +334,16 @@ impl SourceMap {
                 format!("`{target}` cannot draw inline atoms. Remove `atoms` and `atomFaces` to show the source, or target web, iOS, macOS or Android."),
             ));
         }
-        if let Some((span, name, font)) = sites
-            .decoration_font
-            .as_ref()
-            .filter(|_| !matches!(target, "web" | "ios" | "macos" | "android" | "linux"))
-        {
+        if let Some((span, name, font)) = sites.decoration_font.as_ref().filter(|_| {
+            !matches!(
+                target,
+                "web" | "ios" | "macos" | "android" | "linux" | "windows"
+            )
+        }) {
             errors.push(refusal(
                 "lower-decoration-style",
                 *span,
-                format!("`{target}` cannot draw the `{font}` of `decoration {name}` in a field. Remove `decorations` to keep the plain field, or target web, iOS, macOS, Android or Linux."),
+                format!("`{target}` cannot draw the `{font}` of `decoration {name}` in a field. Remove `decorations` to keep the plain field, or target web, iOS, macOS, Android, Linux or Windows."),
             ));
         }
         for (tag, uses) in &sites.svg_filters {

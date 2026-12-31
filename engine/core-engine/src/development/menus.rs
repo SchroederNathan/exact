@@ -151,6 +151,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map(String::as_str)
     }
 
+    /// No host reports when an action removes an open dialog without calling `close`.
+    /// Keep any dialogs still mounted beneath it in their original order.
+    pub(super) fn forget_removed_dialogs(&mut self) {
+        let mut removed = self.open_modals();
+        if removed.is_empty() {
+            return;
+        }
+        let reader = self.session.as_ref().expect("open test").reader();
+        reader.visit_named(|row| {
+            if let Some(id) = row.properties.string(StringProperty::Id) {
+                removed.retain(|name| {
+                    id != name.as_str() || !self.dialog_target(&row.properties, true)
+                });
+            }
+            !removed.is_empty()
+        });
+        for name in removed {
+            self.close_terminal_modal_silently(&name);
+        }
+    }
+
     fn surface<'a>(&'a self, reader: &'a ReaderProjection, id: SlotId) -> Surface<'a> {
         Surface::at(reader, id, self.top_modal())
     }
@@ -174,24 +195,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Whether the nearest `visibility` around this node hides it.
     pub(super) fn unseen(&self, reader: &ReaderProjection, id: SlotId) -> bool {
-        const COLUMN: u16 = exact_core_plan::authored::VISIBILITY_COLUMN;
-        if !self.admitted.links().authored()
-            || !self.admitted.used().contains_key("style.visibility")
-        {
-            return false;
-        }
-        let mut hidden = false;
-        reader.ancestor(id, |slot| {
-            let row = reader.get(slot);
-            let set = row.as_ref().and_then(|row| row.properties.carried());
-            let Some(Value::Str(word)) = set.as_ref().and_then(|set| set.get(COLUMN)) else {
-                return false;
-            };
-            let own = word.with_str(exact_core_plan::visibility::word);
-            hidden = own == Some(false);
-            own.is_some()
-        });
-        hidden
+        self.admitted.links().authored()
+            && exact_core_plan::visibility::selected(self.admitted.used())
+            && crate::publication::visibility::hidden(reader, id)
     }
 
     /// A menu, or another popover whose app listens for it to open and close.
@@ -373,7 +379,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         && self.visible_mount(row.id).is_some()
                 });
             let Some(dialog) = dialog else {
-                // An action can remove the open dialog without issuing close.
+                // A mounted dialog can still be hidden or inert.
                 self.close_terminal_modal_silently(&name);
                 continue;
             };

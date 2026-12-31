@@ -36,9 +36,15 @@ import os
     let provider = item.itemProvider
     let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
     if types.contains(.fileURL) { return UTType.fileURL.identifier }
-    guard !types.contains(where: { $0.conforms(to: .url) }),
-      let file = types.first(where: { $0.conforms(to: .data) })
+    guard let file = types.first(where: { $0.conforms(to: .data) }),
+      !file.conforms(to: .url)
     else { return nil }
+    // A file attachment can also advertise its download link.
+    if types.contains(where: { $0.conforms(to: .url) }),
+      provider.preferredPresentationStyle != .attachment
+    {
+      return nil
+    }
     // UIKit can synthesize a file from an inline text or HTML selection.
     if types.contains(where: { $0.conforms(to: .text) }) {
       guard provider.preferredPresentationStyle != .inline,

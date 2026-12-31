@@ -82,6 +82,24 @@ fn down_skips_a_negative_tab_index_and_a_hidden_node() {
 }
 
 #[test]
+fn an_arrow_passes_a_group_for_the_control_deep_inside_and_stops_at_an_empty_one() {
+    let mut host = boot(
+        r#"component App
+  view
+    column width=600 height=400
+      button "A" testId="a" width=100 height=40
+      box tabindex=0 testId="group" width=100 height=120 padding-top=60
+        column
+          button "Inner" testId="inner" width=100 height=40
+      box tabindex=0 testId="empty" width=100 height=40
+"#,
+    );
+    focus(&mut host, "a");
+    assert_eq!(arrow(&mut host, Direction::Down), "inner");
+    assert_eq!(arrow(&mut host, Direction::Down), "empty");
+}
+
+#[test]
 fn a_bound_tab_index_rejoins_the_stops_after_it_becomes_zero() {
     let page = PLACED
         .replace("state log", "state index = -1\n  state log")
@@ -257,7 +275,8 @@ fn the_arrows_leave_a_control_disabled_under_the_focus() {
     );
     assert_eq!(arrow(&mut host, Direction::Down), "go");
     key(&mut host, Key::Ok);
-    assert_eq!(focused(&host), "go");
+    let kept = if cfg!(feature = "dialogs") { "" } else { "go" };
+    assert_eq!(focused(&host), kept);
     assert_eq!(arrow(&mut host, Direction::Down), "next");
 }
 

@@ -1,5 +1,9 @@
 import AppKit
 
+@MainActor func placeMacPage(_ window: ExactWindow, _ page: SessionView) {
+  window.contentView = page
+}
+
 // Drive the windows of one account over a double of its origin: which window opens where, what
 // each shows after a pump, and that every page is gone before the origin may answer.
 

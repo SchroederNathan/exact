@@ -644,8 +644,14 @@ impl Shaper for CoreTextShaper {
         self.fonts.metrics(font)
     }
     fn primary(&mut self, style: &FontStyle) -> FontId {
-        self.fonts
-            .resolve_font(style.font, style.size, style.weight)
+        let font = self
+            .fonts
+            .resolve_font(style.font, style.size, style.weight);
+        let has = |capitals| style.features.has(capitals);
+        match has(FeatureSetId::SMALL_CAPS) {
+            true => (self.fonts).small_capitals(font, has(FeatureSetId::ALL_SMALL_CAPS)),
+            false => font,
+        }
     }
     fn fallback(
         &mut self,

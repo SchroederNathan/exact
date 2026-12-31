@@ -8,6 +8,7 @@ private final class MacBarSubmenu: NSMenu {
 private struct MacBarRow: Equatable {
   let generation: UInt32
   let chords: [MacKeyChord]
+  let physical: Bool
   var chord: MacKeyChord? { macMenuChord(chords) }
 }
 
@@ -96,10 +97,8 @@ extension MacMenuHost {
       }
       guard let node = snapshot.node(row.nodeId) else { continue }
       let keys = snapshot.sideText(row.nodeId, .shortcut)
-      let chords = keys.split(whereSeparator: \.isWhitespace).compactMap {
-        MacKeyChord.parse(String($0))
-      }
-      let link = MacBarRow(generation: node.generation, chords: chords)
+      let (chords, physical) = MacKeyChord.bindings(keys)
+      let link = MacBarRow(generation: node.generation, chords: chords, physical: physical)
       let item: NSMenuItem
       let old = existing[Int(row.nodeId)]
       if let old, old.representedObject as? MacBarRow == link {
@@ -114,6 +113,7 @@ extension MacMenuHost {
           title: row.title, action: #selector(handleProjectedMenuItem(_:)), keyEquivalent: "")
         item.target = self
         item.tag = Int(row.nodeId)
+        if physical { item.allowsAutomaticKeyEquivalentMirroring = false }
         item.keyEquivalentModifierMask = link.chord?.modifiers ?? []
         item.representedObject = link
         menu.insertItem(item, at: index)

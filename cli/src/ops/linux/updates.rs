@@ -17,11 +17,18 @@ pub(super) enum Setting {
 
 pub(super) fn setting(root: &Path, plan: &exact_plan::Plan) -> Result<Option<Setting>, String> {
     let manifest = contract::Manifest::read(root)?;
-    let setting = manifest.json.pointer("/host/linux/updates");
+    // A variant takes updates once it has a stream of its own.
+    let stream = contract::variant().is_none() || contract::delivery_file(root).exists();
+    let setting = manifest
+        .json
+        .pointer("/host/linux/updates")
+        .filter(|_| stream);
+    if setting.is_some() && !manifest.data_actor().is_empty() {
+        return Err(actor::refusal("`host.linux.updates`"));
+    }
     if setting.is_some() && api::providers::reminders(plan) {
         return Err(
-            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit host.linux.updates from app.json."
-                .into(),
+            "To use @exact/notifications on Linux, omit host.linux.updates from app.json.".into(),
         );
     }
     setting
@@ -46,14 +53,16 @@ impl Setting {
     ) -> Result<(api::App, Package), api::Refusals> {
         let root = map.compiled_app_root();
         let mut data = Vec::new();
-        fs::File::open(root.join("delivery.json"))
+        let file = contract::delivery_file(root);
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        fs::File::open(&file)
             .and_then(|file| {
                 file.take(exact_delivery::BOOTSTRAP_LIMIT as u64 + 1)
                     .read_to_end(&mut data)
             })
-            .map_err(|e| format!("delivery.json: {e}"))?;
-        let (mut boot, _) = DeliveryBootstrap::parse_and_validate(&data)
-            .map_err(|e| format!("delivery.json: {e}"))?;
+            .map_err(|e| format!("{name}: {e}"))?;
+        let mut boot =
+            contract::delivery_bootstrap(root, &data).map_err(|e| format!("{name}: {e}"))?;
         if drawing::setting(root)?.is_some() {
             let live = match self {
                 Self::NextLaunch {} => false,
@@ -99,7 +108,9 @@ impl Setting {
             });
             let (app, _) = ordinary(map, plan, false, identity)?;
             if boot.domain != app.id {
-                return Err("Match delivery.json to app.id.".into());
+                return Err(
+                    format!("Match `domain` of {name} to {}, the id of the app.", app.id).into(),
+                );
             }
             let bytes = if let Some(native) = native {
                 drawing::check_sources(root, &app, &native)?;
@@ -116,6 +127,69 @@ impl Setting {
             };
             return Ok((app, Package { boot, bytes, live }));
         }
+        let app_code = stage::check_app_code(root, exact_library_build::Host::Linux, plan)?;
+        let used_code = app_code.as_ref().filter(|c| c.used);
+        if let Some(code) = used_code {
+            if matches!(self, Self::Live { .. }) {
+                return Err(
+                    "Use mode nextLaunch in host.linux.updates with compiled app code.".into(),
+                );
+            }
+            if root.join("app.ibc").exists()
+                || exact_static_web::rust_snapshot::package(root)
+                    .map_err(|e| e.detail)?
+                    .is_some()
+            {
+                return Err(
+                    "Linux updates do not support app.ibc or rust.module.package beside compiled app code."
+                        .into(),
+                );
+            }
+            let manifest = contract::Manifest::read(root)?;
+            let meta = api::app_code::AppCode::new(code.sends_http, code.owned.clone());
+            let app = if code.script_sources.is_empty() {
+                api::app_code::describe(root, plan, false, meta)?
+            } else {
+                let direct = stage::direct_surface(root, code.uses_direct)?;
+                let bytes = compile_script_with_direct(
+                    calls::compile_with_direct,
+                    map,
+                    plan,
+                    &code.owned,
+                    direct.as_ref(),
+                    true,
+                )?;
+                api::app_code::describe_script(root, plan, false, meta, bytes)?
+            };
+            let digest = exact_library_build::delivery_digest(root, plan, &manifest.json)?
+                .ok_or("Missing compiled app code digest for Linux updates.")?;
+            let cap = format!("{}{digest}", exact_delivery::LINUX_APP_CODE);
+            if boot.linked_capabilities.is_empty() {
+                boot.linked_capabilities.insert(cap);
+            } else if boot.linked_capabilities != std::collections::BTreeSet::from([cap]) {
+                return Err(
+                    "Keep the installed compiled app code, exported types, and network grants in a Linux update."
+                        .into(),
+                );
+            }
+            let provider = app.provider(plan);
+            if boot.target == "linux" {
+                boot.target = provider.protocol();
+            }
+            package::validate(&boot)?;
+            if boot.domain != app.id || boot.target != provider.protocol() {
+                return Err(
+                    "Match delivery.json to app.id and the installed Linux presenter.".into(),
+                );
+            }
+            let package = Package {
+                boot,
+                bytes: None,
+                live: false,
+            };
+            package.validate_size()?;
+            return Ok((app, package));
+        }
         if root.join("app.ts").exists()
             || root.join("app.ibc").exists()
             || exact_static_web::rust_snapshot::package(root)
@@ -127,7 +201,7 @@ impl Setting {
             );
         }
         let app = match &self {
-            Self::NextLaunch {} => api::delivery::product(root, plan, false, release)?,
+            Self::NextLaunch {} => api::delivery::updated_product(root, plan, release)?,
             Self::Live { slots } => api::delivery::live_product(
                 root,
                 plan,
@@ -150,7 +224,11 @@ impl Setting {
         boot.embedded_bundle_id
             .get_or_insert_with(|| encode_hex(embedded.sha256));
         if boot.domain != app.id || package::installed_profile(&boot, embedded)? != provider {
-            return Err("Match delivery.json to app.id and the installed Linux presenter.".into());
+            return Err(format!(
+                "Match {name} to {}, the id of the app, and to the installed Linux presenter.",
+                app.id
+            )
+            .into());
         }
         let package = Package {
             boot,
@@ -200,6 +278,21 @@ impl Package {
             serde_json::to_vec(&native).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
+        self.write(dir).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn bind_app_code(
+        &mut self,
+        dir: &Path,
+        app: &api::App,
+        plan: &exact_plan::Plan,
+    ) -> Result<(), String> {
+        let bytes = api::encode_update(app, plan)?;
+        let embedded = package::blob(&bytes);
+        self.boot.embedded_bundle_id = Some(encode_hex(embedded.sha256));
+        package::installed_profile(&self.boot, embedded)?;
+        self.validate_size()?;
+        self.bytes = Some(bytes);
         self.write(dir).map_err(|e| e.to_string())
     }
 

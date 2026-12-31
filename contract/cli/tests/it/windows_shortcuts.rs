@@ -148,6 +148,9 @@ fn the_target_sets_the_command_key_in_button_and_link_plans() {
   view:
     column -exact-menu-keys="close-window=Shift+Mod+W":
       button "Run" aria-keyshortcuts="Mod+K"
+      column direction="rtl":
+        button "Left" aria-keyshortcuts="Physical+Mod+[ Mod+ArrowLeft"
+        text formatShortcut("Physical+Mod+[") title=formatShortcut("Mod+ArrowLeft")
       text formatShortcut("Mod+Shift+O") title=formatShortcut("Mod+Shift+O")
       link "Help" href="https://example.com" aria-keyshortcuts="Shift+Mod+Plus /"
 "#,
@@ -173,20 +176,29 @@ fn the_target_sets_the_command_key_in_button_and_link_plans() {
             .collect();
         assert_eq!(
             values,
-            [format!("{key}+K"), format!("Shift+{key}+Plus /")],
+            [
+                format!("{key}+K"),
+                if key == "Meta" {
+                    "Physical+Meta+[ Physical+Meta+ArrowRight".into()
+                } else {
+                    "Control+[ Control+ArrowLeft".into()
+                },
+                format!("Shift+{key}+Plus /")
+            ],
             "{host}"
         );
-        let title = plan
+        let titles: Vec<_> = plan
             .bindings
             .iter()
-            .find(|b| b.is_prop(PropId::Title))
-            .unwrap();
+            .filter(|b| b.is_prop(PropId::Title))
+            .map(|b| literal_string(&plan, b.expr).unwrap())
+            .collect();
         assert_eq!(
-            literal_string(&plan, title.expr).unwrap(),
-            if key == "Meta" {
-                "⇧⌘O"
-            } else {
-                "Ctrl+Shift+O"
+            titles,
+            match host {
+                "ios" | "macos" => ["⌘→", "⇧⌘O"],
+                "windows" => ["Ctrl+Left arrow", "Ctrl+Shift+O"],
+                _ => ["Ctrl+Left", "Ctrl+Shift+O"],
             }
         );
         let menu = plan
@@ -232,7 +244,13 @@ fn literal_shortcuts_name_the_bad_chord_and_the_allowed_modifiers() {
     column -exact-menu-keys="close-window=Mod+Control+K"
 "#;
     assert_eq!(contract::compile(menu).err().unwrap().id, "lower-menu-keys");
-    for chord in ["Ctrl+K", "Cmd+K", "Mod+Control+K", "Meta+Shift+Mod+K"] {
+    for chord in [
+        "Meta+Physical+K",
+        "Ctrl+K",
+        "Cmd+K",
+        "Mod+Control+K",
+        "Meta+Shift+Mod+K",
+    ] {
         let source = format!(
             "component App:\n  view:\n    button \"Run\" aria-keyshortcuts=\"/ {chord}\"\n"
         );
@@ -321,7 +339,7 @@ fn windows_reservations_and_game_bindings_see_the_command_key() {
         r#"{"app":{"id":"com.exact.keys","name":"Keys"},"host":{"windows":{}}}"#,
     ));
     let path = dir.join("app.contract");
-    std::fs::write(&path, "component App:\n  view:\n    button \"Run\" aria-keyshortcuts=\"Meta+K Mod+k Mod+Escape\"\n").unwrap();
+    std::fs::write(&path, "component App:\n  view:\n    button \"Run\" aria-keyshortcuts=\"Meta+K Physical+Mod+k Physical+Mod+Escape\"\n").unwrap();
     std::fs::create_dir(dir.join(".shells")).unwrap();
     let bindings = r#"{"world":{"KeyK":["jump"]}}"#;
     std::fs::write(dir.join(".shells/keys.json"), bindings).unwrap();
@@ -337,7 +355,7 @@ fn windows_reservations_and_game_bindings_see_the_command_key() {
     let bound = serde_json::from_str(bindings).unwrap();
     for (host, key) in [("macos", "Meta"), ("windows", "Control")] {
         let findings = contract_analyze::check_shortcut_keys(&file, &bound, Some(host));
-        let expected = format!(r#""Mod+k" takes KeyK pressed with exactly {key} held"#);
+        let expected = format!(r#""Physical+Mod+k" takes KeyK pressed with exactly {key} held"#);
         assert!(
             findings.iter().any(|e| e.message.contains(&expected)),
             "{findings:?}"
@@ -358,5 +376,105 @@ fn shortcut_policy_reports_the_entry_to_correct() {
                 .any(|e| e.pointer == at && e.remedy.contains("Mod")),
             "{problems:?}"
         );
+    }
+}
+
+#[test]
+fn directional_shortcuts_follow_their_lexical_parent_and_locale() {
+    use crate::exact_runner::{Event, Kernel, Runner};
+    let dir = Folder::new();
+    dir.write("strings/en.json", r#"{"hi":"Hello"}"#);
+    dir.write("strings/ar.json", r#"{"hi":"مرحبا"}"#);
+    let path = dir.write("app.contract", r#"style Rtl:
+  direction="rtl"
+component App:
+  state dir = "rtl"
+  state first = true
+  state dirs = ["rtl"]
+  state rows = ["ltr"]
+  action change:
+    setLocale("ar")
+    dir = "ltr"
+    first = false
+  view:
+    column:
+      button "Locale" testId="locale" aria-keyshortcuts="Mod+[" title=formatShortcut("Mod+[") press=change
+      Command(name="default")
+      column class=Rtl:
+        Styled(name="styled")
+        Styled(name="also")
+      with style(direction="rtl"):
+        column:
+          Inherited(name="context")
+          Inherited(name="context2")
+      Wrap():
+        Command(name="slot")
+      Wrap():
+        Command(name="other")
+      Bind(name="fixed", keys="Physical+Mod+[")
+      Bind(name="fixed2", keys="Physical+Mod+[")
+      for outer in dirs key=outer:
+        column direction=outer:
+          for outer in rows key=outer:
+            button "Nested" testId="nested" aria-keyshortcuts="Mod+[" title=formatShortcut("Mod+[")
+      column direction=dir:
+        for dir in ["ltr"] key=dir:
+          button "Shadow" testId="shadow" aria-keyshortcuts="Mod+[" title=formatShortcut("Mod+[")
+        button "Arm" testId="arm" aria-keyshortcuts=(first ? "Mod+[" : "Physical+Mod+[") title=formatShortcut("Mod+[")
+        Command(name="one")
+        Command(name="two")
+component Wrap:
+  slot
+  view:
+    column direction="rtl":
+      children
+component Bind(name: string, keys: string):
+  view:
+    button name testId=name aria-keyshortcuts=keys title=formatShortcut(keys)
+component Inherited(name: string):
+  view:
+    button name testId=name aria-keyshortcuts="Mod+[" title=formatShortcut("Mod+[")
+component Styled(name: string):
+  view:
+    button name testId=name aria-keyshortcuts="Mod+[" title=formatShortcut("Mod+[")
+component Command(name: string):
+  view:
+    button name testId=name aria-keyshortcuts="Mod+[" title=formatShortcut("Mod+[")
+"#);
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&path, "macos").unwrap()
+    else {
+        panic!()
+    };
+    assert!(!plan.component_defs.is_empty());
+    let mut r = Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    for changed in [false, true] {
+        let k = r.kernel();
+        let node = |name| k.node_by_key(k.find_by_test_id(name)[0]).unwrap();
+        let check = |name, key| {
+            let props = node(name).props;
+            let chord = format!("Physical+Meta+{key}");
+            let title = format!("⌘{key}");
+            assert_eq!(
+                props.str(PropId::AccessibilityKeyShortcuts),
+                Some(chord.as_str()),
+                "{name}"
+            );
+            assert_eq!(props.str(PropId::Title), Some(title.as_str()), "{name}");
+        };
+        for name in ["locale", "default"] {
+            check(name, if changed { "]" } else { "[" });
+        }
+        for name in ["nested", "styled", "slot", "context"] {
+            check(name, "]");
+        }
+        for name in ["shadow", "arm", "one", "two"] {
+            check(name, if changed { "[" } else { "]" });
+        }
+        check("fixed", "[");
+        check("fixed2", "[");
+        if !changed {
+            r.dispatch(node("locale").id, Event::Press).unwrap();
+        }
     }
 }

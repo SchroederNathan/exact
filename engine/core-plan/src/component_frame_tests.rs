@@ -48,6 +48,33 @@ fn component_indexes_keep_fill_regions_and_first_definition_and_call_order() {
     check(&p);
 }
 
+/// The `children` of a call are inside what the body has around its slot. Around a slot at the
+/// root of the body, that is the element around the same call.
+#[test]
+fn the_children_of_a_call_are_inside_what_is_around_that_call() {
+    let mut p = framed_calls();
+    let call = p.component_uses[1].clone();
+    let fill = p.component_use_frames[1].slot_arm;
+    let inside = |p: &Plan| {
+        let node = p.nodes.iter().find(|n| n.arm == fill && n.parent.is_none());
+        let node = node.unwrap();
+        let parent = p.layout_parent(&node);
+        assert_eq!(p.layout_parents()(&node), parent);
+        parent
+    };
+    let slot = p.component_slots[0].parent;
+    assert!(slot.is_some());
+    assert_eq!(inside(&p), slot);
+
+    p.component_slots[0].parent = None;
+    p.component_slots[0].arm = Some(p.component_def(call.def).arm);
+    p.component_uses[0].arm = None;
+    p.validate().unwrap();
+    let around = p.region(p.arm(call.arm.unwrap()).region).parent;
+    assert!(around.is_some());
+    assert_eq!(inside(&p), around);
+}
+
 #[test]
 fn display_sources_follow_a_single_fill_but_refuse_ambiguous_callers() {
     let mut p = framed_calls();

@@ -25,10 +25,16 @@ pub struct DoorWork {
     pub(crate) work: Work<Capability>,
 }
 
+/// A body channel and its cancellation handle, handed off only for a final reply.
+/// An empty chunk marks EOF. Disconnecting without it interrupts the read.
+#[cfg(feature = "account-actor")]
+pub type ActorBody = std::sync::mpsc::Sender<(std::sync::mpsc::Receiver<Vec<u8>>, Box<dyn Send>)>;
+
 #[cfg(feature = "account-actor")]
 #[derive(Clone, Debug)]
 pub struct ActorFetch {
     pub peer: std::net::SocketAddr,
+    pub stream: Option<ActorBody>,
     pub answer: std::sync::mpsc::Sender<Reply>,
     /// Held by the realm while it can still resume a shared promise.
     pub owner: std::sync::Weak<()>,
@@ -43,6 +49,10 @@ impl DoorWork {
             Capability::Engine(cap) => cap.picture.as_ref(),
             Capability::Source(_) => None,
         }
+    }
+    #[cfg(feature = "account-actor")]
+    pub fn actor_stream(&self) -> Option<ActorBody> {
+        self.capability.fetch.as_ref()?.stream.clone()
     }
     #[cfg(feature = "account-actor")]
     pub fn actor_address(&self) -> Option<std::net::SocketAddr> {

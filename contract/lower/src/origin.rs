@@ -439,7 +439,7 @@ impl Lowerer<'_> {
             empty.list(0);
             return Ok((self.b.code(empty), ty));
         }
-        self.typed_code(list, scope, locals)
+        self.sharing_general(|l| l.typed_code(list, scope, locals))
     }
 
     pub(super) fn origin_status(

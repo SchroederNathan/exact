@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub use crate::boot::STABILITY_MS;
+use crate::store::StoreScope;
 use crate::{
     decode_hex, encode_hex, ActiveRelease, BinaryEnvelope, Blob, BlobDigest, BootId,
     BundleManifest, CrashMarker, Delivery, DeliveryBootstrap, EmbeddedBundle, Error, Generation,
@@ -165,7 +166,7 @@ impl HostSession {
     /// Opens the delivery store, resolves the active release (demoting after crash loops),
     /// and pins the active generation for verified on-demand asset reads.
     pub fn launch(config: HostConfig, prior: PriorTermination) -> Result<Self> {
-        Self::launch_inner(config, prior, None)
+        Self::launch_inner(config, prior, None, StoreScope::Fixed)
     }
 
     /// Check caller input on the pinned selection before recording a boot
@@ -176,13 +177,14 @@ impl HostSession {
         prior: PriorTermination,
         mut accepts: impl FnMut(&Generation) -> bool,
     ) -> Result<Self> {
-        Self::launch_inner(config, prior, Some(&mut accepts))
+        Self::launch_inner(config, prior, Some(&mut accepts), StoreScope::Fixed)
     }
 
     fn launch_inner(
         config: HostConfig,
         prior: PriorTermination,
         accepts: Option<&mut dyn FnMut(&Generation) -> bool>,
+        scope: StoreScope,
     ) -> Result<Self> {
         let embedded = EmbeddedBundle {
             directory: config.embedded_dir,
@@ -194,6 +196,7 @@ impl HostSession {
             config.envelope,
             embedded,
             config.bootstrap.into_trust_state(),
+            scope,
         )?;
         let version = config.schema_version;
         let mut pinned = None;
@@ -218,6 +221,7 @@ impl HostSession {
                 launch
             }
         };
+        let _ = store.update_history(None);
         let generation = pinned.unwrap_or_else(|| store.open_generation(launch.active))?;
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
@@ -280,7 +284,7 @@ impl HostSession {
             writes: sv,
         };
         let config = bootstrap.into_host_config(store_root, embedded_dir, schema, assets);
-        Self::launch(config, prior)
+        Self::launch_inner(config, prior, None, StoreScope::Bundled)
     }
 
     /// Formats `stage_metadata_json` output as compact JSON for platform bridges.
@@ -357,6 +361,14 @@ impl HostSession {
         }
         self.healthy = true;
         self.marker.set(None);
+        // Maintenance must not turn a healthy launch into a failed one.
+        if (self.launch.boot_id.is_some() || self.launch.active == ActiveRelease::Embedded)
+            && self
+                .first_pixel_ms
+                .is_some_and(|first| now_ms.saturating_sub(first) >= STABILITY_MS)
+        {
+            let _ = self.store.maintain_bundle(self.launch.active);
+        }
         Ok(())
     }
 
@@ -621,6 +633,16 @@ impl HostSession {
         blobs: &BTreeMap<BlobDigest, Vec<u8>>,
         activate_now: impl FnOnce() -> Option<u64>,
     ) -> Result<ReleaseId> {
+        let id = self.stage_bundle(update, blobs)?;
+        self.activate(id, activate_now)?;
+        Ok(id)
+    }
+
+    fn stage_bundle(
+        &mut self,
+        update: SignedUpdate<'_>,
+        blobs: &BTreeMap<BlobDigest, Vec<u8>>,
+    ) -> Result<ReleaseId> {
         require_clock(update.now)?;
         let manifest_bytes = update.manifest;
         let id = self
@@ -635,7 +657,6 @@ impl HostSession {
             let bytes = blobs.get(&blob.sha256).ok_or(Error::MissingBlobs)?;
             self.store.stage_blob(id, blob.sha256, bytes.as_slice())?;
         }
-        self.activate(id, activate_now)?;
         Ok(id)
     }
 
@@ -646,6 +667,17 @@ impl HostSession {
         bundle_json: &[u8],
         stage_now_secs: u64,
         activate_now_secs: impl FnOnce() -> Option<u64>,
+    ) -> Result<ReleaseId> {
+        let id = self.stage_bundle_json(bundle_json, stage_now_secs)?;
+        self.activate(id, activate_now_secs)?;
+        Ok(id)
+    }
+
+    /// Verify and stage all files so a host can inspect them before activation.
+    pub fn stage_bundle_json(
+        &mut self,
+        bundle_json: &[u8],
+        stage_now_secs: u64,
     ) -> Result<ReleaseId> {
         let stage_now = require_clock(Some(stage_now_secs))?;
         if bundle_json.len() > BUNDLE_JSON_LIMIT {
@@ -670,7 +702,7 @@ impl HostSession {
             targets: bundle.targets.as_bytes(),
             manifest: bundle.manifest.as_bytes(),
         };
-        self.stage_and_activate(update, &blobs, activate_now_secs)
+        self.stage_bundle(update, &blobs)
     }
 
     /// Serializes the active launch state as a compact JSON object for platform bridges.
@@ -693,11 +725,8 @@ impl HostSession {
         })
         .to_string()
     }
-}
 
-#[cfg(feature = "refusals")]
-impl HostSession {
-    /// Reads what the store keeps. The session alone changes its selection.
+    /// Read the verified stage before activation or inspect a recorded refusal.
     pub fn store(&self) -> &Delivery {
         &self.store
     }

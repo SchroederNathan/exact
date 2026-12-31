@@ -1,0 +1,341 @@
+// Laser S SDK for compiled app code beside `app.contract` (LLP 1279 D1, D4, D6).
+// Uses explicit state inside `record App:` and tagged callbacks without threads.
+use text
+
+const PV_NUM: u8 = 0
+const PV_BOOL: u8 = 1
+const PV_TEXT: u8 = 2
+const PV_UNIT: u8 = 3
+const PV_NONE: u8 = 4
+const PV_SOME: u8 = 5
+const PV_LIST: u8 = 6
+const PV_RECORD: u8 = 7
+
+sum ExactErr: Failed, Value, Table, Json
+
+fn str(s: u8[]) -> u8[+]:
+	var out: u8[+]
+	out.add_all(s)
+	return out
+
+// --- Host bridge externs implemented in `exact_laser_bridge.h` ---
+extern fn exact_lsr_answer_raw(call: u64, pv: u8[])
+extern fn exact_lsr_answer_table(call: u64, table_h: u64)
+extern fn exact_lsr_fail_raw(call: u64, code: u8[], message: u8[])
+extern fn exact_lsr_after_failure(call: u64) -> bool
+extern fn exact_lsr_reopen(call: u64)
+extern fn exact_lsr_call_on_drop(call: u64, tag: u64, ctx: u64)
+
+extern fn exact_lsr_http_new(method: u8[], url: u8[]) -> u64
+extern fn exact_lsr_http_header(req: u64, name: u8[], value: u8[])
+extern fn exact_lsr_http_bearer(req: u64, token: u8[])
+extern fn exact_lsr_http_body(req: u64, data: u8[])
+extern fn exact_lsr_http_json_bytes(req: u64, data: u8[])
+extern fn exact_lsr_http_timeout(req: u64, ms: u64)
+extern fn exact_lsr_http_no_timeout(req: u64)
+extern fn exact_lsr_http_send(call: u64, req: u64, tag: u64, ctx: u64)
+extern fn exact_lsr_http_spawn(call: u64, req: u64, tag: u64, ctx: u64)
+
+extern fn exact_lsr_reply_body_len(rep: u64) -> u32
+extern fn exact_lsr_reply_body_copy(rep: u64, edit dst: u8[])
+extern fn exact_lsr_reply_header_len(rep: u64, name: u8[]) -> u32
+extern fn exact_lsr_reply_header_copy(rep: u64, name: u8[], edit dst: u8[])
+extern fn exact_lsr_reply_error_len(rep: u64) -> u32
+extern fn exact_lsr_reply_error_copy(rep: u64, edit dst: u8[])
+
+extern fn exact_lsr_table_open(table_h: u64, schema_id: u64, stride: u32, need_null_mask: bool) -> u32
+extern fn exact_lsr_table_retain(table_h: u64) -> u64
+extern fn exact_lsr_table_release(table_h: u64)
+extern fn exact_lsr_table_from_bytes(data: u8[], schema_id: u64, stride: u32, need_null_mask: bool) -> u64
+extern fn exact_lsr_table_bytes_len(table_h: u64) -> u32
+extern fn exact_lsr_table_bytes_copy(table_h: u64, edit dst: u8[])
+extern fn exact_lsr_slab_f64(view_h: u64, row: u32, stride: u32, offset: u32) -> f64
+extern fn exact_lsr_slab_bool(view_h: u64, row: u32, stride: u32, offset: u32) -> bool
+extern fn exact_lsr_slab_is_null(view_h: u64, row: u32, stride: u32, field_idx: u32) -> bool
+extern fn exact_lsr_slab_str_len(view_h: u64, row: u32, stride: u32, offset: u32) -> u32
+extern fn exact_lsr_slab_str_copy(view_h: u64, row: u32, stride: u32, offset: u32, edit dst: u8[])
+
+extern fn exact_lsr_builder_new(schema_id: u64, stride: u32, has_null_mask: bool) -> u64
+extern fn exact_lsr_builder_begin_row(bh: u64) -> bool
+extern fn exact_lsr_builder_set_null(bh: u64, field_idx: u32)
+extern fn exact_lsr_builder_put_f64(bh: u64, offset: u32, v: f64) -> bool
+extern fn exact_lsr_builder_put_bool(bh: u64, offset: u32, v: bool)
+extern fn exact_lsr_builder_put_str(bh: u64, offset: u32, s: u8[]) -> bool
+extern fn exact_lsr_builder_commit_row(bh: u64)
+extern fn exact_lsr_builder_finish(bh: u64) -> u64
+extern fn exact_lsr_builder_free(bh: u64)
+
+extern fn exact_lsr_json_decode(type_id: u32, data: u8[]) -> u64
+extern fn exact_lsr_json_encode(type_id: u32, pv: u8[]) -> u64
+extern fn exact_lsr_res_ok(res_h: u64) -> bool
+extern fn exact_lsr_res_len(res_h: u64) -> u32
+extern fn exact_lsr_res_copy(res_h: u64, edit dst: u8[])
+extern fn exact_lsr_res_free(res_h: u64)
+extern fn exact_lsr_last_err_len() -> u32
+extern fn exact_lsr_last_err_copy(edit dst: u8[])
+
+fn exact_last_error() -> u8[+]:
+	let n = exact_lsr_last_err_len()
+	var out: u8[+]
+	if n > 0:
+		out.add_many(n, 0)
+		exact_lsr_last_err_copy(edit out[0..<n])
+	return out
+
+// --- Call & HTTP ergonomic wrappers ---
+fn exact_fail(call: u64, code: u8[], message: u8[]):
+	exact_lsr_fail_raw(call, code, message)
+
+fn exact_after_failure(call: u64) -> bool:
+	return exact_lsr_after_failure(call)
+
+fn exact_reopen(call: u64):
+	exact_lsr_reopen(call)
+
+fn exact_on_drop(call: u64, tag: u64, ctx: u64):
+	exact_lsr_call_on_drop(call, tag, ctx)
+
+record HttpReq:
+	handle: u64
+
+fn http_request(method: u8[], url: u8[]) -> HttpReq:
+	return HttpReq(handle: exact_lsr_http_new(method, url))
+
+fn http_get(url: u8[]) -> HttpReq:
+	return http_request("GET", url)
+
+fn http_post(url: u8[]) -> HttpReq:
+	return http_request("POST", url)
+
+fn http_put(url: u8[]) -> HttpReq:
+	return http_request("PUT", url)
+
+fn http_patch(url: u8[]) -> HttpReq:
+	return http_request("PATCH", url)
+
+fn http_del(url: u8[]) -> HttpReq:
+	return http_request("DELETE", url)
+
+fn header(r: HttpReq, name: u8[], value: u8[]) -> HttpReq:
+	exact_lsr_http_header(r.handle, name, value)
+	return r
+
+fn bearer(r: HttpReq, token: u8[]) -> HttpReq:
+	exact_lsr_http_bearer(r.handle, token)
+	return r
+
+fn body(r: HttpReq, data: u8[]) -> HttpReq:
+	exact_lsr_http_body(r.handle, data)
+	return r
+
+fn json_bytes(r: HttpReq, data: u8[]) -> HttpReq:
+	exact_lsr_http_json_bytes(r.handle, data)
+	return r
+
+fn timeout_ms(r: HttpReq, ms: u64) -> HttpReq:
+	exact_lsr_http_timeout(r.handle, ms)
+	return r
+
+fn no_timeout(r: HttpReq) -> HttpReq:
+	exact_lsr_http_no_timeout(r.handle)
+	return r
+
+fn send(r: HttpReq, call: u64, tag: u64, ctx: u64):
+	exact_lsr_http_send(call, r.handle, tag, ctx)
+
+fn spawn(r: HttpReq, call: u64, tag: u64, ctx: u64):
+	exact_lsr_http_spawn(call, r.handle, tag, ctx)
+
+record HttpReply:
+	handle: u64
+	status: u32
+	ok: bool
+	_: u8[3]
+
+fn reply_body(rep: HttpReply) -> u8[+]:
+	let n = exact_lsr_reply_body_len(rep.handle)
+	var out: u8[+]
+	if n > 0:
+		out.add_many(n, 0)
+		exact_lsr_reply_body_copy(rep.handle, edit out[0..<n])
+	return out
+
+fn reply_header(rep: HttpReply, name: u8[]) -> u8[+]:
+	let n = exact_lsr_reply_header_len(rep.handle, name)
+	var out: u8[+]
+	if n > 0:
+		out.add_many(n, 0)
+		exact_lsr_reply_header_copy(rep.handle, name, edit out[0..<n])
+	return out
+
+fn reply_error(rep: HttpReply) -> u8[+]:
+	let n = exact_lsr_reply_error_len(rep.handle)
+	var out: u8[+]
+	if n > 0:
+		out.add_many(n, 0)
+		exact_lsr_reply_error_copy(rep.handle, edit out[0..<n])
+	return out
+
+fn slab_str(view_h: u64, row: u32, stride: u32, offset: u32) -> u8[+]:
+	let n = exact_lsr_slab_str_len(view_h, row, stride, offset)
+	var out: u8[+]
+	if n > 0:
+		out.add_many(n, 0)
+		exact_lsr_slab_str_copy(view_h, row, stride, offset, edit out[0..<n])
+	return out
+
+fn table_bytes(table_h: u64) -> u8[+]:
+	let n = exact_lsr_table_bytes_len(table_h)
+	var out: u8[+]
+	if n > 0:
+		out.add_many(n, 0)
+		exact_lsr_table_bytes_copy(table_h, edit out[0..<n])
+	return out
+
+// --- Pure Laser S little-endian helpers & Plan Value codec ---
+fn push_u32_le(edit b: u8[+], v: u32):
+	b.add(u8(v & 255))
+	b.add(u8((v >> 8) & 255))
+	b.add(u8((v >> 16) & 255))
+	b.add(u8((v >> 24) & 255))
+
+fn push_u64_le(edit b: u8[+], v: u64):
+	push_u32_le(edit b, u32(v & 0xffffffff))
+	push_u32_le(edit b, u32((v >> 32) & 0xffffffff))
+
+fn get_u32_le(b: u8[], at: u32) -> u32:
+	return u32(b[at]) | (u32(b[at + 1]) << 8) | (u32(b[at + 2]) << 16) | (u32(b[at + 3]) << 24)
+
+fn get_u64_le(b: u8[], at: u32) -> u64:
+	return u64(get_u32_le(b, at)) | (u64(get_u32_le(b, at + 4)) << 32)
+
+fn pv_w_f64(edit b: u8[+], v: f64):
+	b.add(PV_NUM)
+	push_u64_le(edit b, bits(v))
+
+fn pv_w_bool(edit b: u8[+], v: bool):
+	b.add(PV_BOOL)
+	b.add(1 if v else 0)
+
+fn pv_w_str(edit b: u8[+], s: u8[]):
+	b.add(PV_TEXT)
+	push_u32_le(edit b, s.len)
+	b.add_all(s)
+
+fn pv_w_unit(edit b: u8[+]):
+	b.add(PV_UNIT)
+
+fn pv_w_none(edit b: u8[+]):
+	b.add(PV_NONE)
+
+fn pv_w_some(edit b: u8[+]):
+	b.add(PV_SOME)
+
+fn pv_w_list(edit b: u8[+], n: u32):
+	b.add(PV_LIST)
+	push_u32_le(edit b, n)
+
+fn pv_w_rec(edit b: u8[+], n: u32):
+	b.add(PV_RECORD)
+	push_u32_le(edit b, n)
+
+record PvPos:
+	at: u32
+
+fn pv_r_f64(data: u8[], edit p: PvPos) -> f64 or ExactErr:
+	if p.at + 9 > data.len or data[p.at] != PV_NUM: return ExactErr.Value
+	let v = of_bits(get_u64_le(data, p.at + 1))
+	p.at += 9
+	return v
+
+fn pv_r_bool(data: u8[], edit p: PvPos) -> bool or ExactErr:
+	if p.at + 2 > data.len or data[p.at] != PV_BOOL: return ExactErr.Value
+	let v = data[p.at + 1] != 0
+	p.at += 2
+	return v
+
+fn pv_r_str(data: u8[], edit p: PvPos) -> u8[+] or ExactErr:
+	if p.at + 5 > data.len or data[p.at] != PV_TEXT: return ExactErr.Value
+	let n = get_u32_le(data, p.at + 1)
+	if p.at + 5 + n > data.len: return ExactErr.Value
+	let out = str(data[p.at + 5..+n])
+	p.at += 5 + n
+	return out
+
+fn pv_r_unit(data: u8[], edit p: PvPos) or ExactErr:
+	if p.at + 1 > data.len or data[p.at] != PV_UNIT: return ExactErr.Value
+	p.at += 1
+
+fn pv_r_opt(data: u8[], edit p: PvPos) -> bool or ExactErr:
+	if p.at + 1 > data.len: return ExactErr.Value
+	let tag = data[p.at]
+	p.at += 1
+	if tag == PV_NONE: return false
+	if tag == PV_SOME: return true
+	return ExactErr.Value
+
+fn pv_r_list(data: u8[], edit p: PvPos) -> u32 or ExactErr:
+	if p.at + 5 > data.len or data[p.at] != PV_LIST: return ExactErr.Value
+	let n = get_u32_le(data, p.at + 1)
+	p.at += 5
+	return n
+
+fn pv_r_rec(data: u8[], edit p: PvPos) -> u32 or ExactErr:
+	if p.at + 5 > data.len or data[p.at] != PV_RECORD: return ExactErr.Value
+	let n = get_u32_le(data, p.at + 1)
+	p.at += 5
+	return n
+
+fn pv_r_skip(data: u8[], edit p: PvPos, depth: u32) or ExactErr:
+	if depth > 64 or p.at >= data.len: return ExactErr.Value
+	let tag = data[p.at]
+	p.at += 1
+	match tag:
+		0:
+			if p.at + 8 > data.len: return ExactErr.Value
+			p.at += 8
+		1:
+			if p.at + 1 > data.len: return ExactErr.Value
+			p.at += 1
+		2:
+			if p.at + 4 > data.len: return ExactErr.Value
+			let n = get_u32_le(data, p.at)
+			if p.at + 4 + n > data.len: return ExactErr.Value
+			p.at += 4 + n
+		3, 4:
+			pass
+		5:
+			try pv_r_skip(data, edit p, depth + 1)
+		6, 7:
+			if p.at + 4 > data.len: return ExactErr.Value
+			let n = get_u32_le(data, p.at)
+			p.at += 4
+			for i in 0..<n:
+				try pv_r_skip(data, edit p, depth + 1)
+		_:
+			return ExactErr.Value
+
+// --- Schema-driven strict RFC 8259 JSON helpers ---
+fn json_decode_pv(type_id: u32, data: u8[]) -> u8[+] or ExactErr:
+	let h = exact_lsr_json_decode(type_id, data)
+	let ok = exact_lsr_res_ok(h)
+	let n = exact_lsr_res_len(h)
+	var out: u8[+]
+	if ok and n > 0:
+		out.add_many(n, 0)
+		exact_lsr_res_copy(h, edit out[0..<n])
+	exact_lsr_res_free(h)
+	if not ok: return ExactErr.Json
+	return out
+
+fn json_encode_pv(type_id: u32, pv: u8[]) -> u8[+] or ExactErr:
+	let h = exact_lsr_json_encode(type_id, pv)
+	let ok = exact_lsr_res_ok(h)
+	let n = exact_lsr_res_len(h)
+	var out: u8[+]
+	if ok and n > 0:
+		out.add_many(n, 0)
+		exact_lsr_res_copy(h, edit out[0..<n])
+	exact_lsr_res_free(h)
+	if not ok: return ExactErr.Json
+	return out

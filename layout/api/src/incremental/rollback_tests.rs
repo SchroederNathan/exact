@@ -53,6 +53,27 @@ fn insertion_owns_the_fields_of_both_recycled_and_appended_boxes() {
     assert_eq!(extra, 0, "field records for the two insertions");
 }
 
+/// An undone turn takes back what it noted for `assert_not_forgotten`, and nothing from before it.
+#[cfg(debug_assertions)]
+#[test]
+fn an_undone_turn_keeps_the_notes_from_before_it() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let solvers = SolverRegistry::new(|_, _| unreachable!("rollback needs no solver"));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    let note = |job: &mut LayoutSession| {
+        let first = job.state.arena.next_id();
+        let edits = job.state.edited.len();
+        job.state.forgotten.push((root, first, edits));
+        job.state.edited.push(root);
+    };
+    note(&mut job);
+    job.begin_txn();
+    note(&mut job);
+    while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+    assert_eq!([job.state.forgotten.len(), job.state.edited.len()], [1, 1]);
+}
+
 /// A removed box comes back with what its child counted for when the box went, so an edit of the
 /// child since then is undone first, also where the turn has inserted the child.
 #[test]
@@ -752,6 +773,10 @@ fn kept_style_answers_follow_every_change_and_its_undoing() {
         }),
         edit(|s| s.position = Position::Absolute),
         edit(|s| s.inset[0] = LengthValue::Px(3.)),
+        edit(|s| s.margin[1] = LengthValue::Auto),
+        edit(|s| s.margin[3] = LengthValue::Px(-3.)),
+        edit(|s| s.padding[3] = LengthValue::Percent(0.)),
+        edit(|s| s.border.top = LayoutUnit::from_raw(64)),
         edit(|s| s.order = 1),
         edit(|s| s.float = FloatSide::Left),
         edit(|s| s.writing.direction = Direction::Rtl),
@@ -798,6 +823,12 @@ fn kept_style_answers_follow_every_change_and_its_undoing() {
         assert_eq!(kept, style.cold_flex_flags() & measured, "{step}");
         let wrapper = info.hints.node_flags & SubtreeHints::NODE_WRAPPER != 0;
         assert_eq!(wrapper, style.is_wrapper() && !info.has_leaf, "{step}");
+        let zero = |sides: &[LengthValue; 4]| sides.iter().all(|side| side.is_zero_px());
+        let no_edges = zero(&style.padding) && style.border == LayoutSides::default();
+        assert_eq!(info.has_no_edges(), no_edges, "{step}");
+        let no_margin = info.hints.node_flags & SubtreeHints::NODE_NO_MARGIN != 0;
+        assert_eq!(no_margin, zero(&style.margin), "{step}");
+        assert_eq!(info.has_no_margin(), no_margin, "{step}");
         // Reading the answers compares each kept one with the style.
         assert_eq!(info.is_simple_flex(), style.is_simple_flex(), "{step}");
         assert_eq!(info.is_plain_item(), style.is_plain_item(), "{step}");
@@ -812,7 +843,8 @@ fn kept_style_answers_follow_every_change_and_its_undoing() {
         job.begin_txn();
         job.txn_set_style(k, style.clone());
         let kept = check(&job, k, "restyled");
-        assert!(kept != both || style.inset != plain.inset);
+        let sides = |s: &BoxStyle| (s.inset, s.margin, s.padding, s.border);
+        assert!(kept != both || sides(style) != sides(&plain));
         job.txn_set_leaf(k, leaf());
         check(&job, k, "measured");
         job.txn_set_style(k, plain.clone());

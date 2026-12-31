@@ -119,3 +119,68 @@ fn a_deferral_of_an_undeclared_call_names_the_declared_ones() {
         assert!(out.findings[0].message.contains(&why), "{:?}", out.findings);
     }
 }
+
+/// A source of an `api` has a URL, so a test answers its request.
+#[test]
+fn a_call_step_on_a_source_with_a_url_names_the_step_for_its_request() {
+    let app = r#"api account:
+  url "https://api.example.com"
+  source login(name: string) -> string:
+    post "/login"
+    body json
+  source note() -> string:
+    get "/note"
+component App:
+  resource note = account.note()
+  mutation session as shape string
+  action enter():
+    send session = account.login("ada")
+  view:
+    button(note, press=enter, testId="enter")
+"#;
+    let login = r#"answer source "login" with "t""#;
+    for (step, source, fetch) in [
+        (
+            login,
+            "login",
+            r#"answer fetch "https://api.example.com/login" method POST with 200 {}"#,
+        ),
+        (
+            r#"defer call "account.login""#,
+            "login",
+            r#"defer fetch "https://api.example.com/login" method POST"#,
+        ),
+        (
+            r#"release call "login""#,
+            "login",
+            r#"release fetch "https://api.example.com/login" method POST"#,
+        ),
+        (
+            r#"fail call "note" as unavailable times 1"#,
+            "note",
+            r#"fail fetch "https://api.example.com/note""#,
+        ),
+    ] {
+        let out = run_fixture(app, &format!("test \"t\"\n  {step}\n"));
+        let why = format!("`account.{source}` is a request to a URL. Write `{fetch}`.");
+        assert!(out.findings[0].message.contains(&why), "{:?}", out.findings);
+        // The step it names is one that a test takes.
+        let out = run_fixture(app, &format!("test \"t\"\n  {fetch}\n"));
+        let refused = |f: &exact_diag::Diagnostic| f.message.contains("syntax");
+        assert!(!out.findings.iter().any(refused), "{:?}", out.findings);
+    }
+}
+
+/// The example of the guide, with its test.
+#[test]
+fn the_guide_switches_people_without_the_last_ones_answer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let guide = std::fs::read_to_string(root.join("docs/site/pages/sign-in.md")).unwrap();
+    let (_, section) = guide.split_once("### Switch from one person").unwrap();
+    let block = |fence: &str| {
+        let (_, block) = section.split_once(&format!("```{fence}\n")).unwrap();
+        block.split("```").next().unwrap()
+    };
+    let out = run_fixture(block("contract"), block("contract-test"));
+    assert_eq!(out.text, "1 tests, 0 failed", "{:?}", out.findings);
+}

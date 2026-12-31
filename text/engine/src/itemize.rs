@@ -72,7 +72,7 @@ pub struct Edge {
     pub split: bool,
 }
 
-fn specific(s: Script) -> bool {
+pub(crate) fn specific(s: Script) -> bool {
     !matches!(s, Script::Common | Script::Inherited | Script::Unknown)
 }
 /// The open brackets of a flow, innermost last. A closing bracket finds the innermost

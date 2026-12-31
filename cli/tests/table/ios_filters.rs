@@ -699,3 +699,30 @@ fn a_rotation_whose_condition_the_host_cannot_follow_names_the_condition() {
         assert!(!condition(&both), "{host}: {both:?}");
     }
 }
+
+#[test]
+fn only_apple_editors_choose_a_line_at_a_wrap() {
+    let source = br#"component App:
+  state draft = "alpha beta gamma"
+  action restore:
+    focus("note")
+    setSelectionRange("note", 6, 6, affinity="upstream")
+    setSelectionRange("note", 6, 6, affinity="downstream")
+  view:
+    column:
+      textarea id="note" bind=draft aria-label="Note"
+      button "Restore" press=restore
+"#;
+    for host in ["ios", "macos", "web", "android", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), &[("app.contract", source)]);
+        if matches!(host, "ios" | "macos") {
+            assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
+        } else {
+            assert_eq!(
+                diagnostic_sites(&out, "affinity"),
+                [("app.contract", 5), ("app.contract", 6)],
+                "{host}"
+            );
+        }
+    }
+}

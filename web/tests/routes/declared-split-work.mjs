@@ -5,7 +5,62 @@ import { once } from '../support/differential.mjs';
 
 const profiles = ['dev', 'release'];
 
-export function declaredSplitWorkTests({ test, fixtures, serve, site, frames, resizeAndPaint }) {
+export function declaredSplitWorkTests({ test, fixtures, serve, site, frames, resizeAndPaint, homeTest }) {
+  for (const action of ['button', 'wheel', 'twice', 'waiting', 'continuous', 'arrival']) homeTest('', 980, `restores the window after Back (${action})`, async page => {
+    const pane = page.getByTestId('pane-first').getByTestId('detail-scroll');
+    const extent = height => page.locator('main').evaluate((n, h) => { n.style.minHeight = h; }, height);
+    await page.getByTestId('first-link').click();
+    await frames(page);
+    await extent('1800px');
+    const key = await pane.evaluate(node => {
+      node.scrollTop = 210;
+      scrollTo(0, 185);
+      return navigation.currentEntry.key;
+    });
+    await page.getByTestId('more').evaluate(n => n.click());
+    await frames(page);
+    await extent('380px');
+    if (action === 'waiting') {
+      const older = page.getByTestId('pane-second').getByTestId('detail-scroll');
+      await older.evaluate(n => { n.scrollTop = 140; });
+      await page.getByTestId('sheet-link').click();
+      await frames(page);
+      await older.evaluate(n => { n.inert = true; });
+      await page.goBack();
+      await frames(page);
+    }
+    if (action === 'twice') await page.getByTestId('first-link').click();
+    const resume = await page.evaluateHandle(() => {
+      const hold = Promise.withResolvers();
+      navigation.addEventListener('navigate', e => e.intercept({ precommitHandler: () => hold.promise }), { once: true });
+      return hold.resolve;
+    });
+    const back = page.locator('[data-route-top=true]').getByTestId('back');
+    if (action !== 'waiting') await back.click({ noWaitAfter: true });
+    if (action === 'twice') await back.click({ noWaitAfter: true });
+    if (action === 'button') await page.getByTestId('rename').click({ noWaitAfter: true });
+    else await pane.evaluate((node, action) => {
+      if (action === 'waiting') document.querySelector('[data-route-top=true] [data-testid=back]').click();
+      const wheel = () => {
+        node.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+        node.scrollTop = 330;
+      };
+      if (action !== 'arrival') wheel();
+      if (action === 'continuous' || action === 'arrival') navigation.addEventListener('currententrychange', event => {
+        if (event.navigationType === 'traverse') wheel();
+      });
+    }, action);
+    await page.waitForFunction(() => navigation.transition?.navigationType === 'traverse');
+    await frames(page);
+    await resume.evaluate(commit => commit());
+    await page.waitForFunction(key => navigation.currentEntry.key === key, key);
+    await frames(page);
+    await extent('1800px');
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/first');
+    assert.deepEqual(await pane.evaluate(n => [scrollY, n.scrollTop]), [185, action === 'button' ? 210 : 330]);
+  });
+
   async function tabResetWork(browser, rows, width, profile, seed = false) {
     const name = 'retained-tab-' + rows;
     await fixtures(name);

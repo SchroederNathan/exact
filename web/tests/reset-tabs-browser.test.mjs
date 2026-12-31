@@ -123,13 +123,83 @@ component App:
       text theme testId="theme"
       text plain.join(", ") testId="plain"
 `;
+// One tab switches from one person to the next. A field can take the reset back while the tab shows it.
+const own=guard=>`type Me = { name: string }
+routes nav:
+  tab home "/"
+  tab login "/login"${guard}
+source list(who: string, part: string) -> string[]:
+  origin serving
+  url "/session?who={who}&part={part}"
+source getMe() -> Me:
+  origin serving
+  url "/session?me=1"
+component App:
+  state who = "ann"
+  state saved = nav
+  state back = false
+  resource me = getMe() as shape Me else empty()
+  resource own = list(who, "own")
+  resource plain = list("", "plain")
+  resource each = list("", part) for part in ["a", "b"] key=part
+  resource paged = list("", cursor ?? "paged")
+    pages cursor: string
+    next p => none
+    limit 2
+  action search:
+    who = "ann again"
+  action switch:
+    who = "bo"
+    saved = nav
+    nav = reset(nav, "/")
+  action arm:
+    back = true
+  action cancel:
+    if back:
+      who = "ann"
+      nav = saved
+  view:
+    column:
+      button "Search" press=search
+      button "Arm" press=arm
+      button "Switch" press=switch
+      input blur=cancel aria-label="Draft"
+      text \`\${me.name}|\${own.join("")}|\${plain.join("")}|\${each.map(rows => rows.join("")).join(",")}|\${paged.map(rows => rows.join("")).join("")}\` testId="all"
+      text \`\${current(own)} \${pending(own)} \${current(plain)} \${pending(plain)}\` testId="flags"
+`;
+// Only the guard reads an answer.
+const onlyGuard=`type Me = { name: string }
+routes nav:
+  tab home "/"
+  tab login "/login"
+    when me.name != "" else redirect home
+source getMe() -> Me:
+  origin serving
+  url "/session?me=1"
+component App:
+  state saved = nav
+  resource me = getMe() as shape Me else empty()
+  action switch:
+    saved = nav
+    nav = reset(nav, "/")
+  action cancel:
+    nav = saved
+  view:
+    column:
+      button "Switch" press=switch
+      input blur=cancel aria-label="Draft"
+      text me.name testId="all"
+`;
 const servers={},answers={'Bearer ann':['Oak']};
-let root,browser,person,held;
+let root,browser,person,held,late;
 beforeAll(async()=>{
   root=mkdtempSync(join(tmpdir(),'exact-reset-tabs-'));
   servers.plain=publish('plain',source('','/'));
   servers.guarded=publish('guarded',source('\n    when token != "" else redirect login','/login'));
   servers.session=publish('session',session);
+  servers.own=publish('own',own(''));
+  servers.ownGuarded=publish('ownGuarded',own('\n    when me.name != "" else redirect home'));
+  servers.onlyGuard=publish('onlyGuard',onlyGuard);
   servers.keyed=publish('keyed',gated(true));
   servers.paged=publish('paged',gated(false));
   servers.launched=publish('launched',launched);
@@ -161,6 +231,11 @@ function publish(name,source,manifest={}){
     // The answer to this one never comes.
     if(searchParams.get('part')==='slow')return new Promise(()=>{});
     if(pathname==='/elsewhere')return new Response('<p>Elsewhere',{headers:{'Content-Type':'text/html'}});
+    if(pathname==='/session'){
+      const name=person;
+      await late?.promise;
+      if(searchParams.has('me'))return Response.json({name});
+    }
     if(pathname==='/session')return person?Response.json([person]):new Response('',{status:503});
     if(pathname==='/rows'){
       const rows=answers[request.headers.get('Authorization')];
@@ -406,6 +481,79 @@ test('a page that another tab signs out while it loads does not start from the o
   }finally{
     held?.resolve();
     held=undefined;
+    await context.close();
+  }
+},30000);
+
+for(const name of ['own','ownGuarded']){
+  test(`${name}: the tab that resets shows no answer from before it while the next ones are on their way`,async()=>{
+    const context=await browser.newContext();
+    person='Oak';
+    try{
+      const page=await context.newPage();
+      await visit(page,servers[name]);
+      await shows(page,'all','Oak|Oak|Oak|Oak,Oak|Oak');
+      late=Promise.withResolvers();
+      // For the same person the last answer stays until the next one.
+      const seen=label=>page.getByRole('button',{name:label,exact:true}).evaluate(button=>{
+        button.click();
+        return ['all','flags'].map(id=>document.querySelector(`[data-testid="${id}"]`).textContent);
+      });
+      expect(await seen('Search')).toEqual(['Oak|Oak|Oak|Oak,Oak|Oak','false true true false']);
+      person='Fir';
+      expect(await seen('Switch')).toEqual(['|||,|','false true false true']);
+      late.resolve();
+      await shows(page,'all','Fir|Fir|Fir|Fir,Fir|Fir');
+      await shows(page,'flags','true false true false');
+    }finally{
+      late?.resolve();
+      late=undefined;
+      await context.close();
+    }
+  },30000);
+
+  test(`${name}: a field that takes the reset back keeps the answers`,async()=>{
+    const context=await browser.newContext();
+    person='Oak';
+    try{
+      const page=await context.newPage();
+      await visit(page,servers[name]);
+      await shows(page,'all','Oak|Oak|Oak|Oak,Oak|Oak');
+      await press(page,'Arm');
+      await page.getByLabel('Draft').focus();
+      late=Promise.withResolvers();
+      person='Fir';
+      const seen=await page.getByRole('button',{name:'Switch'}).evaluate(button=>{
+        button.click();
+        return ['all','flags'].map(id=>document.querySelector(`[data-testid="${id}"]`).textContent);
+      });
+      expect(seen).toEqual(['Oak|Oak|Oak|Oak,Oak|Oak','true false true false']);
+      late.resolve();
+    }finally{
+      late?.resolve();
+      late=undefined;
+      await context.close();
+    }
+  },30000);
+}
+
+test('a field that takes the reset back keeps the answer of a guard that is the only reader',async()=>{
+  const context=await browser.newContext();
+  person='Oak';
+  try{
+    const page=await context.newPage();
+    await visit(page,servers.onlyGuard);
+    await shows(page,'all','Oak');
+    await page.getByLabel('Draft').focus();
+    late=Promise.withResolvers();
+    const seen=await page.getByRole('button',{name:'Switch'}).evaluate(button=>{
+      button.click();
+      return document.querySelector('[data-testid="all"]').textContent;
+    });
+    expect(seen).toBe('Oak');
+  }finally{
+    late?.resolve();
+    late=undefined;
     await context.close();
   }
 },30000);

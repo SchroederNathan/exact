@@ -28,6 +28,7 @@ final class ResidentCanvasPixels {
   private var phase = "mount"
   private var rows: [String: [String: Any]] = [:]
   private var scheduled = false
+  private var waits = 0
   private var seeded = false
   #if CLOCK
     private var savedWake: (() -> Void)?
@@ -39,6 +40,7 @@ final class ResidentCanvasPixels {
     }
   #endif
   #if CANVAS_FIELD_EVENTS
+    private var mountOrigin: NativeTarget?
     private var fieldOrigin: NativeTarget?
     private var fieldBefore: (turns: Int, revision: UInt64)?
     private var inputTurns: Int?
@@ -150,6 +152,17 @@ final class ResidentCanvasPixels {
       self.scheduled = false
       self.sample()
     }
+  }
+
+  /// Samples again until `ready`. After five seconds the phase records what it finds.
+  private func shows(_ ready: Bool) -> Bool {
+    if ready || waits == 100 {
+      waits = 0
+      return true
+    }
+    waits += 1
+    published()
+    return false
   }
 
   private func sample() {
@@ -265,23 +278,34 @@ final class ResidentCanvasPixels {
         let input = find("input-status", session), let inputLabel = host.views[input] as? UILabel,
         let drawing = canvas("drawing", host), !drawing.drawing.bounds.isEmpty
       else { return }
+      guard host.postedRuns == 0, host.acknowledgement == nil else {
+        published()
+        return
+      }
       switch phase {
       case "mount":
         #if CANVAS_FIELD_EVENTS
-          fieldOrigin = host.snapshot?.nativeTarget(id)
+          mountOrigin = host.snapshot?.nativeTarget(id)
         #endif
         guard field.becomeFirstResponder() else { return finish("UIKit refused first responder") }
         phase = "focus"
         published()
       case "focus":
+        guard shows(label.text == "focused") else { return }
         rows["focus"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]
+        #if CANVAS_FIELD_EVENTS
+          fieldOrigin = host.snapshot?.nativeTarget(id)
+        #endif
         guard field.resignFirstResponder() else { return finish("UIKit retained first responder") }
         phase = "blur"
         published()
       case "blur":
+        guard shows(label.text == "blurred") else { return }
         rows["blur"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]
         #if CANVAS_FIELD_EVENTS
-          guard let origin = fieldOrigin, let revision = host.snapshot?.header.revision,
+          guard let mount = mountOrigin, let origin = fieldOrigin,
+            mount.target.revision < origin.target.revision,
+            let revision = host.snapshot?.header.revision,
             origin.target.revision < revision, let turns = fieldTurns(session)
           else {
             return finish("field witness needs a replaced publication and its held callback")
@@ -290,6 +314,7 @@ final class ResidentCanvasPixels {
           var stale = origin
           stale.target.generation += 1
           host.nativeInput(stale, .focus)
+          host.nativeInput(mount, .blur)
           phase = "stale"
           published()
         #endif
@@ -298,6 +323,7 @@ final class ResidentCanvasPixels {
           guard let before = fieldBefore, let revision = host.snapshot?.header.revision,
             let origin = fieldOrigin, let turns = fieldTurns(session)
           else { return finish("field witness lost the turn record") }
+          guard phase == "stale" || shows(turns > before.turns) else { return }
           rows[phase] = [
             "text": label.text ?? "", "firstResponder": field.isFirstResponder,
             "turns": turns - before.turns, "publications": revision - before.revision,
@@ -316,12 +342,14 @@ final class ResidentCanvasPixels {
         phase = "field-press"
         published()
       case "field-press":
+        guard shows(inputLabel.text == "pressed") else { return }
         rows["press"] = ["text": inputLabel.text ?? ""]
         field.text = "Palo"
         field.sendActions(for: .editingChanged)
         phase = "field-edit"
         published()
       case "field-edit":
+        guard shows(inputLabel.text == "Palo") else { return }
         rows["edit"] = ["text": inputLabel.text ?? ""]
         #if DEVELOPMENT
           host.seedOverride = "field-drops-authored-focus"

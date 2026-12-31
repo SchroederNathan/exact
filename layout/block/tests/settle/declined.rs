@@ -49,8 +49,8 @@ fn a_root_settles_with_no_more_layouts_than_its_first() {
         turn(&mut job, columns[0], 200);
         let first = made(&job);
         job.settle();
-        // One of them measures the row.
-        assert_eq!(made(&job) - first, first + 1, "{depth}");
+        // One of them measures the row, and the box in the row keeps the one it has.
+        assert_eq!(made(&job) - first, first, "{depth}");
         assert_edit_holds(&mut job, columns[0], inside, 200);
     }
 }

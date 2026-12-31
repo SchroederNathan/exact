@@ -229,7 +229,8 @@ internal object NativeViewHardeningTest {
         s.nativeViewLayoutSeq++
         host.sync(failClosed = true)
         val container = (rootLayout.getChildAt(0) as NativeViewport).container
-        requireEquals(View.GONE, container.visibility, "fully covered native view inside 0.5-opacity parent hides")
+        // A TextureView that is hidden from the start never gets its surface.
+        requireEquals(View.VISIBLE, container.visibility, "a native view created under an opaque box stays shown")
         requireEquals(
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
             container.importantForAccessibility,
@@ -780,7 +781,7 @@ internal object NativeViewHardeningTest {
         requireEquals(
             ExactCanvasView.PUNCH_SKIP_HIDDEN,
             canvasView.nativeViewPunchClipOut?.invoke(Canvas(), 3, 1f, 100f, 100f),
-            "fully occluded hidden native view returns PUNCH_SKIP_HIDDEN so leaf punch is skipped",
+            "fully occluded native view returns PUNCH_SKIP_HIDDEN so leaf punch is skipped",
         )
         val mixedPunched = ArrayList<Int>()
         host.punchNativeViewDescendants(Canvas(), group, 300f, 200f, 1f, 300f, 0, { null }) { _, n, _, _ ->
@@ -791,7 +792,7 @@ internal object NativeViewHardeningTest {
         cover.width = 250f
         s.nativeViewLayoutSeq++
         host.sync()
-        requireEquals(false, host.isNativeViewAncestor(2), "group with only hidden native views is not a visible ancestor")
+        requireEquals(false, host.isNativeViewAncestor(2), "group with only occluded native views is not a visible ancestor")
         requireEquals(false, host.isNativeViewAncestor(1), "dialog-contained native view 11 never pollutes main root ancestor set")
         host.onDestroy()
     }
@@ -897,9 +898,7 @@ internal object NativeViewHardeningTest {
         val canvasView = ExactCanvasView(ctx).apply { setSizeForTest(300, 300) }
         rootLayout.addView(canvasView)
         val s = SceneState().apply { trackNativeViews = true }
-        val scroll = addNode(s, 1, w = 300f, h = 300f, flags = FLAG_SCROLLS, children = intArrayOf(2)).apply {
-            contentHeight = 1200f
-        }
+        addNode(s, 1, w = 300f, h = 300f, flags = FLAG_SCROLLS, children = intArrayOf(2)).contentHeight = 1200f
         val n2 = addNode(s, 2, parentId = 1, kind = KIND_NATIVE_VIEW, x = 0f, y = 0f, w = 120f, h = 100f)
         s.roots = intArrayOf(1)
         s.nativeViewIds = hashSetOf(2)
@@ -942,19 +941,13 @@ internal object NativeViewHardeningTest {
 
         // (a) Throwing ACTION_CANCEL during hideBinding is caught cleanly.
         container.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, 20f, 20f, 0))
-        addNode(s, 3, parentId = 1, kind = KIND_BOX, x = 0f, y = 0f, w = 120f, h = 100f).apply {
-            bgColor = 0xFF000000.toInt()
-        }
-        scroll.children = intArrayOf(2, 3)
-        s.nativeViewTopologySeq++
+        n2.x = 400f
         s.nativeViewLayoutSeq++
         host.sync(failClosed = true)
         requireEquals(1, cancelCalls, "hideBinding dispatched ACTION_CANCEL to hostile child")
 
-        // Uncover and test (b) pointer-events: none.
-        s.nodes.remove(3)
-        scroll.children = intArrayOf(2)
-        s.nativeViewTopologySeq++
+        // Bring the view back and test (b) pointer-events: none.
+        n2.x = 0f
         s.nativeViewLayoutSeq++
         host.sync(failClosed = true)
         container.dispatchTouchEvent(MotionEvent.obtain(20L, 20L, MotionEvent.ACTION_DOWN, 20f, 20f, 0))

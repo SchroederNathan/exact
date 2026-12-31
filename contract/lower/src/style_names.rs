@@ -303,6 +303,8 @@ define_style_names! {
     ("-exact-drag-timeline", "exact LLP 1057.003", AttrTarget::Styles(&[StyleId::DragTimeline])),
     ("animation-timeline", "css CSS Scroll Animations 1", AttrTarget::Styles(&[StyleId::AnimationTimeline])),
     ("animation-range", "css CSS Scroll Animations 1", AttrTarget::Styles(&[StyleId::AnimationRange])),
+    // @ref LLP 1055.003 D1 — Web Animations' `startTime`, on the clock of `performanceNow()`.
+    ("-exact-animation-start-time", "exact LLP 1055.003", AttrTarget::Styles(&[StyleId::AnimationStartTime])),
     // @ref LLP 1055 D13 — when a list row's animations start.
     ("-exact-animation-trigger", "exact LLP 1055", AttrTarget::Styles(&[StyleId::AnimationTrigger])),
     // @ref LLP 1057.003 D4 — CSS `timeline-scope`.
@@ -391,8 +393,11 @@ define_style_names! {
     // @ref LLP 1077 §5 — declared rows CSS has no name for.
     ("-exact-symbol-rendering", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolRendering])),
     ("-exact-symbol-scale", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolScale])),
+    ("-exact-symbol-color-rendering-mode", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolColorRenderingMode])),
+    ("-exact-symbol-variable-value-mode", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolVariableValueMode])),
     ("-exact-symbol-variant", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolVariant])),
     ("-exact-allows-tightening", "exact LLP 1077", AttrTarget::Styles(&[StyleId::AllowsTightening])),
+    ("-exact-view-that-fits", "exact LLP 1186.009", AttrTarget::Styles(&[StyleId::ViewThatFits])),
     ("-exact-max-text-size", "exact LLP 1172.015", AttrTarget::Styles(&[StyleId::MaxTextSize])),
     ("-exact-tint-adjustment", "exact LLP 1077", AttrTarget::Styles(&[StyleId::TintAdjustment])),
     // @ref LLP 1121 D5 — a subtree's app modes, pinned.
@@ -487,6 +492,7 @@ pub const RENAMED_TOKENS: &[(&str, &str)] = &[
     ("symbol-palette", "-exact-symbol-palette"),
     ("symbol-scale", "-exact-symbol-scale"),
     ("symbol-variant", "-exact-symbol-variant"),
+    ("view-that-fits", "-exact-view-that-fits"),
     ("symbol-value", "-exact-symbol-value"),
     ("symbol-effect", "-exact-symbol-effect"),
     ("press-haptic", "-exact-press-haptic"),

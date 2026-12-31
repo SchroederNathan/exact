@@ -191,6 +191,9 @@ component App:
     let compiled = contract::compile(source).unwrap();
     let plan = crate::plan::Plan::new(&compiled);
     plan.facts.covered_regions.set(true);
+    let helpers = super::helpers(&plan);
+    assert!(helpers.contains("function $scalar("));
+    assert!(!helpers.contains("function $record("));
     let turn = crate::mutation::plan_transaction(&plan);
     let wired = super::wire(&plan, turn, &Default::default(), false, false).unwrap();
     let turn = wired.split_once("function turn(body,retry){").unwrap().1;
@@ -274,6 +277,88 @@ component App:
         super::helpers(&plan),
         super::APP_FIELDS,
     ));
+}
+
+#[test]
+fn sibling_lists_share_a_reader_but_read_every_record_in_order() {
+    let source = r#"type Item = { label: string, enabled: bool = true, rank: number = 0 }
+type Group = { first: Item[], last: Item[] }
+component App:
+  resource group = load() as shape Group
+  view:
+    text group.first.length.toString()
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let decoder = super::decode_app(&plan, plan.resources[0].ty, "group", Some("app")).unwrap();
+    assert_eq!(
+        decoder.matches(r#"["label","enabled","rank"]"#).count(),
+        1,
+        "{decoder}"
+    );
+    crate::tests::run_js(&format!(
+        r#"{}{}
+        const decode=(v,app)=>{decoder};
+        let n=0;
+        const item=Object.create({{get label(){{return String(++n)}}}});
+        const reply={{first:[item],last:[item,{{label:'3',enabled:false}}]}};
+        if(JSON.stringify(decode(reply,1))!=='[[["1",true,0]],[["2",true,0],["3",false,0]]]')throw Error('record order');
+        let error;
+        try{{decode(reply,0)}}catch(e){{error=e.message}}
+        if(error!=='field `first`: field `label` is missing'||n!==2)throw Error(error);
+        "#,
+        super::helpers(&plan),
+        super::APP_FIELDS,
+    ));
+}
+
+#[test]
+fn a_deep_tree_of_sibling_lists_reads_each_type_once() {
+    // Two lists at each of 31 levels have 2^31 paths. Reading every path would never end.
+    let mut source = String::from("type T0 = { enabled: bool }\n");
+    for level in 1..=31 {
+        let below = level - 1;
+        source += &format!("type T{level} = {{ first: T{below}[], last: T{below}[] }}\n");
+    }
+    source += "component App:\n  resource tree = load() as shape T31\n  view:\n    text tree.first.length.toString()\n";
+    let (done, decoded) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let compiled = contract::compile(&source).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        let ty = plan.resources[0].ty;
+        done.send(super::decode_app(&plan, ty, "tree", Some("app")))
+    });
+    let limit = std::time::Duration::from_secs(30);
+    let decoder = decoded.recv_timeout(limit).expect("a finished reader");
+    assert_eq!(decoder.unwrap().matches(r#"["enabled"]"#).count(), 1);
+}
+
+#[test]
+fn each_mutation_keeps_its_own_reply_sources() {
+    let raw = contract::compile(
+        r#"component App:
+  mutation first as shape string
+  mutation second as shape string
+  mutation third as shape string
+  action save:
+    send first = local()
+    send second = remote()
+    send third = remote()
+  action retry:
+    send third = local()
+  view:
+    column:
+      button "Save" press=save
+      button "Retry" press=retry
+"#,
+    )
+    .unwrap();
+    let mut plan = crate::plan::Plan::new(&raw);
+    plan.facts.app_module.exports.insert("local".into());
+    assert_eq!(
+        [2, 1, 0].map(|i| super::sends_app(&plan, i)),
+        [true, false, true]
+    );
 }
 
 #[test]

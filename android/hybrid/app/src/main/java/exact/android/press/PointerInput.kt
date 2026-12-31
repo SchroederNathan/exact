@@ -52,7 +52,7 @@ abstract class PointerCanvas(context: Context) : ControlCanvas(context) {
 /** Tells an element about the finger, pen or mouse button that went down on it, up to its one end. */
 internal class PointerHold(private val view: PointerCanvas) : Runnable {
     /** A whole scene uses its nodes again for other elements, so a press keeps none of them. */
-    private class Press(val id: Int, val generation: Int, val document: Int, val pointer: Int, val type: Int) {
+    private class Press(val id: Int, val generation: Int, val document: Int, val pointer: Int, val type: Int) : PointerTravel() {
         var place = ""
         var keys = 0
     }
@@ -94,7 +94,7 @@ internal class PointerHold(private val view: PointerCanvas) : Runnable {
         if (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) buttons = buttons or 32
         fun sample(id: Int): String {
             val pressure = if (buttons == 0) "0" else event.contactPressure(0).toString()
-            return "${canvas.pointerPlace(id, event.x, event.y)},$pressure,$buttons,${type or event.heldKeys}"
+            return "${canvas.pointerPlace(id, event.x, event.y)},$pressure,$buttons,${type or event.heldKeys or event.pointerLocks()}"
         }
         if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
             for ((id, old) in over) old.sample = sample(id)
@@ -196,7 +196,8 @@ internal class PointerHold(private val view: PointerCanvas) : Runnable {
 
     /** Whether the pointer is at another place than before. */
     private fun Press.locate(event: MotionEvent, index: Int): Boolean {
-        keys = event.heldKeys
+        keys = event.heldKeys or event.pointerLocks()
+        track(event, index, canvas.density)
         val now = canvas.pointerPlace(id, event.getX(index), event.getY(index))
         return (now != place).also { place = now }
     }
@@ -204,7 +205,8 @@ internal class PointerHold(private val view: PointerCanvas) : Runnable {
     private fun send(held: Press, kind: Int, pressure: Float? = null) {
         if (scene.generation != held.document || scene.nodes[held.id]?.generation != held.generation) return
         val contact = if (pressure == null) "0,0" else "$pressure,1"
-        canvas.commitGesture(held.id, kind, "${held.place},$contact,${held.type or held.keys}")
+        val sample = "${held.place},$contact,${held.type or held.keys}"
+        canvas.commitGesture(held.id, kind, held.report(sample, kind == POINTER_CANCEL))
     }
 }
 

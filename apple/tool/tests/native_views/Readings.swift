@@ -35,5 +35,11 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Tap 東 or 京"].exists)
     capital.tap()
     XCTAssertTrue(app.staticTexts["Tap 東 or 京"].exists)
+    app.buttons["Practice"].tap()
+    XCTAssertTrue(app.buttons["Show answers"].waitForExistence(timeout: 3))
+    XCTAssertEqual(text.value as? String, "明日は空欄空欄に行きます。")
+    XCTAssertEqual(text.frame, frame)
+    east.tap()
+    XCTAssertTrue(app.staticTexts["east"].waitForExistence(timeout: 3))
   }
 }

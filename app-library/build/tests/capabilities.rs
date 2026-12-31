@@ -55,19 +55,10 @@ fn generated_abi_files_and_matrix_are_current() {
         "app-library/abi/include/exact_library.h",
     );
 
-    let carrier_path = root.join("app-library/web/carrier.mjs");
-    let carrier_cur = fs::read_to_string(&carrier_path).unwrap();
-    let carrier_expected = capabilities::replace_generated_block(
-        &carrier_cur,
-        "// BEGIN GENERATED FROM app-library/tables/capabilities.toml (P15)",
-        "// END GENERATED",
-        &capabilities::render_js_constants(),
-    )
-    .expect("carrier.mjs generated block markers");
     check_or_bless(
-        &carrier_path,
-        &carrier_expected,
-        "app-library/web/carrier.mjs",
+        &root.join("app-library/web/abi.mjs"),
+        &capabilities::render_js_abi(),
+        "app-library/web/abi.mjs",
     );
 
     check_or_bless(
@@ -144,7 +135,17 @@ fn every_named_host_test_exists_and_works_cells_are_covered() {
             if matches!(cell.status, capabilities::CellStatus::Works) {
                 let covered_by_suite = cap.suite
                     && cell.host.suite_runner().is_some()
-                    && matches!(cell.language, "ts" | "rust" | "c");
+                    && matches!(
+                        cell.language,
+                        "ts" | "rust"
+                            | "c"
+                            | "cpp"
+                            | "zig"
+                            | "laser"
+                            | "blood"
+                            | "swift"
+                            | "kotlin"
+                    );
                 if !covered_by_suite && cell.tests.is_empty() {
                     missing.push(format!(
                         "{}.{}.{}: `works` cell names no test and is not run by the suite",
@@ -195,12 +196,15 @@ fn table_drives_host_and_direct_refusals() {
         .check_host(Host::Web)
         .unwrap_err()
         .contains("The web cannot build app.swift"));
-    assert!(Language::Kotlin
-        .check_host(Host::Hostless)
-        .unwrap_err()
-        .contains("exact test cannot run app.kt"));
+    assert!(Language::Kotlin.check_host(Host::Hostless).is_ok());
     assert!(Language::Rust.check_host(Host::Hostless).is_ok());
     assert!(Language::C.check_host(Host::Hostless).is_ok());
+    assert!(Language::Blood.check_host(Host::Hostless).is_ok());
+    assert!(Language::Blood.check_host(Host::Web).is_ok());
+    assert!(Language::Blood
+        .check_host(Host::Android)
+        .unwrap_err()
+        .contains("Blood 0.0.28 does not support Android"));
     assert!(Language::Swift.check_host(Host::Hostless).is_ok());
     assert!(Language::Rust.check_host(Host::Linux).is_ok());
     assert!(Language::Rust.check_host(Host::Windows).is_ok());
@@ -215,21 +219,22 @@ fn table_drives_host_and_direct_refusals() {
         .unwrap_err()
         .contains("Windows cannot build app.kt"));
 
-    for lang in ["c", "swift", "kotlin"] {
-        let err = capabilities::check_capability("direct", lang, Host::Macos).unwrap_err();
-        assert!(
-            err.contains("cannot export direct functions"),
-            "{lang}: {err}"
-        );
-    }
+    let err = capabilities::check_capability("direct", "kotlin", Host::Macos).unwrap_err();
+    assert!(err.contains("macOS cannot build app.kt"), "kotlin: {err}");
+    assert!(capabilities::check_capability("direct", "kotlin", Host::Hostless).is_ok());
+    assert!(capabilities::check_capability("direct", "kotlin", Host::Android).is_ok());
+    assert!(capabilities::check_capability("direct", "kotlin", Host::Web).is_ok());
     assert!(capabilities::check_capability("direct", "rust", Host::Macos).is_ok());
+    assert!(capabilities::check_capability("direct", "c", Host::Macos).is_ok());
+    assert!(capabilities::check_capability("direct", "swift", Host::Macos).is_ok());
+    assert!(capabilities::check_capability("direct", "swift", Host::Ios).is_ok());
     assert!(capabilities::minimum_os("swift", Host::Macos)
         .unwrap()
         .refusal
-        .contains("macOS 15.0"));
+        .contains("macOS 14.0"));
     assert!(capabilities::minimum_os("swift", Host::Ios)
         .unwrap()
         .refusal
-        .contains("iOS 18.0"));
+        .contains("iOS 16.0"));
     assert!(capabilities::host_refusal("web_local_network").contains("net.fetch local-network"));
 }

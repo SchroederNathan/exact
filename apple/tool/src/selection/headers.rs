@@ -80,6 +80,65 @@ pub(crate) fn presented(plan: &Plan) -> bool {
         && (toolbar || bars(plan, &mounts).into_iter().any(header))
 }
 
+/// The image and the text must belong to the same direct child of a bottom toolbar.
+pub(crate) fn bottom_action_title(plan: &Plan) -> bool {
+    if !plan.nodes.iter().any(|node| bottom_toolbar(plan, &node)) {
+        return false;
+    }
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    let mut actions = BTreeSet::new();
+    let mut menus = None;
+    mounts.visit_child_sites(|id, parent, _| {
+        if !bottom_toolbar(plan, &plan.node(parent)) {
+            return;
+        }
+        let node = plan.node(id);
+        let opener = has_prop(plan, &node, PropId::ContextPopover)
+            || has_prop(plan, &node, PropId::Popovertarget);
+        if opener
+            && menus
+                .get_or_insert_with(|| {
+                    exact_apple_stamp::popovers::inspect(plan, crate::admit::inactive_site).menus
+                })
+                .contains(&id)
+        {
+            return;
+        }
+        if bar_action(plan, &node, false) {
+            actions.insert(id);
+        }
+    });
+    let owners = |node: NodesRow| {
+        mounts
+            .ancestors_until(node.parent, node.arm, None, |id, _, _| {
+                actions.contains(&id)
+            })
+            .into_iter()
+            .filter(|id| actions.contains(id))
+    };
+    let images: BTreeSet<_> = plan
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.node_type == NodeType::Image as u8
+                && last_prop(plan, n, PropId::ImageSource).is_some_and(|b| {
+                    exact_core_plan::any_word(plan, &b, |src| {
+                        src.starts_with("symbol:") && !src.starts_with(exact_schema::BUTTON_SPINNER)
+                    })
+                })
+        })
+        .flat_map(owners)
+        .collect();
+    !images.is_empty()
+        && plan
+            .nodes
+            .iter()
+            .filter(|n| n.node_type == NodeType::Text as u8)
+            .flat_map(owners)
+            .any(|id| images.contains(&id))
+}
+
 /// What the bar of a page can hold besides text.
 #[derive(Default)]
 pub struct Controls {

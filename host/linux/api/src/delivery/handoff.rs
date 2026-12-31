@@ -37,9 +37,10 @@ impl Handoff {
         }
         if exact_core_plan::any_command(p, |name, n| {
             !crate::recolours(name, n)
+                && !crate::videos::moves(name, n)
                 && !matches!((name, n), ("deliveryCheck" | "deliveryActivate", 0))
         }) {
-            return Err("Use only deliveryCheck(), deliveryActivate(), setScheme(scheme) and setMode(axis, value) in a live GTK release.".into());
+            return Err("Use only deliveryCheck(), deliveryActivate(), setScheme(scheme), setMode(axis, value) and, for a video, fastSeek(id, second) in a live GTK release.".into());
         }
         let names = root_slots(p).map(|(name, _)| name).collect::<Vec<_>>();
         if self.slots.len() != names.len()

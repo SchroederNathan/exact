@@ -34,7 +34,7 @@ fn line_height_reader(p: &Plan) -> &'static str {
     use exact_kernel_style::StyleId;
     if exact_core_plan::LineHeights::needs_theme(p) {
         "Some(exact_core_plan::LineHeights::THEMED)"
-    } else if p.bindings.iter().any(|b| {
+    } else if p.bindings.unique_iter().any(|b| {
         b.is_style(StyleId::LineHeight) && exact_core_plan::LineHeights::needs_writers(p, &b)
     }) {
         "Some(exact_core_plan::LineHeights::PLAIN)"
@@ -310,9 +310,12 @@ pub(super) fn style_entries<const EMIT: bool>(
                         (F::VectorMetric(i), V::Points(n)) => format!("vector_metric({i},{n})"),
                         (F::Opacity, V::Opacity(bits)) => format!("opacity({bits})"),
                         (F::SymbolValue, V::Fit(i)) => format!("symbol_value({i})"),
+                        (F::AnimationStart, V::Fit(ms)) => format!("animation_start({ms})"),
                         (F::SymbolEffect, V::Fit(i)) => format!("symbol_replace({i})"),
                         (F::SymbolRendering, V::Fit(i)) => format!("symbol_rendering({i})"),
                         (F::SymbolScale, V::Fit(i)) => format!("symbol_scale({i})"),
+                        (F::SymbolColorRenderingMode, V::Fit(i)) => format!("symbol_color_rendering_mode({i})"),
+                        (F::SymbolVariableValueMode, V::Fit(i)) => format!("symbol_variable_value_mode({i})"),
                         (F::ObjectFit, V::Fit(i)) => format!("fit({i})"),
                         (F::Corner(i), V::Em(n)) => format!("em({i}, {n})"),
                         (F::Corner(i), V::Rem(n)) => {
@@ -398,7 +401,7 @@ pub(super) fn style_entries<const EMIT: bool>(
                 Declaration::Dashes(d) => format!("Dashes({d:?}.into())"),
                 #[cfg(any(not(exact_core_product), exact_box_transforms))]
                 Declaration::TransformList(list) => format!(
-                    "TransformList(exact_core_plan::paint::BoxList {{ text: alloc::borrow::Cow::Borrowed({:?}), matrix: {:?} }}.into())", list.text, list.matrix
+                    "TransformList(exact_core_plan::paint::BoxList {{ text: alloc::borrow::Cow::Borrowed({:?}), matrix: exact_core_plan::paint::BoxMatrix::{:?} }}.into())", list.text, list.matrix
                 ),
                 Declaration::Transition(list) => format!(
                     "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
@@ -674,8 +677,11 @@ pub(super) fn style_entries<const EMIT: bool>(
                     bound_paint = true;
                     open_paint = true;
                     root_paint |= matches!(field, Some(F::Corner(_)));
-                    // The mounted row holds angles and symbol levels directly.
-                    open_scalar |= !matches!(id, StyleId::Rotate | StyleId::SymbolValue);
+                    // The mounted row holds angles, symbol levels and start times directly.
+                    open_scalar |= !matches!(
+                        id,
+                        StyleId::Rotate | StyleId::SymbolValue | StyleId::AnimationStartTime
+                    );
                 } else if paint {
                     paint_gaps.push((COMPUTED, AdmissionSite::Binding(binding)));
                 } else if operand.is_some_and(exact_core_plan::open_style_supported) {

@@ -1,9 +1,12 @@
-//! Non-blocking [`HttpExchange`] state machine rules: grants, redirects, cross-origin credentials,
-//! literal private/metadata IP checks, unlimited replies, and deadline budgets.
+//! Non-blocking streaming [`HttpExchange`] state machine rules: grants, redirects, cross-origin
+//! credentials, method-override write accounting, literal private/metadata IP checks, unlimited
+//! replies, and deadline budgets.
 use exact_grants::policy::AppGrantPolicy;
 use exact_grants::{GrantSet, HttpMethod};
 use exact_service_authority::{CapSecSession, DenialReason};
-use exact_service_http::{CarrierError, HopOutcome, HopReply, HopTimeout, HttpExchange};
+use exact_service_http::{
+    is_write_request, CarrierError, HeadOutcome, HopBody, HopDest, HopTimeout, HttpExchange,
+};
 use std::sync::Arc;
 
 fn session(grants: &str) -> CapSecSession {
@@ -28,32 +31,30 @@ fn exchange_follows_granted_redirects_strips_credentials_and_blocks_private_lite
             ("Content-Type".into(), "text/plain".into()),
             ("X-Trace".into(), "keep".into()),
         ],
-        b"payload".to_vec(),
+        HopBody::from_bytes(b"payload".to_vec()),
+        HopDest::Stream,
         None,
         HopTimeout::Idle,
     )
     .unwrap()
     .with_tag(42);
 
-    let hop1 = ex.next_hop().unwrap();
+    let mut hop1 = ex.next_hop().unwrap();
     assert_eq!(hop1.request.method, HttpMethod::Post);
     assert!(hop1.request.writes);
     assert_eq!(hop1.request.timeout, HopTimeout::Idle);
     assert_eq!(hop1.request.tag, 42);
 
     let out1 = ex
-        .finish_hop(
-            hop1,
-            HopReply {
-                status: 302,
-                headers: vec![("Location".into(), "https://cdn.example.com/final".into())],
-                body: Vec::new(),
-            },
+        .accept_head(
+            &mut hop1,
+            302,
+            vec![("Location".into(), "https://cdn.example.com/final".into())],
         )
         .unwrap();
-    assert!(matches!(out1, HopOutcome::Redirect));
+    assert_eq!(out1, HeadOutcome::Redirect);
 
-    let hop2 = ex.next_hop().unwrap();
+    let mut hop2 = ex.next_hop().unwrap();
     assert_eq!(hop2.request.url, "https://cdn.example.com/final");
     assert_eq!(hop2.request.method, HttpMethod::Get);
     assert!(!hop2.request.writes);
@@ -65,22 +66,11 @@ fn exchange_follows_granted_redirects_strips_credentials_and_blocks_private_lite
     );
 
     // Replies on native hosts have no 16 MiB cap when max_bytes is None.
-    let big = vec![b'a'; (16 << 20) + 1024];
     let out2 = ex
-        .finish_hop(
-            hop2,
-            HopReply {
-                status: 200,
-                headers: vec![("X-Size".into(), "large".into())],
-                body: big.clone(),
-            },
-        )
+        .accept_head(&mut hop2, 200, vec![("X-Size".into(), "large".into())])
         .unwrap();
-    let HopOutcome::Complete(resp) = out2 else {
-        panic!("expected final response");
-    };
-    assert_eq!(resp.status, 200);
-    assert_eq!(resp.body.len(), big.len());
+    assert!(matches!(out2, HeadOutcome::Final { status: 200, .. }));
+    ex.debit_response(&mut hop2, (16 << 20) + 1024).unwrap();
 
     // Redirect to an ungranted origin is refused.
     let mut denied = HttpExchange::new(
@@ -89,35 +79,158 @@ fn exchange_follows_granted_redirects_strips_credentials_and_blocks_private_lite
         "https://api.example.com/start",
         "GET",
         Vec::new(),
-        Vec::new(),
+        HopBody::Empty,
+        HopDest::Stream,
         None,
         HopTimeout::None,
     )
     .unwrap();
-    let hop = denied.next_hop().unwrap();
+    let mut hop = denied.next_hop().unwrap();
     assert_eq!(hop.request.timeout, HopTimeout::None);
     assert!(!hop.request.writes);
-    assert!(matches!(
+    assert_eq!(
         denied
-            .finish_hop(
-                hop,
-                HopReply {
-                    status: 302,
-                    headers: vec![("Location".into(), "https://evil.example.com/x".into())],
-                    body: Vec::new(),
-                },
+            .accept_head(
+                &mut hop,
+                302,
+                vec![("Location".into(), "https://evil.example.com/x".into())],
             )
             .unwrap(),
-        HopOutcome::Redirect
-    ));
+        HeadOutcome::Redirect
+    );
     let err = denied.next_hop().err().unwrap();
     assert!(matches!(err, CarrierError::Denied(d) if d.reason == DenialReason::OutsideGrant));
 }
 
 #[test]
+fn method_override_headers_count_as_writes_and_check_method_grants() {
+    assert!(!is_write_request("GET", &[]));
+    assert!(!is_write_request(
+        "GET",
+        &[("X-HTTP-Method-Override".into(), "HEAD".into())]
+    ));
+    assert!(is_write_request(
+        "GET",
+        &[("X-HTTP-Method-Override".into(), "DELETE".into())]
+    ));
+    assert!(is_write_request(
+        "HEAD",
+        &[("x-method-override".into(), "post".into())]
+    ));
+    assert!(is_write_request(
+        "GET",
+        &[("X-HTTP-Method".into(), "GET, PATCH".into())]
+    ));
+
+    // A GET-only grant refuses a GET carrying X-HTTP-Method-Override: DELETE.
+    let read_only = {
+        let mut methods = std::collections::BTreeSet::new();
+        methods.insert(HttpMethod::Get);
+        let grant = exact_grants::Grant::FetchMethods {
+            target: exact_grants::FetchTarget::Origin(exact_grants::Origin::new(
+                "https",
+                "api.example.com",
+                443,
+            )),
+            methods,
+        };
+        let policy = AppGrantPolicy {
+            app: GrantSet::none().with(grant),
+            ..AppGrantPolicy::empty()
+        };
+        CapSecSession::new(Arc::new(policy.resolve(&Default::default()).unwrap()))
+    };
+    let mut ex = HttpExchange::new(
+        read_only,
+        "app",
+        "https://api.example.com/item",
+        "GET",
+        vec![("X-HTTP-Method-Override".into(), "DELETE".into())],
+        HopBody::Empty,
+        HopDest::Stream,
+        None,
+        HopTimeout::Idle,
+    )
+    .unwrap();
+    let err = ex.next_hop().err().unwrap();
+    assert!(
+        matches!(err, CarrierError::Denied(ref d) if d.reason == DenialReason::MethodDenied),
+        "expected MethodDenied, got {err:?}"
+    );
+
+    // With full origin grant, GET + X-HTTP-Method-Override: POST is admitted and marked writes=true.
+    let full = session("net.fetch https://api.example.com");
+    let mut ex = HttpExchange::new(
+        full,
+        "app",
+        "https://api.example.com/item",
+        "GET",
+        vec![("X-HTTP-Method-Override".into(), "POST".into())],
+        HopBody::Empty,
+        HopDest::Stream,
+        None,
+        HopTimeout::Idle,
+    )
+    .unwrap();
+    let hop = ex.next_hop().unwrap();
+    assert!(hop.request.writes);
+}
+
+#[test]
+fn streaming_upload_allows_303_to_get_but_refuses_307_replay() {
+    let sess = session("net.fetch https://api.example.com");
+    let mut ex = HttpExchange::new(
+        sess.clone(),
+        "app",
+        "https://api.example.com/up",
+        "POST",
+        Vec::new(),
+        HopBody::Stream { length: None },
+        HopDest::Stream,
+        None,
+        HopTimeout::Idle,
+    )
+    .unwrap();
+    let mut hop1 = ex.next_hop().unwrap();
+    let err = ex
+        .accept_head(
+            &mut hop1,
+            307,
+            vec![("Location".into(), "https://api.example.com/up2".into())],
+        )
+        .unwrap_err();
+    assert!(matches!(err, CarrierError::Transport(ref m) if m.contains("streaming request body")));
+
+    let mut ex303 = HttpExchange::new(
+        sess,
+        "app",
+        "https://api.example.com/up",
+        "POST",
+        Vec::new(),
+        HopBody::Stream { length: None },
+        HopDest::Stream,
+        None,
+        HopTimeout::Idle,
+    )
+    .unwrap();
+    let mut hop1 = ex303.next_hop().unwrap();
+    assert_eq!(
+        ex303
+            .accept_head(
+                &mut hop1,
+                303,
+                vec![("Location".into(), "https://api.example.com/done".into())],
+            )
+            .unwrap(),
+        HeadOutcome::Redirect
+    );
+    let hop2 = ex303.next_hop().unwrap();
+    assert_eq!(hop2.request.method, HttpMethod::Get);
+    assert_eq!(hop2.request.body, HopBody::Empty);
+}
+
+#[test]
 fn seeded_exchange_refuses_metadata_private_literals_and_non_local_plain_http() {
-    // Even a wide `https:` or `http:` scheme grant must refuse metadata, RFC1918, loopback
-    // literals, localhost, and non-local plain HTTP without needing DNS or a relay.
     let wide = session("net.fetch https:\nnet.fetch http:");
     let rfc1918_a = format!("https://{}/secret", std::net::Ipv4Addr::new(10, 0, 0, 1));
     let rfc1918_b = format!("https://{}/admin", std::net::Ipv4Addr::new(192, 168, 1, 5));
@@ -138,7 +251,8 @@ fn seeded_exchange_refuses_metadata_private_literals_and_non_local_plain_http() 
             blocked,
             "GET",
             Vec::new(),
-            Vec::new(),
+            HopBody::Empty,
+            HopDest::Stream,
             None,
             HopTimeout::Idle,
         )
@@ -150,7 +264,6 @@ fn seeded_exchange_refuses_metadata_private_literals_and_non_local_plain_http() 
         );
     }
 
-    // Cloud metadata is refused even when explicitly named in grants.
     let meta = session("net.fetch http://169.254.169.254\nnet.fetch local-network development");
     let mut ex = HttpExchange::new(
         meta,
@@ -158,14 +271,14 @@ fn seeded_exchange_refuses_metadata_private_literals_and_non_local_plain_http() 
         "http://169.254.169.254/latest/meta-data",
         "GET",
         Vec::new(),
-        Vec::new(),
+        HopBody::Empty,
+        HopDest::Stream,
         None,
         HopTimeout::Idle,
     )
     .unwrap();
     assert!(matches!(ex.next_hop(), Err(CarrierError::Denied(_))));
 
-    // Explicit loopback IP grant is allowed.
     let loopback = session("net.fetch https://127.0.0.1:8443");
     let mut ex = HttpExchange::new(
         loopback,
@@ -173,21 +286,22 @@ fn seeded_exchange_refuses_metadata_private_literals_and_non_local_plain_http() 
         "https://127.0.0.1:8443/ok",
         "GET",
         Vec::new(),
-        Vec::new(),
+        HopBody::Empty,
+        HopDest::Stream,
         None,
         HopTimeout::Idle,
     )
     .unwrap();
     assert!(ex.next_hop().is_ok());
 
-    // Non-local plain HTTP hostname is refused without DNS.
     let mut ex = HttpExchange::new(
         wide,
         "app",
         "http://example.com/plain",
         "GET",
         Vec::new(),
-        Vec::new(),
+        HopBody::Empty,
+        HopDest::Stream,
         None,
         HopTimeout::Idle,
     )

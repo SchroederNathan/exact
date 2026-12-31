@@ -13,6 +13,9 @@ pub(super) struct Header<A = App> {
     pub(super) field_groups: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) keydown: bool,
+    /// An older presenter would send neither `keycapture` nor `keyup`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) key_routes: bool,
     /// An older presenter would name no other element of a focus move.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) focus_pairs: bool,
@@ -47,6 +50,7 @@ fn package(app: &App, plan: &Plan, settings: bool) -> Result<Vec<u8>, String> {
             protocol: package_protocol(app, plan),
             field_groups: field_groups(plan),
             keydown: keydown(plan),
+            key_routes: key_routes(plan),
             focus_pairs: plan.reads_focus_pairs(),
             event_facts: plan.reads_event_facts(),
             settings,
@@ -165,12 +169,23 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
 }
 
 pub(super) fn validate_header<const MOTION: bool, const DATA: bool>(
+    header: Header,
+    p: &Plan,
+) -> Result<App, String> {
+    if header.app.updated_ranges {
+        return Err("incompatible Linux application".into());
+    }
+    validate_update::<MOTION, DATA>(header, p)
+}
+
+pub(super) fn validate_update<const MOTION: bool, const DATA: bool>(
     mut header: Header,
     p: &Plan,
 ) -> Result<App, String> {
     if header.protocol != package_protocol(&header.app, p)
         || header.field_groups != field_groups(p)
         || header.keydown != keydown(p)
+        || header.key_routes != key_routes(p)
         || header.focus_pairs != p.reads_focus_pairs()
         || header.event_facts != p.reads_event_facts()
         || (header.settings && !p.root_settings_required())
@@ -178,7 +193,11 @@ pub(super) fn validate_header<const MOTION: bool, const DATA: bool>(
     {
         return Err("incompatible Linux application".into());
     }
-    admit::<MOTION, DATA>(&mut header.app, p)?;
+    if cfg!(feature = "uniform") {
+        admit::<true, DATA>(&mut header.app, p)?;
+    } else {
+        admit::<MOTION, DATA>(&mut header.app, p)?;
+    }
     if !header.app.drag_reads.is_empty() {
         #[cfg(feature = "transfers")]
         transfers::check_reads(&header.app, p)?;

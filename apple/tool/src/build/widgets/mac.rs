@@ -51,7 +51,7 @@ pub(crate) fn select_mapped(
     if widgets.is_empty() {
         return Ok(None);
     }
-    if app_dir.join("delivery.json").is_file() {
+    if contract::delivery_file(app_dir).is_file() {
         return Err(
             "Mac widget plans ship in the app extension. Remove delivery.json or the Mac widgets."
                 .into(),
@@ -93,13 +93,7 @@ pub(crate) fn select_mapped(
             ));
         }
     }
-    if !library_refreshes.is_empty() && !standalone.is_empty() {
-        return Err(
-            "Use either compiled app code or app.ts for standalone Mac widget refreshes, not both."
-                .into(),
-        );
-    }
-    // Every standalone kind runs the same module with the same grants.
+    // Every standalone app.ts kind runs the same module with the same grants.
     let requires_secrets = standalone.iter().any(|w| w.requires_secrets);
     if requires_secrets && standalone.iter().any(|w| !w.requires_secrets) {
         return Err(
@@ -304,6 +298,10 @@ impl MacWidgets {
         !self.library_refreshes.is_empty()
     }
 
+    pub fn library_refresh_kinds(&self) -> &[String] {
+        &self.library_refreshes
+    }
+
     pub fn library_http(&self) -> bool {
         self.library_http
     }
@@ -339,12 +337,14 @@ impl MacWidgets {
             super::write_refreshes(resources, &self.entries, &self.library_refreshes)
                 .map_err(|e| e.to_string())?;
         }
-        let refresh_link = if !self.library_refreshes.is_empty() {
-            super::RefreshLink::Library {
+        let refresh_link = match (self.refreshes.is_some(), !self.library_refreshes.is_empty()) {
+            (true, true) => super::RefreshLink::Mixed {
                 http: self.library_http,
-            }
-        } else {
-            super::RefreshLink::External
+            },
+            (false, true) => super::RefreshLink::Library {
+                http: self.library_http,
+            },
+            (_, false) => super::RefreshLink::External,
         };
         let (mut args, choices) = super::module(
             work,

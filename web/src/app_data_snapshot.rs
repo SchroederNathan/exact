@@ -1,5 +1,4 @@
 //! Prepared answers are author data. Only the publication tool runs the generator.
-pub use super::code_bake::fold_app_code;
 use super::rust_plan::{Entry, Refusal};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use exact_plan::{Plan, TypeKind, Value};

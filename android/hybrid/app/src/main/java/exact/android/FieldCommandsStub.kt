@@ -16,4 +16,5 @@ internal fun ByteBuffer.blursField(surface: Int, top: Int, field: Int): Boolean 
 internal inline fun ByteBuffer.applyFieldCommands(
     reveal: (ByteBuffer, Boolean) -> Unit, select: (id: Int, anchor: Int, edge: Int) -> Unit, field: (id: Int, blur: Boolean) -> Unit,
     format: (id: Int, words: String) -> Unit,
+    replace: (Int, String, Int, Int, Int) -> Unit,
 ) {}

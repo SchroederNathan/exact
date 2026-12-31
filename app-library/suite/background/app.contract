@@ -1,0 +1,21 @@
+component App:
+  mutation sched as shape string
+  mutation status as shape string
+  mutation cancel as shape string
+  mutation bgOut as shape string
+  action doSchedule:
+    send sched = scheduleWork()
+  action doCheck:
+    send status = readWork()
+  action doCancel:
+    send cancel = cancelWork()
+  action doBgTick:
+    send bgOut = bgTick()
+  view:
+    column:
+      text match sched { case some(v) => v, case none => "none" } testId="sched"
+      text match status { case some(v) => v, case none => "none" } testId="status"
+      text match cancel { case some(v) => v, case none => "none" } testId="cancel"
+      button "Schedule" press=doSchedule testId="schedule"
+      button "Check" press=doCheck testId="check"
+      button "Cancel" press=doCancel testId="cancel-btn"

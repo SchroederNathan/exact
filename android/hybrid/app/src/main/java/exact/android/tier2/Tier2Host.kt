@@ -130,8 +130,9 @@ internal class Tier2Host {
         return if (wire.isNullOrEmpty()) null else ExglWire.decodeWire(wire)?.also { nodeDocs[id] = it }
     }
 
-    /** The glyphs that [draw] shows for this text. */
-    fun shownDocument(id: Int): ExglWire.DecodedDocument? = document(id)?.takeIf { renderer.draws(it, glyphFaces) }
+    /** The glyphs that show for this text: those that [draw] can show, or [all] where the uniform renderer shows them. */
+    fun shownDocument(id: Int, all: Boolean): ExglWire.DecodedDocument? =
+        document(id)?.takeIf { all || renderer.draws(it, glyphFaces) }
 
     fun seedConfig(fontScale: Float, localeTags: String) {
         lastFontScale = fontScale

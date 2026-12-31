@@ -16,6 +16,38 @@ extension ExactMacAppDelegate {
       }
     }
     wait("first card") { field(0) != nil }
+    let fitted = host.views[id("fitted")!] as! SceneScrollView
+    let port = fitted.contentView
+    let legacy = CommandLine.arguments.contains("Always")
+    let hidden = host.views[id("hidden")!] as! SceneScrollView
+    precondition(fitted.scrollerStyle == (legacy ? .legacy : .overlay))
+    precondition(!hidden.hasHorizontalScroller)
+    let document = fitted.documentView!
+    document.postsFrameChangedNotifications = true
+    let observer = NotificationCenter.default.addObserver(
+      forName: NSView.frameDidChangeNotification, object: document, queue: nil
+    ) { _ in
+      MainActor.assumeIsolated {
+        let width = document.frame.width
+        precondition(width == 54_990 || width == 64_990, "intermediate width \(width)")
+      }
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    func checkWidths(_ pane: CGFloat) {
+      for list in [fitted, hidden] {
+        list.layoutSubtreeIfNeeded()
+        let clip = list.contentView
+        precondition(
+          clip.bounds.width == pane && clip.documentRect.width == 500 * (pane + 10) / 3 - 10,
+          "clip \(clip.bounds) document \(clip.documentRect)")
+        precondition(legacy && list === fitted ? clip.bounds.height < 96 : clip.bounds.height == 96)
+      }
+    }
+    wait("horizontal track in \(port.bounds), document \(document.frame)") {
+      fitted.layoutSubtreeIfNeeded()
+      return (!legacy || port.bounds.height < 96) && document.frame.height == port.bounds.height
+    }
+    checkWidths(320)
     let strip = host.views[id("shelf")!] as! SceneScrollView
     let clip = strip.contentView
     func check(
@@ -48,9 +80,29 @@ extension ExactMacAppDelegate {
     check(1999, x: clip.scrollRange.maxX, offset: 100 - clip.bounds.width)
     press("jump")
     check(1234, x: 1234 * 114)
+    func checkFit(_ width: CGFloat, offset: CGFloat = 25) {
+      let x = 200 * (width + 10)
+      wait("fitted card at \(x), got \(port.bounds) in \(port.documentRect)") {
+        guard let card = id("fit-200").flatMap({ host.views[$0] }) else { return false }
+        return card.frame.width == width && card.convert(card.bounds, to: port).minX == x
+          && port.bounds.minX == x + offset && port.documentRect.width == 500 * (width + 10) - 10
+      }
+    }
+    port.scroll(to: CGPoint(x: 22_025, y: 0))
+    fitted.reflectScrolledClipView(port)
+    host.flushMacScrollReports()
+    checkFit(100)
     press("wider")
+    checkFit(120)
+    checkWidths(380)
     check(1234, x: 1234 * 164, width: 150)
+    port.scroll(to: CGPoint(x: 26_115, y: 0))
+    fitted.reflectScrolledClipView(port)
+    host.flushMacScrollReports()
+    checkFit(120, offset: 115)
     press("space")
+    checkFit(100, offset: 0)
+    checkWidths(320)
     check(1234, x: 1234 * 170, width: 150, gap: 20)
 
     window.becomeKey()

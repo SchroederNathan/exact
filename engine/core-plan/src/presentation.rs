@@ -342,7 +342,9 @@ impl Presentation {
                 return None;
             };
             match &first {
-                Some(base) => (base.compatible(&list) && (choices || base == &list)).then_some(()),
+                Some(base) => (base.compatible(&list)
+                    && (choices || base.layer().eq(list.layer())))
+                .then_some(()),
                 None => {
                     first = Some(list);
                     Some(())
@@ -497,6 +499,13 @@ pub fn refuses_condition(plan: &Plan, site: crate::AdmissionSite) -> bool {
         && !scalar_choice::<ROTATION_GUARDS>(plan, plan.node(node).arm, &b, true, false)
 }
 
+pub fn uikit_carries(plan: &Plan, binding: &BindingsRow) -> bool {
+    if binding.is_style(StyleId::Transition) {
+        return transition_supported(plan, binding, AdmissionHost::UIKit, css_declaration);
+    }
+    carries(plan, binding)
+}
+
 pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
@@ -534,13 +543,13 @@ fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {
 /// A layout declaration that can move a box selects the Android presenter.
 pub fn uses_layout_motion(plan: &Plan) -> bool {
     plan.bindings
-        .iter()
+        .unique_iter()
         .any(|b| layout_policy(plan, &b).is_some_and(|p| p.transitions & 16 != 0))
 }
 
 /// A full turn leaves the canvas at identity, even in a computed arm.
 pub fn uses_planar_rotation(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         b.is_style(StyleId::Rotate)
             && matches!(
                 angles::<ROTATION_GUARDS>(plan, &b, true),
@@ -577,7 +586,7 @@ pub(crate) fn android_motion_refusal(
 
 /// AppKit plays box geometry, height, planar transforms, opacity and background color on native
 /// layers.
-pub(crate) fn transition_supported(
+pub fn transition_supported(
     plan: &Plan,
     binding: &BindingsRow,
     host: AdmissionHost,
@@ -683,13 +692,13 @@ pub fn has_section_disclosures(plan: &Plan) -> bool {
 }
 
 pub fn has_grouped_counts(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| grouped_count(&b))
+    plan.bindings.unique_iter().any(|b| grouped_count(&b))
 }
 
 pub use crate::translate::grouped_margin;
 
 pub fn has_grouped_rows(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| grouped_row(&b))
+    plan.bindings.unique_iter().any(|b| grouped_row(&b))
 }
 
 pub fn grouped_row(b: &BindingsRow) -> bool {
@@ -821,15 +830,11 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
         }
         let mut row = Presentation::default();
         let mut transition = None;
-        if uikit || host == AdmissionHost::AppKit {
-            if let Some(scale) = template_scale(plan, &node) {
-                row.grouped_edges = scale << 14;
-            }
-        }
-        if uikit && list_symbol(plan, &node) {
-            row.grouped_edges = 8;
-        }
+        let mut scale = None;
         for b in node_bindings(plan, &node) {
+            if (uikit || host == AdmissionHost::AppKit) && b.is_prop(PropId::SemanticTag) {
+                scale = b.direct_text(plan).and_then(crate::sites::report_scale);
+            }
             if (uikit || host == AdmissionHost::AppKit)
                 && b.is_prop(PropId::ListStyle)
                 && (b.direct_text(plan) == Some("sidebar")
@@ -916,6 +921,11 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
                     row.photo = photo;
                 }
             }
+        }
+        if uikit && list_symbol(plan, &node) {
+            row.grouped_edges |= 8;
+        } else if let Some(scale) = scale {
+            row.grouped_edges |= scale << 14;
         }
         // Only a `scroll` that zooms tells `manipulation` from `auto`.
         if row.touch == 32 && !node_bindings(plan, &node).any(|b| b.is_prop(PropId::MaxZoom)) {

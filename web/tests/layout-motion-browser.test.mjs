@@ -358,9 +358,40 @@ const plate = (page, id) => page.getByTestId(id).evaluate(node => {
     under: getComputedStyle(node).backgroundColor};
 });
 
+async function holdAt(tree, ms) {
+  const moving = tree.getAnimations();
+  for (const animation of moving) {
+    // Pausing a CSS transition can detach it from subsequent style changes.
+    if (animation instanceof CSSTransition) animation.playbackRate = 0;
+    else animation.pause();
+    animation.currentTime = ms;
+  }
+  await Promise.all(moving.map(animation => animation.ready));
+}
+
+async function plainReversal(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<div style="width:100px;height:20px;scale:1;transition:scale 1s linear"></div>');
+    const box = page.locator('div');
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const tree = await page.evaluateHandle(() => document);
+    for (const [scale, time] of [[2, 500], [1, 100]]) {
+      await box.evaluate((node, value) => node.style.scale = value, scale);
+      await tree.evaluate(holdAt, time);
+      if (scale === 2) expect(Math.round((await box.boundingBox()).width)).toBe(150);
+    }
+    return Math.round((await box.boundingBox()).width);
+  } finally {
+    await page.close();
+  }
+}
+
 for (const engine of engines) for (const site of ['still/', 'mount']) {
   test(`${engine}: an update in ${site} skips its transitions, and the next one plays them`, async () => {
-    const page = await open(await suiteBrowser(engine), site);
+    const browser = await suiteBrowser(engine);
+    const reversed = await plainReversal(browser);
+    const page = await open(browser, site);
     if (site === 'mount') await page.evaluate(async () => {
       const {mount} = await import('/still-embed/index.js');
       await mount(document.querySelector('#host'));
@@ -373,13 +404,14 @@ for (const engine of engines) for (const site of ['still/', 'mount']) {
     const words = (await box(page, 'nested'))[2], state = async () => [(await box(page, 'nested'))[2] / words, await color(), await shown('panel')];
     const before = [1, 'rgb(0, 0, 0)', 100], after = [2, 'rgb(255, 0, 0)', 300], first = await box(page, 'beside');
     const beside = async () => [(await box(page, 'beside'))[0] - first[0], await shown('drawer')];
-    const hold = ms => tree.evaluate((tree, ms) => tree.getAnimations().forEach(animation => {
-      animation.pause();
-      animation.currentTime = ms;
-    }), ms);
+    const hold = ms => tree.evaluate(holdAt, ms);
     const end = async () => {
-      await tree.evaluate(tree => tree.getAnimations().forEach(animation => animation.finish()));
-      await page.waitForFunction(tree => !tree.getAnimations().length, tree);
+      await tree.evaluate(tree => tree.getAnimations().forEach(animation => {
+        animation.playbackRate = 1;
+        animation.finish();
+      }));
+      // A finished animation can leave the list before its finish event removes the plate.
+      await page.waitForFunction(tree => !tree.getAnimations().length && !tree.querySelector('[inert]'), tree);
     };
     await press(page, 'pick');
     await hold(500);
@@ -389,6 +421,7 @@ for (const engine of engines) for (const site of ['still/', 'mount']) {
     // It lands what is still on its way to the place that it gives up.
     await press(page, 'reset');
     await hold(100);
+    expect((await box(page, 'nested'))[2]).toBe(reversed);
     await press(page, 'restore');
     expect(await state()).toEqual(after);
     expect(await tree.evaluate(tree => tree.getAnimations().length)).toBe(0);

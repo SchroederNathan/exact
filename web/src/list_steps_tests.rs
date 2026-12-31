@@ -40,6 +40,7 @@ fn limits(source: &str, development: bool, cached: bool) -> (usize, usize) {
     let functions = emit_definitions(&plan);
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers.definitions(&plan, development, true).unwrap();
+    assert!(!helpers.contains("$uncounted") && !helpers.contains("$free"));
     let script = format!(
         "const k='',$work={{derives:{{}}}};let s0=0;{}{}{}{helpers}{}{functions}\
         const accepts=size=>{{s0=size;try{{{reads}return true}}catch(error){{\
@@ -49,7 +50,7 @@ fn limits(source: &str, development: bool, cached: bool) -> (usize, usize) {
         crate::bindings::EQUALITY,
         equality(),
         include_str!("finite.js"),
-        runtime(false, false, false),
+        for_page(&plan, false, false, false),
     );
     let page = String::from_utf8(crate::tests::run_js(&script)).unwrap();
     (native, page.trim().parse().unwrap())
@@ -122,6 +123,25 @@ fn the_page_and_the_native_hosts_share_one_limit() {
     let limit = exact_plan::bytecode::MAX_LIST_STEPS;
     assert_eq!(limit, 65_536);
     assert!(source.contains(&format!("$left={limit}")));
+}
+
+/// A style record can read a derive that the page skips. The page's own read of it still stops.
+#[test]
+fn an_uncounted_read_does_not_hide_the_limit_from_the_page() {
+    let script = format!(
+        r#"{}{}{}
+        const big=n=>$derive(true,run=>derived('',[n],()=>$each(Array(n).fill(0),true,()=>true).length,0,run));
+        const said=read=>{{try{{return read()}}catch(e){{return e.message.split(':')[0]}}}};
+        for(const n of [65536,65537])console.log(said(()=>$uncounted(()=>big(n))),said(()=>big(n)),said(()=>$each([1],true,()=>true).length));"#,
+        crate::expr::Helpers::default()
+            .with_uncounted_steps()
+            .definitions(&Plan::new(&Default::default()), true, true)
+            .unwrap(),
+        crate::bindings::EQUALITY,
+        cache_runtime(false, false, false, false, true),
+    );
+    let said = String::from_utf8(crate::tests::run_js(&script)).unwrap();
+    assert_eq!(said, "65536 65536 1\n65537 IterationLimit 1\n");
 }
 
 #[test]
@@ -324,4 +344,70 @@ component App:
             "expected counted helper calls in split emission (dev={development})"
         );
     }
+}
+
+#[test]
+fn rollback_restores_and_retirement_releases_the_cached_step_count() {
+    let script = r#"
+let routeSeen=scopeNew();
+const read=n=>$derive(true,run=>derived('d|0|',[n],()=>{$step(n);return 1},0,run));
+read(3);
+cacheUndo=[];
+read(8);
+cacheRefuse();
+$each([0],false,()=>{const before=$left;read(3);console.log(before-$left)});
+const held=maps.filter(m=>m.size);
+scopeRetire(null,routeSeen);
+if(!deriveCache.size)throw Error('missing cached row');
+scopeRetire(routeSeen,null);
+if(held.some(m=>m.size))throw Error('retired key still retained');
+"#;
+    let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
+    let runtime = cache_runtime(true, true, false, false, true);
+    let scopes = crate::tests::form(include_str!("binding-scopes.js"), &[]);
+    let retire = crate::tests::form(include_str!("scope-retire.js"), &["derives"]);
+    // Count a separate step table too, if one outlives the derive entry.
+    let maps =
+        "const maps=[];class Map extends globalThis.Map{constructor(){super();maps.push(this)}}";
+    let counter = crate::tests::form(crate::expr::Helper::ListSteps.source(), &[]);
+    let equality = crate::bindings::EQUALITY;
+    let output = crate::tests::run_js(&format!(
+        "{maps}{journal}{scopes}{retire}{runtime}{counter}{equality}{script}"
+    ));
+    assert_eq!(output, b"3\n");
+}
+
+#[test]
+fn a_cached_reader_charges_the_list_steps_of_its_input() {
+    // The view meets both size thresholds even though each arm is too small to split.
+    let labels = "      text q\n".repeat(200);
+    let conditions = "      if q == \"\":\n        text q\n".repeat(8);
+    let source = format!(
+        r#"component App:
+  state q = ""
+  view:
+    column:
+      if q != "":
+        let pieces = q.split("-")
+        let title = pieces.length.toString()
+        text title
+{labels}{conditions}"#
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
+    let read = call(&plan, 1, &scope).unwrap();
+    let output = crate::tests::run_js(&format!(
+        r#"{}{}
+        const k='row', s0='x-y-z', $work={{derives:{{}}}};
+        for (let i=0;i<2;i++) $derive(false,run=>{{
+            const title=run(()=>{read});
+            console.log(title,run.steps,$work.derives[1]);
+        }});"#,
+        super::prelude(&plan),
+        for_page(&plan, false, false, false),
+    ));
+    assert_eq!(String::from_utf8(output).unwrap(), "3 3 1\n3 3 1\n");
 }

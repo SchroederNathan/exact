@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 
 /** The lines that Exact shaped for this text, or null while the platform's own lines stand on the screen. */
 internal fun SceneState.shapedLines(node: SceneNode, density: Float): ShownLines? =
-    tier2.shownDocument(node.id)?.let { ShapedLines(it, selectableText(node), density) }
+    tier2.shownDocument(node.id, UNIFORM && uniform.draws)?.let { ShapedLines(it, selectableText(node), density) }
 
 /** The glyphs count in dp and in UTF-8 bytes, a selection in pixels and in UTF-16 units. */
 private class ShapedLines(

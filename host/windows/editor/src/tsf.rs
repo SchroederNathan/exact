@@ -899,6 +899,23 @@ impl Store {
         {
             return Ok(false);
         }
+        self.apply_format(before, edit)
+    }
+
+    #[cfg(feature = "markdown")]
+    pub fn toolbar(&self, name: &str, argument: &str) -> Result<bool> {
+        self.begin_host_action()?;
+        if self.is_read_only() || self.is_composing() {
+            return Ok(false);
+        }
+        let Some(edit) = self.document.borrow().toolbar(name, argument) else {
+            return Ok(false);
+        };
+        self.apply_format(self.selection(), edit)
+    }
+
+    #[cfg(feature = "markdown")]
+    fn apply_format(&self, before: Range<usize>, edit: crate::Formatting) -> Result<bool> {
         let mut change = None;
         self.with_service_history(|| {
             change = self.replace(edit.at, &edit.text, Kind::Atomic)?;

@@ -1,0 +1,32 @@
+component App:
+  state x = 0
+  state taps = 0
+  action move(dx: number, dy: number):
+    x = x + dx
+  action release(vx: number, vy: number):
+    x = 0
+  action cancel:
+    x = 0
+  action left:
+    x = -80
+  action right:
+    x = 80
+  state local = ""
+  action tap(e: MouseEvent):
+    local = `${round(e.offsetX)},${round(e.offsetY)}`
+    taps = taps + 1
+  view:
+    column padding=100:
+      row testId="card" width=320 height=160 translate=(x.toString() + "px") rotate=(x / 80) transform=(x > 0 ? "perspective(800px) rotateY(6deg)" : (x < 0 ? "perspective(800px) rotateY(-6deg)" : "none")) -exact-pan-start="left 170px" pan=move panrelease=release pancancel=cancel touch-action="none":
+        column flex=1:
+          button "Tap" width=64 height=32 testId="button" press=tap
+          text taps.toString() testId="taps"
+          input testId="field" aria-label="Field" value="Text" width=120
+          text:
+            text "Read "
+            text "details" href="https://example.test/details" testId="inline"
+          text local testId="local"
+        input type="checkbox" checked=false aria-label="Read" testId="read" width=22 height=22
+      text x.toString() testId="x"
+      button "Right" testId="right" press=right
+      button "Left" testId="left" press=left

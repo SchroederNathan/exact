@@ -1,18 +1,26 @@
 //! GTK owns native editing and the display clock. The worker owns the session.
 #[cfg(feature = "account")]
 pub mod account;
-#[cfg(feature = "desktop-app-code")]
+#[cfg(any(
+    feature = "desktop-app-code",
+    all(feature = "queries", feature = "app-code")
+))]
 pub mod app_code;
 mod details;
 mod disclosure;
 #[cfg(feature = "documents-host")]
 pub mod documents;
-#[cfg(any(feature = "script", all(feature = "providers", feature = "origin")))]
-mod script;
+#[cfg(any(
+    feature = "script",
+    all(feature = "providers", feature = "origin"),
+    all(feature = "app-code", feature = "origin")
+))]
+pub mod script;
 #[cfg(feature = "documents")]
 pub use documents::run as run_documents;
 #[cfg(feature = "script")]
 pub use script::run as run_script;
+mod actions;
 #[cfg(feature = "activities")]
 pub mod activity;
 mod announce;
@@ -53,6 +61,7 @@ mod gesture;
 mod ground;
 mod groups;
 mod heif;
+mod places;
 mod recovery;
 #[cfg(feature = "reads")]
 pub(crate) use heif::decoded_size as heif_size;
@@ -188,6 +197,7 @@ struct WindowState {
     /// The editors in closed disclosures, with their selection and undo.
     parked: Widgets,
     details: details::Details,
+    actions: actions::Offered,
     sources: raster::Sources,
     #[cfg(feature = "providers")]
     views: views::Registry,
@@ -195,16 +205,6 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn set_background(&self, pixels: Vec<u8>, size: (u32, u32)) -> Result<(), String> {
-        #[cfg(feature = "world-trial")]
-        if let Some(output) = &self.game_output {
-            return output.paint(&self.ground, pixels, size);
-        }
-        let node = Ground::background(pixels, size);
-        self.ground.imp().node.replace(Some(node));
-        Ok(())
-    }
-
     fn present(&mut self, mut frame: Frame) -> Result<(), String> {
         self.mounts.finish_edit();
         #[cfg(feature = "origin")]
@@ -217,7 +217,10 @@ impl WindowState {
         if self.window.title().as_deref() != Some(title) {
             self.window.set_title(Some(title));
         }
-        if self.url != frame.url {
+        let turned = self.url != frame.url;
+        if turned {
+            // Another page starts at its top.
+            self.groups.groups.places.turn();
             self.body.vadjustment().set_value(0.);
             self.body.hadjustment().set_value(0.);
             self.url = frame.url;
@@ -225,8 +228,9 @@ impl WindowState {
         match frame.background {
             _ if cfg!(feature = "uniform") => (),
             Some(Background::Fills(fills)) => {
-                let node = self.ground.fills(&fills, frame.size);
-                ground.node.replace(Some(node));
+                ground
+                    .node
+                    .replace(Some(self.ground.fills(&fills, frame.size)));
                 ground.fills.replace(Some((fills, frame.size)));
             }
             Some(Background::Pixels(pixels)) => {
@@ -239,8 +243,11 @@ impl WindowState {
         if frame.watch_focus {
             native::hover::follow_focus(self.window.upcast_ref());
         }
+        if frame.pictured && !self.ground.imp().pictured.replace(true) {
+            scroll::follow_page(&self.body, scroll::QUARTER, &self.input);
+        }
         if frame.observed && !self.ground.imp().follows.replace(true) {
-            scroll::follow_page(&self.body, &self.input);
+            scroll::follow_page(&self.body, 0., &self.input);
             self.layers.follow(&self.card, &self.input);
         }
         self.card.shown.set(frame.dialog.as_ref().map(|d| d.target));
@@ -251,6 +258,9 @@ impl WindowState {
         }
         let modal_changed = frame.dialog.is_some() != self.card.is_open();
         if modal_changed && frame.dialog.is_some() {
+            let mut shown = self.widgets.values();
+            let row = shown.find_map(|n| n.scroll.as_ref()?.focused_row());
+            self.groups.groups.cover(&self.window, row);
             // Entries and scrollable editors give focus to an inner widget.
             self.return_to = gtk4::prelude::GtkWindowExt::focus(&self.window)
                 .filter(|widget| widget.is_ancestor(&self.body))
@@ -285,7 +295,7 @@ impl WindowState {
             self.veil.apply(&dialog.backdrop, veil.unwrap_or_default());
             // It takes the focus and the keys when nothing in it does.
             native::name_node(card.upcast_ref(), modal.target);
-            dialog.listen(modal, &self.input);
+            dialog.listen(modal, &self.mounts, &self.input);
             match &self.motion {
                 Some(player) if modal.motion.is_some() => player.fade(modal, card.upcast_ref()),
                 _ => card.set_opacity(modal.opacity.clamp(0., 1.).into()),
@@ -294,7 +304,7 @@ impl WindowState {
         let mut extent = (320, 360);
         let mut sidebar_height = 1;
         let mut mounts = Vec::new();
-        let mut order = Vec::new();
+        let mut spots = HashMap::new();
         #[cfg(feature = "transfers")]
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
@@ -341,7 +351,11 @@ impl WindowState {
         let groups = (frame.groups)
             .then(|| self.groups.groups.facts(&controls))
             .unwrap_or_default();
-        self.groups.groups.hold(&controls, frame.dialog.is_some());
+        let held_groups = &self.groups.groups;
+        held_groups.hold(&controls, frame.dialog.is_some());
+        let left = held_groups.hold_places(&self.window, focused, &controls);
+        let left = left.filter(|place| !turned || !place.vacant());
+        let had = gtk4::prelude::GtkWindowExt::focus(&self.window);
         let recover = recovery::allowed(self.window.is_active(), &frame.aim, &controls);
         let replacements = focused
             .filter(|_| recover && !modal_changed)
@@ -493,23 +507,19 @@ impl WindowState {
             if native.mount(&c) {
                 covered.insert(target);
             }
-            if ordering
-                && c.enabled
-                && !c.hidden
-                && !c.meta.negative_tab_index()
-                && (matches!(
-                    parts.get(&target.node),
-                    Some(exact_core_engine::ReorderPart::Handle {
-                        disabled: false,
-                        ..
-                    })
-                ) || recovery::member(c.kind)
-                    || c.kind == Kind::Field
-                    || c.kind == Kind::Box && c.meta.tab_index == Some(0))
-            {
-                order.push((u64::from(target.node), native.widget.clone()));
-            }
-            if let Some(part) = parts.remove(&target.node) {
+            let part = parts.remove(&target.node);
+            let grip = matches!(part, Some(exact_core_engine::ReorderPart::Handle { .. }));
+            let spot = places::Spot {
+                at: groups::node(target),
+                span: Default::default(),
+                widget: native.widget.clone(),
+                // `aria-hidden` hides a control from screen readers only.
+                stops: c.enabled && !c.meta.negative_tab_index(),
+                // The button of a grip and the rows that a list paints have no place of their own.
+                holds: !grip && native.holds() && !native.paints_rows(),
+            };
+            spots.insert(target.node, spot);
+            if let Some(part) = part {
                 mounts.push(reorder::Mount {
                     target,
                     widget: native.widget.clone(),
@@ -603,27 +613,8 @@ impl WindowState {
                 }
             }
         }
-        #[cfg(feature = "uniform")]
-        {
-            let shown = self.widgets.iter();
-            let ports = shown.filter_map(|(t, n)| Some((t.node, &n.scroll.as_ref()?.window)));
-            let modal = frame.dialog.as_ref().map(|modal| modal.target.node);
-            let around = |node: u32| match modal == Some(node) {
-                true => Some(self.card.popup().clone()),
-                false => {
-                    let mut shown = self.widgets.iter();
-                    let (_, native) = shown.find(|(target, _)| target.node == node)?;
-                    native.widget.clone().downcast().ok()
-                }
-            };
-            let widget = |node: u32| {
-                let mut shown = self.widgets.iter();
-                let (_, native) = shown.find(|(target, _)| target.node == node)?;
-                Some(native.widget.clone())
-            };
-            self.stages.present(frame.sheets, widget, around, ports);
-        }
         details::relate(&mut self.details, frame.details, &self.widgets);
+        self.actions.show(frame.actions, &self.widgets);
         let folded = frame.folded;
         // The focus in content that closes goes to the button that opens it again.
         let opener = gtk4::prelude::GtkWindowExt::focus(&self.window)
@@ -644,11 +635,15 @@ impl WindowState {
             motion.lose(&frame.lost);
         }
         self.leave(&mut old, frame.visits, &folded);
-        if focused.is_some_and(|t| !self.widgets.contains_key(&t))
-            && native::aim::focuses(&aim, &self.widgets)
+        let vacant = left.is_some_and(|place| place.vacant());
+        // A list has taken the focus of its own row by now.
+        let still = || gtk4::prelude::GtkWindowExt::focus(&self.window) == had;
+        if vacant && still()
+            || focused.is_some_and(|t| !self.widgets.contains_key(&t))
+                && native::aim::focuses(&aim, &self.widgets)
         {
-            // The action's own `focus` comes once the frame is drawn. Until then GTK would give
-            // the focus to the next control, and scroll to it.
+            // GTK would give the focus to another control, and scroll to it. Tab goes on from
+            // the place, and the action's own `focus` comes once the frame is drawn.
             gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
         }
         let selected = (!self.parked.is_empty())
@@ -660,7 +655,12 @@ impl WindowState {
             disclosure::reselect(selected);
         }
         self.mounts.retire(&old, &self.widgets);
-        self.groups.show(&self.window, groups, &self.widgets);
+        self.groups.groups.show(groups, &self.widgets);
+        let order = frame.order.iter().filter_map(|&(id, span)| {
+            let spot = spots.get(&id)?.clone();
+            Some(places::Spot { span, ..spot })
+        });
+        self.groups.groups.places.arrange(order.collect());
         if let Some(motion) = &self.motion {
             motion.lift(frame.lifted, &self.widgets);
             motion.commit(frame.receipt.revision);
@@ -668,6 +668,12 @@ impl WindowState {
         // The window can place a control before the box that hides it, so ask now.
         let autofocus = autofocus.into_iter().find(|w| !native::concealed(w));
         self.spare = recycle(old, self.widgets.len());
+        #[cfg(feature = "uniform")]
+        {
+            let dialog = frame.dialog.as_ref().map(|modal| modal.target.node);
+            let over = (dialog, &*self.card);
+            self.stages.present(frame.sheets, over, &self.widgets);
+        }
         self.sources.retire();
         for header in headers {
             if let Some(parent) = header.parent() {
@@ -705,7 +711,15 @@ impl WindowState {
                 .return_to
                 .take()
                 .and_then(|weak| weak.upgrade())
-                .filter(|w| w.is_ancestor(&self.body) && w.is_visible() && w.is_sensitive())
+                .filter(|w| {
+                    let shows = w.is_visible() && !places::hidden(w);
+                    w.is_ancestor(&self.body) && shows && w.is_sensitive()
+                })
+                .or_else(|| {
+                    // The action's own `focus` comes once the frame is drawn.
+                    let aimed = native::aim::focuses(&aim, &self.widgets);
+                    self.groups.groups.neighbour().filter(|_| !aimed)
+                })
             {
                 layers::refocus(&widget);
             }
@@ -716,6 +730,7 @@ impl WindowState {
                 })
             });
             if !recovered
+                && !vacant
                 && frame.dialog.is_none()
                 && focused.is_some_and(|old| !self.widgets.contains_key(&old))
             {
@@ -724,6 +739,10 @@ impl WindowState {
                 }
             }
         }
+        let closed = modal_changed && frame.dialog.is_none();
+        self.groups
+            .groups
+            .settle_places(&self.window, left, closed, recover);
         #[cfg(feature = "reader")]
         for (node, ask) in frame.asks {
             let mut shown = self.widgets.iter_mut();
@@ -761,7 +780,7 @@ impl WindowState {
             &self.input,
         ));
         if let Some(update) = &self.reorder {
-            update(mounts, order, frame.receipt);
+            update(mounts, frame.receipt);
         }
         self.ground.set_size_request(extent.0, extent.1);
         #[cfg(feature = "custom-sidebar")]
@@ -821,7 +840,7 @@ async fn session(
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     let dev = options.dev;
-    let failure_title = options.failure_title();
+    let (failure_title, font) = (options.failure_title(), options.font());
     #[cfg(feature = "world-trial")]
     let game = options.game;
     #[cfg(feature = "commands")]
@@ -847,7 +866,7 @@ async fn session(
     }
     let ground: Ground = glib::Object::new();
     ground.set_size_request(320, 360);
-    let fixed = Fixed::new();
+    let fixed = native::container();
     let overlay = gtk4::Overlay::new();
     overlay.set_child(Some(&ground));
     #[cfg(feature = "world-trial")]
@@ -1035,21 +1054,7 @@ async fn session(
         request();
         glib::Propagation::Stop
     });
-    let context = window.pango_context();
-    let [row, edges] = text::theme_row(options.skip_theme_row);
-    let font = text::Font {
-        row,
-        edges,
-        #[cfg(feature = "commands")]
-        slider: options
-            .slider
-            .then(forms::slider_height)
-            .unwrap_or_default(),
-        #[cfg(not(feature = "commands"))]
-        slider: 0.,
-        round: context.is_round_glyph_positions(),
-        theme: Some(context.font_description().unwrap_or_default()),
-    };
+    let font = font(&window);
     #[cfg(feature = "activities")]
     let companion = options
         .activities
@@ -1085,6 +1090,8 @@ async fn session(
         commands: commands.is_some(),
         #[cfg(feature = "commands")]
         port,
+        #[cfg(feature = "app-code")]
+        platform_main: Some(gtk_platform_main(&window)),
         input: input.clone(),
         events,
         frames: send.clone(),
@@ -1105,7 +1112,13 @@ async fn session(
     {
         mounts.pages = options.pages;
     }
-    let groups = groups::Keys::default();
+    let groups = groups::Keys::attach(&window, &root);
+    let motion = options.motion.map(|install| {
+        let ends = options.motion_ends.then(|| input.clone());
+        install(&window, groups.groups.clone(), ends)
+    });
+    #[cfg(feature = "uniform")]
+    let player = motion.as_ref().map(|motion| motion.plays());
     let mut state = WindowState {
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         projected,
@@ -1120,20 +1133,17 @@ async fn session(
         #[cfg(feature = "commands")]
         commands,
         gesture: options.gesture,
-        motion: options.motion.map(|install| {
-            let ends = options.motion_ends.then(|| input.clone());
-            install(&window, ends)
-        }),
+        motion,
         reorder: options
             .reorder
-            .then(|| reorder::install(&root, groups.groups.clone(), input.clone())),
+            .then(|| reorder::install(&root, input.clone())),
         receipt: Rc::default(),
         url: String::new(),
         name,
         window: window.clone(),
         ground,
         #[cfg(feature = "uniform")]
-        stages: uniform::Stages::new(stage),
+        stages: uniform::Stages::new(stage, player),
         #[cfg(feature = "world-trial")]
         game_output,
         fixed,
@@ -1156,6 +1166,7 @@ async fn session(
         spare: None,
         parked: Widgets::new(),
         details: Default::default(),
+        actions: Default::default(),
         sources: raster::Sources::default(),
         #[cfg(feature = "providers")]
         views: options.views,
@@ -1200,7 +1211,27 @@ async fn session(
     });
     #[cfg(feature = "providers")]
     let mut presentation = Box::pin(editor::serve(options.editors, &window, state.card.clone()));
-    window.present();
+    #[cfg(feature = "notifications")]
+    if let Some(receiver) = &options.reminders {
+        receiver.launch(&window);
+    }
+    #[cfg(feature = "uniform")]
+    state.stages.prefer_vulkan();
+    #[cfg(feature = "tray")]
+    let hidden = state.tray.as_ref().is_some_and(|tray| {
+        tray.open_hidden(|width, height| {
+            #[cfg(feature = "custom-sidebar")]
+            if state.sidebar.is_some() {
+                sidebar::foretell(&state.input);
+            }
+            let _ = state.input.send(Action::Size(width, height));
+        })
+    });
+    #[cfg(not(feature = "tray"))]
+    let hidden = false;
+    if !hidden {
+        window.present();
+    }
     let receipt_tx = state.input.clone();
     #[cfg(feature = "signed-live")]
     let clock_display = display.clone();
@@ -1315,6 +1346,11 @@ async fn session(
             }
             options.before_unload.set(false);
             window.close();
+            continue;
+        }
+        #[cfg(feature = "app-code")]
+        if matches!(&event, Either::Right((Some(Ok(frame)), _)) if frame.stream_frame) {
+            worker::schedule_stream_frame(&window, &state.input);
             continue;
         }
         #[cfg(feature = "commands")]

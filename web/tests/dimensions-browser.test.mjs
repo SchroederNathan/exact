@@ -144,8 +144,14 @@ const settle = e => e('new Promise(done=>requestAnimationFrame(()=>requestAnimat
 const click = (e, id) => e(`document.querySelector('[data-testid="${id}"]').click()`);
 const read = e => e(`[...document.querySelectorAll('[data-testid^="row-"]')].map(n=>parseFloat(getComputedStyle(n).paddingLeft))`);
 const widths = e => e(`[...document.querySelectorAll('[data-testid^="row-"]')].map(n=>parseFloat(getComputedStyle(n).width))`);
-const activity = e => e('({writes:styleWrites,evaluations:dimensionWork})');
-const reset = e => e('styleWrites.length=dimensionWork=0');
+const activity = e => e('({writes:styleWrites,evaluations:dimensionWork,seedHits})');
+const reset = e => e('styleWrites.length=dimensionWork=globalThis.seedHits=0');
+
+function seedRow(html, anchor, condition, fault) {
+  // The initial patch visits row styles too. Arm the fault at the first reset.
+  return once(html, anchor, anchor +
+    `if(globalThis.seedHits!==undefined&&${condition}){globalThis.seedHits++;${fault}}`);
+}
 
 function countDimensions(html) {
   const factories = [...html.matchAll(/function (j\d+)\(([^)]*)\)\{([^{}]*)\}/g)];
@@ -273,6 +279,7 @@ for (const mode of modes) {
     await page(sheet(mode, 'wrong-stop'), async e => {
       await watchSheet(e);
       await expect(checkSheetTurn(e, 'collapse', short, ['note-sheet'])).rejects.toThrow('computed sheet height');
+      expect(await e('styleWrites')).toEqual(['note-sheet']);
       expect(await readSheet(e)).toBe('240px');
       console.info(`SHEET_SEED ${mode} expected 200px, observed 240px`);
     });
@@ -328,7 +335,7 @@ for (const mode of modes) {
     const escaped = '\\3c /style>\\3c probe id=intruder>\\3c /probe>';
     const seeded = once(document, '/* ' + escaped, '/* </style><probe id=intruder></probe>');
     await page(seeded, async e => {
-      expect(await e("document.querySelector('probe#intruder')?.tagName")).toBe('PROBE');
+      expect(await e("document.querySelectorAll('probe#intruder').length")).toBe(1);
     }, true);
 
   });
@@ -684,43 +691,46 @@ for (const mode of modes) {
   for (const n of [8,64]) {
     test(`${mode} ${n} retained rows reject a lost write and repeated writes`, async () => {
       const initial = bindings[`${mode}-standalone-${n}-false`];
-      const anchor = 'for(const [name,value]of Object.entries(row.attrs)){';
-      const rowStyle = "name==='style'&&row.attrs['data-testid']?.startsWith('row-')";
-      const missed = once(initial, anchor, anchor +
-        `if(${rowStyle}&&row.attrs['data-testid']==='row-0'&&!String(value).includes('env(safe-area-inset-left)'))continue;`);
+      const missed = seedRow(initial, 'for(const [name,value]of Object.entries(row.attrs)){',
+        "name==='style'&&node.dataset.testid==='row-0'", 'continue;');
       await page(missed, async e => {
         expect((await read(e))[0]).toBe(27);
         await observe(e);
         const changed = await turn(e, 'toggle');
+        expect(changed.seedHits).toBe(1);
         expect((await read(e))[0]).toBe(27);
+        expect(changed.writes).toEqual([]);
         expect(() => assertWrites(changed, ['row-0'])).toThrow('style attribute assignments');
         expect(await e('errors')).toEqual([]);
         console.info(`DIMENSION_SEED ${mode} N=${n} dropped write kept 27px instead of 60px`);
       });
-      const excess = once(initial, anchor, anchor + `if(${rowStyle})node.setAttribute('style',node.getAttribute('style'));`);
+      const excess = seedRow(initial, 'if(node&&node._row===row){',
+        "node.dataset.testid?.startsWith('row-')", "node.setAttribute('style',node.getAttribute('style'));");
       await page(excess, async e => {
         await observe(e);
         const quiet = await turn(e, 'quiet');
         expect(await e("document.querySelector('[data-testid=turns]').textContent")).toBe('1');
-        console.info(`DIMENSION_SEED ${mode} N=${n} unchanged turn wrote ${quiet.writes.length} lengths`);
+        expect(quiet.seedHits).toBe(n);
         expect(quiet.writes).toHaveLength(n);
+        expect(new Set(quiet.writes).size).toBe(n);
         expect(() => assertWrites(quiet, [])).toThrow('style attribute assignments');
         expect(await e('errors')).toEqual([]);
+        console.info(`DIMENSION_SEED ${mode} N=${n} quiet turn rewrote the style of ${quiet.seedHits} kept rows`);
       });
-      const repeated = once(countDimensions(initial), '})();</script>',
-        'addEventListener("resize",()=>globalThis.repeatDimension());})();</script>');
-      await page(repeated, async (e, send) => {
+      await page(countDimensions(initial), async (e, send) => {
         await observe(e);
         await turn(e, 'toggle');
         await reset(e);
+        await e('addEventListener("resize",()=>{globalThis.seedHits++;globalThis.repeatDimension()})');
         await send('Emulation.setDeviceMetricsOverride', {...metrics,width:1100});
         await settle(e);
         const observed = await activity(e);
         expect(observed.writes).toEqual([]);
-        expect(observed.evaluations).toBeGreaterThan(0);
+        expect(observed.seedHits).toBeGreaterThan(0);
+        expect(observed.evaluations).toBe(observed.seedHits);
         expect(() => assertIdle(observed, 'resize')).toThrow('bound length evaluations on resize');
         expect(await e('errors')).toEqual([]);
-        console.info(`DIMENSION_SEED ${mode} N=${n} resize evaluated ${observed.evaluations} lengths and wrote zero`);
+        console.info(`DIMENSION_SEED ${mode} N=${n} resize evaluations=${observed.evaluations} writes=0`);
       });
     }, 60000);
   }

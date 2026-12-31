@@ -1,0 +1,26 @@
+use exact_app::{files, Error};
+
+#[derive(Default)]
+struct FilesApp;
+
+exact_app::export!(FilesApp: fileOp);
+
+impl FilesApp {
+    async fn file_op(&self, op: String) -> Result<String, Error> {
+        match op.as_str() {
+            "write" => {
+                files::private::write("notes/hello.txt", b"from-files").await?;
+                Ok("wrote".into())
+            }
+            "read" => Ok(files::private::read_string("notes/hello.txt")
+                .await?
+                .unwrap_or_else(|| "missing".into())),
+            "list" => Ok(files::private::list("notes").await?.join(",")),
+            "remove" => {
+                files::private::remove("notes/hello.txt").await?;
+                Ok("removed".into())
+            }
+            other => Err(Error::code("E_BAD_OP", other)),
+        }
+    }
+}

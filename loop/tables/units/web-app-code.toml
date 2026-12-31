@@ -1,6 +1,6 @@
 prepare = "bun install --frozen-lockfile"
 tool_build = "cargo build --locked -p exact-cli --bin exact"
-check = "bun test web/tests/app-code-browser.test.mjs && cargo test -p exact-static-web --lib app_data::code::tests::"
+check = "bun test web/tests/app-code-browser.test.mjs && cargo test -p exact-static-web --lib -- app_data::code::tests:: rust_app_data"
 gate = false
 hourly_seconds = 90.0
 package = "exact-static-web"

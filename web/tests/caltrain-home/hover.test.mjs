@@ -64,7 +64,7 @@ for (const mode of ['release', 'development']) {
               if (seeded) {
                 const anchor = "const enter=event.type==='pointerenter';";
                 await interceptPublication(page, site.url.href, anchor,
-                  anchor + "deliver(event);return;");
+                  anchor + "node._hoverRun(event);return;");
               }
               const errors = [];
               page.on('pageerror', error => errors.push(error.message));
@@ -118,6 +118,9 @@ for (const mode of ['release', 'development']) {
           page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
           const chunks = await openRoutedSample(page, site.url.href, mode);
           expect(await page.getByTestId('retained').count()).toBe(rows);
+          // The first button can be under the real pointer at (0, 0).
+          await page.mouse.move(700, 600);
+          await page.waitForFunction(() => document.querySelector('[data-testid=hot]').textContent === '');
           await page.getByTestId('first').evaluate(node => { self.oldHoverTarget = node; });
           await page.getByTestId('link').evaluate(node => node.click());
           await page.getByTestId('second').waitFor({timeout: 2500}).catch(error => {
@@ -190,8 +193,8 @@ for (const mode of ['release', 'development']) {
             const page = await browser.newPage();
             try {
               if (seeded) await interceptPublication(page, site.url.href,
-                'queue.set(node,{node,deliver,event});',
-                'queue.clear();queue.set(node,{node,deliver,event});');
+                'queue.set(node,event);',
+                'queue.clear();queue.set(node,event);');
               await page.goto(site.url.href);
               expect(await page.getByTestId('retained').count()).toBe(rows);
               await page.getByTestId('first').hover();

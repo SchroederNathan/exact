@@ -176,25 +176,42 @@ impl Loop {
         if found.keyed.is_empty() && found.len == self.rows.len() {
             return;
         }
-        let known: BTreeMap<&str, Extent> = (self.rows.iter().zip(self.extents.iter()))
-            .map(|(row, extent)| (&*row.identity, *extent))
-            .collect();
         let mut changed = found.keyed.into_iter().peekable();
-        let (rows, extents): (Vec<_>, Vec<_>) = (0..found.len)
+        let rows: Vec<_> = (0..found.len)
             .map(|i| match changed.next_if(|(at, _)| *at == i) {
-                Some((_, row)) => {
-                    let known = known.get(&*row.identity);
-                    let extent = known.copied().unwrap_or_default();
-                    (row, extent)
-                }
-                None => (self.rows[i].clone(), self.extents[i]),
+                Some((_, row)) => row,
+                None => self.rows[i].clone(),
             })
-            .unzip();
-        if !same_keys(&self.rows, &rows) {
+            .collect();
+        // Heights outside the edited span already stand in key order.
+        let kept = |(a, b): &(&Keyed, &Keyed)| a.identity == b.identity;
+        let prefix = self.rows.iter().zip(&rows).take_while(kept).count();
+        if prefix != rows.len() || prefix != self.rows.len() {
             self.held = None;
+            self.indexed = false;
+            let old = &self.rows[prefix..];
+            let new = &rows[prefix..];
+            let tail = old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take_while(kept)
+                .count();
+            let end = self.rows.len() - tail;
+            let keys = self.rows[prefix..end].iter().map(|r| &*r.identity);
+            let known: BTreeMap<_, _> = keys
+                .zip(self.extents[prefix..end].iter().copied())
+                .collect();
+            let mut extents = Vec::with_capacity(rows.len());
+            extents.extend_from_slice(&self.extents[..prefix]);
+            for row in &rows[prefix..rows.len() - tail] {
+                let extent = known.get(&*row.identity);
+                extents.push(extent.copied().unwrap_or_default());
+            }
+            extents.extend_from_slice(&self.extents[end..]);
+            self.extents = Rc::new(extents);
         }
-        self.indexed = false;
-        (self.rows, self.extents) = (Rc::new(rows), Rc::new(extents));
+        self.rows = Rc::new(rows);
     }
 
     fn shown(&self) -> &[Keyed] {
@@ -1001,4 +1018,57 @@ fn a_section_index_skips_hidden_rows_and_shares_confirmed_heights() {
     assert!(!rows.indexed);
     assert_eq!(next.row_at(40.), Some((0, 0)));
     assert_eq!(section.row_at(40.), Some((0, 2)));
+}
+
+#[test]
+fn a_value_refresh_keeps_the_height_index_and_moves_follow_row_identity() {
+    let edit = |len: usize| {
+        let mut rows = Loop::new("rows");
+        let refresh = |items: Vec<usize>, value| Occurrences {
+            len: items.len(),
+            keyed: items
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    (
+                        i,
+                        Keyed {
+                            identity: Rc::from(id.to_string()),
+                            key: Value::Number(id as f64),
+                            item: Value::Number(value),
+                            bytes: 0,
+                            own: true,
+                        },
+                    )
+                })
+                .collect(),
+            runs: None,
+        };
+        rows.take(refresh((0..len).collect(), 1.));
+        let mid = len / 2;
+        rows.measure(mid, 12.);
+        rows.measure(mid + 1, 24.);
+        rows.index(ROW);
+        rows.held = Some(1);
+        let before = rows.extents.clone();
+        rows.take(refresh((0..len).collect(), 2.));
+        assert!(Rc::ptr_eq(&before, &rows.extents));
+        assert!(rows.indexed);
+        assert_eq!(rows.held, Some(1));
+        let mut moved: Vec<_> = (0..len).collect();
+        moved.swap(mid, mid + 1);
+        moved.insert(mid + 1, len);
+        let next = refresh(moved, 3.);
+        let allocations = crate::state::work_tests::allocations(|| rows.take(next));
+        assert!(!rows.indexed);
+        assert_eq!(rows.held, None);
+        assert_eq!(rows.extents[mid].size, 24.);
+        assert!(!rows.extents[mid + 1].known);
+        assert_eq!(rows.extents[mid + 2].size, 12.);
+        rows.take(refresh(Vec::new(), 4.));
+        assert!(rows.extents.is_empty());
+        assert!(allocations > 0);
+        allocations
+    };
+    assert_eq!(edit(WHOLE + 2), edit(512));
 }

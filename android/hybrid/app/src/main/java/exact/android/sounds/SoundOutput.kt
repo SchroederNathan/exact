@@ -13,12 +13,15 @@ internal object SoundNative {
 internal object SoundOutput {
     init { System.loadLibrary("exact_sound") }
 
-    @JvmStatic external fun open(files: Array<ByteArray>): Long
+    @JvmStatic external fun open(files: Array<ByteArray>, measure: Boolean): Long
     /** Opens the stream. Throws [IllegalStateException] if Android has none. */
     @JvmStatic external fun start(output: Long, usage: Int)
     @JvmStatic external fun send(output: Long, operations: ByteArray): Boolean
     @JvmStatic external fun busy(output: Long): Boolean
     @JvmStatic external fun failed(output: Long): Boolean
+    @JvmStatic external fun latency(output: Long, baseline: Boolean): Int
+    @JvmStatic external fun disconnected(output: Long): Boolean
+    @JvmStatic external fun reopen(output: Long): Boolean
     @JvmStatic external fun dropped(output: Long): Int
     /** Closes the stream and drops every voice. */
     @JvmStatic external fun stop(output: Long)

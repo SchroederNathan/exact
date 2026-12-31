@@ -29,11 +29,11 @@ struct Picture {
       width: rect.width * width, height: rect.height * height)
   }
 
-  static func decode(_ bytes: Data) throws -> CGImage {
+  static func decode(_ bytes: Data, side: Int) throws -> CGImage {
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: 4096,
+      kCGImageSourceThumbnailMaxPixelSize: side,
       kCGImageSourceShouldCacheImmediately: true,
     ]
     guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
@@ -46,7 +46,7 @@ struct Picture {
 
 final class ExactVisionModule: ExactModule {
   func scan<Result: Sendable>(
-    _ name: String, _ call: CallContext,
+    _ name: String, _ call: CallContext, side: Int = 4096,
     _ detect: @escaping @Sendable (Picture) throws -> Result
   ) async throws -> Result {
     let task = Task.detached { [context] in
@@ -54,7 +54,7 @@ final class ExactVisionModule: ExactModule {
       let image: CGImage
       do {
         if name.hasPrefix("app:/") {
-          image = try await Picture.decode(context.imageData(name, for: call))
+          image = try await Picture.decode(context.imageData(name, for: call), side: side)
         } else {
           #if EXACT_CAMERA_SHOTS
             guard let shot = try await context.shot(name, for: call) else {

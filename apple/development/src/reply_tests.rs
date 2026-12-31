@@ -657,7 +657,10 @@ fn replacement_order<const SKIP_DRAIN: bool>(edits: usize) -> Result<(), String>
         recorded.len(),
         started.elapsed()
     );
-    if recorded.len() != edits || !recorded.iter().zip(&values).all(|(turn, text)| {
+    // Each edit carries the whole text, so a newer one takes the last waiting place.
+    let waiting = edits.min(exact_engine_api::WAITING_EDITS);
+    let kept = values[..waiting - 1].iter().chain(values.last());
+    if recorded.len() != waiting || !recorded.iter().zip(kept).all(|(turn, text)| {
         turn.verdict == Verdict::Accepted
             && matches!(&turn.cause, Cause::Event(Event::Text { node: id, text: value }) if *id == node && value == text)
     }) {
@@ -674,7 +677,7 @@ fn replacement_order<const SKIP_DRAIN: bool>(edits: usize) -> Result<(), String>
     assert!(unsafe { exact_images_run(raw) });
     assert_eq!(
         turns(unsafe { &mut *raw.cast::<Session>() }),
-        before + edits
+        before + waiting
     );
     Ok(())
 }

@@ -4,6 +4,7 @@ use super::*;
 // Keep attribute and style projection off the stack while visiting descendants.
 pub(super) struct OpenElement {
     pub(super) close: String,
+    pub(super) place_after: Option<usize>,
     pub(super) collect_links: bool,
     pub(super) interactive: bool,
     pub(super) label: bool,
@@ -37,6 +38,7 @@ pub(super) fn open(
         outlet,
         top,
         ids,
+        pending_offsets,
     } = context;
     let site = runner.view_site(node.id).ok_or_else(|| {
         if node.props.str(PropId::ListItemKey).is_some() {
@@ -127,6 +129,7 @@ pub(super) fn open(
         if census.split_regions {
             page.region_site(site, &suffix);
         }
+        page.keyed += usize::from(*live);
         page.html.push_str(&format!("<div{}></div>", live_key('n')));
         return Ok(None);
     }
@@ -354,6 +357,10 @@ pub(super) fn open(
         crate::text_fit::wraps(plan, site.0 as usize, &plan.node(site)),
         &props::html_attribute(crate::text_fit::ATTRIBUTE, ""),
     );
+    attrs.push_if(
+        crate::view_that_fits::chooses(plan, site.0 as usize, &plan.node(site)),
+        &props::html_attribute(crate::view_that_fits::ATTRIBUTE, ""),
+    );
     let part = grouped::part(plan, site.0 as usize);
     let part = part.html(plan, runner, node, site.0 as usize, &mut attrs);
     if styles::svg_region(node.node_type) {
@@ -377,11 +384,19 @@ pub(super) fn open(
     });
     if let Some(number) = census.control_number(site.0 as usize) {
         page.control_sites.insert(number);
-        attrs.push_str(&format!(" data-exact-control=\"{number}\""));
+        attrs.push_str(&format!(" data-exact-control-{number}"));
     }
     let exit = &node.style.rare.exit_animation;
     if let Some(exit) = plan.facts.motion.closing_exit(site.0 as usize, exit) {
         attrs.push_str(&format!(" data-exact-exit=\"{exit}\""));
+    }
+    if node.style.mask.has(StyleId::AnimationStartTime) {
+        let name = crate::animation_start::ATTRIBUTE;
+        // The style holds a single-precision number. The page writes the exact one.
+        let start = crate::mode::style(plan, &authored, StyleId::AnimationStartTime)
+            .and_then(|b| runner.view_value(node.id, b.expr)?.as_number())
+            .unwrap_or(f64::from(node.style.animation_start_time));
+        attrs.push_str(&format!(" {name}=\"{start}\""));
     }
     if plan.facts.motion.scopes_drags(plan, site) {
         attrs.push_str(" data-exact-scope");
@@ -483,6 +498,7 @@ pub(super) fn open(
         .as_ref()
         .filter(|_| node.props.str(PropId::NavigationKey).is_none())
         .map(|key| (PropId::NavigationKey, key));
+    let mut opening = String::new();
     for (id, value) in node.props.iter().chain(implied) {
         let key = format!("property {}:{}", site.0, id.name());
         census.want(key.clone());
@@ -510,10 +526,11 @@ pub(super) fn open(
                     attrs.push_str(&fields);
                 }
                 PropId::ImageSource if inline_symbol => {
-                    let art =
-                        props::symbol(plan, value.as_str().unwrap_or_default()).map_err(needs)?;
+                    let art = props::symbol(plan, value.as_str().unwrap_or_default())
+                        .map_err(needs)?
+                        .at_site(plan, site);
                     attrs.push_str(&art.attributes(plan, site.0 as usize, decorative, node));
-                    page.file_symbol |= art.mask.is_some();
+                    art.note_retry(&mut page.file_symbol);
                     symbol = Some(art);
                 }
                 PropId::Min if stepped_range => {}
@@ -642,6 +659,22 @@ pub(super) fn open(
                     );
                     if collect_links && !sibling {
                         region_link = Some(href);
+                    }
+                }
+                PropId::ScrollTop | PropId::ScrollLeft
+                    if !crate::page_scroll::scrolls(plan, site) =>
+                {
+                    page.bound_scroll = true;
+                    let separate = !*live || census.split_regions || census.data_regions;
+                    if separate || !census.development && page.viewport_reads.is_some() {
+                        let axis = if id == PropId::ScrollTop {
+                            "top"
+                        } else {
+                            "left"
+                        };
+                        let offset = value.as_float().expect("scroll offsets are numbers");
+                        let target = if separate { &mut attrs } else { &mut opening };
+                        target.push_str(&format!(" data-exact-{axis}=\"{offset}\""));
                     }
                 }
                 PropId::ScrollStart => attrs.push_if(
@@ -817,6 +850,10 @@ pub(super) fn open(
         page.elements
             .insert(path.clone(), range.expect("development ranges"));
     }
+    if *live {
+        let canvas = usize::from(world);
+        page.keyed += 1 + usize::from(part.wrapper.is_some()) + usize::from(form) + canvas;
+    }
     page.html.push_str(&format!("<{tag}{attrs}"));
     if let Some((static_css, dyn_css)) = prefix_split {
         if dyn_css.is_empty() {
@@ -839,6 +876,7 @@ pub(super) fn open(
     }
     // Group the attributes shared across rows before the item identifier.
     page.html.push_str(&row_id);
+    let attributes_end = page.html.len();
     page.html.push('>');
     if let Some(href) = region_link.filter(|_| collect_links) {
         record_region_link(&mut page.region_links, &href);
@@ -860,9 +898,11 @@ pub(super) fn open(
         let chosen = runner.select_chosen(node.id).map(|choice| choice.view);
         page.selected_options.extend(chosen);
         if crate::option_lines::has(plan, site.0 as usize) {
+            page.keyed += 2 * usize::from(*live);
             page.html
                 .push_str(&crate::option_lines::button(site, &suffix));
         }
+        page.keyed += usize::from(*live);
         page.html.push_str(&format!(
             "<option data-k=\"b{}{suffix}\" data-control-blank role=\"none\" hidden disabled{}></option>",
             site.0,
@@ -874,12 +914,19 @@ pub(super) fn open(
     }
     let void = nodes::is_void(tag);
     let mut close = crate::control_emission::optional(!void, || format!("</{tag}>"));
+    // A textarea would display a script inside it. Place the box after its end tag,
+    // before any enclosing form or list wrapper closes.
+    let place_after = (!opening.is_empty()).then_some(close.len());
+    page.keyed += usize::from(*live && login.is_some());
     close.push_if(login.is_some(), submit::BUTTON);
     close.push_if(form, "</form>");
     close.push_if(part.wrapper.is_some(), "</div>");
     if void || cold_mount && window.is_none() {
         page.html.push_str(&close);
         return Ok(None);
+    }
+    if place_after.is_some() {
+        pending_offsets.push((attributes_end, Opening::Attributes(opening)));
     }
     if !cold_mount {
         if tag == "textarea" {
@@ -889,14 +936,16 @@ pub(super) fn open(
             let links = collect_links.then_some((*plan, &mut page.region_links));
             // Content::data gives baked children keys local to their row.
             let suffix = if row.is_some() { "" } else { &suffix };
-            page.html
-                .push_str(&markup.html(live.then_some((site.0 as usize, suffix)), links));
+            let (html, elements) = markup.html(live.then_some((site.0 as usize, suffix)), links);
+            page.keyed += if *live { elements } else { 0 };
+            page.html.push_str(&html);
         } else if matches!(
             node.node_type,
             NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
         ) {
             let text = escape(node.props.str(PropId::Text).unwrap_or(""));
             if crate::option_lines::has(plan, site.0 as usize) {
+                page.keyed += 2 * usize::from(*live);
                 page.html
                     .push_str(&crate::option_lines::markup(site, &suffix, &text));
             } else {
@@ -906,6 +955,7 @@ pub(super) fn open(
     }
     Ok(Some(OpenElement {
         close,
+        place_after,
         collect_links,
         interactive,
         label: label.is_some(),

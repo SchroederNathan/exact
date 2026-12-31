@@ -64,7 +64,7 @@ pub(super) fn viewport_record(
     viewport: Viewport,
 ) -> Option<Value> {
     let row = plan.type_(ty);
-    if plan.str(row.name) == Plan::SPLIT_READ {
+    if plan.is_split_viewport(ty) {
         use exact_core_plan::viewport_data::{project_splits, Sample};
         let sample = Sample::from_points([viewport.width as f32, viewport.height as f32]);
         return project_splits(plan, ty, &sample);
@@ -90,6 +90,7 @@ pub(super) fn viewport_record(
     Some(Value::record(fields))
 }
 
+#[cfg(exact_engine_development)]
 pub(crate) fn row_keys_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Vec<String> {
     with_row_address(core, id, parse_core_row_keys)
         .flatten()

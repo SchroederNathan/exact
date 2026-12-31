@@ -3,7 +3,6 @@ use crate::pieces::{replay_bounds, REPLAY_PATHS, REPLAY_SECTIONS};
 use crate::tree::Inputs;
 use crate::units::{Unit, Units};
 use crate::work::Work;
-use crate::AppendLine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -202,7 +201,6 @@ fn changes_replay_input(path: &str) -> bool {
 pub(crate) struct Refusal<'a> {
     pub file: &'a str,
     pub reason: String,
-    pub append: Option<AppendLine>,
 }
 
 pub(crate) fn refusals<'a>(
@@ -210,6 +208,7 @@ pub(crate) fn refusals<'a>(
     inputs: &Inputs,
     changed: &[String],
     previous: impl FnOnce() -> Result<String, String>,
+    admission: bool,
     work: &Work,
 ) -> Result<Vec<Refusal<'a>>, String> {
     let audit = changed.iter().any(|p| changes_replay_input(p));
@@ -226,7 +225,7 @@ pub(crate) fn refusals<'a>(
             |(locations, required)| {
                 locations.resolve(present(locations), required || edited(locations)).unwrap_or_else(
                     |reason| {
-                        refusals.push(Refusal { file: locations.0[0], reason, append: None });
+                        refusals.push(Refusal { file: locations.0[0], reason });
                         None
                     },
                 )
@@ -243,13 +242,13 @@ pub(crate) fn refusals<'a>(
         match result {
             Ok(bounds) => Some((file, bounds)),
             Err(reason) => {
-                refusals.push(Refusal { file, reason, append: None });
+                refusals.push(Refusal { file, reason });
                 None
             }
         }
     });
     let file = record.map_or(FILE, |(path, _)| path);
-    let refusal = |reason| Refusal { file, reason, append: None };
+    let refusal = |reason| Refusal { file, reason };
     // Every tier's rows on both hosts share one timing record, so a daily row, or a
     // command split across hosts, may not collide either.
     let every: Vec<_> = HOSTS
@@ -271,7 +270,7 @@ pub(crate) fn refusals<'a>(
         let previous = previous()?;
         refusals.extend(appended(&previous, text, file).into_iter().map(refusal));
     }
-    let timings = match Timings::parse_at(file, text, || {
+    let mut timings = match Timings::parse_at(file, text, || {
         work.add(|counts| counts.replay_timing_lines += 1)
     }) {
         Ok(timings) => timings,
@@ -280,49 +279,21 @@ pub(crate) fn refusals<'a>(
             return Ok(refusals);
         }
     };
-    let mut missing = BTreeSet::new();
-    let hosts = HOSTS.map(|host| (host, commands_for(units, host)));
-    let mut rows = [Vec::new(), Vec::new()];
-    let scheduled = hosts.iter().enumerate().flat_map(|(i, (_, c))| c.iter().map(move |c| (i, c)));
-    for (host, scheduled) in scheduled {
-        let unit = unit_for(units, scheduled);
-        let id = identity(scheduled.command.as_str(), unit);
-        if let Some(timing) = timings.get(id) {
-            if bounds.is_some() {
-                rows[host].push(timing);
-            }
-            continue;
-        }
-        if !missing.insert(id) {
-            continue;
-        }
-        let (command, build_prepare) = id;
-        let timing = Timing {
-            command: command.into(),
-            build_prepare: build_prepare.map(str::to_string),
-            seconds: unit.map_or(0.0, |unit| {
-                unit.hourly_seconds.unwrap_or(unit.measured_ms.unwrap_or(0) as f64 / 1000.0)
-            }),
-            build_seconds: 0.0,
-            evidence: Evidence::Apportioned,
-        };
-        refusals.push(Refusal {
-            file: unit.and_then(|u| u.source.as_deref()).unwrap_or(file),
-            reason: "missing hourly reading; append the printed line".into(),
-            append: Some(AppendLine {
-                file: file.into(),
-                line: serde_json::to_string(&timing).expect("serialize provisional timing"),
-            }),
-        });
-    }
+    // The ceilings bound every unit together, so a landing leaves them to the checks of main.
     let Some((file, [full_limit, writer_limit, measured_limit])) =
-        bounds.filter(|_| refusals.is_empty())
+        bounds.filter(|_| refusals.is_empty() && !admission)
     else {
         return Ok(refusals);
     };
+    let hosts = HOSTS.map(|host| (host, commands_for(units, host)));
+    timings.declare(units, hosts.iter().flat_map(|(_, commands)| commands));
     // Each host's hourly replay is held to the same bounds.
-    for ((host, commands), rows) in hosts.iter().zip(&rows) {
-        let (early, [full, measured]) = Projection::from_record(units, commands, &timings, rows);
+    for (host, commands) in &hosts {
+        let rows: Vec<_> = commands
+            .iter()
+            .filter_map(|c| timings.get(identity(c.command.as_str(), unit_for(units, c))))
+            .collect();
+        let (early, [full, measured]) = Projection::from_record(units, commands, &timings, &rows);
         let [full_section, writer_section, measured_section] = REPLAY_SECTIONS;
         let writers = full.shared_writers().count();
         let writer_overrun = (writers > writer_limit).then(|| {
@@ -334,7 +305,7 @@ pub(crate) fn refusals<'a>(
                 .into_iter()
                 .chain(writer_overrun)
                 .chain(measured.overrun(&early, measured_section, measured_limit, work))
-                .map(|reason| Refusal { file, reason: format!("{host:?} {reason}"), append: None }),
+                .map(|reason| Refusal { file, reason: format!("{host:?} {reason}") }),
         );
     }
     Ok(refusals)
@@ -468,6 +439,32 @@ impl Timings {
             *slot = Some(timing);
         }
         Ok(Self(rows))
+    }
+
+    /// Gives each command without a reading the time that its unit declares (LLP 1176.000 D5).
+    pub(super) fn declare<'a>(
+        &mut self,
+        units: &Units,
+        commands: impl Iterator<Item = &'a Command>,
+    ) {
+        for command in commands {
+            let unit = unit_for(units, command);
+            let id = identity(command.command.as_str(), unit);
+            if self.get(id).is_some() {
+                continue;
+            }
+            let timing = Timing {
+                command: id.0.into(),
+                build_prepare: id.1.map(str::to_string),
+                seconds: unit.map_or(0.0, |unit| {
+                    unit.hourly_seconds.unwrap_or(unit.measured_ms.unwrap_or(0) as f64 / 1000.0)
+                }),
+                build_seconds: 0.0,
+                evidence: Evidence::Apportioned,
+            };
+            let id = (timing.command.clone(), timing.build_prepare.clone());
+            self.0.entry(id).or_default().apportioned = Some(timing);
+        }
     }
 
     pub(super) fn get(&self, (command, prepare): (&str, Option<&str>)) -> Option<&Timing> {

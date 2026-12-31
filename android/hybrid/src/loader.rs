@@ -1,4 +1,5 @@
 use super::*;
+use exact_core_engine::HttpOwner;
 
 impl Session {
     pub(crate) fn pump_loader(&mut self, now_ms: u64) {
@@ -56,6 +57,9 @@ impl Session {
             let exchange = self.transport.exchanges.get(&request.id);
             let asker = exchange.and_then(|x| self.loader.asker(x));
             request.picture = asker.is_some_and(|cap| cap.picture.is_some());
+            let owner = asker.and_then(|cap| self.engine.http_owner(cap));
+            request.write =
+                request.method != "GET" && !matches!(owner, Some(HttpOwner::Resource(_)));
             let limit = asker.and_then(|cap| self.engine.request_limit(cap));
             request.limit = limit.unwrap_or(0);
             #[cfg(exact_local_calls)]

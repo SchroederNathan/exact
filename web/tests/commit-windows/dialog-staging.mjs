@@ -182,7 +182,7 @@ export function dialogStaging(addCase, todo) {
   }
   addCase('dialog binding keeps the opening item', 'dialog-rows', boundRows);
   // In the close action s1 is selection, s2 is pending and d0 reads the saved ID.
-  const finish = 'const $stores=[];if((!equal(s2,null))){';
+  const finish = 'const $stores=[];if((s2!==null)){';
   for (const [name, edit, failures] of [
     ['live selection', 'const d0=()=>s1;', ['changed', 'removed']],
     ['early clearing', 's2=null;', ['changed']],

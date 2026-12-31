@@ -3,7 +3,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
-import {webPublisher} from './support/browser.mjs';
+import {publishedPage, webPublisher, withBrowserApp} from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const unused = 'keyframes unused:\n  to opacity=0\n';
@@ -949,3 +949,305 @@ theme
     rmSync(app, {recursive: true, force: true});
   }
 }, 120000);
+
+// Each element leaves and returns under a button of its own name.
+const returning = `keyframes leave:
+  to opacity=0
+keyframes slide:
+  to opacity=0 translate="0 40px"
+keyframes enter:
+  from opacity=0 translate="0 80px"
+  to opacity=1 translate="0 0"
+keyframes appear:
+  from opacity=0
+  to opacity=1
+keyframes darken:
+  to background-color="#000000"
+keyframes tint:
+  to -exact-tint-color="#0000ff"
+keyframes dye:
+  from -exact-tint-color="#ff0000"
+  to -exact-tint-color="#0000ff"
+keyframes brighten:
+  from opacity=0 -exact-tint-color="#00ff00"
+  to opacity=1 -exact-tint-color="#ffffff"
+keyframes move:
+  to translate="0 40px"
+keyframes dim:
+  from opacity=0.5
+  to opacity=0
+component App:
+  state tip = true
+  state ink = true
+  state ease = true
+  state loop = true
+  state card = true
+  state deep = true
+  state rows = 3
+  state long = 200
+  action toggleTip:
+    tip = !tip
+  action toggleInk:
+    ink = !ink
+  action toggleEase:
+    ease = !ease
+  action toggleLoop:
+    loop = !loop
+  action toggleCard:
+    card = !card
+  action toggleDeep:
+    deep = !deep
+  action toggleRow:
+    rows = rows == 3 ? 2 : 3
+  action toggleLong:
+    long = long == 200 ? 1 : 200
+  view:
+    column width=300:
+      button "Tip" testId="toggle-tip" press=toggleTip
+      button "Ink" testId="toggle-ink" press=toggleInk
+      button "Ease" testId="toggle-ease" press=toggleEase
+      button "Loop" testId="toggle-loop" press=toggleLoop
+      button "Card" testId="toggle-card" press=toggleCard
+      button "Deep" testId="toggle-deep" press=toggleDeep
+      button "Row" testId="toggle-row" press=toggleRow
+      button "Long" testId="toggle-long" press=toggleLong
+      if tip:
+        text "tip" -exact-exit-animation="leave 2s linear both"
+      if ink:
+        text "ink" background-color="#ffffff" -exact-exit-animation="darken 2s linear both"
+        text "plain" -exact-exit-animation="dye 2s linear both"
+        text "bright" animation="brighten 400ms linear both" -exact-exit-animation="tint 2s linear both"
+      if ease:
+        text "ease" -exact-exit-animation="leave 2s ease-in both"
+        text "combined" -exact-exit-animation="leave 2s linear both, move 400ms ease-in both"
+        text "delayed" -exact-exit-animation="dim 2s linear 1s both"
+      if loop:
+        text "twice" animation="appear 400ms linear 2" -exact-exit-animation="leave 2s linear both"
+        text "backwards" animation="appear 400ms linear reverse" -exact-exit-animation="leave 2s linear both"
+      if card:
+        text "card" animation="enter 400ms linear" -exact-exit-animation="slide 2s linear both"
+      if deep:
+        column:
+          row:
+            text "deep" -exact-exit-animation="leave 2s linear both"
+      for i in range(rows) key=i:
+        text \`row \${i}\` -exact-exit-animation="leave 2s linear both"
+      list virtualized=true estimated-item-height=48 listStyle="none" height=120:
+        for i in range(long) key=i:
+          text \`long \${i}\` height=48 -exact-exit-animation="leave 2s linear both"
+`;
+
+const engines = ['chromium', 'firefox', ...(process.platform === 'darwin' ? ['webkit'] : [])];
+for (const engine of engines) {
+  test(`${engine}: an element that returns during its exit shows once and goes on from there`, async () => {
+    await withBrowserApp('exit-return', async (app, chromium) => {
+      const browser = engine === 'chromium' ? chromium : await suiteBrowser(engine);
+      try {
+        writeFileSync(resolve(app, 'app.json'), readFileSync(resolve(root, 'apps/hello/app.json')));
+        writeFileSync(resolve(app, 'app.contract'), returning);
+        for (const flags of [[], ['--dev']]) {
+          const page = await publishedPage(app, resolve(app, 'site' + flags.length), browser, {
+            flags,
+            init: flags.length ? () => CSS.registerProperty({
+              name: '--exact-tint', syntax: '<color>', inherits: false, initialValue: 'red',
+            }) : undefined,
+          });
+          // Presses the button, and holds what then moves at `ms`.
+          const press = (button, name, ms) => page.evaluate(async ([button, name, ms]) => {
+            document.querySelector(`[data-testid="toggle-${button}"]`).click();
+            // A long list places its rows in the next frame.
+            if (button === 'long') await new Promise(requestAnimationFrame);
+            return window.look(name, ms);
+          }, [button, name, ms]);
+          const look = (name, ms) => page.evaluate(([name, ms]) => window.look(name, ms), [name, ms]);
+          await page.evaluate(() => {
+            // The opacity, the shift and `inert` of each element with this text.
+            window.look = (name, ms) => {
+              for (const a of document.getAnimations()) { a.pause(); a.currentTime = ms; }
+              return [...document.querySelectorAll('*')]
+                .filter(el => el.textContent.trim() === name && !el.children.length)
+                .map(el => {
+                  const {opacity, translate} = getComputedStyle(el);
+                  const shift = translate === 'none' ? 0 : parseFloat(translate.split(' ')[1] ?? 0);
+                  return [Number(opacity), shift, !!el.closest('[inert]')].map(n => n.toFixed ? Number(n.toFixed(2)) : n);
+                });
+            };
+          });
+          for (const [button, name] of [['tip', 'tip'], ['deep', 'deep'], ['row', 'row 2'], ['long', 'long 1']]) {
+            expect(await press(button, name, 500), name).toEqual([[0.75, 0, true]]);
+            // It comes back in the time that it was leaving.
+            expect(await press(button, name, 0), name).toEqual([[0.75, 0, false]]);
+            expect(await look(name, 250), name).toEqual([[0.88, 0, false]]);
+            // It leaves again from what it shows.
+            expect(await press(button, name, 0), name).toEqual([[0.88, 0, true]]);
+            // Back at once, it still has the other half of its way to go.
+            expect(await press(button, name, 0), name).toEqual([[0.88, 0, false]]);
+            expect(await look(name, 125), name).toEqual([[0.94, 0, false]]);
+            expect(await look(name, 1e6), name).toEqual([[1, 0, false]]);
+          }
+          // So does any other value that the exit animates.
+          const ink = () => page.evaluate(() => {
+            const [el, ...more] = [...document.querySelectorAll('*')].filter(el => el.textContent.trim() === 'ink' && !el.children.length);
+            return [Number(getComputedStyle(el).backgroundColor.match(/\d+/)[0]), more.length];
+          });
+          for (const [step, ms, shade] of [[press, 1000, 128], [press, 0, 128], [look, 500, 191], [press, 0, 191], [press, 0, 191], [look, 1e6, 255]]) {
+            await (step === press ? press('ink', 'ink', ms) : look('ink', ms));
+            const [red, others] = await ink();
+            expect(Math.abs(red - shade), `${red} for ${shade}`).toBeLessThan(2);
+            expect(others).toBe(0);
+          }
+          // Read the tint through a CSS consumer, with and without an entrance.
+          await page.addStyleTag({content:'* {color:var(--exact-tint,red) !important}'});
+          const tints = () => page.evaluate(() => [...document.querySelectorAll('*')]
+            .filter(el => !el.children.length && ['plain', 'bright'].includes(el.textContent.trim()))
+            .map(el => getComputedStyle(el).color));
+          await press('ink', 'plain', 1500);
+          const shades = flags.length ? ['rgb(64, 0, 191)', 'rgb(64, 64, 255)'] : ['rgb(0, 0, 255)', 'rgb(0, 0, 255)'];
+          expect(await tints()).toEqual(shades);
+          await press('ink', 'plain', 0);
+          expect(await tints()).toEqual(shades);
+          await press('ink', 'plain', 0);
+          expect(await tints()).toEqual(['rgb(255, 0, 0)', shades[1]]);
+          await press('ink', 'plain', 400);
+          expect((await tints())[1]).toBe('rgb(255, 255, 255)');
+          await look('plain', 1e6);
+          expect(await tints()).toEqual(['rgb(255, 0, 0)', 'rgb(255, 255, 255)']);
+          // The way back has the easing of the exit.
+          const [[left]] = await press('ease', 'ease', 1000);
+          expect(left).toBeCloseTo(1 - 0.315, 1);
+          expect(await press('ease', 'ease', 0)).toEqual([[left, 0, false]]);
+          const [[half]] = await look('ease', 500);
+          // A linear way back would be at 0.84.
+          expect(Math.abs(half - 0.78), `${half} half way`).toBeLessThan(0.02);
+          await look('delayed', 1e6);
+          expect(await press('ease', 'delayed', 500)).toEqual([[0.5, 0, true]]);
+          expect(await press('ease', 'delayed', 0)).toEqual([[0.5, 0, false]]);
+          expect(await look('delayed', 250)).toEqual([[0.75, 0, false]]);
+          expect(await look('delayed', 500)).toEqual([[1, 0, false]]);
+          // The slide finishes before the fade and keeps its own easing.
+          await look('combined', 1e6);
+          expect(await press('ease', 'combined', 1000)).toEqual([[0.5, 40, true]]);
+          expect(await press('ease', 'combined', 0)).toEqual([[0.5, 40, false]]);
+          const [[opacity, shift]] = await look('combined', 200);
+          expect(opacity).toBe(0.6);
+          expect(shift).toBeCloseTo(27.4, 1);
+          expect(await look('combined', 400)).toEqual([[0.7, 0, false]]);
+          // An entrance that repeats or plays backwards keeps its own frames under the way back.
+          for (const name of ['twice', 'backwards']) {
+            await look(name, 1e6);
+            await press('loop', name, 1000);
+            expect(await press('loop', name, 0), name).toEqual([[0.5, 0, false]]);
+            expect(await page.evaluate(name => document.getAnimations()
+              .filter(a => a.animationName && a.effect.target.textContent.trim() === name)
+              .map(a => a.effect.getKeyframes().map(frame => frame.opacity)), name), name).toEqual([['0', '1']]);
+          }
+          expect(await look('card', 1e6)).toEqual([[1, 0, false]]);
+          expect(await press('card', 'card', 1000)).toEqual([[0.5, 20, true]]);
+          // Its entrance starts from there.
+          expect(await press('card', 'card', 0)).toEqual([[0.5, 20, false]]);
+          expect(await look('card', 200)).toEqual([[0.75, 10, false]]);
+          expect(await look('card', 1e6)).toEqual([[1, 0, false]]);
+          // The next entrance, after a whole exit, is the authored one.
+          await press('card', 'card', 0);
+          await page.evaluate(async () => {
+            const exits = document.getAnimations();
+            for (const a of exits) a.finish();
+            await Promise.all(exits.map(a => a.finished));
+          });
+          expect(await press('card', 'card', 0)).toEqual([[0, 80, false]]);
+          await page.close();
+        }
+      } finally { if (browser !== chromium) await browser.close(); }
+    });
+  }, 60000);
+}
+
+const tilt = `type Preferences = {
+  prefersReducedMotion: bool,
+}
+component App:
+  resource preferences = exactViewport() as shape Preferences
+  state x = 0
+  state taps = 0
+  action move(dx: number, dy: number):
+    x = x + dx
+  action release(vx: number, vy: number):
+    x = 0
+  action cancel:
+    x = 0
+  action left:
+    x = -80
+  action right:
+    x = 80
+  action tap:
+    taps = taps + 1
+  view:
+    column padding=100:
+      row width="20rem" height=160 rotate=(preferences.prefersReducedMotion ? 0 : x / 80) translate=(x.toString() + "px") transform=(preferences.prefersReducedMotion ? "none" : (x > 0 ? "perspective(800px) rotateY(6deg)" : (x < 0 ? "perspective(800px) rotateY(-6deg)" : "none"))) pan=move panrelease=release pancancel=cancel touch-action="none":
+        box width=10 height=160 testId="left"
+        column flex=1:
+          text "Example"
+          button "Tap" width="4rem" testId="button" press=tap
+          text taps.toString() testId="taps"
+        box width=10 height=160 testId="right"
+      button "Left" testId="minus" press=left
+      button "Right" testId="plus" press=right
+`;
+
+for (const engine of engines) {
+  test(`${engine} tilts a dragged box about Y and hits its nested button`, async () => {
+    await withBrowserApp('tilt', async (app, chromium) => {
+      const browser = engine === 'chromium' ? chromium : await suiteBrowser(engine);
+      try {
+        writeFileSync(resolve(app, 'app.json'), readFileSync(resolve(root, 'apps/hello/app.json')));
+        writeFileSync(resolve(app, 'app.contract'), tilt);
+        const page = await publishedPage(app, resolve(app, 'site'), browser);
+        const edges = async (direction, reduced = false) => {
+          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const l = await page.getByTestId('left').boundingBox();
+          const r = await page.getByTestId('right').boundingBox();
+          expect(Math.abs(l.x - 100 - direction * 80)).toBeLessThan(5);
+          for (const [edge, side] of [[l, direction], [r, -direction]]) {
+            const height = reduced || !side ? 160 : side > 0 ? 163.5 : 157;
+            expect(Math.abs(edge.height - height)).toBeLessThan(0.6);
+          }
+        };
+        await edges(0);
+        for (const reduced of [false, true]) {
+          await page.emulateMedia({reducedMotion: reduced ? 'reduce' : 'no-preference'});
+          await page.mouse.move(260, 220);
+          await page.mouse.down();
+          await page.mouse.move(340, 220, {steps: 5});
+          await edges(1, reduced);
+          await page.mouse.move(180, 220, {steps: 10});
+          await edges(-1, reduced);
+          await page.mouse.up();
+          await edges(0);
+        }
+        await page.emulateMedia({reducedMotion: 'no-preference'});
+        await page.mouse.move(260, 220);
+        await page.mouse.down();
+        await page.mouse.move(340, 220, {steps: 5});
+        await edges(1);
+        // Losing capture cancels a pan before the button comes up.
+        await page.evaluate(() => document.addEventListener('pointermove', e => {
+          e.target.releasePointerCapture(e.pointerId);
+        }, {once: true}));
+        await page.mouse.move(341, 220);
+        await page.mouse.move(342, 220);
+        await edges(0);
+        await page.mouse.up();
+        for (const direction of [1, -1]) {
+          await page.getByTestId(direction > 0 ? 'plus' : 'minus').click();
+          await edges(direction);
+          const b = await page.getByTestId('button').boundingBox();
+          await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+          expect(await page.getByTestId('taps').textContent()).toBe(direction > 0 ? '1' : '2');
+        }
+        await page.close();
+      } finally {
+        if (browser !== chromium) await browser.close();
+      }
+    });
+  }, 60000);
+}

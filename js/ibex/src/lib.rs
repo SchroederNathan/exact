@@ -31,7 +31,6 @@ pub use artifact::{
 pub mod capsec;
 #[cfg(feature = "direct")]
 pub mod capsec_direct;
-mod capsec_disclosure;
 pub mod capsec_secrets;
 pub mod carrier;
 pub use actor::{ActorState, IbexActorRuntime};

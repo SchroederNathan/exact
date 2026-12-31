@@ -1,6 +1,7 @@
 package android.speech
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 
 class SpeechRecognizer(private val local: Boolean) {
@@ -9,8 +10,8 @@ class SpeechRecognizer(private val local: Boolean) {
         var available = false
         var offline = false
         val devices = mutableListOf<SpeechRecognizer>()
-        fun isRecognitionAvailable(activity: Activity) = available
-        fun isOnDeviceRecognitionAvailable(activity: Activity) = offline
+        fun isRecognitionAvailable(context: Context) = available
+        fun isOnDeviceRecognitionAvailable(context: Context) = offline
         fun createSpeechRecognizer(activity: Activity) = SpeechRecognizer(false)
         fun createOnDeviceSpeechRecognizer(activity: Activity) = SpeechRecognizer(true)
     }

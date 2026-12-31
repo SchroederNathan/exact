@@ -1,0 +1,14 @@
+test "reads collection rows and writes through the engine":
+  expect text "summary" == "none"
+  tap "add"
+  expect text "note-note:tea" == "note:tea"
+  tap "note-note:tea"
+  expect text "summary" == "picked:note:tea"
+  expect text "note-note:tea-ok" == "note:tea-ok"
+  expect no failures
+
+test "refuses a bad draft without writing a row":
+  type "draft" "bad"
+  tap "add"
+  expect text "err-code" == "E_REFUSED"
+  expect text "summary" == "none"

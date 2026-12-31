@@ -24,7 +24,7 @@ pub(crate) fn configured(
             P::COLUMN_GAP,
         ]
         .iter()
-        .any(|&p| style.written(p))
+        .any(|&p| style.authored(p))
     {
         return None;
     }

@@ -1,4 +1,4 @@
-check = "cargo.exe test --locked --release -p exact-windows -p exact-linux-api --features clipboard-image,clipboard-rgba,clipboard-read-image --lib --test image_copy -- --include-ignored paste::tests:: images::pasted::tests:: a_bitmap_keeps"
+check = "cargo.exe test --locked --release -p exact-windows -p exact-linux-api --features clipboard-image,clipboard-rgba,clipboard-read-image,clipboard-read-text,clipboard-rich,clipboard-kinds --lib --test image_copy -- --include-ignored paste::tests:: clipboard::data::tests:: images::pasted::tests:: a_bitmap_keeps"
 
 builds = "Run Windows Cargo from the Linux subsystem on the dedicated Windows desktop."
 exclusive = ["build-directory", "windows-desktop"]

@@ -1,5 +1,7 @@
 //! A desktop bytecode module is inseparable from its plan and presenter.
 use super::*;
+#[cfg(feature = "data-actor")]
+pub use exact_js_ibex::secret_grants;
 pub use exact_js_ibex::IbexAppCarrier;
 
 pub fn describe(root: &Path, p: &Plan, dev: bool, module: Vec<u8>) -> Result<App, Refusals> {
@@ -20,7 +22,9 @@ pub fn prepared(
     };
     let app = describe_inner(root, p, dev, Some(payload))?;
     if let Some(Payload::Script(module)) = &app.payload {
-        if sends(module) {
+        if keeps_client(&app) {
+            IbexAppCarrier::verify_sending_and_keeping(p, module, &[])?;
+        } else if sends(module) {
             IbexAppCarrier::verify_sending(p, module, &[])?;
         }
     }
@@ -62,9 +66,17 @@ pub(super) fn validate(
     {
         return Err("Linux app.ts requires a window with supported application calls".into());
     }
-    if matches!(app.payload, Some(Payload::Script(_))) && sends(module) {
-        // `prepared` and `decode_sending` check this module. A check here would link the code of
-        // `exact:http` into every presenter.
+    let actor = keeps_client(app);
+    #[cfg(feature = "data-actor")]
+    if actor {
+        let calls = exact_core_plan::app_sources(p);
+        if let Some(name) = app.data_actor.iter().find(|name| !calls.contains(name)) {
+            return Err(format!("app.json/dataActor names `{name}`, but this Linux app declares no app source with that name."));
+        }
+    }
+    if matches!(app.payload, Some(Payload::Script(_))) && (actor || sends(module)) {
+        // `prepared` and the decoder of the presenter check this module. A check here would link
+        // the code of `exact:http` into every presenter.
         return Ok(());
     }
     verify(p, module, native)
@@ -94,8 +106,7 @@ pub fn decode_window<const MOTION: bool>(
 ) -> Result<(App, Plan), String> {
     let (mut header, payload) = unpack(bytes)?;
     // `validate_header` compares what `package_protocol` adds with the plan.
-    if !header.protocol.starts_with(&presenter.protocol())
-        || MOTION != matches!(presenter, Provider::MotionWindow(_))
+    if !header.protocol.starts_with(&presenter.protocol()) || MOTION != presenter.supports_motion()
     {
         return Err("Wrong Linux presenter for these calls".into());
     }
@@ -129,6 +140,27 @@ pub fn decode_sending<const MOTION: bool>(
         IbexAppCarrier::verify_sending(&plan, module, &[])?;
     }
     Ok((app, plan))
+}
+
+#[cfg(feature = "data-actor")]
+/// As [`decode_window`], in the presenter that keeps the client of `dataActor`.
+pub fn decode_actor(bytes: &[u8]) -> Result<(App, Plan), String> {
+    let (app, plan) = decode_window::<true>(bytes, Provider::ScriptActor)?;
+    match &app.payload {
+        Some(Payload::Script(module)) if !app.data_actor.is_empty() => {
+            IbexAppCarrier::verify_sending_and_keeping(&plan, module, &[])?;
+        }
+        _ => return Err("This Linux package names no source for dataActor".into()),
+    }
+    Ok((app, plan))
+}
+
+/// Whether `dataActor` keeps a client of app.ts for the window.
+fn keeps_client(_app: &App) -> bool {
+    #[cfg(feature = "data-actor")]
+    return !_app.data_actor.is_empty();
+    #[cfg(not(feature = "data-actor"))]
+    false
 }
 
 pub(super) fn split_module(payload: &[u8]) -> Result<(&[u8], &[u8]), String> {

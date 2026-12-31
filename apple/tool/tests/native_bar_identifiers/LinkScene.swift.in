@@ -216,7 +216,7 @@ final class SessionView: UIView {
   func popStack(_ nav: UINavigationController) -> (UInt32, [ExactSceneEntry])? {
     nav === self.nav ? (1, entries) : nil
   }
-  func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
+  func currentBarItem(_ id: UInt32, in window: UIWindow, openingMenu: Bool) -> (UIViewController, UIBarButtonItem)? {
     guard let home = controllers[10], nav.topViewController === home else { return nil }
     return (home, item)
   }

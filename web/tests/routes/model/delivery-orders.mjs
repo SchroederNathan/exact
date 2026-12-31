@@ -177,6 +177,7 @@ async function replay(create, walk, reading = false) {
     const addressed = before.entries[before.at];
     let outcome = 'delivered';
     if (kind === 'quiet') quiet(before);
+    else if (kind === 'action' && walk.sameTask) page.click(arg);
     else if (kind === 'kept-value') {
       if (before.top !== '/x' || before.value !== arg) fail('I22', 'Back lost the kept edit on /x', before);
     }

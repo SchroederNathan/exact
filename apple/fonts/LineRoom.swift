@@ -16,6 +16,7 @@ func lineRoom(_ height: CGFloat?) -> CGFloat { CGFloat((lineBits(height) ?? 0) &
 /// The height of every line, or nil where the font gives it.
 func fixedLine(_ height: CGFloat?) -> CGFloat? {
   guard let bits = lineBits(height) else { return height }
+  guard bits & 0x7fff != 0 else { return nil }
   let line = bits >> 15 & 0xffff
   return line == 0 ? nil : CGFloat(line) / 64
 }

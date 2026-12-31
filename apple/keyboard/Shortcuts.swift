@@ -15,6 +15,7 @@ struct Shortcut {
     "f10": UIKeyCommand.f10, "f11": UIKeyCommand.f11, "f12": UIKeyCommand.f12,
   ]
   let input: String
+  let physical: Bool
   var flags: UIKeyModifierFlags = []
 
   var id: String { "\(flags.rawValue):\(input)" }
@@ -30,7 +31,8 @@ struct Shortcut {
   }
 
   init?(_ chord: Substring) {
-    var token = chord.lowercased()
+    physical = chord.hasPrefix("Physical+")
+    var token = (physical ? chord.dropFirst("Physical+".count) : chord).lowercased()
     if token == "+" || token.hasSuffix("++") { token = token.dropLast() + "plus" }
     let parts = token.split(separator: "+", omittingEmptySubsequences: false)
     guard let key = parts.last, let value = key.count == 1 ? String(key) : Self.named[String(key)]
@@ -51,6 +53,33 @@ struct Shortcut {
 @MainActor private var usesShortcutMenu: Bool {
   if #available(iOS 26, *) { return UIDevice.current.userInterfaceIdiom == .pad }
   return false
+}
+
+// UIKit indexes mirroring before validation. Keep the owners of mixed-policy
+// chords until the next build so a visibility change can invalidate that index.
+@MainActor private final class ShortcutOwners {
+  static let key = unsafeBitCast(ShortcutOwners.self, to: UnsafeRawPointer.self)
+  weak var screen: ScreenController?
+  var indexed = [(UIKeyCommand, UInt32?)]()
+
+  @available(iOS 26, *)
+  static func observe(_ host: SessionView, _ screen: ScreenController) -> ShortcutOwners {
+    if let current = objc_getAssociatedObject(host, key) as? ShortcutOwners { return current }
+    let owners = ShortcutOwners()
+    owners.screen = screen
+    objc_setAssociatedObject(host, key, owners, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    screen.watchShortcutWindow(owners, action: #selector(activated))
+    return owners
+  }
+
+  @objc private func activated() { UIMenuSystem.main.setNeedsRebuild() }
+
+  static func changed(_ host: SessionView) -> Bool {
+    guard let owners = objc_getAssociatedObject(host, key) as? ShortcutOwners,
+      let screen = owners.screen
+    else { return false }
+    return owners.indexed.contains { screen.resolve($0.0)?.first != $0.1 }
+  }
 }
 
 extension AppDelegate {
@@ -118,21 +147,56 @@ extension ScreenController {
   // The menu belongs to the app. Each window validates its own candidates when it opens.
   fileprivate static func shortcuts(_ screens: [ScreenController]) -> [UIKeyCommand] {
     var keys = [Shortcut]()
-    var buttons = [String: WindowButtons]()
+    var mixed = Set<String>()
+    var buttons = [String: (physical: Bool, owners: WindowButtons)]()
     for screen in screens {
       guard let scene = screen.soleSession?.snapshot else { continue }
       for id in scene.all {
         for key in Shortcut.read(scene, id) {
           guard let node = scene.node(id) else { continue }
-          if buttons[key.id] == nil { keys.append(key) }
-          buttons[key.id, default: [:]][screen.windowID, default: []].append([id, node.generation])
+          let chord = key.id
+          if let entry = buttons[chord] {
+            if entry.physical != key.physical { mixed.insert(chord) }
+          } else {
+            keys.append(key)
+            buttons[chord] = (key.physical, [:])
+          }
+          buttons[chord]!.owners[screen.windowID, default: []].append([id, node.generation])
         }
       }
     }
+    let active: ScreenController?
+    if screens.count == 1 {
+      active = screens.first
+    } else if #available(iOS 26, *) {
+      active = activeMenuScreen(screens) { _, _ in () }?.0
+    } else {
+      active = nil
+    }
+    var tracked: ShortcutOwners?
+    if #available(iOS 26, *) {
+      for screen in screens {
+        guard let host = screen.soleSession else { continue }
+        if !mixed.isEmpty {
+          let owners = ShortcutOwners.observe(host, screen)
+          if screen === active { tracked = owners }
+        }
+        (objc_getAssociatedObject(host, ShortcutOwners.key) as? ShortcutOwners)?.indexed.removeAll()
+      }
+    }
     return keys.map { key in
-      UIKeyCommand(
+      let command = UIKeyCommand(
         title: "", action: #selector(ScreenController.activateShortcut), input: key.input,
-        modifierFlags: key.flags, propertyList: [key.id, buttons[key.id]!] as [Any])
+        modifierFlags: key.flags, propertyList: [key.id, buttons[key.id]!.owners] as [Any])
+      if key.physical { command.allowsAutomaticMirroring = false }
+      // UIKit indexes a menu key before asking the responder to validate it.
+      if let active, let owners = buttons[key.id]?.owners,
+        owners.count > 1 || (owners[active.windowID]?.count ?? 0) > 1
+      {
+        let owner = active.resolve(command, name: true)?.first
+        if mixed.contains(key.id) { tracked?.indexed.append((command, owner)) }
+      }
+      return command
     }
   }
 
@@ -159,15 +223,19 @@ extension ScreenController {
     guard let scene = soleSession?.snapshot, let info = command.propertyList as? [Any],
       let key = info.first as? String, let buttons = info.last as? WindowButtons
     else { return placedTarget(self, command, validating: name) }
-    let match = buttons[windowID]?.lazy.filter { target in
-      target.count == 2 && self.takesShortcut(scene, target[0], generation: target[1])
-        && Shortcut.read(scene, target[0]).contains { $0.id == key }
-    }.min { (scene.place($0[0]) ?? .max) < (scene.place($1[0]) ?? .max) }
-    if name, let id = match?.first {
-      command.title = scene.name(id)
+    let match = buttons[windowID]?.lazy.compactMap { target -> ([UInt32], Shortcut)? in
+      guard target.count == 2, self.takesShortcut(scene, target[0], generation: target[1]),
+        let chord = Shortcut.read(scene, target[0]).first(where: { $0.id == key })
+      else { return nil }
+      return (target, chord)
+    }.min { (scene.place($0.0[0]) ?? .max) < (scene.place($1.0[0]) ?? .max) }
+    guard let (target, chord) = match else { return nil }
+    if name {
+      command.title = scene.name(target[0])
       command.attributes = []
+      (command as? UIKeyCommand)?.allowsAutomaticMirroring = !chord.physical
     }
-    return match
+    return target
   }
 
   override func validate(_ command: UICommand) {
@@ -265,6 +333,7 @@ private struct MenuPlacement: Equatable {
       let command = UIKeyCommand(
         title: primary == nil ? scene.name(id) : "", action: action, input: key.input,
         modifierFlags: key.flags, propertyList: target)
+      if key.physical { command.allowsAutomaticMirroring = false }
       if primary == nil { primary = command } else { secondary.append(command) }
     }
     return primary ?? UICommand(title: scene.name(id), action: action, propertyList: target)

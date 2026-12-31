@@ -1,0 +1,25 @@
+type Price = { amount: number, currency: string }
+type Row = { id: number, label: string }
+
+component App:
+  state active = false
+  state ids: string[] = []
+  resource latest = prices() when active as shape Price
+  resource every = ticks() when active as shape number
+  resource rows = tableStream() when active as shape Row[] else empty()
+  resource raw = bytesStream() when active as shape string else empty()
+  resource counts = countTo(id) for id in ids as shape number
+  resource nothing = silent() when active as shape number
+  derive lastLabel = match rows.at(-1) { case some(r) => r.label, case none => "" }
+  action start:
+    active = true
+    ids = ["a", "bb"]
+  view:
+    column:
+      text `${latest.amount}:${latest.currency}` testId="latest"
+      text `${every}` testId="every"
+      text `${rows.length}:${lastLabel}` testId="rows"
+      text raw testId="raw"
+      text counts.join(",") testId="counts"
+      text `${failed(nothing)}` testId="nothing"
+      button "Start" press=start testId="start"

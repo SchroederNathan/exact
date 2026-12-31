@@ -62,6 +62,8 @@ pub enum Unit {
     /// The px between two lines that keep their height (`-exact-gap(4px)`). Only a
     /// `line-height` is one, and it is `normal` where nothing reads the room.
     LineGap,
+    /// Ask the text style for tight or loose leading.
+    FontLeading(u8),
     /// A length ramp's length at the root font size, by its index in
     /// [`crate::LENGTH_RAMPS`] (LLP 1137): a platform metric that grows with
     /// the text size as a text style does.
@@ -103,7 +105,7 @@ impl Unit {
             Unit::TextStyle(id) => text_style_size(*id, root),
             Unit::Hairline => device,
             Unit::System => crate::spacing::BETWEEN_BOXES,
-            Unit::Concentric | Unit::LineGap | Unit::ScaledFont(_) => 1.0,
+            Unit::Concentric | Unit::LineGap | Unit::FontLeading(_) | Unit::ScaledFont(_) => 1.0,
             Unit::Ramp(id) => crate::LENGTH_RAMPS
                 .get(usize::from(*id))
                 .map_or(0.0, |(_, sizes)| ramp(sizes, root)),
@@ -297,6 +299,7 @@ impl Relative {
                 Unit::System => out.push(8),
                 Unit::Concentric => out.push(9),
                 Unit::LineGap => out.push(10),
+                Unit::FontLeading(i) => out.extend_from_slice(&[12, *i]),
                 Unit::ScaledFont(id) => out.extend_from_slice(&[11, *id]),
                 Unit::Ramp(id) => out.extend_from_slice(&[4, *id]),
                 Unit::TextStyleAtMost(id) => out.extend_from_slice(&[5, *id]),
@@ -372,6 +375,9 @@ fn keyword(text: &str) -> Option<(Unit, f32)> {
     }
     if let Some(least) = concentric(text) {
         return Some((Unit::Concentric, least));
+    }
+    if let Some(i) = exact_schema::metrics::font_leading(text) {
+        return Some((Unit::FontLeading(i), 1.));
     }
     if let Some(px) = line_gap(text) {
         return Some((Unit::LineGap, px));
@@ -493,10 +499,10 @@ fn checked(
             expected: "a length: `-exact-concentric` is a `border-radius`",
         });
     }
-    if unit == Unit::LineGap && id != StyleId::LineHeight {
+    if matches!(unit, Unit::LineGap | Unit::FontLeading(_)) && id != StyleId::LineHeight {
         return Err(StyleValueError::WrongKind {
             style: id,
-            expected: "a length: `-exact-gap(4px)` is a `line-height`",
+            expected: "a length: line spacing belongs on `line-height`",
         });
     }
     if matches!(unit, Unit::Hairline | Unit::Ramp(_))
@@ -644,7 +650,7 @@ pub fn prepare(id: StyleId, value: &StyleValue) -> Result<PreparedLength, StyleV
 /// initial font size and an unset viewport, in the form the row's codec reads as pixels.
 #[doc(hidden)]
 pub fn provisional(id: StyleId, (unit, n): &(Unit, f32)) -> StyleValue<'static> {
-    if *unit == Unit::LineGap {
+    if matches!(unit, Unit::LineGap | Unit::FontLeading(_)) {
         return StyleValue::Text("normal".into());
     }
     pixels(id, unit.px(*n, MEDIUM, MEDIUM, 1.0, &crate::Env::default()))

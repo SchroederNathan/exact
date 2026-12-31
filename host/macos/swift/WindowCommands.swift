@@ -70,6 +70,7 @@ struct MacWindowFade {
     }
     window.toggleFullScreen(nil)
   case 99:
+    if answerMacClose(host, arg == 0) { return }
     // The app ends with its last window, so the windows of the same action open first.
     drainAppWindowIntents(host)
     // performClose does nothing under a sheet, which a dialog and a modal page can be, so ask the

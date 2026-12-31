@@ -290,7 +290,7 @@ impl Geometry {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Outline {
     pub transform: [f32; 6],
     pub even_odd: bool,
@@ -298,7 +298,7 @@ pub struct Outline {
 }
 
 /// What a transition moves on one shape layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum Moving {
     Fill,
     Stroke,
@@ -737,14 +737,19 @@ pub fn decode_runtime(bytes: &[u8]) -> Result<Record, &'static str> {
     parse_runtime::<true, false>(bytes).map(|r| r.expect("record built").record)
 }
 
-/// A record with the `pathLength` of its shapes that follow state, and the parts of its loops.
+/// A record with its clips and gradients, the `pathLength` of its shapes that follow state, and the
+/// parts of its loops.
 pub(crate) struct Baked {
     pub record: Record,
+    pub clips: Clips,
+    /// In the order of their shapes.
+    pub gradients: Vec<Gradient>,
     pub path_lengths: std::collections::BTreeMap<u16, f32>,
     pub parts: Vec<Part>,
+    pub motions: Vec<Motion>,
 }
 
-/// Reads a record of an app's own catalogue, which can bind its shapes, under the same ceilings.
+/// Reads a record of an app's own catalogue, which can bind its shapes.
 pub(crate) fn decode_drawing(bytes: &[u8]) -> Result<Baked, &'static str> {
     parse_runtime::<true, true>(bytes).map(|r| r.expect("record built"))
 }
@@ -771,8 +776,54 @@ fn read_coords<const N: usize>(bytes: &[u8], at: &mut usize) -> Result<[f32; N],
     Ok(out)
 }
 
+/// Reads an outline of at most `left` segments, and its length if `measure` asks for that.
+fn read_geometry<const BUILD: bool>(
+    kind: u8,
+    bytes: &[u8],
+    at: &mut usize,
+    left: &mut usize,
+    measure: bool,
+) -> Result<(Geometry, f32), &'static str> {
+    let count = match kind {
+        1 => usize::from(u16::from_le_bytes(take(bytes, at, 2)?.try_into().unwrap())),
+        2 => 6,
+        3 => 10,
+        _ => return Err("unknown node kind"),
+    };
+    *left = left.checked_sub(count).ok_or("total segments exceed 2,048 limit")?;
+    let geometry = match kind {
+        1 => {
+            let verbs = take(bytes, at, count)?;
+            let mut segs = Vec::with_capacity(usize::from(BUILD) * count);
+            let (mut st, mut total) = ((0.0f32, 0.0f32, 0.0f32, 0.0f32), 0.0f32);
+            for &v in verbs {
+                let seg = match v {
+                    0 => read_coords(bytes, at).map(|[x, y]| Seg::Move(x, y))?,
+                    1 => read_coords(bytes, at).map(|[x, y]| Seg::Line(x, y))?,
+                    2 => read_coords(bytes, at).map(|[a, b, c, d, x, y]| Seg::Cubic(a, b, c, d, x, y))?,
+                    3 => Seg::Close,
+                    _ => return Err("unknown path verb"),
+                };
+                if measure {
+                    total += step_seg_len(seg, &mut st);
+                }
+                if BUILD {
+                    segs.push(seg);
+                }
+            }
+            return Ok((Geometry::Path(segs), total));
+        }
+        2 => read_coords(bytes, at).map(|[cx, cy, rx, ry]| Geometry::Ellipse { cx, cy, rx, ry })?,
+        _ => read_coords(bytes, at).map(|[x, y, w, h, rx, ry]| Geometry::Rect { x, y, w, h, rx, ry })?,
+    };
+    let length = if measure { estimate_path_length(&geometry) } else { 0.0 };
+    Ok((geometry, length))
+}
+
 fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<Option<Baked>, &'static str> {
-    if bytes.len() > RUNTIME_MAX_WIRE_BYTES {
+    // An app's own build made its drawings, so they have no ceilings.
+    let most = |runtime: usize| if SHAPES { usize::MAX } else { runtime };
+    if bytes.len() > most(RUNTIME_MAX_WIRE_BYTES) {
         return Err("vector wire exceeds 64 KiB budget");
     }
     let mut at = 0usize;
@@ -786,13 +837,13 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
     let flags = u8r(&mut at)?;
     let align = u8r(&mut at)?;
     let loops = SHAPES && align & 128 != 0;
-    let align = match (if SHAPES { flags & !128 } else { flags }, if loops { align & !128 } else { align }) {
+    let align = match (if SHAPES { flags & 7 } else { flags }, if loops { align & !128 } else { align }) {
         (0..=7, 0) => Align::None,
         (0..=7, b @ 1..=9) => Align::Fit((b - 1) % 3, (b - 1) / 3),
         _ => return Err("unknown flags or alignment"),
     };
     let (count, row_count) = (usize::from(u16r(&mut at)?), usize::from(u16r(&mut at)?));
-    if count > RUNTIME_MAX_NODES {
+    if count > most(RUNTIME_MAX_NODES) {
         return Err("node count exceeds 256 limit");
     }
     let view_box = if flags & 1 != 0 { Some(read_coords::<4>(bytes, &mut at)?) } else { None };
@@ -810,13 +861,20 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
         3 => Ok(Paint::Color { light: u32r(at)?, dark: u32r(at)? }),
         4 => u16r(at)
             .and_then(|i| (usize::from(i) < row_count).then_some(Paint::Row(i)).ok_or("paint row index out of range")),
+        5 if flags & 32 != 0 => u8r(at).map(Paint::System),
         _ => Err("unknown paint tag"),
     };
     // Each parent needs only its depth and one high bit to mark a shape.
-    let mut meta = [0u8; RUNTIME_MAX_NODES];
+    let (mut few, mut any) = ([0u8; RUNTIME_MAX_NODES], Vec::new());
+    let meta: &mut [u8] = if SHAPES {
+        any.resize(count, 0);
+        &mut any
+    } else {
+        &mut few
+    };
     let mut nodes: Vec<Node> = Vec::with_capacity(usize::from(BUILD) * count.min((bytes.len() - at) / 4));
     let mut moving = std::collections::BTreeSet::new();
-    let mut total_segs = 0usize;
+    let mut segments = most(RUNTIME_MAX_SEGMENTS);
     for i in 0..count {
         let parent_raw = u16r(&mut at)?;
         let (parent, depth) = if parent_raw == u16::MAX {
@@ -828,9 +886,9 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
             } else if meta[p] & 0x80 != 0 {
                 return Err("parent must be a group");
             }
-            (Some(parent_raw), (meta[p] & 0x7f) + 1)
+            (Some(parent_raw), ((meta[p] & 0x7f) + 1).min(0x7f))
         };
-        if usize::from(depth) > RUNTIME_MAX_DEPTH {
+        if usize::from(depth) > most(RUNTIME_MAX_DEPTH) {
             return Err("group nesting exceeds depth 8");
         }
         let (kind, bits) = (u8r(&mut at)?, u8r(&mut at)?);
@@ -845,7 +903,7 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
             if bits & 8 != 0 {
                 s.stroke = read_paint(&mut at)?;
                 s.width = f32r(&mut at)?;
-                if !(0.0..=RUNTIME_MAX_STROKE_WIDTH).contains(&s.width) {
+                if !(0.0..=if SHAPES { f32::MAX } else { RUNTIME_MAX_STROKE_WIDTH }).contains(&s.width) {
                     return Err("stroke width exceeds 64 limit");
                 }
                 const CAPS: [Cap; 3] = [Cap::Butt, Cap::Round, Cap::Square];
@@ -853,7 +911,7 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
                 s.cap = CAPS.get(usize::from(u8r(&mut at)?)).copied().unwrap_or(Cap::Butt);
                 s.join = JOINS.get(usize::from(u8r(&mut at)?)).copied().unwrap_or(Join::Miter);
                 s.miter = f32r(&mut at)?;
-                if !(1.0..=RUNTIME_MAX_MITER_LIMIT).contains(&s.miter) {
+                if !(1.0..=if SHAPES { f32::MAX } else { RUNTIME_MAX_MITER_LIMIT }).contains(&s.miter) {
                     return Err("miter limit out of [1, 10]");
                 }
                 if bits & 128 != 0 && !SHAPES {
@@ -876,48 +934,7 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
                     s.stroke_opacity = f32r(&mut at)?;
                 }
             }
-            let (geometry, path_len) = match kind {
-                1 => {
-                    let n = usize::from(u16r(&mut at)?);
-                    total_segs = total_segs.saturating_add(n);
-                    if total_segs > RUNTIME_MAX_SEGMENTS {
-                        return Err("total segments exceed 2,048 limit");
-                    }
-                    let verbs = take(bytes, &mut at, n)?;
-                    let mut segs = Vec::with_capacity(usize::from(BUILD) * n);
-                    let (mut st, mut total) = ((0.0f32, 0.0f32, 0.0f32, 0.0f32), 0.0f32);
-                    for &v in verbs {
-                        let seg = match v {
-                            0 => read_coords(bytes, &mut at).map(|[x, y]| Seg::Move(x, y))?,
-                            1 => read_coords(bytes, &mut at).map(|[x, y]| Seg::Line(x, y))?,
-                            2 => read_coords(bytes, &mut at).map(|[a, b, c, d, x, y]| Seg::Cubic(a, b, c, d, x, y))?,
-                            3 => Seg::Close,
-                            _ => return Err("unknown path verb"),
-                        };
-                        if dash_count > 0 {
-                            total += step_seg_len(seg, &mut st);
-                        }
-                        if BUILD {
-                            segs.push(seg);
-                        }
-                    }
-                    (Geometry::Path(segs), total)
-                }
-                2 | 3 => {
-                    total_segs = total_segs.saturating_add(if kind == 2 { 6 } else { 10 });
-                    if total_segs > RUNTIME_MAX_SEGMENTS {
-                        return Err("total segments exceed 2,048 limit");
-                    }
-                    let g = if kind == 2 {
-                        read_coords(bytes, &mut at).map(|[cx, cy, rx, ry]| Geometry::Ellipse { cx, cy, rx, ry })?
-                    } else {
-                        read_coords(bytes, &mut at).map(|[x, y, w, h, rx, ry]| Geometry::Rect { x, y, w, h, rx, ry })?
-                    };
-                    let len = if dash_count > 0 { estimate_path_length(&g) } else { 0.0 };
-                    (g, len)
-                }
-                _ => return Err("unknown node kind"),
-            };
+            let (geometry, path_len) = read_geometry::<BUILD>(kind, bytes, &mut at, &mut segments, dash_count > 0)?;
             if bits & 128 == 0 {
                 check_dash_budget_parts(path_len, dash_count, dash_period, neg_dash)?;
             } else if neg_dash {
@@ -966,6 +983,56 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
             rows.push(Row { site, what });
         }
     }
+    let mut clips = Clips::new();
+    if flags & 8 != 0 {
+        for _ in 0..u16r(&mut at)? {
+            let (target, outlines) = (u16r(&mut at)?, u16r(&mut at)?);
+            if usize::from(target) >= count {
+                return Err("a clip for no node");
+            }
+            let mut read = || {
+                let (kind, even_odd) = (u8r(&mut at)?, u8r(&mut at)? != 0);
+                let transform = read_coords(bytes, &mut at)?;
+                let (geometry, _) = read_geometry::<BUILD>(kind, bytes, &mut at, &mut segments, false)?;
+                Ok(Outline { transform, even_odd, geometry })
+            };
+            clips.insert(target, (0..outlines).map(|_| read()).collect::<Result<_, &str>>()?);
+        }
+    }
+    let mut gradients: Vec<Gradient> = Vec::new();
+    if flags & 16 != 0 {
+        for _ in 0..u16r(&mut at)? {
+            let (node, radial, stops) = (u16r(&mut at)?, u8r(&mut at)? != 0, u16r(&mut at)?);
+            if meta.get(usize::from(node)).is_none_or(|meta| meta & 0x80 == 0) || stops == 0 {
+                return Err("a gradient for no shape");
+            } else if gradients.last().is_some_and(|last| last.node >= node) {
+                return Err("gradients out of the order of their shapes");
+            }
+            let matrix = read_coords(bytes, &mut at)?;
+            let mut read = || Ok(Stop { offset: f32r(&mut at)?, opacity: f32r(&mut at)?, paint: read_paint(&mut at)? });
+            let stops = (0..stops).map(|_| read()).collect::<Result<_, &str>>()?;
+            gradients.push(Gradient { node, radial, matrix, stops });
+        }
+    }
+    let mut motions = Vec::new();
+    if flags & 64 != 0 {
+        for _ in 0..u16r(&mut at)? {
+            const MOVING: [Moving; 4] = [Moving::Fill, Moving::Stroke, Moving::Outline, Moving::DashOffset];
+            let node = u16r(&mut at)?;
+            let what = *MOVING.get(usize::from(u8r(&mut at)?)).ok_or("a transition of an unknown value")?;
+            if meta.get(usize::from(node)).is_none_or(|meta| meta & 0x80 == 0) {
+                return Err("a transition for no shape");
+            }
+            let mut timing = exact_motion::NativeTiming { curve: u8r(&mut at)?.into(), ..Default::default() };
+            [timing.duration, timing.delay] = [f32r(&mut at)?, f32r(&mut at)?];
+            match timing.curve {
+                5 => [timing.stiffness, timing.damping, timing.mass] = [f32r(&mut at)?, f32r(&mut at)?, f32r(&mut at)?],
+                6 => timing.points = [f32r(&mut at)?, f32r(&mut at)?, f32r(&mut at)?, f32r(&mut at)?],
+                _ => {}
+            }
+            motions.push(Motion { node, what, timing });
+        }
+    }
     let mut path_lengths = std::collections::BTreeMap::new();
     if flags & 128 != 0 {
         for _ in 0..u16r(&mut at)? {
@@ -990,7 +1057,7 @@ fn parse_runtime<const BUILD: bool, const SHAPES: bool>(bytes: &[u8]) -> Result<
     if SHAPES && moving != record.live_dashes() {
         return Err("moving dashes need a row of their shape");
     }
-    Ok(BUILD.then_some(Baked { record, path_lengths, parts }))
+    Ok(BUILD.then_some(Baked { record, clips, gradients, path_lengths, parts, motions }))
 }
 
 /// Each part is a node in a group with the shapes it splits into. Its rows name only those.

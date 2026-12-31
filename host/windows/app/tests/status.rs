@@ -3,7 +3,7 @@
 mod support;
 use exact_windows::{
     status::{Face, Status},
-    Display,
+    Display, Input,
 };
 use exact_windows_app::Standard;
 use support::*;
@@ -197,4 +197,176 @@ fn seeded_a_button_is_placed_unless_the_app_hides_it() {
     // The drawing has no size, and so the button has none.
     assert_eq!(count(""), 1);
     assert_eq!(count(" display=\"none\""), 0);
+}
+
+#[test]
+fn a_choice_in_the_notification_area_brings_the_window_to_its_picker() {
+    let mut display = open(
+        r#"component App:
+  state quiet = false
+  action choose:
+    showPicker("docs")
+  action hush:
+    quiet = true
+  view:
+    column:
+      button "Import" -exact-menu="file" press=choose testId="import"
+      button -exact-menu="status" popovertarget="tools" aria-label="Tools":
+        image "symbol:star"
+      column id="tools" popover="auto" role="menu":
+        button "Add a file" press=choose popovertarget="tools" popovertargetaction="hide"
+        button "Quiet" press=hush disabled=quiet popovertarget="tools" popovertargetaction="hide"
+      input id="docs" type="file" display="none" aria-label="Document"
+"#,
+    );
+    show(&mut display);
+    display.host.take_window();
+    pick(&mut display, 0, Some(1));
+    assert_eq!(display.host.take_window(), None);
+    pick(&mut display, 0, Some(0));
+    assert_eq!(display.host.take_window(), Some(true));
+    assert!(display.host.take_file().is_some());
+    // The window is in front for a choice in its own menu bar.
+    let import = display.host.find("import").unwrap();
+    display.host.press(import).unwrap();
+    show(&mut display);
+    assert_eq!(display.host.take_window(), None);
+    assert!(display.host.take_file().is_some());
+}
+
+const HIDDEN: &str = r##"component App:
+  state open = false
+  action unseen:
+    showPicker("tint")
+  action list:
+    open = true
+    showPicker("kind")
+  view:
+    column:
+      button -exact-menu="status" popovertarget="tools" aria-label="Tools":
+        image "symbol:star"
+      column id="tools" popover="auto" role="menu":
+        button "Color" press=unseen popovertarget="tools" popovertargetaction="hide"
+        button "Kind" press=list popovertarget="tools" popovertargetaction="hide"
+      column display=(open ? "flex" : "none"):
+        input id="tint" type="color" value="#336699" aria-label="Tint"
+      if open:
+        select id="kind" value="tea" aria-label="Kind" testId="kind":
+          option "Tea" value="tea"
+"##;
+
+#[test]
+fn a_choice_for_a_picker_that_cannot_open_leaves_the_window_away() {
+    let mut display = open(HIDDEN);
+    display.host.take_window();
+    pick(&mut display, 0, Some(0));
+    assert_eq!(display.host.take_window(), None);
+    assert_eq!(display.host.take_opened(), None);
+}
+
+/// The menu no longer has the row once its action has run.
+#[test]
+fn a_choice_that_removes_its_own_row_brings_the_window_to_its_picker() {
+    let mut display = open(
+        r#"component App:
+  state asked = false
+  action choose:
+    asked = true
+    showPicker("docs")
+  view:
+    column:
+      button -exact-menu="status" popovertarget="tools" aria-label="Tools":
+        image "symbol:star"
+      column id="tools" popover="auto" role="menu":
+        if !asked:
+          button "Add a file" press=choose popovertarget="tools" popovertargetaction="hide"
+        button "Add another" press=choose popovertarget="tools" popovertargetaction="hide"
+      input id="docs" type="file" display="none" aria-label="Document"
+"#,
+    );
+    for rows in [2, 1] {
+        assert_eq!(display.host.statuses()[0].menu.len(), rows);
+        display.host.take_window();
+        pick(&mut display, 0, Some(0));
+        assert_eq!(display.host.take_window(), Some(true), "{rows} rows");
+        assert!(display.host.take_file().is_some(), "{rows} rows");
+    }
+}
+
+/// The list opens at the box that the returned window has painted.
+#[test]
+fn a_choice_opens_a_list_that_it_mounts_in_a_minimized_window() {
+    let mut display = open(HIDDEN);
+    display.host.take_window();
+    send(&mut display, Input::Size(0, 0));
+    pick(&mut display, 0, Some(1));
+    assert_eq!(display.host.take_window(), Some(true));
+    send(&mut display, Input::Size(320, 200));
+    let kind = display.host.find("kind").unwrap();
+    let painted = display.host.presented().unwrap();
+    let mut controls = painted.controls.iter();
+    let place = controls.find(|c| c.node == kind).expect("a painted list");
+    assert!(!place.rect.intersect(place.clip).is_empty());
+    assert_eq!(display.host.take_opened(), Some(kind));
+}
+
+/// The window comes back for a picker that opens, and for no other.
+#[test]
+fn a_choice_raises_the_window_exactly_for_a_picker_that_opens() {
+    const OPTION: &str = ":\n          option \"A\" value=\"a\"";
+    let cases = [
+        ("", "", true),
+        ("", "disabled=true", false),
+        ("inert=true", "", false),
+        ("visibility=\"hidden\"", "", false),
+    ];
+    for (field, option) in [
+        (r##"input type="file""##, ""),
+        (r##"input type="color" value="#336699""##, ""),
+        (r##"select value="a""##, OPTION),
+    ] {
+        for (around, own, opens) in cases {
+            for asks in [false, true] {
+                let source = format!(
+                    r#"component App:
+  action choose:
+    showPicker("it")
+  action ask:
+    showModal("ask")
+  view:
+    column:
+      button "Ask" press=ask testId="ask"
+      button -exact-menu="status" popovertarget="tools" aria-label="Tools":
+        image "symbol:star"
+      column id="tools" popover="auto" role="menu":
+        button "Choose" press=choose popovertarget="tools" popovertargetaction="hide"
+      dialog id="ask" aria-label="Ask":
+        text "Sure?"
+      column {around}:
+        {field} id="it" aria-label="It" {own}{option}
+"#
+                );
+                let mut display = open(&source);
+                show(&mut display);
+                if asks {
+                    let ask = display.host.find("ask").unwrap();
+                    display.host.press(ask).unwrap();
+                    show(&mut display);
+                }
+                display.host.take_window();
+                pick(&mut display, 0, Some(0));
+                // A file dialog needs no control in the page.
+                let unseen = around.starts_with("visibility") && field.contains("file");
+                // A list behind a dialog has no place in the window.
+                let opens = (opens || unseen) && !(asks && !option.is_empty());
+                let case = format!("{field} {around} {own}, behind a dialog: {asks}");
+                let raised = display.host.take_window();
+                assert_eq!(raised, opens.then_some(true), "{case}");
+                let file = display.host.take_file().is_some();
+                let colour = display.host.take_colour().is_some();
+                let list = display.host.take_opened().is_some();
+                assert_eq!(file || colour || list, opens, "{case}");
+            }
+        }
+    }
 }

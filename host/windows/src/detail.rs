@@ -175,20 +175,25 @@ impl Detail {
         let Some(decoders) = &art.decoders else {
             return;
         };
-        let saved = images.iter().filter(|row| {
-            Saved::owner(&row.source).is_some_and(|name| decoders.0.contains_key(name))
+        let eligible = images.iter().filter(|row| {
+            let source = row.source.as_str();
+            art.pictures.contains_key(source)
+                || exact_linux_api::read_url(source)
+                || source.starts_with(exact_linux_api::SOURCE_PICTURE)
+                || crate::own_pictures::picked(source)
+                || Saved::owner(source).is_some_and(|name| decoders.0.contains_key(name))
         });
         let mut all = self.drawn.lock().unwrap();
         // Share the largest box in this layout, without carrying either axis
         // over from a different display.
-        for row in saved.clone() {
+        for row in eligible.clone() {
             if let Some(drawn) = all.get_mut(&row.source) {
                 drawn.target = (0, 0);
             } else {
                 all.insert(row.source.clone(), Drawn::default());
             }
         }
-        for row in saved {
+        for row in eligible {
             let Some(item) = scene.item(row.node) else {
                 continue;
             };
@@ -251,6 +256,14 @@ impl Detail {
     pub(crate) fn wants(&self, source: &str) -> bool {
         let all = self.drawn.lock().unwrap();
         all.get(source).is_some_and(Drawn::wants)
+    }
+
+    #[cfg(feature = "provider-images")]
+    pub(crate) fn has_thumbnail(&self, source: &str) -> bool {
+        let all = self.drawn.lock().unwrap();
+        all.get(source)
+            .and_then(|drawn| drawn.held)
+            .is_some_and(|held| held.pixels != Held::NONE)
     }
 
     /// Whether the page holds a picture of `source` without pixels.

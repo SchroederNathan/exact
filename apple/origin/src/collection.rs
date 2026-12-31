@@ -29,7 +29,7 @@ pub(crate) fn projected(
     silent: Duration,
     wake: Box<dyn Fn() + Send + Sync>,
     registry: impl FnOnce() -> Product,
-) -> Result<Starting<OriginEngine>, StartRefused> {
+) -> Result<Starting<Boot>, StartRefused> {
     let plan = selection
         .decode(&envelope, Admission::Open)
         .map_err(|error| StartRefused::envelope(&path, error))?;

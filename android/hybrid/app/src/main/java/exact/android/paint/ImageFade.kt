@@ -24,8 +24,11 @@ internal class StandIn(val source: String, val fadeMs: Float, val url: String) {
     var arrivedAt = 0L
     /** When the picture began to fade in, or 0. */
     var fadesFrom = 0L
-    /** The stand-in as drawn last, kept for the fade also when the cache drops it. */
+    /** The stand-in as drawn last, kept for the fade also when the cache drops it. The uniform renderer can end its pixels. */
     var picture: Bitmap? = null
+        get() = field?.takeUnless { UNIFORM && it.isRecycled }
+    /** Whether the image waits for its picture or fades to it. */
+    val isOn get() = missedAt != 0L || fadesFrom != 0L
 
     fun settle() {
         missedAt = 0L
@@ -77,6 +80,24 @@ internal fun SceneState.pictureArrived(node: SceneNode) {
     standIns[node]?.arrivedAt = SystemClock.uptimeMillis()
 }
 
+/** Whether an image waits for a picture that the uniform renderer does not [know], or fades to it. The host draws it then. */
+internal inline fun SceneState.showsStandIn(node: SceneNode, know: (String) -> Boolean) =
+    node.imageUrl.isNotEmpty() && standIns[node]?.let { it.isOn || !know(node.imageUrl) } == true
+
+/** Those in sight. */
+internal inline fun SceneState.forEachStandIn(
+    width: Float, height: Float, root: Int, know: (String) -> Boolean, visit: (SceneNode) -> Unit,
+) {
+    for (node in standIns.keys) {
+        if (!showsStandIn(node, know)) continue
+        if (isInSight(node, 0f, 0f, node.shownWidth, node.shownHeight, width, height, root)) visit(node)
+    }
+}
+
+/** Whether a picture of [url] fades now, which draws it for each frame. */
+internal fun SceneState.fades(url: String) =
+    imageNodesByUrl[url]?.any { id -> nodes[id]?.let(standIns::get)?.isOn == true } == true
+
 /** Draws the rows of the fading images again. Each of them that still fades then asks for another frame. */
 internal fun SceneState.stepFades() {
     for (id in fading) markEnclosingRowDirty(id)
@@ -103,8 +124,13 @@ internal fun ExactCanvasView.drawFading(canvas: Canvas, node: SceneNode, ready: 
         state.picture?.let { drawPicture(canvas, it, node, w, h, rounded) }
         return
     }
+    val wasOn = state?.isOn == true
     val shown = if (state == null) 1f else scene.shownPart(node, state)
-    if (shown >= 1f) return drawPicture(canvas, ready, node, w, h, rounded)
+    if (shown >= 1f) {
+        // The uniform renderer draws it from the next frame on.
+        if (UNIFORM && wasOn) postInvalidateOnAnimation()
+        return drawPicture(canvas, ready, node, w, h, rounded)
+    }
     // The two parts add up to one, so nothing behind the image shows through on the way.
     val both = canvas.saveLayer(0f, 0f, w, h, null)
     state?.picture?.let {

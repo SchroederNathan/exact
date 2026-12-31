@@ -128,3 +128,68 @@ pub(super) fn check_derives<'a>(
         }
     }
 }
+
+impl AdmissionSite {
+    /// An update has no source map. Identify the element in the plan instead.
+    pub fn style_location(self, plan: &Plan) -> Option<String> {
+        let binding = match self {
+            Self::Binding(id) | Self::NodeBinding(_, id) => id,
+            _ => return None,
+        };
+        let row = plan.binding(binding);
+        let name = row.style_id()?.name().replace('_', "-");
+        let node = match self {
+            Self::NodeBinding(id, _) => Some(id.0 as usize),
+            _ => plan
+                .nodes
+                .iter()
+                .position(|n| n.bindings.iter().any(|id| id == binding)),
+        };
+        let Some(index) = node else {
+            return Some(format!("{name} at offset {}", row.expr.offset));
+        };
+        let element = plan.node(exact_plan::NodesId(index as u32));
+        let tag = vocab::NodeType::from_wire(element.node_type)?.name();
+        Some(format!(
+            "{tag} element {index}, {name} at offset {}",
+            row.expr.offset
+        ))
+    }
+}
+
+impl Links {
+    /// Check the same selection as session creation, retaining the first missing style's site.
+    pub fn admit_update<const DATA: bool, const SELECT: u32>(
+        self,
+        host: AdmissionHost,
+        plan: &Plan,
+    ) -> Result<Admission, String> {
+        let mut sites = alloc::collections::BTreeMap::new();
+        let report = self.admit_linked_on::<DATA, SELECT>(host, plan, |site, key| {
+            if matches!(
+                site,
+                AdmissionSite::Binding(_) | AdmissionSite::NodeBinding(_, _)
+            ) {
+                sites.entry(String::from(key)).or_insert(site);
+            }
+        })?;
+        require_supported::<SELECT>(&report).map_err(|reason| {
+            // A missing row can have a count alone, with no value diagnostic.
+            let location = report.missing.keys().find_map(|key| {
+                if let Some(location) = sites.get(key).and_then(|site| site.style_location(plan)) {
+                    return Some(location);
+                }
+                let style = vocab::StyleId::from_name(key.strip_prefix("style.")?)?;
+                let index = plan.bindings.iter().position(|row| row.is_style(style))?;
+                AdmissionSite::Binding(exact_plan::BindingsId(index as u32)).style_location(plan)
+            });
+            match location {
+                Some(location) => {
+                    format!("{location}: {reason}. Remove the style or change its value.")
+                }
+                None => reason,
+            }
+        })?;
+        Ok(report)
+    }
+}

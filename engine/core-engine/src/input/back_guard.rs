@@ -157,16 +157,15 @@ fn resolve_active_back_slots(
     };
     let top_key = top.to_string();
     let mut self_match = None;
-    for i in 0..reader.len() {
-        let Some(node) = reader.node_at(i) else {
-            continue;
-        };
-        if !node
-            .properties
-            .string(StringProperty::NavigationKey)
-            .is_some_and(|k| k == top_key.as_str())
+    let mut nested = None;
+    reader.for_each_pane(|node| {
+        if nested.is_some()
+            || !node
+                .properties
+                .string(StringProperty::NavigationKey)
+                .is_some_and(|k| k == top_key.as_str())
         {
-            continue;
+            return;
         }
         if let Some(outlet) = node
             .layout
@@ -174,11 +173,10 @@ fn resolve_active_back_slots(
             .and_then(|p| reader.ancestor(p, has_back))
         {
             let outlet = if has_back(node.id) { node.id } else { outlet };
-            return Some((node.id, outlet));
-        }
-        if has_back(node.id) {
+            nested = Some((node.id, outlet));
+        } else if has_back(node.id) {
             self_match.get_or_insert((node.id, node.id));
         }
-    }
-    self_match
+    });
+    nested.or(self_match)
 }

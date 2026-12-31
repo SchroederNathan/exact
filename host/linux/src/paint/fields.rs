@@ -129,7 +129,7 @@ pub(super) fn field<const HARDWARE: bool>(
         break_words: several,
         runs: &[],
     };
-    if !native.label(view, frame, label, batch) {
+    if !native.field_label(view, frame, label, alpha, batch) {
         let grid = native.grid();
         let inside = grid.rect(rect);
         let clip = grid.clip(label.clip);

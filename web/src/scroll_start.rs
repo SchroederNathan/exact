@@ -46,7 +46,7 @@ impl BoxScript {
             .any(|(site, node)| (self.holds)(plan, site, &node))
     }
 
-    fn script(&self, root: &str, live: bool, more: &str) -> String {
+    pub(crate) fn script(&self, root: &str, live: bool, more: &str) -> String {
         let source = self
             .source
             .replace("/*root*/null", root)
@@ -73,6 +73,19 @@ impl BoxScript {
         if census.embed.is_some() {
             return self.selected(plan);
         }
+        if !self.wanted(plan, page, census) {
+            return false;
+        }
+        let live = !page.activation.is_empty();
+        let root = crate::embed_build::script_root(census.fragment.as_deref());
+        // The session adopts the page's boxes by their places, so it may not find a script there.
+        let leave = pick(live && !page.adopts, "document.currentScript?.remove();");
+        page.run_fixed(&(self.script(&root, live, "") + leave));
+        true
+    }
+
+    /// Whether this page has or can come to have a box for the script.
+    pub(crate) fn wanted(&self, plan: &Plan, page: &Page, census: &crate::census::Census) -> bool {
         let live = !page.activation.is_empty();
         let shared = plan.facts.tx_split || census.shared_region_url;
         let later = || {
@@ -81,14 +94,7 @@ impl BoxScript {
                     && (shared || crate::regions::emitted_node(plan, &node))
             })
         };
-        if !page.html.contains(self.attribute) && !(live && later()) {
-            return false;
-        }
-        let root = crate::embed_build::script_root(census.fragment.as_deref());
-        // The session adopts the page's boxes by their places, so it may not find a script there.
-        let leave = pick(live && !page.adopts, "document.currentScript?.remove();");
-        page.run_fixed(&(self.script(&root, live, "") + leave));
-        true
+        page.html.contains(self.attribute) || live && later()
     }
 }
 

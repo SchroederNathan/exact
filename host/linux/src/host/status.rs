@@ -33,6 +33,8 @@ pub struct Row {
 pub(crate) struct Placed {
     status: Vec<Status>,
     pub(super) bar: Vec<Command>,
+    /// The icon or row that the person used last, which its action can remove.
+    pressed: Option<[u32; 2]>,
 }
 
 /// Whether a plan places a button outside the page.
@@ -61,16 +63,42 @@ pub enum Face {
     Given(String),
 }
 
+impl Status {
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.menu.iter().flatten().chain([&self.button])
+    }
+}
+
 impl Placed {
     #[cfg(all(feature = "tray", feature = "origin"))]
     pub(crate) fn status(&self) -> &[Status] {
         &self.status
     }
 
+    /// Whether the person used an icon or a row of its menu, and not the app's window.
+    pub(crate) fn pressed(&self, opener: [u32; 2]) -> bool {
+        self.pressed == Some(opener)
+    }
+
+    /// Note a press on an icon or a row. Returns whether one still takes it.
+    pub(crate) fn press(&mut self, node: u32, generation: u32) -> bool {
+        let takes = self.icons().any(|row| row.takes(node, generation));
+        if takes {
+            self.pressed = Some([node, generation]);
+        }
+        takes
+    }
+
+    /// Follow the applied revision.
+    pub(crate) fn follow(&mut self, next: Placed) {
+        let pressed = self.pressed;
+        *self = Placed { pressed, ..next };
+    }
+
     /// The buttons and rows that a panel can press.
-    pub(crate) fn icons(&self) -> impl Iterator<Item = &Row> {
+    fn icons(&self) -> impl Iterator<Item = &Row> {
         let enabled = self.status.iter().filter(|s| s.button.enabled);
-        enabled.flat_map(|s| s.menu.iter().flatten().chain([&s.button]))
+        enabled.flat_map(Status::rows)
     }
 }
 
@@ -144,7 +172,7 @@ impl Page<'_> {
 
     pub(super) fn rows(&self, node: u32, into: &mut Vec<Option<Row>>) {
         for &child in self.snapshot.item(node).map_or(&[][..], |i| &i.children) {
-            if self.hides(child) {
+            if self.hides(child) || self.companion.menu_root(child) {
                 continue;
             }
             let kind = self
@@ -213,18 +241,15 @@ impl<
         };
         let (placed, hidden) = page.place(self.commands(|_| None::<()>));
         self.navigation.hidden.extend(hidden);
-        self.placed = Some(placed);
+        self.placed.get_or_insert_default().follow(placed);
     }
 
     /// Press a placed button or a row of its menu, unless it changed after the
     /// system showed it.
     pub fn press_placed(&mut self, node: u32, generation: u32) -> Result<(), String> {
-        let bar = self.bar();
-        let icons = self.placed.iter().flat_map(Placed::icons);
-        let mut rows = icons.chain(bar.iter().map(|command| &command.row));
-        let live = rows.any(|row| row.takes(node, generation));
-        drop(rows);
-        match live {
+        let icon = |placed: &mut Placed| placed.press(node, generation);
+        let bar = |command: &Command| command.row.takes(node, generation);
+        match self.placed.as_mut().is_some_and(icon) || self.bar().iter().any(bar) {
             true => self.run(node, Event::Press { node }),
             false => Ok(()),
         }
@@ -246,7 +271,7 @@ impl<
         };
         let children = &self.snapshot.item(status.button.node)?.children;
         children.iter().find_map(|id| {
-            if let Some(rows) = artwork.vectors.get(id) {
+            if let Some(rows) = artwork.drawings.vectors.get(id) {
                 let palette = crate::paint::Palette {
                     dark,
                     ..Default::default()

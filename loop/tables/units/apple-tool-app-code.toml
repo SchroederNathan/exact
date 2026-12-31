@@ -4,6 +4,6 @@ exclusive = ["build-directory"]
 gate = false
 package = "exact-apple-tool"
 platform = "macos"
-paths = ["app-library", "apple/stamp/src/classify.rs", "apple/tool/src/admit/ios_product.rs", "apple/tool/src/build/app_code.rs", "apple/tool/src/build/app_code_tests.rs", "apple/tool/src/build/native_views/library.rs", "apple/tool/src/build/resident.rs"]
+paths = ["app-library", "apple/stamp/src/classify.rs", "apple/stamp/src/classify/nodes.rs", "apple/tool/src/admit/ios_product.rs", "apple/tool/src/build/app_code.rs", "apple/tool/src/build/app_code_tests.rs", "apple/tool/src/build/native_views/library.rs", "apple/tool/src/build/resident.rs"]
 requires = ["xcrun --find swiftc"]
 reason = "Compiled app code in Rust, C and Swift builds into isolated macOS and iOS release objects and signed development dylibs, keeps root app.swift on the iOS resident host, and refuses Kotlin and multiple compiled files (LLP 1279 D2, D6)."

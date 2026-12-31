@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 pub struct Held {
     pub(crate) scene: Snapshot,
     grid: exact_scene::PixelGrid,
+    // Between walks the empty traversal stack can hold one verified place shift.
     stack: UnsafeCell<Vec<u32>>,
     order: UnsafeCell<Vec<u32>>,
     order_ready: Cell<bool>,
@@ -266,6 +267,7 @@ impl Held {
         let stack = unsafe { &mut *self.stack.get() };
         let all = unsafe { &mut *self.all.get() };
         all.clear();
+        stack.clear();
         stack.extend(self.scene.roots().iter().rev());
         while let Some(id) = stack.pop() {
             visit();
@@ -380,9 +382,9 @@ pub unsafe extern "C" fn exact_snapshot_name(
         return exact_snapshot_text(raw, node, len);
     }
     let h = &mut *raw.cast::<Held>();
-    h.name = h.scene.name(node).unwrap_or_default();
-    *len = h.name.len();
-    h.name.as_ptr()
+    let name = h.scene.name_with(node, &mut h.name).unwrap_or_default();
+    *len = name.len();
+    name.as_ptr()
 }
 /// # Safety
 /// Consumer is live. Returns the generated role discriminant.
@@ -626,9 +628,30 @@ pub unsafe extern "C" fn exact_snapshot_all(raw: *const c_void, count: *mut usiz
 /// held; -1 for a node the scene does not show.
 #[no_mangle]
 pub unsafe extern "C" fn exact_snapshot_place(raw: *const c_void, node: u32) -> i64 {
-    let all = (*raw.cast::<Held>()).ensure_all();
-    let place = all.iter().position(|id| *id == node);
-    place.map_or(-1, |at| at as i64)
+    let held = &*raw.cast::<Held>();
+    let Some(slot) = held.scene.item_slot(node) else {
+        return -1;
+    };
+    // A whole scene usually arrives in preorder. A move can change it without moving the slot.
+    let all = held.ensure_all();
+    if all.get(slot) == Some(&node) {
+        return slot as i64;
+    }
+    // An insertion can shift a whole run by the same amount. Verify the hint even
+    // within a revision, since the next query may name a different run.
+    // The walk is complete and no reader borrows its scratch space. Slots fit in u32.
+    let scratch = &mut *held.stack.get();
+    if let Some(&shift) = scratch.first() {
+        let shifted = (slot as u32).wrapping_add(shift) as usize;
+        if all.get(shifted) == Some(&node) {
+            return shifted as i64;
+        }
+    }
+    all.iter().position(|&id| id == node).map_or(-1, |at| {
+        scratch.clear();
+        scratch.push((at as u32).wrapping_sub(slot as u32));
+        at as i64
+    })
 }
 
 /// # Safety

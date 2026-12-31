@@ -450,7 +450,7 @@ test('timed transition checks refuse missing, wrong and unsuspended CSS', async 
       const drag = await publish(dir,`drag-${dev}`,transitionSource('height 120ms ease',{drag:true}),dev);
       if (dev) {
         const control = await publish(dir,'schema-control',transitionSource(''),dev);
-        const mapped = /const hostStyleSchema=\{[^;]*"transition":\[[^\]]*,true\]/;
+        const mapped = /const hostStyleSchema=\{[^;]*"transition":\[[^\]]*,!0\]/;
         expect(control,'an unused transition has no CSS mapping').not.toMatch(mapped);
         expect(plain,'the inspector can read the emitted transition').toMatch(mapped);
       }

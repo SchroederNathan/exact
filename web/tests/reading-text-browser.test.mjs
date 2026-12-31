@@ -169,6 +169,99 @@ describe(engine, () => {
     await page.mouse.up();
   };
 
+  test('pressable spans keep the line breaks of a long annotated phrase', async () => {
+    const source = readFileSync(join(root, 'modules/reading-text/web/index.mjs'), 'base64');
+    const [plain, shown, hidden] = await page.evaluate(async source => {
+      const {roster} = await import('data:text/javascript;base64,' + source);
+      const element = document.createElement('div');
+      element.style.cssText = 'width:180px;font-size:20px';
+      document.body.replaceChildren(element);
+      const base = '明日は東京に行きます';
+      const run = {id: 'trip', base, reading: 'あした', spans: []};
+      const props = {revealed: ['trip'], runs: [
+        {id: 'before', base: '朝', spans: []}, run, {id: 'after', base: '次', spans: []},
+      ]};
+      const view = new roster['reading-text'].view({element, props});
+      const layout = () => {
+        const tail = element.querySelector('p').lastElementChild;
+        return [tail.offsetLeft, tail.offsetTop, element.offsetHeight];
+      };
+      const plain = layout();
+      run.spans = [{id: 'first', start: 0, end: 1}, {id: 'last', start: base.length - 1, end: base.length}];
+      view.setProps(props);
+      const shown = layout();
+      view.setProps({...props, hiddenSpans: ['last']});
+      return [plain, shown, layout()];
+    }, source);
+    expect(shown).toEqual(plain);
+    expect(hidden).toEqual(plain);
+  });
+
+  test('a blank keeps its place under shared ruby and exposes only its placeholder', async () => {
+    const source = readFileSync(join(root, 'modules/reading-text/web/index.mjs'), 'base64');
+    await page.evaluate(async source => {
+      const {roster} = await import('data:text/javascript;base64,' + source);
+      const element = document.createElement('div');
+      element.style.cssText = 'width:40px;font-size:20px';
+      document.body.replaceChildren(element);
+      const props = {revealed: ['today'], scale: 0.9, runs: [
+        {id: 'today', base: '今日', reading: 'きょう', spans: [
+          {id: 'first', start: 0, end: 1}, {id: 'second', start: 1, end: 2},
+        ]},
+        {id: 'read', base: '読む', spans: [{id: 'verb', start: 0, end: 1}]},
+        {id: 'other', base: '未来', spans: [{id: 'other', start: 0, end: 2}]},
+      ]};
+      const events = {emit: (_, id) => { window.picked = id; }};
+      const view = new roster['reading-text'].view({element, props, events});
+      window.hide = (hiddenSpans, placeholder) => view.setProps({...props, hiddenSpans, placeholder});
+    }, source);
+    const boxes = () => page.locator('[role=button], rt').evaluateAll(nodes =>
+      nodes.map(node => node.getBoundingClientRect().toJSON()));
+    const shown = await boxes();
+    expect(await page.evaluate(() => {
+      const word = document.querySelectorAll('[role=button]')[3].firstChild;
+      getSelection().setBaseAndExtent(word, 0, word, 2);
+      hide([]);
+      return getSelection().toString();
+    })).toBe('未来');
+    for (const [ids, expected, placeholder] of [
+      [['first', 'second', 'verb'], '空欄空欄空欄む未来', '空欄'],
+      [['second', 'verb'], '今空欄空欄む未来', '空欄'],
+      [[], '今日読む未来'],
+      [['other'], '今日読む□'],
+      [['other'], '今日読む□', ''],
+    ]) {
+      await page.evaluate(args => hide(...args), [ids, placeholder]);
+      expect(await boxes()).toEqual(shown);
+      const visibility = await page.locator('[role=button]').evaluateAll(nodes =>
+        nodes.map(node => getComputedStyle(node.firstElementChild ?? node).visibility));
+      expect(visibility).toEqual(['first', 'second', 'verb', 'other'].map(id => ids.includes(id) ? 'hidden' : 'visible'));
+      expect(await page.locator('rt').isVisible()).toBe(true);
+      expect(await page.locator('rt').innerText()).toBe('きょう');
+      if (ids.length) {
+        const spoken = await page.locator('p').ariaSnapshot();
+        expect(spoken).not.toMatch(ids.includes('other') ? /未来/ : /[日読]/);
+        expect(spoken).toContain(placeholder || '□');
+      }
+      if (ids.includes('first')) {
+        const blank = part('空欄').first();
+        expect(await blank.evaluate(node => [node, node.lastElementChild].map(part => {
+          const style = getComputedStyle(part);
+          return style.webkitUserSelect ?? style.userSelect;
+        }))).toEqual(['none', 'text']);
+        await blank.tap();
+        expect(await page.evaluate(() => window.picked)).toBe('first');
+      }
+      await page.locator('p').evaluate(node => getSelection().selectAllChildren(node));
+      await page.keyboard.press('ControlOrMeta+c');
+      await page.evaluate(() => document.body.append(document.createElement('textarea')));
+      await page.locator('textarea').focus();
+      await page.keyboard.press('ControlOrMeta+v');
+      expect(await page.locator('textarea').inputValue()).toBe(expected);
+      await page.locator('textarea').evaluate(field => field.remove());
+    }
+  });
+
   test('a one-line label leaves activation and the full name to its button', async () => {
     await press('Show label');
     const row = part('明日は東京に行きます。');

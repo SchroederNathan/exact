@@ -412,7 +412,21 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     );
     let inspector = inspector.replacen(join_fallback, "", 1);
     let paint = fs::read_to_string(swift_dir.join("../panes/InspectorPaint.swift")).unwrap();
-    let inspector = format!("@MainActor\n{lookup}\n}}\n{ground_helper}\n}}\n{inspector}\n{paint}");
+    let routes = contract::compile(
+        r#"routes nav:
+  home "/" split:
+    info "/info" inspector width=320 minPane=260 maxPane=420
+    detail "/detail":
+      narrow "/detail/info" inspector width=220 minPane=200 maxPane=250
+component App:
+  view:
+    text "Home"
+"#,
+    )
+    .unwrap();
+    let widths = exact_apple_tool::selection::inspector_widths(&routes);
+    let inspector =
+        format!("{widths}\n@MainActor\n{lookup}\n}}\n{ground_helper}\n}}\n{inspector}\n{paint}");
     fs::write(
         &harness_path,
         format!("{MODAL_BOUNDS_HARNESS}\n{inspector}"),
@@ -451,6 +465,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             ],
         )
     };
+    let width_seed = collapse_seed(
+        "width-seed",
+        "InspectorWidths.forHost(host).widths[current.route] = width",
+        "()",
+    )?;
     let gap_seed = collapse_seed(
         "gap-seed",
         "frames[0].maxX == frames[1].minX",
@@ -819,6 +838,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             assert!(
                 collapse.is_empty(),
                 "inspector collapse failures: {collapse:?}"
+            );
+            let width = run_probe(&mut device, &width_seed, &["--only=collapse"])?;
+            assert!(
+                width.iter().any(|f| f == "inspector resize lost on reopen"),
+                "lost inspector width escaped the reopen check: {width:?}"
             );
             let gap = run_probe(&mut device, &gap_seed, &["--only=collapse"])?;
             assert!(

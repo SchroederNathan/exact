@@ -58,6 +58,7 @@ pub(super) fn setup() -> (Repo, SubmitOptions, String) {
         message: "The fixture returns its new value.".into(),
         owner: "fixture".into(),
         owner_override: None,
+        checker: None,
         cache: repo.cache.path().into(),
         deny: Some(deny),
     };
@@ -664,4 +665,32 @@ fn integration_worktree_reset_purges_leaked_ignored_files_while_keeping_target()
     assert!(landed.passed, "leaked ignored file poisoned clean submission: {landed:?}");
     assert!(!worktree.join("leaf/leaked.tmp").exists());
     assert!(worktree.join("target/cache-marker").exists(), "target build cache must stay warm");
+}
+
+#[test]
+fn admission_checks_share_one_worktree_and_wait_for_a_busy_machine() {
+    let (repo, options, _) = setup();
+    let admission = |during: &dyn Fn()| {
+        let mut seen = None;
+        let mode = Mode::Check { use_tip_message: false, admission: true };
+        let verdict = run(&options, mode, |gate, submitted, dry, refused, admission| {
+            seen = Some((gate.root.clone(), gate.budget));
+            during();
+            integrated_gate(gate, submitted, dry, refused, admission)
+        });
+        assert!(verdict.passed, "{verdict:?}");
+        seen.unwrap()
+    };
+    let beside = std::cell::RefCell::new(None);
+    let first = admission(&|| {
+        *beside.borrow_mut() = Some(admission(&|| {}));
+    });
+    assert_eq!(first.1, Duration::from_secs(300));
+    let beside = beside.into_inner().unwrap().0;
+    assert_ne!(first.0, beside, "a check beside another has its own worktree");
+    assert!(first.0.is_dir() && !beside.exists());
+    // What a check leaves behind does not reach the next one.
+    fs::write(first.0.join("leaf/left.tmp"), "").unwrap();
+    assert_eq!(admission(&|| assert!(!first.0.join("leaf/left.tmp").exists())), first);
+    drop(repo);
 }

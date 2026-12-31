@@ -7,6 +7,8 @@ mod download;
 mod exchange;
 #[path = "local_network.rs"]
 mod local_network;
+#[path = "socket.rs"]
+mod socket;
 #[cfg(unix)]
 #[path = "upload.rs"]
 mod upload;

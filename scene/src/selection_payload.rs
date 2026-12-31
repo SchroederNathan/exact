@@ -1,11 +1,15 @@
 //! Field and document selection on the native event wire (LLP 1258.001 D3.1).
 
+use exact_schema::text::utf16_units;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum RangeMode {
     None,
     Forward,
     Backward,
+    Upstream,
+    Downstream,
 }
 
 impl RangeMode {
@@ -76,7 +80,9 @@ impl<'a, Fragment> SelectionPayload<'a, Fragment> {
         let start = words.next()?.parse::<u32>().ok()?;
         let end = words.next()?.parse::<u32>().ok()?;
         let direction = words.next()?;
-        RangeMode::parse(direction)?;
+        if !field || start != end || !matches!(direction, "upstream" | "downstream") {
+            RangeMode::parse(direction)?;
+        }
         match (replacing, words.next()?) {
             (true, "measure") if field => {}
             (false, "change") => {}
@@ -90,18 +96,24 @@ impl<'a, Fragment> SelectionPayload<'a, Fragment> {
                 return None;
             }
         } else if field {
-            // Walk the prefix and range once. A cut through a surrogate pair underflows.
-            let mut chars = text.chars();
-            for mut units in [start, length] {
+            // Each UTF-16 unit needs at least one byte. Take that many bytes
+            // and finish the last scalar. Only a split surrogate can overshoot.
+            let mut rest = text;
+            for mut units in [start as usize, length as usize] {
                 while units > 0 {
-                    units = units.checked_sub(chars.next()?.len_utf16() as u32)?;
+                    if units > rest.len() {
+                        return None;
+                    }
+                    let (prefix, suffix) = rest.split_at(rest.ceil_char_boundary(units));
+                    units = units.checked_sub(utf16_units(prefix))?;
+                    rest = suffix;
                 }
             }
             if let Some(size) = held {
-                let end = text.len() - chars.as_str().len();
+                let end = text.len() - rest.len();
                 replacement = Some(text.get(end.checked_sub(size)?..end)?);
             }
-        } else if !document && text.encode_utf16().count() != length as usize {
+        } else if !document && utf16_units(text) != length as usize {
             return None;
         }
         let mut fragments = Vec::new();
@@ -142,6 +154,9 @@ mod tests {
 
     #[test]
     fn field_selection_requires_ordered_utf16_boundaries() {
+        let read = |raw| SelectionPayload::decode(raw, false, true, false, |r| r);
+        assert!(read("0 1 upstream change\na").is_none());
+        assert!(read("0 0 downstream change\na").is_some());
         let selection = |a: u32, b: u32| {
             let raw = format!("{a} {b} none change\nA🌊Z");
             SelectionPayload::decode(&raw, false, true, false, |r| r).map(|v| v.offsets)
@@ -163,6 +178,9 @@ mod tests {
                 .map(|v| v.replacement.unwrap().to_owned())
         };
         assert_eq!(read("4\n🌊3 3 none measure\nA🌊Z").unwrap(), "🌊");
+        let across = "x".repeat(63);
+        assert_eq!(read(&format!("=4\n65 65 none measure\n{across}🌊")).unwrap(), "🌊");
+        assert!(read(&format!("=4\n64 64 none measure\n{across}🌊")).is_none());
         for (raw, data) in [
             ("=4\n3 3 none measure\nA🌊Z", "🌊"),
             ("=5\n1 4 none measure\nA🌊Z", "🌊Z"),

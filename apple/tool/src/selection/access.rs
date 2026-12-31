@@ -79,6 +79,17 @@ pub fn landmarks(plan: &Plan) -> bool {
     accessibility_rows(plan, Some("LANDMARKS"))
 }
 
+pub(crate) fn scroll_status(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        super::node_props(plan, &node).any(|b| {
+            b.is_prop(PropId::AccessibilityLive) && super::may_return_word(plan, &b, "off")
+        }) && super::node_props(plan, &node)
+            .any(|b| b.is_prop(PropId::AccessibilityRole) && may_name_role(plan, &b, &["status"]))
+            && super::node_styles(plan, &node)
+                .any(|b| b.is_style(exact_schema::StyleId::ScrollSnapAlign))
+    })
+}
+
 pub(crate) fn status_announcements(plan: &Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
 }

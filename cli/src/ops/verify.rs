@@ -1,5 +1,5 @@
 //! Authored tests and hostless counterexample replays.
-use exact_diag::Applicability;
+use exact_diag::{Action, Applicability};
 use exact_op::{Outcome, Request};
 use exact_session::cli::web_test::{Browser, Unpublished};
 use serde_json::Value;
@@ -31,19 +31,38 @@ pub fn verify(given: &Request) -> Outcome {
         Err(refusal) => return Outcome::refused(vec![refusal]),
     };
     let only = request.string("target");
-    if let Some(out) = super::check::configured(request, "app.contract", false, only) {
-        if out.result["ok"] != true {
-            return Outcome::refused(out.findings);
+    let refused = super::check::configured(request, "app.contract", false, only)
+        .filter(|out| out.result["ok"] != true);
+    let mut outcome = match refused {
+        Some(mut out) => {
+            let entry = request.cwd.join("app.contract");
+            super::check::shapes::explain(&request.cwd, &entry, only, &mut out.findings);
+            Outcome::refused(out.findings)
         }
-    }
-    let mut outcome = with_replays(exact_session::cli::verify(request));
+        None => with_replays(exact_session::cli::verify(request)),
+    };
     if let Some(folder) = &given.target {
         for next in &mut outcome.next {
             next.why += &format!(", from `{folder}`");
         }
-        let ranges = outcome.findings.iter_mut().filter_map(|f| f.range.as_mut());
-        for range in ranges.filter(|range| !range.file.starts_with("exact:")) {
-            range.file = Path::new(folder).join(&range.file).display().to_string();
+        let name = |file: &mut String| {
+            if !file.starts_with("exact:") {
+                *file = Path::new(folder).join(&*file).display().to_string();
+            }
+        };
+        for finding in &mut outcome.findings {
+            finding
+                .range
+                .iter_mut()
+                .for_each(|range| name(&mut range.file));
+            for related in &mut finding.related {
+                name(&mut related.range.file);
+            }
+            for fix in &mut finding.fixes {
+                if let Action::Edit { files } = &mut fix.action {
+                    files.iter_mut().for_each(|edit| name(&mut edit.file));
+                }
+            }
         }
     }
     outcome

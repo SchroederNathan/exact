@@ -473,6 +473,40 @@ fn a_first_line_that_moves_inside_a_box_of_given_height_is_known_when_asked() {
     assert_eq!(line(&s), Some(8 * 64));
 }
 
+/// A driver that shrinks no text publishes the same first line when an edit adds `text-fit` or
+/// removes it, for a text and for a control.
+#[test]
+fn text_fit_moves_no_first_line_of_a_driver_without_it() {
+    use LayoutKind::*;
+    let sized = [(StylePropId::WIDTH, px(30)), (StylePropId::HEIGHT, px(40))];
+    let fit = StyleValue::Factor(50_f32.to_bits());
+    for kind in [Text, Field, Checkbox, Select, ProgressBar, Time] {
+        let frames = Rc::new(RefCell::new(Vec::<LayoutDelta>::new()));
+        let mut s = CoreSession::with_text_measurer(1, Box::new(Grid(Host)));
+        s.set_layout_driver(Some(Box::new(Recorder {
+            inner: driver_all_without_inline(),
+            frames: frames.clone(),
+        })));
+        let space = Constraints::new(200 * 64, 200 * 64);
+        let boxes = s.turn(|t| {
+            let root = t.layout_node("", None, Container, space, StyleSite::default())?;
+            let mut node = |rules: &[_]| t.layout_node("a", Some(root), kind, NONE, site(rules));
+            let fits = [&sized[..], &[(StylePropId::TEXT_FIT, fit)]].concat();
+            Ok([node(&sized)?, node(&fits)?])
+        });
+        let boxes = boxes.unwrap();
+        for value in [None, Some(StyleOperand::Value(fit)), None] {
+            let lines = boxes.map(|id| {
+                let frames = frames.borrow();
+                frames.iter().rfind(|d| d.id == id).unwrap().first_line
+            });
+            assert_eq!(lines[1], lines[0], "{kind:?}, before {value:?}");
+            s.turn(|t| t.set_style_value(boxes[1], StylePropId::TEXT_FIT, value))
+                .unwrap();
+        }
+    }
+}
+
 /// With typography on, the kept session publishes of that text what a fresh one does, and both
 /// answer the same first line when asked.
 #[cfg(exact_typography)]

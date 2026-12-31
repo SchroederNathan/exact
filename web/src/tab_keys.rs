@@ -30,6 +30,8 @@ pub(crate) enum Keys {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Script {
     pub(crate) keys: Option<Keys>,
+    /// Include nested groups even when they handle their own keys.
+    pub(crate) groups: [bool; ROLE_KEYS.len()],
     pub(crate) press: bool,
     /// Close an automatic menu popover when Tab leaves it.
     pub(crate) menu: bool,
@@ -122,8 +124,15 @@ fn opens_menu(plan: &Plan, site: usize, menus: &BTreeSet<u32>) -> bool {
 }
 
 fn values(plan: &Plan, site: usize, prop: PropId) -> BTreeSet<String> {
+    possible(plan, site, prop).0
+}
+
+fn possible(plan: &Plan, site: usize, prop: PropId) -> (BTreeSet<String>, bool) {
     let mut names = BTreeSet::new();
     if let Some(binding) = props::binding(plan, site, prop) {
+        if let Some(name) = crate::plan::literal_string(plan, binding.expr) {
+            return (BTreeSet::from([name.to_owned()]), true);
+        }
         let mut scope = expr::Scope::at_arm(plan, plan.node(exact_plan::NodesId(site as u32)).arm);
         scope.finite_items = true;
         scope.validate_only = prop != PropId::AccessibilityRole;
@@ -137,8 +146,9 @@ fn values(plan: &Plan, site: usize, prop: PropId) -> BTreeSet<String> {
             // An open-ended binding can name an automatic popover.
             names.insert("auto".into());
         }
+        return (names, found.is_ok());
     }
-    names
+    (names, true)
 }
 
 #[derive(Clone, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -206,6 +216,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         return Selection::default();
     }
     let mut lists = BTreeMap::new();
+    let mut all_roles_known = true;
     let mut panel_sites = BTreeSet::new();
     let mut mounted_ids = BTreeSet::new();
     let mut members = Vec::new();
@@ -233,7 +244,8 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         if !crate::regions::included(&guarded, node.parent, node.arm) {
             continue;
         }
-        let roles = values(&guarded, id, PropId::AccessibilityRole);
+        let (roles, known) = possible(&guarded, id, PropId::AccessibilityRole);
+        all_roles_known &= known;
         if roles.contains("tabpanel") {
             panel_sites.insert(id);
             // A mounted reference may name a panel in a different conditional arm.
@@ -538,6 +550,13 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let dialogs = crate::control::holds_dialog(plan, false, |id| lists.contains_key(&(id as u32)));
     let (mut keys, mut menu_ends) = (None, false);
     let menu = !automatic.is_disjoint(&held);
+    // The editor also creates a menu for its block handles.
+    let groups = std::array::from_fn(|i| {
+        let role = ROLE_KEYS[i].role;
+        !all_roles_known
+            || role == "menu" && !plan.facts.replies.handle_sites.is_empty()
+            || lists.values().any(|roles| roles.contains(role))
+    });
     for (id, groups) in lists {
         if authored.contains(&id) {
             continue;
@@ -574,6 +593,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     }
     let script = (keys.is_some() || menu || press).then_some(Script {
         keys,
+        groups,
         menu,
         fieldset,
         inert: Inert::for_plan(plan),
@@ -667,13 +687,17 @@ pub(crate) fn emit(
 // authored keys identifies its roving buttons with an explicit index.
 fn rules(script: Script) -> String {
     let panels = script.keys == Some(Keys::Panels);
-    let mut rules = serde_json::json!({"toolbar": {"selector": "[tabindex]"}});
+    let mut rules = serde_json::json!({});
     if script.own_grid {
         rules["grid"] = serde_json::json!({});
     }
-    for row in ROLE_KEYS {
+    for (row, used) in ROLE_KEYS.iter().zip(script.groups) {
+        if !used || row.role == "grid" && !script.grid {
+            continue;
+        }
         let toolbar = row.role == "toolbar";
-        if toolbar && !script.widgets || row.role == "grid" && !script.grid {
+        if toolbar && !script.widgets {
+            rules[row.role] = serde_json::json!({"selector": "[tabindex]"});
             continue;
         }
         let mut selectors = row.member_tags.join(",");
@@ -734,6 +758,11 @@ fn install(script: Script, fragment: bool) -> String {
     let menus = selected == Keys::Menus;
     let roving = matches!(selected, Keys::Panels | Keys::Roving | Keys::Menus);
     if roving {
+        let toolbar = selected != Keys::Panels
+            && ROLE_KEYS
+                .iter()
+                .zip(script.groups)
+                .any(|(row, used)| used && row.role == "toolbar");
         out.push_str(&format!(
             "(()=>{{const root={root},rules={};",
             rules(script)
@@ -746,6 +775,7 @@ fn install(script: Script, fragment: bool) -> String {
         for (part, selected) in [
             ("panels", selected == Keys::Panels),
             ("widgets", script.widgets),
+            ("toolbar", toolbar),
             ("grid", script.grid),
             ("bound", script.own_grid),
             ("fragment", fragment),

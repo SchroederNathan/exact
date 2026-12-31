@@ -1,0 +1,52 @@
+use exact_app
+use exact_types
+use text
+
+const EXACT_SOURCES = "makeItems, echoItems, sumItems"
+
+record App:
+	_unused: u32
+
+fn makeItems(edit app: App, call: u64, count: f64, tag: u8[]):
+	let n = u32(count)
+	var b = ItemBuilder_new()
+	for i in 0..<n:
+		var label: u8[+]
+		label.add_all(tag)
+		label.add(45)
+		label.add_number(i)
+		ItemBuilder_push(edit b, Item(id: f64(i), active: (i % 2) == 0, label: take(edit label))) else:
+			ItemBuilder_free(b)
+			exact_fail(call, "E_TABLE", "failed to push item")
+			return
+	let tbl = ItemBuilder_finish(b) else:
+		exact_fail(call, "E_TABLE", "failed to build table")
+		return
+	answer_makeItems(call, tbl)
+	ItemTable_release(tbl)
+
+fn echoItems(edit app: App, call: u64, items: ItemTable):
+	answer_echoItems(call, items)
+
+fn sumItems(edit app: App, call: u64, items: ItemTable):
+	let rows = ItemTable_open(items) else:
+		exact_fail(call, "E_TABLE", "invalid items table")
+		return
+	let n = ItemRows_len(rows)
+	if n == 0:
+		answer_sumItems(call, "empty")
+		return
+	var sum: f64 = 0.0
+	for i in 0..<n:
+		sum += ItemRows_id(rows, i)
+	let first = ItemRows_label(rows, 0)
+	let last = ItemRows_label(rows, n - 1)
+	var out: u8[+]
+	out.add_number(n)
+	out.add(58)
+	out.add_number(i64(sum))
+	out.add(58)
+	out.add_all(first)
+	out.add(58)
+	out.add_all(last)
+	answer_sumItems(call, out)

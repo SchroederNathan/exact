@@ -13,21 +13,28 @@ const open={};
 afterAll(()=>Promise.all(Object.values(open).map(async browser=>(await browser).close())));
 
 /** Publishes `source` and runs `drive` on its page, which must raise no error. */
-async function withPage(engine,source,drive){
+async function withPage(engine,source,drive,embed=false){
   const app=mkdtempSync(join(tmpdir(),'exact-edits-')),out=join(app,'site');
   let server,context;
   try{
     writeFileSync(join(app,'app.json'),JSON.stringify({name:'Notes',app:{name:'Notes',id:'dev.exact.notes'},
       data:['markdown-tables','ui-focus-cycle'],web_live_markdown:true,web_styled_markdown:true}));
     writeFileSync(join(app,'app.contract'),source);
-    const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
+    const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json',...(embed?['--embed']:[])]);
     expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
-    server=site(out);
     context=await (await (open[engine]??=suiteBrowser(engine))).newContext();
     const page=await context.newPage(),errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(5000);
-    await page.goto(server.url);
+    if(embed){
+      await page.route('https://app.test/**',route=>route.fulfill(route.request().url().endsWith('/index.js')?
+        {path:join(out,'index.js')}:
+        {contentType:'text/html',body:'<main id="host"></main><script type="module">import {mount} from "./index.js";mount(host)</script>'}));
+      await page.goto('https://app.test/');
+    }else{
+      server=site(out);
+      await page.goto(server.url);
+    }
     await drive(page);
     expect(errors).toEqual([]);
   }finally{
@@ -48,6 +55,11 @@ const notes=`component App:
   state picked = ""
   state proposals = ""
   state refuses = false
+  action track(key: string):
+    picked = key
+  action keep(key: string):
+    if key == "Backspace" && body == "> ":
+      preventDefault()
   action show:
     shown = true
   action pick(s: Selection):
@@ -56,14 +68,14 @@ const notes=`component App:
     refuses = true
   action propose(e: InputEvent):
     proposals = proposals + " " + e.inputType
-    if refuses && e.inputType == "insertFromDrop":
+    if refuses && (e.inputType == "insertFromDrop" || e.inputType == "deleteContentBackward"):
       preventDefault()
   view:
     column width=400:
       button "Edit" press=show
       button "Refuse" press=refuse
       if shown:
-        textarea aria-label="Draft" markup="markdown" bind=body beforeinput=propose
+        textarea aria-label="Draft" markup="markdown" bind=body beforeinput=propose keydown=keep
         textarea aria-label="Other" value=""
       text body testId="table" markup="markdown" data-markdown-tables="true" user-select="text" selectionchange=pick
       text picked testId="picked"
@@ -77,22 +89,35 @@ async function editor(page){
   return field;
 }
 
+async function dragSelection(page,engine,field,start,to){
+  // The middle of the first box of the character at `i`, or its left edge.
+  const point=(i,edge)=>field.evaluate((n,[i,edge])=>{
+    const box=n.createValueRange(i,i+1).getClientRects()[0];
+    return [box.left+(edge?.5:box.width/2),box.top+box.height/2];
+  },[i,edge]);
+  const from=await point(start+1),target=typeof to==='number'?await point(to,true):to;
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  // On macOS a quick move starts a new selection. Hold the press to drag the selected text.
+  if(process.platform==='darwin'&&engine!=='firefox')await Bun.sleep(250);
+  await page.mouse.move(from[0]+8,from[1]+2,{steps:3});
+  await page.mouse.move(...target,{steps:5});
+  await page.mouse.up();
+}
+
 test.each(engines)('%s: a drag moves the source of the selection in one edit, and a refused one keeps it',engine=>
   withPage(engine,notes,async page=>{
     const field=await editor(page);
-    // The middle of the first box of the character at `i`, or its left edge.
-    const point=(i,edge)=>field.evaluate((n,[i,edge])=>{
-      const box=n.createValueRange(i,i+1).getClientRects()[0];
-      return [box.left+(edge?.5:box.width/2),box.top+box.height/2];
-    },[i,edge]);
+    await field.evaluate(n=>{
+      n.edits=[];
+      n.addEventListener('selectionchange',()=>{n.reported=[n.selectionStart,n.selectionEnd]});
+      n.addEventListener('input',e=>n.edits.push(e.inputType));
+    });
+    const edits=()=>field.evaluate(n=>n.edits.splice(0));
     async function drag(value,start,end,to){
       await put(field,value,start,end);
-      const from=await point(start+1),target=typeof to==='number'?await point(to,true):to;
-      await page.mouse.move(...from);
-      await page.mouse.down();
-      await page.mouse.move(from[0]+8,from[1]+2,{steps:3});
-      await page.mouse.move(...target,{steps:5});
-      await page.mouse.up();
+      await edits();
+      await dragSelection(page,engine,field,start,to);
     }
     for(const [value,start,end,to,after] of [
       ['one two\nthree four\nfive',0,3,14,[' two\nthree onefour\nfive',11,14]],
@@ -106,11 +131,13 @@ test.each(engines)('%s: a drag moves the source of the selection in one edit, an
     ]){
       await drag(value,start,end,to);
       const label=JSON.stringify([value,start,to]);
+      expect(await state(field),label).toEqual(after);
       if(after[0]!==value){
-        expect(await state(field),label).toEqual(after);
+        expect(await edits(),label).toEqual(['insertFromDrop']);
         await page.keyboard.press('ControlOrMeta+z');
         expect(await state(field),label+' undone').toEqual([value,start,end]);
-      }else expect((await state(field))[0],label).toBe(value);
+        expect(await edits(),label).toEqual(['historyUndo']);
+      }else expect(await edits(),label).toEqual([]);
     }
     expect(await page.getByTestId('proposals').textContent()).toStartWith(' deleteByDrag insertFromDrop');
     // Another field takes the text in the browser's own way.
@@ -119,8 +146,37 @@ test.each(engines)('%s: a drag moves the source of the selection in one edit, an
     expect(await page.getByLabel('Other').inputValue()).toBe('one');
     expect((await state(field))[0]).toBe(' two\nthree');
     await page.getByRole('button',{name:'Refuse'}).evaluate(n=>n.click());
+    const proposals=page.getByTestId('proposals'),prior=await proposals.textContent();
     await drag('one two\nthree',0,3,10);
-    expect((await state(field))[0]).toBe('one two\nthree');
+    expect(await proposals.textContent()).toBe(prior+' deleteByDrag insertFromDrop');
+    expect(await state(field)).toEqual(['one two\nthree',0,3]);
+    expect(await edits()).toEqual([]);
+    await until(()=>field.evaluate(n=>n.reported?.[0]===0&&n.reported[1]===3),'original selection after a refused drop');
+  }),30000);
+
+if(engines.includes('webkit'))test('webkit: a drag finds the caret inside an embedded Markdown field',()=>
+  withPage('webkit',notes,async page=>{
+    const field=await editor(page);
+    await put(field,'one two\nthree four',0,3);
+    await dragSelection(page,'webkit',field,0,14);
+    expect(await state(field)).toEqual([' two\nthree onefour',11,14]);
+    await page.keyboard.press('ControlOrMeta+z');
+    expect(await state(field)).toEqual(['one two\nthree four',0,3]);
+  },true),30000);
+
+if(engines.includes('webkit'))test('webkit: a missed drop keeps the selection even when dragend does not reach the field',()=>
+  withPage('webkit',notes,async page=>{
+    const field=await editor(page);
+    await put(field,'one two\nthree',0,3);
+    await page.evaluate(()=>{
+      document.caretPositionFromPoint=()=>null;
+      document.caretRangeFromPoint=()=>null;
+      document.addEventListener('dragend',e=>e.stopPropagation(),{capture:true,once:true});
+    });
+    await dragSelection(page,'webkit',field,0,10);
+    expect(await page.getByTestId('proposals').textContent()).toBe(' deleteByDrag insertFromDrop');
+    await page.keyboard.press('x');
+    expect(await state(field)).toEqual(['x two\nthree',1,1]);
   }),30000);
 
 test.each(engines)('%s: a deletion without a direction takes its own range and joins no lines',engine=>
@@ -144,6 +200,18 @@ test.each(engines)('%s: a deletion without a direction takes its own range and j
     expect((await state(field))[0]).toBe('\ntwo');
   }),30000);
 
+test.each(engines)('%s: a key handler can observe Backspace without canceling a quote deletion',engine=>
+  withPage(engine,notes.replace('keydown=keep','keydown=track'),async page=>{
+    const field=await editor(page);
+    await put(field,'> > ',4);
+    await page.keyboard.press('Backspace');
+    expect(await page.getByTestId('picked').textContent()).toBe('Backspace');
+    expect(await state(field)).toEqual(['>',1,1]);
+    expect(await page.getByTestId('proposals').textContent()).toBe(' deleteContentBackward');
+    await page.keyboard.press('ControlOrMeta+z');
+    expect(await state(field)).toEqual(['> > ',4,4]);
+  }),30000);
+
 test.each(engines)('%s: a quoted line without text shows its bars in place of its markers',engine=>
   withPage(engine,notes,async page=>{
     const field=await editor(page);
@@ -164,11 +232,20 @@ test.each(engines)('%s: a quoted line without text shows its bars in place of it
     // Source in a block of code keeps its sign.
     await put(field,'```\n>\n```',0);
     expect((await lines())[1]).toEqual([null,'>\n',false]);
+    // Undo restores the last space typed, even though the bars hide it.
+    await put(field,'',0);
+    await page.keyboard.type('> > ');
+    await page.keyboard.press('Backspace');
+    expect(await state(field)).toEqual(['>',1,1]);
+    await page.keyboard.press('ControlOrMeta+z');
+    expect(await state(field)).toEqual(['> > ',4,4]);
     for(const [value,start,keys,after] of [
       ['> a\n>\n> b',5,['c'],['> a\n>c\n> b',6,6]],
       ['> a\n>\n> b',5,['Backspace'],['> a\n\n> b',4,4]],
       ['> a\n> > \n> b',8,['Backspace'],['> a\n>\n> b',5,5]],
       ['> > ',4,['Backspace'],['>',1,1]],
+      ['>',1,['Backspace'],['',0,0]],
+      ['> > \nnext',4,['Backspace'],['>\nnext',1,1]],
       ['>',1,['c'],['>c',2,2]],
       ['> a\n>\n> b',3,['Delete'],['> a\n> b',3,3]],
       ['> a\n>\n> b',8,['Backspace'],['> a\n> b',4,4]],
@@ -177,8 +254,24 @@ test.each(engines)('%s: a quoted line without text shows its bars in place of it
     ]){
       await put(field,value,start);
       for(const key of keys)await page.keyboard.press(key);
-      expect((await state(field)).slice(0,2),JSON.stringify([value,start,keys])).toEqual(after.slice(0,2));
+      const label=JSON.stringify([value,start,keys]);
+      expect(await state(field),label).toEqual(after);
+      if(keys[0]==='Backspace'){
+        await page.keyboard.press('ControlOrMeta+z');
+        expect(await state(field),label+' undone').toEqual([value,start,start]);
+      }
     }
+    // Canceling the key must suppress even the proposal to delete.
+    await put(field,'> ',2);
+    const proposals=page.getByTestId('proposals'),prior=await proposals.textContent();
+    await page.keyboard.press('Backspace');
+    expect(await state(field)).toEqual(['> ',2,2]);
+    expect(await proposals.textContent()).toBe(prior);
+    await page.getByRole('button',{name:'Refuse'}).click();
+    await put(field,'>',1);
+    await page.keyboard.press('Backspace');
+    expect(await proposals.textContent()).toBe(prior+' deleteContentBackward');
+    expect(await state(field)).toEqual(['>',1,1]);
   }),30000);
 
 test.each(engines)('%s: a selection across a table reads as its copied text',engine=>
@@ -479,19 +572,28 @@ test.each(engines)('%s: a block handle works in a dialog over an inert page and 
     await page.getByRole('button',{name:'Box'}).click();
     await caret(boxed,1);
     await handle.waitFor();
-    // The dialog redraws while the menu is open, and the menu stays.
+    // On the first frame with the moved block, a press beside it must hit the handle.
+    await boxed.evaluate(n=>n.addEventListener('input',()=>{
+      n.moved=new Promise(resolve=>requestAnimationFrame(()=>{
+        const button=document.querySelector('button[aria-label="Move block"]');
+        const box=button?.getBoundingClientRect();
+        const line=n.createValueRange(n.selectionStart,n.selectionEnd).getBoundingClientRect();
+        const hit=box&&document.elementFromPoint(box.x+box.width/2,line.y+line.height/2);
+        resolve([n.value,hit===button]);
+      }));
+    }));
+    const moved=()=>boxed.evaluate(n=>n.moved);
     await click(handle);
     await click(page.locator('[role=menuitem]',{hasText:'down'}));
-    expect(await boxed.evaluate(n=>n.value)).toBe('Second\n\nFirst');
+    expect(await moved()).toEqual(['Second\n\nFirst',true]);
     await page.getByText('Moved',{exact:true}).waitFor();
-    expect(await handle.isVisible()).toBe(true);
     // Dragged over the first block again.
     const from=await handle.boundingBox(),top=await boxed.boundingBox();
     await page.mouse.move(from.x+12,from.y+12);
     await page.mouse.down();
     await page.mouse.move(from.x+40,top.y+3,{steps:8});
     await page.mouse.up();
-    expect(await boxed.evaluate(n=>n.value)).toBe('First\n\nSecond');
+    expect(await moved()).toEqual(['First\n\nSecond',true]);
     await caret(boxed,1);
     const heard=await page.getByTestId('heard').textContent();
     await tab(['Tab','Move block'],['Shift+Tab','Boxed'],['Tab','Move block'],['ArrowDown',null]);

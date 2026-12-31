@@ -1,4 +1,4 @@
-check = "cargo test -p exact-linux --features frames --test frames"
+check = "cargo test -p exact-linux --features frames --lib --test frames"
 
 gate = false
 platform = "linux"

@@ -1,5 +1,6 @@
 //! What the events of a plan ask of the page.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
     let mut kinds: Vec<_> = plan.handlers.iter().map(|handler| handler.event).collect();
@@ -208,6 +209,39 @@ pub(crate) fn root_capture(plan: &Plan) -> bool {
 }
 
 pub(crate) const ROOT_CAPTURE: &str = "if(row.event[1]==='Capture')n._keyCapture=run;";
+
+/// The DOM events that reach the app's actions through an element, a drag before it can drop.
+pub(crate) fn heard(plan: &Plan) -> BTreeSet<&'static str> {
+    let mut heard: BTreeSet<_> = (plan.handlers.iter())
+        .filter_map(|h| match disposition(h.event) {
+            Disposition::Lowered(row) => matches!(
+                row.attachment,
+                Attachment::Listener
+                    | Attachment::Frame
+                    | Attachment::Clipboard
+                    | Attachment::Pointer
+                    | Attachment::EveryPointer
+            )
+            .then_some(row.dom),
+            _ => None,
+        })
+        .collect();
+    if ["dragenter", "dragleave", "drop"]
+        .iter()
+        .any(|e| heard.contains(e))
+    {
+        heard.extend(["dragenter", "dragover"]);
+    }
+    heard
+}
+
+/// Whether an action hears the window itself. A window calls no listener that is added while it
+/// sends the event.
+pub(crate) fn hears_window(plan: &Plan) -> bool {
+    (plan.handlers.iter()).any(|h| {
+        matches!(disposition(h.event), Disposition::Lowered(row) if row.attachment == Attachment::Window)
+    })
+}
 
 pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)

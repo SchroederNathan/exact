@@ -3,6 +3,9 @@ use super::display::Travel;
 use super::interaction::Amount;
 use super::*;
 
+/// How far the page moves for each pixel of a touchpad: `MAGIC_SCROLL_FACTOR` of GTK's scrolled
+/// window.
+const TOUCHPAD: f32 = 2.5;
 /// How quickly a moving page slows, per second.
 const FRICTION: f64 = 4.;
 /// Only motion this recent sets the speed, in milliseconds.
@@ -70,9 +73,10 @@ impl Model {
         if travel.notches != 0. && !travel.finger {
             self.scroll_by(x, y, Amount::Notches(travel.notches));
         } else if travel.pixels != 0. {
-            let port = self.scroll_by(x, y, Amount::Pixels(travel.pixels));
+            let pixels = travel.pixels * TOUCHPAD;
+            let port = self.scroll_by(x, y, Amount::Pixels(pixels));
             if travel.finger {
-                self.fingers.add(travel.time, travel.pixels.into(), port);
+                self.fingers.add(travel.time, pixels.into(), port);
             }
         }
         if travel.ended {

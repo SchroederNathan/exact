@@ -417,6 +417,51 @@ return seen;
     assert_eq!(run_number_call(&mut carrier, "run").unwrap(), 142.0);
 }
 
+unsafe extern "C" fn direct_slow(_: *const abi::DirectArg, _: *mut c_void) -> i32 {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    7
+}
+
+#[test]
+fn time_in_a_compiled_function_does_not_stop_the_script() {
+    let trailer = DirectTrailer {
+        tables: vec![],
+        functions: vec![fail_spec()],
+    };
+    for (then, expected) in [("", Some(14.0)), ("for (;;) {}", None)] {
+        let js = format!(
+            r#"
+import {{ failCode }} from "exact:app";
+function run() {{
+let seen = 0;
+for (let i = 0; i < 2; i++) try {{ failCode(0); }} catch (e) {{ seen += e.code; }}
+{then}
+return seen;
+}}
+"#
+        );
+        let ibc = compile_direct_ibc(&js, &trailer);
+        let lib = make_library(vec![(
+            "failCode".into(),
+            fail_spec().digest(),
+            direct_slow as *const c_void,
+        )]);
+        let config = EngineConfig {
+            runaway_timeout_ms: 200,
+            ..EngineConfig::default()
+        };
+        let mut carrier = IbexAppCarrier::from_plan(number_plan("run"), ibc, config)
+            .unwrap()
+            .with_direct_libraries(vec![lib])
+            .unwrap();
+        assert_eq!(
+            run_number_call(&mut carrier, "run").ok(),
+            expected,
+            "{then}"
+        );
+    }
+}
+
 #[test]
 fn open_check_refuses_missing_or_mismatched_direct_function_and_unbound_host() {
     let trailer = DirectTrailer {
@@ -527,8 +572,20 @@ fn bench_direct_overhead() {
         unsafe {
             let handle = libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW);
             assert!(!handle.is_null(), "dlopen failed for {path}");
-            let sym = libc::dlsym(handle, c"exact_library_app".as_ptr());
-            let entry: abi::Entry = if !sym.is_null() {
+            let sym = [
+                c"exact_library_rust",
+                c"exact_library_c",
+                c"exact_library_cpp",
+                c"exact_library_zig",
+                c"exact_library_laser",
+                c"exact_library_blood",
+            ]
+            .into_iter()
+            .find_map(|name| {
+                let p = libc::dlsym(handle, name.as_ptr());
+                (!p.is_null()).then_some(p)
+            });
+            let entry: abi::Entry = if let Some(sym) = sym {
                 core::mem::transmute(sym)
             } else {
                 #[repr(C)]
@@ -539,7 +596,7 @@ fn bench_direct_overhead() {
                 let libs_sym = libc::dlsym(handle, c"exact_app_libraries".as_ptr());
                 assert!(
                     !libs_sym.is_null(),
-                    "missing exact_library_app or exact_app_libraries"
+                    "missing exact_library_<lang> or exact_app_libraries"
                 );
                 let get_libs: extern "C" fn() -> *const AppLibs = core::mem::transmute(libs_sym);
                 let libs = &*get_libs();

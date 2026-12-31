@@ -17,6 +17,11 @@ const FAR: f64 = (1 << 28) as f64;
 pub struct Pose(pub(crate) [f64; 6]);
 
 impl Pose {
+    /// The six numbers, for a renderer of its own.
+    pub fn matrix(self) -> [f64; 6] {
+        self.0
+    }
+
     /// Move the local origin to the box's corner in the enclosing layer.
     fn placed(self, x: f64, y: f64) -> Self {
         let [a, b, c, d, e, f] = self.0;
@@ -119,6 +124,8 @@ pub(super) struct Layer {
     covers: Option<super::fields::Covers>,
     #[cfg(feature = "pages")]
     pages: Vec<super::PageBox>,
+    #[cfg(feature = "desktop-video")]
+    video: Option<super::VideoBox>,
 }
 
 /// The first target of each kind inside a layer or a rounded clip.
@@ -188,6 +195,15 @@ impl Targets {
     }
 }
 
+/// The part of the frame where a posed box shows.
+#[cfg(feature = "drawn-elsewhere")]
+pub(super) fn seen(pose: Pose, node: &exact_scene::Node, from: &Inherited) -> Rect {
+    let (x, y) = (from.origin.0 + node.x, from.origin.1 + node.y);
+    let turned = pose.placed(x.into(), y.into());
+    let whole = turned.around(Rect::snap(x, y, node.width, node.height));
+    whole.intersect(from.clip.rect)
+}
+
 /// Draw what follows into a layer, until [`close`].
 pub(super) fn open(
     pose: Pose,
@@ -246,6 +262,8 @@ pub(super) fn open(
         covers: out.covers.take(),
         #[cfg(feature = "pages")]
         pages: std::mem::take(&mut out.pages),
+        #[cfg(feature = "desktop-video")]
+        video: out.video.take(),
     };
     native.set_grid(grid);
     from.posed = true;
@@ -341,6 +359,10 @@ pub(super) fn close(layer: Layer, out: &mut Painted, native: &mut impl Native) {
     {
         out.pages = layer.pages;
     }
+    #[cfg(feature = "desktop-video")]
+    {
+        out.video = layer.video;
+    }
     let Some((_, back)) = layer.back else {
         return;
     };
@@ -353,14 +375,9 @@ pub(super) fn close(layer: Layer, out: &mut Painted, native: &mut impl Native) {
     if shown.is_empty() {
         return;
     }
-    #[cfg(feature = "native-fields")]
+    #[cfg(any(feature = "native-fields", feature = "desktop-video"))]
     if let Some(layout) = Pose::pixels(layer.grid).inverse() {
-        let drawn = layout.around(shown);
-        if let Some(covers) = &mut out.covers {
-            covers.add(drawn);
-        }
-        #[cfg(feature = "pages")]
-        super::pages::cover(&mut out.pages, drawn);
+        out.cover_native(layout.around(shown));
     }
     let mut words = vec![0; shown.w as usize * shown.h as usize];
     let [a, b, ..] = back.0;

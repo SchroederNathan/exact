@@ -241,9 +241,9 @@ impl CapSecResolver {
     }
 }
 
-/// A script's time limit stops a loop that never ends. Waiting for a server or sending
-/// a file does not count.
-fn exclude_wait(vm: &mut Vm, began: Instant) {
+/// A script's time limit stops a loop that never ends. Waiting for a server, sending a file
+/// or running a compiled function does not count.
+pub(crate) fn exclude_wait(vm: &mut Vm, began: Instant) {
     if let Some(deadline) = vm.deadline() {
         vm.set_deadline(deadline.checked_add(began.elapsed()));
     }

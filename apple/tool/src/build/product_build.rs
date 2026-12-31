@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<Option<Product>> {
+pub(super) fn link(
+    inputs: BuildInputs<'_>,
+    mut action: BuildAction<'_>,
+) -> Result<Option<Product>> {
     let BuildInputs {
         options,
         app,
@@ -51,7 +54,8 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
     let share_code = share_handler
         .map(|handler| {
             let ((_, map), ..) = compiled.as_ref().expect("checked share target");
-            share_target::compile(*handler, map, development).map_err(Failure::check)
+            let checked_app = app_bytecode.is_some() && app_dir.join("app.ts").is_file();
+            share_target::compile(*handler, map, development, checked_app).map_err(Failure::check)
         })
         .transpose()?;
     let unpublished = embedded || compile_only || reference;
@@ -137,6 +141,7 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
     own.config.clipboard_writer |=
         (dynamic_core && !own.module_host) || resident.is_some_and(|recipe| recipe.live);
     own.config.sounds |= resident.is_some_and(|recipe| recipe.live);
+    own.config.uniform |= resident.is_some_and(|recipe| recipe.uniform);
     let mut typography = reloadable;
     let mut catalogue = String::new();
     let mut piece = "session";
@@ -195,10 +200,21 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
     let hooks = if let Some(((plan, map), bytes, vector_data)) = compiled {
         let vectors = vector_data.is_some();
         let vector_acceptance = vectors && development && app.starts_with("apple-vectors");
-        publication::stage_vectors(&bundle, vector_data.as_deref())?;
+        if let BuildAction::Embed { swift, .. } = &mut action {
+            let documents = reader::uikit_documents(&plan, app_dir).map_err(Failure::check)?;
+            swift.resources = EmbeddedSwift::bundle_resources(&plan, Some(&map), documents)
+                .map_err(Failure::check)?;
+            if let Some(data) = vector_data {
+                swift.resources.insert(exact_delivery::VECTORS.into(), data);
+            }
+        } else {
+            publication::stage_vectors(&bundle, vector_data.as_deref())?;
+            reader::stage(&plan, app_dir, &bundle)?;
+            exact_apple_stamp::drag_files::stage_ios_file_reads(&bundle, &plan, &map)
+                .map_err(Failure::check)?;
+        }
         exact_module_schema::local::check_apple_client(&plan, &manifest.json, &identifier)
             .map_err(Failure::check)?;
-        reader::stage(&plan, app_dir, &bundle)?;
         if vectors {
             sources.push(root().join("apple/vectors/Host.swift"));
             sources.swift(vector_acceptance, "tool/tests/vectors/Checks");
@@ -217,8 +233,6 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         )?;
         hooks.images = images;
         hooks.image_events = image_events;
-        exact_apple_stamp::drag_files::stage_ios_file_reads(&bundle, &plan, &map)
-            .map_err(Failure::check)?;
         hooks.select_plan_readers(&plan, &own, simulator_checks);
         let accessibility_fixture = hooks.select_fixtures(app, options, is_resident, &mut sources);
         hooks.sdui = selection::sdui(&plan);
@@ -325,9 +339,7 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             dialogs.map_or((false, false), |dialog| (dialog.commands, dialog.guards));
         hooks.alerts |= flags.dialog_commands;
         hooks.accessibility |= hooks.alerts;
-        if exact_core_plan::show_file_required(&plan)
-            && !standalone_drawing(&manifest.json, !app_worlds.is_empty())
-        {
+        if exact_core_plan::show_file_required(&plan) && !standalone_drawing(&manifest.json) {
             return Err(Failure::check(sharing::SHOW_FILE.1));
         }
         let mut commands = sharing::select(&plan, canvas, origin.is_some(), reloadable)
@@ -415,6 +427,7 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         sources.swift(hooks.surface_editor, "surface/swift/SurfaceDraft");
         sources.swift(hooks.surface_editor, "surface/swift/TouchEditor");
         hooks.surface_colours = reloadable || plan.has_surface_colors();
+        hooks.surface_platform = reloadable || surface_platform(&plan, "ios");
         hooks.shaders = has_shader(&plan);
         hooks.surface_events =
             hooks.surfaces && (reloadable || hooks.canvas_capture || hears_surfaces(&plan));
@@ -534,15 +547,14 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             sources.sidebar_delegate(owner.sidebar);
         }
         let mut delivery_header = String::new();
-        delivery_json =
-            delivery::prepare(app_dir, &mut delivery_header, &mut sources, &own.packages)?;
-        delivery_json = delivery::record_ios_needs(
-            &bundle,
-            delivery_json,
-            &plan,
-            app_dir,
-            &manifest,
-            own.config.app_secrets || origin.as_ref().is_some_and(|app| app.account_secrets),
+        let secrets =
+            own.config.app_secrets || origin.as_ref().is_some_and(|app| app.account_secrets);
+        delivery_json = delivery::prepare_ios(
+            (&bundle, app_dir),
+            (&plan, &manifest),
+            &own.packages,
+            (secrets, app_code),
+            (&mut delivery_header, &mut sources),
         )?;
         own.config.uikit.delivery_check = delivery_json.is_some();
         own.config.update_refusals = exact_core_plan::host_facts::reads_delivery_refusal(&plan);
@@ -554,9 +566,7 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         {
             return Err(message.into());
         }
-        // Only the account door can share one writer between scenes.
-        multiple_scenes = publication::supports_multiple_scenes(&plan)
-            && origin.as_ref().is_none_or(|o| o.account.is_some());
+        multiple_scenes = publication::supports_multiple_scenes(&plan);
         // A header that the bar shows needs a view to hide it in the page.
         let appearance = hooks.select_appearance(
             &plan,
@@ -598,13 +608,22 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         if let Some(origin) = &origin {
             origin.check_view(text_styles, scroll || reports)?;
         }
-        let clock = enabled(selection::clock);
+        let saves = simulator_dev
+            && matches!(action, BuildAction::LinkInteractive(_))
+            && own.is_core()
+            && !canvas
+            && !multiple_scenes
+            && !hooks.shaders
+            && origin.is_none()
+            && own.config.queries.is_none()
+            && !own.config.uniform;
+        let clock = saves || enabled(selection::clock);
         // Collection openers and wake handlers already lend a live clock.
         let elapsed_only =
             origin.is_none() && !clock && exact_engine_origin::reads_elapsed_clock(&plan);
         selected_inputs = if canvas {
             None
-        } else if reloadable {
+        } else if reloadable || saves {
             Some(CapturedInputs::CLOCK_SHOWN)
         } else {
             captured_inputs::CapturedInputs::for_plan(
@@ -695,9 +714,6 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             textarea && (markdown || hooks.selection_actions),
             "selection/EditMenu",
         );
-        if paragraphs {
-            registry += include_str!("../../../swift/InlineParagraph.swift");
-        }
         swift_link::select_system_bars(&mut sources, &plan, reloadable && native_hints);
         hooks = swift_hooks::SwiftHooks {
             owner,
@@ -710,6 +726,8 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             ibex_carrier,
             app_code,
             app_code_loaded: app_code && simulator && development,
+            app_services: own.config.app_services,
+            app_group: swift_hooks::app_group_id(&manifest.json),
             secret_unlocks: own.config.app_secrets && own.packages.local_auth(),
             rust_queries: own.config.queries.is_some(),
             app_http,
@@ -736,6 +754,7 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         own.config.uikit.sheet_stops = hooks.sheet_stops;
         own.config.uikit.activities &= declares_activities;
         let worker_engine = !embedded
+            && !saves
             && hooks.worker_engine_enabled(
                 app_dir,
                 own.is_core() && !own.has_companions(),
@@ -797,8 +816,8 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             buttons.emit(worker_engine, &mut sources, &mut header, &mut registry);
         }
         let archives = (session_archive, canvas_config);
-        if let Some(app) = origin.as_ref().filter(|app| app.account.is_some()) {
-            account_origin::link_wall_clock(app.archive, &mut header, &mut registry);
+        if account {
+            account_origin::link_wall_clock(&plan, &mut header, &mut registry);
         } else {
             own.emit_wall_clock(archives, worker_engine, &mut header, &mut registry);
         }
@@ -881,9 +900,6 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
                 false,
                 hooks.state_only_scene,
             );
-            if hooks.resizable_split() || hooks.hides_panes() {
-                selected.emit_split_width(&mut header, &mut registry);
-            }
         }
         sources.swift(
             flags.authored_inert && !hooks.accessibility,
@@ -907,6 +923,13 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             None => format!("exact_session_create{style}"),
         };
         let origin_prefix = origin.as_ref().map(origin::Origin::view_prefix);
+        if hooks.resizable_split() || hooks.hides_panes() {
+            if let Some(prefix) =
+                origin_prefix.or_else(|| captured_inputs.map(CapturedInputs::prefix))
+            {
+                CapturedInputs::emit_split_width(prefix, &mut header, &mut registry);
+            }
+        }
         if let Some(prefix) = origin_prefix {
             let host = origin::HostCalls::of(
                 native_input,
@@ -915,6 +938,9 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
                 hooks.state_only_scene,
             );
             host.bind(prefix, &mut header, &mut registry);
+            if hooks.local_collection && navigation {
+                origin_product::navigation(&mut header, &mut registry, hooks.account_windows);
+            }
         }
         if placement {
             let (publisher, prefix) = match (origin_prefix, captured_inputs) {
@@ -1139,16 +1165,15 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             .keys()
             .any(|key| key.starts_with("UIApplicationShortcutItems"));
         hooks.prepare_background(
+            app_dir,
             &identifier,
             &manifest,
             &plan,
             app_bytecode.as_deref(),
             own.packages.launches(),
+            &mut header,
+            &mut sources,
         )?;
-        if app_http && !hooks.background_tasks.is_empty() {
-            header += http_links::WAKE_HTTP_HEADER;
-            sources.swift(true, "background/WakeHTTP");
-        }
         hooks.select_image_readers(&plan, reloadable);
         hooks.link_images(
             &own.config,
@@ -1184,9 +1209,14 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         );
         push_answers::link(&manifest, &identifier, &mut registry, &mut sources)?;
         sources.applier_sources(&hooks, app == "notes");
-        if own.phone {
+        own.config.uikit.simulator_saves = saves;
+        if own.phone || own.config.uikit.simulator_saves {
             reject_if!(worker_engine || piece != "inputs" => "Phone saves require the direct clock and shown-input session.");
-            sources.swift(true, "phone/PhoneSaves");
+            sources.swift(true, "phone/SessionSaves");
+            sources.swift(
+                true,
+                swift(own.phone, "phone/PhoneSaves", "phone/SimulatorSaves"),
+            );
             header += "bool exact_phone_save(void *, const uint8_t *, size_t, const uint8_t *, size_t);\n";
         }
         if hooks.checks_script() {
@@ -1202,6 +1232,10 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         own.link_companions(app_dir, &manifest, &plan, &mut registry, &mut sources)?;
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);
+        if hooks.animation_start {
+            header += &format!("double {prefix}clock_origin(void *);\n");
+            registry += &format!("let animationClockOrigin = {prefix}clock_origin\n");
+        }
         if own.config.uikit.delivery_check {
             if worker_engine || canvas {
                 header += "size_t exact_apple_check_update(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);\n";
@@ -1277,17 +1311,26 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
             );
         }
         if let Some(target) = app_target {
-            share_target::link(&target.json, &identifier, &mut registry, &mut sources);
+            share_target::link(
+                &target.json,
+                &identifier,
+                share_code.as_ref(),
+                &mut registry,
+                &mut sources,
+            );
         }
         registry += world::motion_stub(&app_worlds);
         motion::link(
             &hooks,
-            &own.config,
+            &own,
             companion,
             &mut header,
             &mut registry,
             &mut sources,
         );
+        let uikit = &own.config.uikit;
+        let vector_flags = (embedded && hooks.vectors)
+            .then(|| vectors::reader(uikit, &hooks, false, &mut sources, &mut registry));
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
@@ -1301,9 +1344,14 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         scene_headers::write(&out, headers, own.is_tier2(), &hooks, &mut sources)?;
         sources.extend(appliers.map(|file| root().join("apple").join(file)));
         hooks.attach_window_sources(&mut sources);
+        hooks.attach_scene_fixture(app, simulator_checks, &mut sources);
         link_moments(&out, &mut sources).map_err(|e| e.to_string())?;
         if let BuildAction::Embed { swift, .. } = action {
+            own.config.catalogue = catalogue;
             swift.finish(&out, &own, &hooks, &flags, captured_inputs, sources)?;
+            swift.defines.extend(
+                swift_flags::selected(vector_flags.into_iter().flatten()).map(str::to_owned),
+            );
             return Ok(None);
         }
         if development {
@@ -1322,7 +1370,8 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
                 || images::declared(&manifest)
                 || own.packages.writes_clipboard_image()
                 || selection::drag_assets(&plan)
-                || exact_module_schema::local::maps::has_layers(&plan),
+                || exact_module_schema::local::maps::has_layers(&plan)
+                || own.config.app_services.files,
         )?;
         given.omit_shader_sources(&bundle)?;
         haptics.stage(&bundle)?;
@@ -1373,7 +1422,11 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
         swift_hooks::SwiftHooks::without_a_plan(typography, native_hints, is_resident)
     };
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
-    let keeps = simulator_dev && matches!(action, BuildAction::LinkPath { core: true, .. });
+    let keeps = simulator_dev
+        && matches!(
+            action,
+            BuildAction::LinkPath { core: true, .. } | BuildAction::LinkInteractive(_)
+        );
     let drawing = (&app_worlds, &given);
     let target = (!compile_only).then(|| catalogue::target(simulator));
     let keep_world = keeps && own.packages.selected();
@@ -1422,6 +1475,7 @@ pub(super) fn link(inputs: BuildInputs<'_>, action: BuildAction<'_>) -> Result<O
                 &out,
                 options,
                 (&catalogue, target, piece),
+                resident,
                 &minimum_os,
             )?,
             two_contacts: !contact_surfaces.is_empty(),

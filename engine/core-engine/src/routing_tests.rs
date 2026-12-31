@@ -1198,3 +1198,5 @@ mod requests_tests;
 #[cfg(exact_native)]
 mod search_tab_tests;
 mod split_tests;
+#[cfg(all(exact_native, exact_visible_visits))]
+mod visible_tests;

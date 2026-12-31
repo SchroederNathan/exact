@@ -2,6 +2,7 @@
 use crate::{bundle_error, BuildError, BuildMode};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// Explicit public configuration embedded in the bundle. Never supply secrets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -28,29 +29,28 @@ impl PublicEnv {
         }
     }
 
-    /// Count settings used by a second entry without bundling it into this one.
-    pub fn include_reads(&mut self, app: &std::path::Path, entry: &str) -> Result<(), BuildError> {
-        if !self.settings.is_empty() && app.join(entry).is_file() {
-            let mut roots = crate::snapshot::PackageRoots::default();
-            let other = crate::snapshot::stage(app, entry, None, Some(&mut roots), None)?;
-            self.contract_reads.extend(other.work.env_reads);
-        }
-        Ok(())
+    pub(super) fn check(
+        &self,
+        app: &Path,
+        entry: &str,
+        reads: &BTreeSet<String>,
+    ) -> Result<(), BuildError> {
+        check_settings(
+            app,
+            entry,
+            &self.settings,
+            reads,
+            |key| self.contract_reads.contains(key),
+            None,
+        )
     }
 
-    pub(super) fn declarations<'a>(
-        &self,
-        reads: &BTreeSet<String>,
-        types: &'a str,
-    ) -> Result<Cow<'a, str>, BuildError> {
-        check_settings(&self.settings, reads, |key| {
-            self.contract_reads.contains(key)
-        })?;
+    pub(super) fn declarations<'a>(&self, types: &'a str) -> Cow<'a, str> {
         let mut types = Cow::Borrowed(types);
         if !self.settings.is_empty() {
             declare_settings(types.to_mut(), &self.settings);
         }
-        Ok(types)
+        types
     }
 
     /// Accept an ASCII identifier of at most 128 bytes and a value of at most
@@ -132,9 +132,12 @@ pub(super) fn declare_settings(types: &mut String, settings: &BTreeMap<String, O
 }
 
 pub(super) fn check_settings(
+    app: &Path,
+    current: &str,
     settings: &BTreeMap<String, Option<String>>,
     reads: &BTreeSet<String>,
     contract_read: impl Fn(&str) -> bool,
+    mut probes: Option<&mut BTreeSet<PathBuf>>,
 ) -> Result<(), BuildError> {
     if reads.contains("") {
         return Err(bundle_error(
@@ -144,10 +147,40 @@ pub(super) fn check_settings(
     if let Some(key) = reads.iter().find(|key| !settings.contains_key(*key)) {
         return Err(bundle_error(format!("Declare {key} in app.json env")));
     }
-    if let Some(key) = settings
+    let mut unread: Vec<_> = settings
         .keys()
-        .find(|key| !reads.contains(*key) && !contract_read(key))
-    {
+        .filter(|key| !reads.contains(*key) && !contract_read(key))
+        .collect();
+    // One manifest covers all hosts. Only stage another entry if it could explain an
+    // unread setting, and keep the current entry's reads from its original snapshot.
+    for entry in ["app.ts", "share.ts", "watchos.ts"] {
+        if unread.is_empty() {
+            break;
+        }
+        if entry == current {
+            continue;
+        }
+        let path = app.join(entry);
+        if let Some(paths) = &mut probes {
+            paths.insert(path.clone());
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let staged = crate::snapshot::stage(
+            app,
+            entry,
+            None,
+            Some(&mut Default::default()),
+            probes.as_deref_mut(),
+        )
+        .map_err(|mut error| {
+            error.message = format!("{entry}: {}", error.message);
+            error
+        })?;
+        unread.retain(|key| !staged.work.env_reads.contains(*key));
+    }
+    if let Some(key) = unread.first() {
         return Err(bundle_error(format!(
             "Remove unused {key} from app.json env"
         )));

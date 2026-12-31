@@ -225,12 +225,15 @@ export function staticPublication(dist) {
         && files.has(file.replace('index.mjs', worker))))) {
     throw Error('Invalid recorded app worker');
   }
+  // An inline Markdown parser has no Wasm file in the inventory. Older
+  // readers always included it, even when they also declared a worker.
+  const readerWasm = !!reader && !(worker && result.reader_wasm === false);
   const localWorkers = result.local_workers ?? false;
   const holds = directory => [...files.keys()].some(file => file.startsWith(directory));
   // A world whose build is not finished has only its marker.
   const worlds = [...files.keys()].some(file => /^worlds\/([0-9a-f]{64}\/worker\.mjs|ready\/[0-9a-f]{64}\.json)$/.test(file));
   if (localWorkers !== false && (localWorkers !== true || !worlds && (!holds('exact-pkg/local/')
-      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/')))) {
+      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/') && !holds('exact-pkg/image-decoder/')))) {
     throw Error('Invalid recorded local workers');
   }
   // The build records the policies of pages with server-driven views in a file of the site.
@@ -253,7 +256,7 @@ export function staticPublication(dist) {
         || /; worker-src 'self'[ ;]/.test(policy) !== (!!worker && !plain.has(file) || localWorkers || ['exact-offline.js', 'exact-oauth-worker.js', 'exact-pkg/notifications/push-worker.js'].some(file => files.has(file)))
         || (worker && loadsBlobs(policy))
         || /; worker-src [^;]*blob:;/.test(policy) !== rust
-        || !(unfinished && !wasm) && policy.includes(" 'wasm-unsafe-eval'") !== (rust || wasm || !!reader && !plain.has(file))) {
+        || !(unfinished && !wasm) && policy.includes(" 'wasm-unsafe-eval'") !== (rust || wasm || readerWasm && !plain.has(file))) {
       throw Error('Invalid recorded policy for ' + file);
     }
   }
@@ -374,7 +377,14 @@ export function staticPublication(dist) {
       }
       if (maps.length !== 1) throw Error(source + ' must appear once');
       const {imports, integrity, ...other} = JSON.parse(maps[0].body);
-      const {'regions/': prefix, 'regions/url': url, ...site} = imports ?? {};
+      const {'regions/': prefix, 'regions/url': url, 'regions/app': app, ...site} = imports ?? {};
+      if (app !== undefined) {
+        if (!result.regions?.data || typeof app !== 'string'
+            || !/^\/(?:assets\/app\.[a-f0-9]{12}(?:\/m0)?|exact-app-modules\/[a-f0-9]{12}\/index)\.mjs$/.test(app)) {
+          throw Error(source + ' has an invalid app module');
+        }
+        inventoried(app.slice(1), source);
+      }
       if (prefix !== '/regions/' || (maps[0].inHead && result.head_policies
           ? !validSiteMap({...other, imports: site})
           : Object.keys(other).length || Object.keys(site).length)) {

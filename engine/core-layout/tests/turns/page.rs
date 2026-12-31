@@ -231,6 +231,8 @@ impl Page {
         let shared = Rc::new(sized(6., 5. + turn as f32));
         let added = self.job.txn_insert_shared(Some(root), shared.clone());
         self.job.txn_set_shared_style(self.spare, shared);
+        let window = self.job.txn_insert(None, sized(90., 50.));
+        assert!(self.job.txn_resize_root(window, [80. + turn as f32, 50.]));
         self.job.txn_insert(Some(added), sized(2., 2.));
         self.job.txn_reparent(self.spare, self.above, 0);
         self.job.txn_set_text(added, String::new());

@@ -3,6 +3,8 @@
 use super::bare_actions::{shares_alike, uses};
 use super::framed_bodies::lowered_for;
 use super::{accepted, assert_both_refused, compare, compile_both_source, Outcome};
+use exact_kernel_style::NodeType;
+use exact_plan::Plan;
 
 const LISTS: &str = r#"component App:
   state end = false
@@ -102,9 +104,9 @@ fn a_scroller_that_reads_its_place_stays_inline() {
         ),
         ("bounded by the call", two, "    scroll flex=n:\n      text `${n}`\n"),
         (
-            "a window of rows",
+            "a window sized by the parent",
             two,
-            "    list virtualized=true height=90:\n      for i in [n] key=i:\n        text `${i}`\n",
+            "    list virtualized=true flex=1:\n      for i in [n] key=i:\n        text `${i}`\n",
         ),
         (
             "a grouped list",
@@ -122,20 +124,6 @@ fn a_scroller_that_reads_its_place_stays_inline() {
         assert!(shared.component_uses.is_empty(), "{name}: {:?}", uses(&shared));
         assert_eq!(shared.encode(), inline.encode(), "{name}");
     }
-    let children = r#"component App:
-  view:
-    column:
-      Box():
-        text "a"
-      Box():
-        text "b"
-component Box:
-  slot
-  view:
-    list height=90:
-      children
-"#;
-    assert!(accepted(children).0.component_uses.is_empty());
 }
 
 #[test]
@@ -233,10 +221,8 @@ else:
     children
     view height=1 intersect=seen";
 
-/// The web shares a body whose scroller holds the `children` of each call. A native host reads
-/// the list of a row from the plan, so its calls stay inline.
 #[test]
-fn children_in_a_scroller_share_its_body_on_the_web() {
+fn children_in_a_scroller_share_its_body() {
     let list = "list id=id height=90 position=\"relative\" LOOK:\n  children";
     let scroll = "scroll max-height=90 position=\"relative\":\n  column:\n    children";
     let own = VIRTUALIZER.replace("id=id", "id=id listStyle=\"none\"");
@@ -256,20 +242,160 @@ fn children_in_a_scroller_share_its_body_on_the_web() {
         (scroll, &shared_rows, 4, 2),
     ] {
         let source = boxes(body, children);
-        let (shared, inline) = lowered_for(&source, true);
         let mut expected = vec![("Box", calls), ("Row", rows)];
         expected.retain(|(_, count)| *count > 0);
-        assert_eq!(uses(&shared), expected, "{body}");
+        let tests = contract_syntax::parse(&source).unwrap().tests;
+        for web in [true, false] {
+            let (shared, inline) = lowered_for(&source, web);
+            assert_eq!(uses(&shared), expected, "{body}");
+            let plans = (Outcome::Accepted(shared), Outcome::Accepted(inline));
+            assert!(compare(body, plans, &tests).unwrap() > 0, "{body}");
+        }
+    }
+}
+
+/// A viewer that draws its `children` beside a `scroll`, which calls components directly.
+const VIEWER: &str = r#"component Viewer:
+  props:
+    id: string
+    found: bool = true
+    art: string? = none
+    like: action
+  slot
+  state sheet = true
+  action toggle:
+    sheet = !sheet
+  view:
+    row position="relative" height=150:
+      column width="100%" height="100%":
+        if found:
+          button "Like" press=like appearance="none" testId=`${id}-like`
+          children
+        else:
+          Loading()
+        button "Sheet" press=toggle appearance="none" testId=`${id}-sheet`
+        if sheet:
+          scroll height=80:
+            match art:
+              case some(item):
+                scroll height=40:
+                  Info(art=item)
+              case none:
+                view
+            Comments(target=id)
+component Loading:
+  view:
+    text "loading"
+component Info(art: string):
+  view:
+    column:
+      text art
+component Comments(target: string):
+  state open = false
+  action flip:
+    open = !open
+  view:
+    column:
+      button "Comments" press=flip appearance="none" testId=`${target}-comments`
+      if open:
+        text target
+"#;
+
+#[test]
+fn components_directly_in_a_scroll_share_their_bodies() {
+    let source = format!(
+        r#"component App:
+  state log = ""
+  action like(id: string):
+    log = `${{log}}${{id}} `
+  view:
+    column:
+      text log
+      Viewer(id="a", art=some("one"), like=like("a")):
+        text "one"
+      Viewer(id="b", found=false, like=like("b")):
+        text "two"
+      scroll height=90:
+        Comments(target="c")
+{VIEWER}test "a viewer":
+  tap "a-like"
+  tap "a-comments"
+  tap "b-comments"
+  tap "c-comments"
+  tap "a-sheet"
+  tap "b-sheet"
+  tap "a-sheet"
+"#
+    );
+    for web in [true, false] {
+        let (shared, inline) = lowered_for(&source, web);
+        let calls = uses(&shared);
+        assert_eq!(
+            calls.iter().find(|(n, _)| *n == "Viewer"),
+            Some(&("Viewer", 2)),
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls.iter().find(|(n, _)| *n == "Comments"),
+            Some(&("Comments", 2)),
+            "{calls:?}"
+        );
         let tests = contract_syntax::parse(&source).unwrap().tests;
         let plans = (Outcome::Accepted(shared), Outcome::Accepted(inline));
-        // Equal plans compare no presses.
-        let compared = compare(body, plans, &tests).unwrap();
-        assert_eq!(compared > 0, calls + rows > 0, "{body}");
-        let native = lowered_for(&source, false).0;
-        assert!(
-            uses(&native).iter().all(|(name, _)| *name != "Box"),
-            "{body}"
-        );
+        assert!(compare("viewer", plans, &tests).unwrap() > 0);
+    }
+    // A zoom reads the element directly inside the scroll.
+    let zoomed = r#"component App:
+  view:
+    column:
+      scroll height=90 -exact-max-zoom=4:
+        Note(n="a")
+      scroll height=90 -exact-max-zoom=4:
+        Note(n="b")
+component Note(n: string):
+  view:
+    column width=300 height=200:
+      text n
+"#;
+    assert!(accepted(zoomed).0.component_uses.is_empty());
+}
+
+/// The scrollers of a body are in a native plan once, however many calls it has.
+#[test]
+fn a_native_plan_holds_the_scrollers_of_a_body_once() {
+    let body: String = VIRTUALIZER.lines().map(|l| format!("    {l}\n")).collect();
+    let feed = format!(
+        "component Viewer:\n  props:\n    id: string\n    end: bool = false\n    like: action\n  slot\n{}  view:\n{body}",
+        SEEN.replace("more()", "like()")
+    );
+    for (name, component) in [("list", feed.as_str()), ("viewer", VIEWER)] {
+        for uses in [4, 60] {
+            let calls: String = (0..uses)
+                .map(|i| {
+                    // The calls reach every arm of the body.
+                    let extra = match i % 2 {
+                        _ if name == "list" => "",
+                        0 => ", found=false",
+                        _ => ", art=some(\"art\")",
+                    };
+                    format!("      Viewer(id=\"v{i}\", like=like(\"{i}\"){extra}):\n        text \"{i}\"\n")
+                })
+                .collect();
+            let source = format!(
+                "component App:\n  state log = \"\"\n  action like(id: string):\n    log = `${{log}}${{id}}`\n  view:\n    column:\n      text log\n{calls}{component}"
+            );
+            let (shared, copied) = lowered_for(&source, false);
+            let held = |plan: &Plan| {
+                let scrolls = [NodeType::List as u8, NodeType::ScrollView as u8];
+                let nodes = plan.nodes.iter();
+                nodes.filter(|n| scrolls.contains(&n.node_type)).count()
+            };
+            // The list has an arm for each end, and the viewer a scroller in another.
+            assert_eq!(held(&shared), 2, "{name} {uses}");
+            assert!(held(&copied) >= uses, "{name} {uses}");
+            let [shared, copied] = [shared, copied].map(|plan| plan.encode().len());
+            println!("{uses} calls of a {name}: {copied} bytes copied, {shared} shared");
+        }
     }
 }
 
@@ -350,7 +476,8 @@ fn refusals(source: &str) -> [Option<Vec<(String, String, contract_syntax::Span)
 }
 
 /// `Outer` has no list of its own: one arm hands its `children` to the list of `Inner`. Both forms
-/// lower the children by the checks of a row, so they refuse and draw the same.
+/// lower the children by the checks of a row, so they refuse and draw the same. A native host
+/// gives the children one inset, so it copies `Outer`.
 #[test]
 fn children_that_are_rows_through_a_component_in_one_arm_share_its_body() {
     let page = |child: &str| {
@@ -397,12 +524,42 @@ component Inner:
     let source = page("button \"a\" press=tap");
     let (shared, inline) = lowered_for(&source, true);
     assert_eq!(uses(&shared), [("Inner", 3), ("Outer", 3)]);
+    let native = lowered_for(&source, false).0;
+    assert!(uses(&native).iter().all(|(name, _)| *name != "Outer"));
     let plans = (Outcome::Accepted(shared), Outcome::Accepted(inline));
     assert!(compare("forwarded", plans, &[]).unwrap() > 0);
     let hover = "view aria-label=\"a\" role=\"group\":\n          :hover:\n            background-color=\"red\"";
     let [shared, inline] = refusals(&page(hover));
     assert_eq!(shared, inline);
     assert!(shared.is_some());
+}
+
+/// A native host checks the rows of a list by the first element there that holds the `children`.
+#[test]
+fn a_native_build_shares_a_list_that_holds_its_children_in_one_element() {
+    let list = |look: &str, then: &str, other: &str| {
+        format!("list height=90{look}:\n  if end:\n    {then}\n  else:\n    {other}")
+    };
+    let fixed = "view height=40:\n      children";
+    let auto = "view:\n      children";
+    let none = " listStyle=\"none\"";
+    let arms = format!(
+        "if end:\n  list height=90:\n    {}\nelse:\n  list height=90:\n    {}",
+        fixed.replace('\n', "\n  "),
+        auto.replace('\n', "\n  ")
+    );
+    for (body, shared) in [
+        (list(none, fixed, auto), false),
+        (list("", auto, fixed), false),
+        (list("", "children", "children"), true),
+        (arms, true),
+    ] {
+        let mut source = boxes(&body, "text \"one\"");
+        source.truncate(source.find("test \"").unwrap());
+        let plan = lowered_for(&source, false).0;
+        let kept = uses(&plan).iter().any(|(name, _)| *name == "Box");
+        assert_eq!(kept, shared, "{body}");
+    }
 }
 
 /// A row of the platform's list takes no hover look of its own, also through a call.
@@ -562,4 +719,82 @@ component Note(v: string):
         "self-bounded child scroll stays shareable"
     );
     super::compare("self-bounded child scroll", pair_s, &[]).unwrap();
+}
+
+#[test]
+fn a_virtual_list_with_its_own_height_shares_one_body() {
+    let calls: String = (0..10)
+        .map(|i| format!("      Feed(id=\"f{i}\", items=items)\n"))
+        .collect();
+    let source = format!(
+        r#"component App:
+  state items = ["a", "b", "c", "d", "e", "f"]
+  view:
+    column:
+{calls}component Feed(id: string, items: string[]):
+  state selected = ""
+  action pick(item: string):
+    selected = item
+  view:
+    list id=id height=90 virtualized=true estimated-item-height=30:
+      for item in items key=item:
+        button press=pick(item) height=30 appearance="none" testId=`${{id}}-${{item}}`:
+          text `${{item}} ${{selected}}`
+
+test "independent selections":
+  tap "f0-a"
+  tap "f9-b"
+"#
+    );
+    let (shared, inline) = accepted(&source);
+    assert!(shared.encode().len() < inline.encode().len());
+    shares_alike("virtual list", &source, &[("Feed", 10)]);
+}
+
+#[test]
+fn a_shared_body_cannot_hide_a_third_virtual_list() {
+    let source = r#"component App:
+  view:
+    column:
+      Feed(count=1)
+      Feed(count=2)
+      list height=200 virtualized=true listStyle="none":
+        for i in range(4) key=i:
+          column:
+            list height=100 virtualized=true listStyle="none":
+              for j in range(4) key=j:
+                column:
+                  Feed(count=j)
+component Feed(count: number):
+  view:
+    list height=60 virtualized=true:
+      for n in range(count) key=n:
+        text `${n}` height=30
+"#;
+    assert_both_refused(
+        compile_both_source(source).unwrap(),
+        "lower-collection-depth",
+    );
+}
+
+#[test]
+fn visible_keys_follow_the_list_id_at_each_call() {
+    let source = r#"type Port = { visibleKeys: string[] }
+type Geo = { scroll: Port? }
+component App:
+  resource g = exactGeometry("f1") as shape Geo
+  view:
+    column:
+      Feed(id="f0", items=[1, 2])
+      Feed(id="f1", items=[3, 4])
+component Feed(id: string, items: number[]):
+  view:
+    list id=id height=90 virtualized=true:
+      for item in items key=item:
+        text `${item}` height=30
+"#;
+    assert_both_refused(compile_both_source(source).unwrap(), "lower-visible-keys");
+    let valid = source.replace("visibleKeys: string[]", "visibleKeys: number[]");
+    let (shared, _) = accepted(&valid);
+    assert_eq!(uses(&shared), [("Feed", 2)]);
 }

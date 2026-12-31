@@ -45,6 +45,16 @@ pub(super) fn hear<const DATA: bool, const SELECT: u32>(
     }
 }
 
+/// The line for a development log when `headers` forbid storing an answer of `source`.
+#[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+pub(super) fn unkept(source: &str, headers: &[(String, String)]) -> Option<String> {
+    let mut each = headers.iter();
+    let (name, value) = each.find(|h| kept::forbids_keep(core::slice::from_ref(h)))?;
+    // The plan's `jobs__list` is `jobs.list` in the source.
+    let source = source.replacen("__", ".", 1);
+    Some(format!("`keep` stores no answer of `{source}`, because the server sent `{name}: {value}`. Change that header, or remove `keep`."))
+}
+
 /// Deletes the stored answer of resource `i`, also for a gate that opens later in this launch.
 pub(super) fn scrub<const DATA: bool, const SELECT: u32>(
     plan: &exact_plan::Plan,

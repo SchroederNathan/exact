@@ -770,6 +770,15 @@ impl Bindings<'_> {
                             self.dialog(attrs, pos, children)?;
                         } else if tag == "list" {
                             self.list_row(&attrs[pos], children)?;
+                        } else if attrs.iter().any(|a| {
+                            a.name == "role"
+                                && matches!(&a.value, Expr::Str(role, _) if role == "menu")
+                        }) {
+                            // Lowering resolves the list and its menu after component expansion.
+                            if !matches!(&attrs[pos].value, Expr::Ident(name, _) if self.states.contains_key(name.as_str()) && !self.persist.iter().any(|p| p.name == *name))
+                            {
+                                return Err(bind_error(span, "For menu `bind`, declare a separate state such as `state targets: string[] = []` without `restore` or `persist`."));
+                            }
                         } else if self.decimal_target(tag, attrs, pos) {
                             self.decimal(attrs, pos)?;
                         } else {

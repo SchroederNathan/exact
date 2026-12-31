@@ -16,8 +16,10 @@ use exact_plan::Plan;
 ))]
 extern crate alloc;
 
-#[cfg(exact_core_product)]
+#[cfg(all(exact_core_product, not(exact_core_dynamic)))]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
+#[cfg(all(exact_core_product, exact_core_dynamic))]
+const LINKS: exact_core_plan::Links = exact_core_link::ANDROID_STYLES;
 
 #[cfg(all(exact_native, exact_core_product))]
 pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
@@ -274,6 +276,7 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     } else if let Err(error) = link::check_android_commands(
         plan,
         cfg!(exact_field_commands),
+        cfg!(exact_set_range_text),
         cfg!(exact_list_reveals),
         native && cfg!(exact_canvas_capture),
     ) {
@@ -330,8 +333,13 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "An action that takes a FocusEvent requires --cfg exact_native --cfg exact_focus_pairs"
     } else if cfg!(target_os = "android")
+        && !cfg!(exact_android_pointer_facts)
+        && link::android_pointer_facts(plan)
+    {
+        "This pointer action requires --cfg exact_android_pointer_facts"
+    } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_event_facts))
-        && plan.reads_event_facts()
+        && (plan.reads_event_facts() || link::android_pointer_facts(plan))
     {
         "This action reads a field of its event that requires --cfg exact_native --cfg exact_event_facts"
     } else if !(native && cfg!(exact_geometry_observers)) && link::plan_uses_resize(plan) {
@@ -537,8 +545,15 @@ pub(crate) fn refuse_unlinked_ibc(
     if ibc.is_some() {
         return Err("app.ibc requires exact-android built with --features ibex-carrier".into());
     }
-    #[cfg(exact_rust_sources)]
+    #[cfg(all(exact_rust_sources, not(exact_app_library)))]
     if !exact_core_plan::app_source_names(engine.plan()).eq(rust_sources.iter().copied()) {
+        return Err("plan and linked Rust app sources differ. Register the plan's app sources in order with register_rust_sources!".into());
+    }
+    #[cfg(all(exact_rust_sources, exact_app_library))]
+    if !rust_sources
+        .iter()
+        .all(|name| exact_core_plan::app_source_names(engine.plan()).any(|src| src == *name))
+    {
         return Err("plan and linked Rust app sources differ. Register the plan's app sources in order with register_rust_sources!".into());
     }
     #[cfg(not(any(exact_rust_sources, exact_app_library)))]

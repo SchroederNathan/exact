@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | exact-loop defects [--platform PLATFORM] [--id ID] [--record FILE] | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly [--tier hourly|daily|all] [--only UNIT[,UNIT…]] [--no-prune | --prune-only] (use separate checkouts for concurrent runs)";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | exact-loop defects [--platform PLATFORM] [--id ID] [--record FILE] | queue check BRANCH [--message-file FILE] [--admission] | queue land BRANCH --message-file FILE | queue submit BRANCH --message-file FILE | hourly [--tier hourly|daily|all] [--only UNIT[,UNIT…]] [--no-prune | --prune-only] (use separate checkouts for concurrent runs)";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -61,20 +61,18 @@ fn execute() -> Result<serde_json::Value, String> {
             args.iter().any(|a| a == "--check"),
         );
     }
-    let (branch, dry) = if operation == "queue" {
-        let dry = match args.next().as_deref() {
-            Some("check") => true,
-            Some("submit") => false,
-            _ => return Err(USAGE.into()),
-        };
-        (Some(args.next().ok_or("queue needs a branch")?), dry)
+    let (branch, verb) = if operation == "queue" {
+        let verb = args.next().filter(|v| ["check", "land", "submit"].contains(&v.as_str()));
+        let verb = verb.ok_or(USAGE)?;
+        (Some(args.next().ok_or("queue needs a branch")?), verb)
     } else {
-        (None, false)
+        (None, String::new())
     };
+    let dry = verb == "check";
     let current = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut options = GateOptions {
         root: current.clone(),
-        base: "main".into(),
+        base: String::new(),
         cache: std::env::var_os("EXACT3_GATE_CACHE").map(PathBuf::from).unwrap_or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -163,7 +161,12 @@ fn execute() -> Result<serde_json::Value, String> {
         }
     }
     match operation.as_str() {
-        "gate" => Ok(serde_json::to_value(gate_report(&options)).unwrap()),
+        "gate" => {
+            if options.base.is_empty() {
+                options.base = queue::base::for_gate(&options.root)?;
+            }
+            Ok(serde_json::to_value(gate_report(&options)).unwrap())
+        }
         "check" => {
             let check = CheckOptions { root: options.root, range, deny: options.deny };
             let mut value = serde_json::to_value(check_cached(&check, &options.cache)?).unwrap();
@@ -180,6 +183,7 @@ fn execute() -> Result<serde_json::Value, String> {
                 message: message.unwrap_or_default(),
                 owner: owner.unwrap_or_default(),
                 owner_override,
+                checker: std::env::var("EXACT3_QUEUE_CHECKER").ok(),
                 cache: options.cache,
                 deny: options.deny,
             };
@@ -187,6 +191,8 @@ fn execute() -> Result<serde_json::Value, String> {
                 queue::check_admission(&options, use_tip_message)
             } else if dry {
                 queue::check(&options, use_tip_message)
+            } else if verb == "land" {
+                queue::land(&options)
             } else {
                 queue::submit(&options)
             };
@@ -199,7 +205,7 @@ fn execute() -> Result<serde_json::Value, String> {
                     );
                 }
             }
-            if result.landed.is_some() {
+            if result.landed.is_some() && verb == "submit" {
                 report_landing(&result);
             }
             Ok(serde_json::to_value(&result).unwrap())

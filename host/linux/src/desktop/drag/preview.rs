@@ -101,7 +101,7 @@ pub(super) fn capture(
     let crop = visible(root, widget, bounds.intersection(&window)?, point)?;
 
     // An undrawn widget can return an empty paintable with the right dimensions.
-    let image = gtk4::WidgetPaintable::new(Some(widget)).current_image();
+    let image = native::image(widget);
     let frozen = gtk4::Snapshot::new();
     image.snapshot(&frozen, bounds.width().into(), bounds.height().into());
     let node = frozen.to_node()?;

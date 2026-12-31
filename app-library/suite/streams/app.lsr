@@ -1,0 +1,31 @@
+// Laser S gap program for `streams` (LLP 1279 step 5c).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "prices, ticks, tableStream, bytesStream, countTo, silent"
+
+record App:
+	_unused: u32
+
+fn prices(edit app: App, call: u64):
+	answer_prices(call, Price(amount: 0.0, currency: copy("unsupported")))
+
+fn ticks(edit app: App, call: u64):
+	answer_ticks(call, 0.0)
+
+fn tableStream(edit app: App, call: u64):
+	var b = RowBuilder_new()
+	let t = RowBuilder_finish(b) else:
+		exact_fail(call, "E_TABLE", "finish")
+		return
+	answer_tableStream(call, t)
+	RowTable_release(t)
+
+fn bytesStream(edit app: App, call: u64):
+	answer_bytesStream(call, "unsupported")
+
+fn countTo(edit app: App, call: u64, id: u8[]):
+	answer_countTo(call, 0.0)
+
+fn silent(edit app: App, call: u64):
+	answer_silent(call, 0.0)

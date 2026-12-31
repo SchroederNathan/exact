@@ -28,6 +28,24 @@ fn boot() -> Display {
 #[path = "window/pointer.rs"]
 mod pointer;
 
+#[test]
+fn haptic_cues_leave_each_press_free_to_update_the_page() {
+    let source = include_str!("tally.contract").replace(
+        "count = count + 1",
+        "haptic(\"success\")\n    count = count + 1",
+    );
+    let mut display = Display::boot(contract::compile(&source).unwrap(), (320, 240), 96).unwrap();
+    display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    for expected in ["Total: 1", "Total: 2"] {
+        let button = display.host.presented().unwrap().controls[0].rect;
+        let (x, y) = (button.x + 8, button.y + 8);
+        for input in [Down(x, y), Up(x, y)] {
+            display.dispatch(input, |f, _| Ok(f)).unwrap();
+        }
+        assert_eq!(display.host.text("total").as_deref(), Some(expected));
+    }
+}
+
 const TITLE: &str = "head title=`来場者 ${count}`";
 
 fn tally_with(head: &str) -> String {
@@ -88,6 +106,7 @@ fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
             control,
             alt,
             meta,
+            locks: 0,
         };
         app.dispatch(Stroke("ArrowDown", held, repeat), |f, _| Ok(f))
             .unwrap();
@@ -854,28 +873,8 @@ fn a_late_preview_expires_and_only_a_live_press_wakes_the_window() {
 }
 
 #[cfg(feature = "copy-text")]
-#[test]
-fn seeded_delayed_copy_dies_on_focus_loss_and_never_replaces_an_earlier_write() {
-    let copy = |text: &str| copies::Output::Copy(text.into());
-    let mut copies = copies::Pending::default();
-    let first = copies.interval();
-    assert!(!copies.queue(None, copy("no press"), || true));
-    assert!(!copies.queue(Some(first), copy("no wake"), || false));
-    assert!(copies.queue(Some(first), copy("early"), || true));
-    copies.cancel();
-    assert!(!copies.queue(Some(first), copy("late"), || true));
-    assert!(copies.take().is_none());
-    let next = Some(copies.interval());
-    assert!(!copies.queue(next, copy(&"a".repeat(65537)), || true));
-    for i in 0..16 {
-        assert!(copies.queue(next, copy(&i.to_string()), || true));
-    }
-    assert!(!copies.queue(next, copy("overflow"), || true));
-    for i in 0..16 {
-        assert!(matches!(copies.take(), Some(copies::Output::Copy(t)) if t == i.to_string()));
-    }
-    assert!(copies.take().is_none());
-}
+#[path = "window/writes.rs"]
+mod writes;
 
 #[cfg(feature = "fields")]
 mod entry {
@@ -1478,4 +1477,23 @@ fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
     ] {
         assert_eq!(keys::name(WM_KEYDOWN, key, ctrl), Some(name));
     }
+}
+
+#[test]
+fn a_window_admits_set_mode_without_a_canvas() {
+    let root = tempfile::tempdir().unwrap();
+    let design = "forma t\n\naxes\n  palette = calm | vivid\n";
+    std::fs::write(root.path().join("app.forma"), design).unwrap();
+    let entry = root.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        r#"component App:
+  action change:
+    setMode("palette", "vivid")
+  view:
+    button "Vivid" press=change
+"#,
+    )
+    .unwrap();
+    exact_windows::Program::admit(contract::compile_path(&entry).unwrap(), "/").unwrap();
 }

@@ -13,6 +13,7 @@ final class FieldSuggestions: UITableView, UITableViewDelegate, UITableViewDataS
   private var observer: CFRunLoopObserver?
   private var draft = ""
   private var dismissed: String?
+  private var submitted: [FieldSuggestion]?
 
   func close() {
     observer.map(CFRunLoopObserverInvalidate)
@@ -35,10 +36,14 @@ final class FieldSuggestions: UITableView, UITableViewDelegate, UITableViewDataS
       node = id
       generation = current.generation
       dismissed = nil
+      submitted = nil
     }
     if dismissed == text { return }
     dismissed = nil
-    let next = scene.choices(for: id, draft: text)
+    let next = scene.choices(for: id, draft: text, tokensBound: searchTokensBound(field))
+    // Keep a pending or declined choice closed until the draft or the choices change.
+    if text == draft, submitted == next { return }
+    submitted = nil
     guard !next.isEmpty else { return close() }
     if next != rows || text != draft || self.window !== window {
       close()
@@ -132,8 +137,16 @@ final class FieldSuggestions: UITableView, UITableViewDelegate, UITableViewDataS
     guard rows.indices.contains(path.row), let field, field.isFirstResponder,
       field.markedTextRange == nil, (field.text ?? "") == draft, let host,
       field.tag == Int(node), host.views[node] === field, let scene = host.snapshot,
-      scene.node(node)?.generation == generation, scene.choices(for: node, draft: draft) == rows
+      scene.node(node)?.generation == generation,
+      scene.choices(for: node, draft: draft, tokensBound: searchTokensBound(field)) == rows
     else { return }
+    if let token = rows[path.row].token {
+      guard host.textInputPermitsEdit(field) else { return }
+      // The selection can change before this call returns.
+      submitted = rows
+      if !addSearchToken(field, token.owner, token.generation, token.key) { submitted = nil }
+      return
+    }
     let value = rows[path.row].value
     let range = NSRange(location: 0, length: draft.utf16.count)
     guard host.textInputPermitsEdit(field, replacing: (range, value)) else { return }
@@ -202,3 +215,8 @@ extension SessionView {
 }
 
 @inline(__always) private func completeSearchSuggestion<T>(_: T) -> Bool { false }
+
+@inline(__always) private func searchTokensBound<T>(_: T) -> Bool { false }
+@inline(__always) private func addSearchToken<T>(_: T, _: UInt32, _: UInt32, _: [UInt8]) -> Bool {
+  false
+}

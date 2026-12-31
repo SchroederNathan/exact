@@ -38,7 +38,7 @@ describe('routed source turn costs',()=>{
   s=once(s,',focus;for(const row of rows){',',focus;for(const row of rows){$work.patchRows++;');
   s=once(s,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){$work.cacheVisits++;');
   s=once(s,'const scopeNew=()=>({','const scopeNew=()=>($work.scopeOps++,{');
-  s=once(s,'function scopeUse(kind,identity){','function scopeUse(kind,identity){$work.scopeOps++;');
+  s=once(s,'function scopeUse(identity){','function scopeUse(identity){$work.scopeOps++;');
   s=once(s,'function scopeKeep(identity,scope){','function scopeKeep(identity,scope){$work.scopeOps++;');
   s=once(s,'function walk(a,b){','function walk(a,b){$work.scopeOps++;');
   s=once(s,'function scopeCapture(identity,compute,site,key,inputs){','function scopeCapture(identity,compute,site,key,inputs){$work.scopes++;');

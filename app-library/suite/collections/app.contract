@@ -1,0 +1,42 @@
+type Note = { id: string, title: string }
+
+collection notes: Note key id origin:
+  order (id)
+
+component App:
+  state draft = "tea"
+  state chosen = ""
+  resource summary = summarize(chosen) as shape string
+  mutation formatted as shape string then commitNote
+  mutation tagged as shape Note then saveTagged
+  derive errCode = match failure(formatted) { case some(f) => f.code, case none => "" }
+  action edit(v: string):
+    draft = v
+  action add:
+    send formatted = normalize(draft)
+  action commitNote:
+    match formatted:
+      case some(title):
+        write added = notes.add(Note(title=title))
+      case none:
+        draft = draft
+  action tagRow(n: Note):
+    chosen = n.title
+    send tagged = tagNote(n)
+  action saveTagged:
+    match tagged:
+      case some(updated):
+        write saved = notes.put(Note(id=updated.id, title=updated.title))
+      case none:
+        draft = draft
+  view:
+    column:
+      text summary testId="summary"
+      text errCode testId="err-code"
+      input value=draft input=edit aria-label="Title" testId="draft"
+      button "Add" press=add testId="add"
+      list virtualized=true height=200 estimated-item-height=40:
+        for n in notes:
+          row height=40:
+            button press=tagRow(n) appearance="none" testId=`note-${n.title}`:
+              text n.title

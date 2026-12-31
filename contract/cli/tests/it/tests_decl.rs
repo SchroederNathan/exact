@@ -46,6 +46,24 @@ fn a_test_block_parses_to_the_eight_operations_and_expects() {
 }
 
 #[test]
+fn a_capture_reply_keeps_its_request_and_result_in_json() {
+    let tests = contract::tests(
+        "test \"export\"\n  answer capture \"ink\" \"app:/a.png\" with 64x32\n  fail capture \"ink\" \"app:/a.png\" clip 1 2 20 10 with \"UnknownError\" \"full\"\n",
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op": "answer-capture", "line": 2, "id": "ink", "path": "app:/a.png", "clip": null,
+             "width": 64, "height": 32, "error": "", "message": ""},
+            {"op": "fail-capture", "line": 3, "id": "ink", "path": "app:/a.png", "clip": [1.0, 2.0, 20.0, 10.0],
+             "width": 0, "height": 0, "error": "UnknownError", "message": "full"},
+        ])
+    );
+}
+
+#[test]
 fn a_test_traverses_browser_history() {
     let tests =
         contract::tests("test \"history\"\n  tap \"root\" history -1\n  tap \"root\" history 2\n")
@@ -1333,4 +1351,5 @@ fn state_literals_preserve_option_and_list_structure() {
 }
 
 mod clock;
+mod on_block;
 mod pointer;

@@ -5,16 +5,20 @@ use exact_text::{
     lines::{Prepared, Settings},
 };
 
-fn prepare_core(text: &str) -> Rc<PreparedCore> {
+fn prepare_core(text: &str) -> Kept {
     let mut shaper = DeterministicShaper::default();
-    Prepared::new(
+    let prepared = Prepared::new(
         &Items::plain(text),
         &[TextStyle::default()],
         Settings::default(),
         &mut shaper,
     )
-    .unwrap()
-    .core
+    .unwrap();
+    Kept::Core(prepared.core)
+}
+
+fn same(a: &Kept, b: &Kept) -> bool {
+    matches!((a, b), (Kept::Core(a), Kept::Core(b)) if Rc::ptr_eq(a, b))
 }
 
 fn key(index: u32, text: &str) -> PreparedCacheKey {
@@ -67,7 +71,7 @@ fn cold_oldest_entry_does_not_grow_recency_storage_under_hot_hits() {
 
     for _ in 0..10_000 {
         let hit = cache.get(key_b).expect("B must stay resident");
-        assert!(Rc::ptr_eq(&hit, &core_b));
+        assert!(same(&hit, &core_b));
     }
 
     // Recency storage is strictly bound to resident entries (never 10,002 stamps).
@@ -78,10 +82,10 @@ fn cold_oldest_entry_does_not_grow_recency_storage_under_hot_hits() {
     // Inserting C must evict cold A before hot B and preserve link integrity.
     let evicted = cache.insert(key_c, core_c.clone());
     assert_eq!(evicted.len(), 1);
-    assert!(Rc::ptr_eq(&evicted[0], &core_a));
+    assert!(same(&evicted[0], &core_a));
     assert!(cache.get(key_a).is_none());
-    assert!(Rc::ptr_eq(&cache.get(key_b).unwrap(), &core_b));
-    assert!(Rc::ptr_eq(&cache.get(key_c).unwrap(), &core_c));
+    assert!(same(&cache.get(key_b).unwrap(), &core_b));
+    assert!(same(&cache.get(key_c).unwrap(), &core_c));
     assert_eq!(cache.index.len(), 2);
     assert_eq!(cache.slots.len(), 2);
     assert_eq!(lru_keys(&cache), alloc::vec![key_b, key_c]);
@@ -90,7 +94,7 @@ fn cold_oldest_entry_does_not_grow_recency_storage_under_hot_hits() {
     let core_b2 = prepare_core("Replacement core for B.");
     let replaced = cache.insert(key_b, core_b2.clone());
     assert_eq!(replaced.len(), 1);
-    assert!(Rc::ptr_eq(&replaced[0], &core_b));
+    assert!(same(&replaced[0], &core_b));
     assert_eq!(cache.index.len(), 2);
     assert_eq!(cache.slots.len(), 2);
     assert_eq!(lru_keys(&cache), alloc::vec![key_c, key_b]);
@@ -115,10 +119,10 @@ fn stale_epoch_replaces_in_place_and_evict_node_reclaims_storage() {
     k_v1.text_digest = 999;
     let evicted = cache.insert(k_v1, core_v2.clone());
     assert_eq!(evicted.len(), 1);
-    assert!(Rc::ptr_eq(&evicted[0], &core_v1));
+    assert!(same(&evicted[0], &core_v1));
     assert_eq!(cache.slots.len(), 2);
     assert!(cache.get(key(1, "v1")).is_none());
-    assert!(Rc::ptr_eq(&cache.get(k_v1).unwrap(), &core_v2));
+    assert!(same(&cache.get(k_v1).unwrap(), &core_v2));
 
     // A sparse run can outlive every earlier run of the same block.
     let mut sparse = key(2, "a");

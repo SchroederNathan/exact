@@ -24,7 +24,9 @@ extension ExactMacAppDelegate {
     until { host.snapshot != nil }
     guard window.title == "Collection" else { fatalError("initial title \(window.title)") }
     until { mark()?.image != nil }
-    guard let toolbar = window.toolbar, toolbar.allowsUserCustomization else {
+    guard let toolbar = window.toolbar, toolbar.allowsUserCustomization,
+      let owner = toolbar.delegate as? MacToolbarHost
+    else {
       fatalError("no page toolbar")
     }
     for step in 0...11 {
@@ -51,6 +53,16 @@ extension ExactMacAppDelegate {
         mark()?.image?.size.width == (hidden ? nil : step == 1 ? 48 : 96)
       else {
         fatalError("step \(step), title \(window.title), width \(mark()?.image?.size.width ?? 0)")
+      }
+      if let item, let live = item.view as? NSImageView {
+        window.layoutIfNeeded()
+        guard owner.toolbarDefaultItemIdentifiers(toolbar).contains(item.itemIdentifier),
+          let preview = owner.toolbar(
+            toolbar, itemForItemIdentifier: item.itemIdentifier, willBeInsertedIntoToolbar: false),
+          let copy = preview.view as? NSImageView, copy !== live, copy.image === live.image,
+          copy.contentTintColor == .labelColor, !copy.isAccessibilityElement(),
+          preview.label == item.label, live.window === window
+        else { fatalError("missing or changed wordmark in the default set at step \(step)") }
       }
       // A toolbar installation would hide the title again when only the preview changes.
       if step == 2 { window.titleVisibility = .visible }

@@ -24,7 +24,7 @@ memmap2 = "0.9"
 fearless_simd = "1.3"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_hover_look)", "cfg(exact_no_scene_colours)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_canvas_images)", "cfg(exact_hover_look)", "cfg(exact_no_scene_colours)", "cfg(exact_scene_admission)", "cfg(exact_tier2_text)"] }
 
 [dev-dependencies]
 exact-layout = { path = "../layout/api" }

@@ -32,6 +32,7 @@ mod midi;
 mod migration;
 pub(crate) use migration::{attribute_value_end, parsed_with_edits, shorten_optional_types};
 mod names;
+mod on_block;
 pub use names::is_reserved;
 use names::unique_attrs;
 mod params;
@@ -51,8 +52,8 @@ mod tool;
 mod view;
 mod vnext;
 mod vnext_decls;
+use steps::LAUNCH;
 pub use steps::{is_launch, same_launch};
-use steps::{launch_word, LAUNCH};
 
 /// How to write an element whose attributes take several lines, for a `:` after the last one.
 const ATTRIBUTE_LINES: &str = "an element's `:` ends its own first line. After attributes on lines of their own, write its children on the next lines, indented like those attributes, with no `:` between";
@@ -744,18 +745,7 @@ impl<'src> Parser<'src> {
                     file.properties.push(self.property_decl()?);
                 }
                 TokenKind::Ident(w) if LAUNCH.contains(&w.as_ref()) => {
-                    let line = self.step()?;
-                    if !is_launch(&line) {
-                        return self.err("syntax-expected-declaration", "only media preferences may lead a test file; MIDI preferences belong inside a test");
-                    }
-                    if let Some(first) = file.launch.iter().find(|s| same_launch(s, &line)) {
-                        return duplicate(
-                            "launch line",
-                            launch_word(&line),
-                            line.span(),
-                            first.span(),
-                        );
-                    }
+                    let line = self.shared_launch(&file.launch)?;
                     file.launch.push(line);
                 }
                 TokenKind::Ident(w) if w == "component" => {
@@ -780,6 +770,12 @@ impl<'src> Parser<'src> {
                 other => {
                     if let Some(e) = self.continued_expression("syntax-expected-declaration") {
                         return e;
+                    }
+                    if let TokenKind::Ident(w) = other {
+                        if matches!(w.as_ref(), "const" | "let" | "var") {
+                            let message = format!("found `{w}`: {}", names::CONSTANT);
+                            return self.err("syntax-expected-declaration", message);
+                        }
                     }
                     return self.err(
                         "syntax-expected-declaration",

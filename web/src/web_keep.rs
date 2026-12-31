@@ -118,6 +118,8 @@ pub(crate) fn runtime(plan: &Plan, indices: &[usize], cold_patch: bool) -> Strin
         resets,
         "if(!(keptAsked.get(req)>=(routeAfRead()?.g||0)))return;",
     );
+    // The turn of a `reset` deletes them only when it commits.
+    let ended = pick(resets, "if(routeFenceNext)return;");
     // A Set initializer would keep the storage prefix in every route module.
     let (ids, skip) = if indices.len() == plan.resources.len() {
         (String::new(), "")
@@ -132,7 +134,7 @@ function keptKey(i,req){{const h=(req.headers||[]).map(([k,v])=>[String(k).toLow
 {scan}{asked}
 function keptDrop(){{try{{const s=globalThis.localStorage;for(let j=s.length;j--;){{const k=s.key(j);if(k?.startsWith('exact:kept:v1:'))s.removeItem(k);}}}}catch{{}}}}
 function keptForbids(reply){{return /(^|,)\s*no-store\s*(,|$)/i.test(reply.cc)||/(^|,)\s*\*\s*(,|$)/.test(reply.vary);}}
-function keptHydrate(i,row,req){{{note}if({skip}row._kh)return;row._kh=[row.value];try{{const raw=globalThis.localStorage?.getItem(keptKey(i,req));const env=raw&&JSON.parse(raw);if(typeof env?.b==='string')row.value=row.decode(JSON.parse(env.b));}}catch{{}}}}
+function keptHydrate(i,row,req){{{note}if({skip}row._kh)return;row._kh=[row.value];{ended}try{{const raw=globalThis.localStorage?.getItem(keptKey(i,req));const env=raw&&JSON.parse(raw);if(typeof env?.b==='string')row.value=row.decode(JSON.parse(env.b));}}catch{{}}}}
 function keptHeard(i,req,reply){{const n=reply.status;if({skip}!n)return;if(n===401||n===403)keptDrop();else if((n>=200&&n<300||req.plain&&(n===304||n===412))&&keptForbids(reply))try{{globalThis.localStorage?.removeItem(keptKey(i,req.plain||req));}}catch{{}}}}
 function keptRefuse(i,row){{if({skip}!row._kh)return;row.value=row._kh[0];row.answered=null;}}
 function keptPersist(i,req,reply){{req=req.plain||req;{late}if({skip}typeof reply?.body!=='string')return;try{{const s=globalThis.localStorage;if(!s)return;const k=keptKey(i,req);if(keptForbids(reply)||reply.body.length>{KEPT_ONE}){{s.removeItem(k);return;}}const val=JSON.stringify({{t:Date.now(),b:reply.body}});const items=[];let total=val.length;for(let j=s.length-1;j>=0;j--){{const x=s.key(j);if(!x?.startsWith('exact:kept:v1:')||x===k)continue;if(!x.startsWith(KEPT_PRE)){{s.removeItem(x);continue;}}const v=s.getItem(x)||'';let t=0;try{{t=JSON.parse(v)?.t||0;}}catch{{}}items.push([x,t,v.length]);total+=v.length;}}if(total>{KEPT_MAX}){{items.sort((a,b)=>a[1]-b[1]);for(const [x,,len]of items){{if(total<={KEPT_MAX})break;s.removeItem(x);total-=len;}}}}if(total<={KEPT_MAX})s.setItem(k,val);}}catch{{}}}}"#,

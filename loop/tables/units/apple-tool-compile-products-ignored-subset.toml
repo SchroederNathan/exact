@@ -2,7 +2,7 @@ check = "cargo test -p exact-apple-tool --test compile_products -- --ignored --t
 
 builds = "One Cargo test harness shares the Swift module cache across the SDK matrix."
 
-exclusive = ["cache:apple-compile-products"]
+exclusive = ["cache:apple-compile-products", "build:apple-session"]
 
 gate = false
 platform = "macos"

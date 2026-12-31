@@ -164,3 +164,30 @@ component Labels(flag: bool, enabled: bool, name: string):
         }
     }
 }
+
+#[test]
+fn the_census_distinguishes_self_sized_and_placed_windows() {
+    for (size, reason, copies) in [
+        ("height=90", None, 0),
+        ("flex=1", Some("placed-scroller"), 2),
+    ] {
+        let source = format!(
+            r#"component App:
+  view:
+    column height=400:
+      Feed(count=20)
+      Feed(count=30)
+component Feed(count: number):
+  view:
+    list virtualized=true {size}:
+      for i in range(count) key=i:
+        text `${{i}}` height=30
+"#
+        );
+        let (_, census) = lower_with_census(&source, None, crate::ComponentTier::Frames, true);
+        let census = census.unwrap();
+        let feed = census.components.iter().find(|c| c.name == "Feed").unwrap();
+        assert_eq!(feed.rejection_reason.as_deref(), reason);
+        assert_eq!(feed.remaining_inline_uses, copies);
+    }
+}

@@ -63,7 +63,7 @@ import UIKit
   /// A border that only hides a line changes no box and no paint, so its row is in `sites` alone.
   func apply(
     _ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>,
-    _ sites: some Sequence<ExactSceneSite>
+    _ revision: SceneRevision
   ) {
     var cards = Set<UInt32>()
     func changed(_ id: UInt32) {
@@ -76,12 +76,16 @@ import UIKit
     }
     for id in touched { changed(id) }
     for id in ancestors where !touched.contains(id) { changed(id) }
-    for site in sites { changed(site.node) }
-    updateSidebars(host, touched, ancestors)
+    for site in revision.sites { changed(site.node) }
+    updateSidebars(host, touched, ancestors, revision)
     draw(host, snapshot, cards)
   }
 
   func draw(_ host: SessionView, _ snapshot: Snapshot, _ cards: Set<UInt32>) {
+    // The uniform renderer draws the lines itself.
+    #if UNIFORM
+      let cards = Set<UInt32>()
+    #endif
     for card in cards {
       if sidebarCard(host, card) {
         retire(card, false)
@@ -159,7 +163,9 @@ import UIKit
 }
 
 @inline(__always) private func sidebarCard<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always) private func updateSidebars<T: UIView>(_: T, _: Set<UInt32>, _: Set<UInt32>) {}
+@inline(__always) private func updateSidebars<T: UIView>(
+  _: T, _: Set<UInt32>, _: Set<UInt32>, _: SceneRevision
+) {}
 @inline(__always) private func groupedCell<T>(_: Snapshot, _ row: T) -> T { row }
 @inline(__always) private func readableLine<T: UIView>(
   _: T, _: Snapshot, _: UInt32, _ row: ExactSceneNode, _: Bool

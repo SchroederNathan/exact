@@ -197,16 +197,10 @@ pub(super) fn align(nodes: &mut [Node], inset: &str) {
     }
 }
 
-/// AppKit's source list at its medium row size (macOS 27.3): no card, separator or disclosure,
-/// rows of 32 points, and a small secondary heading 13 points under the section before it.
+/// AppKit source lists have no card, separator or disclosure.
 pub(super) fn source_list(nodes: &mut [Node], chevron: &impl Fn(&Node) -> bool) {
-    const SIZES: [(&str, f64); 20] = [
+    const SIZES: &[(&str, f64)] = &[
         ("separator-gap", 0.0),
-        ("cell-min-height", 32.0),
-        ("row-min-height", 32.0),
-        ("stack-min-height", 32.0),
-        ("row-padding-block", 8.0),
-        ("stack-padding-block", 8.0),
         ("card-inset", 10.0),
         ("card-radius", 0.0),
         ("row-inset", 8.0),
@@ -219,9 +213,20 @@ pub(super) fn source_list(nodes: &mut [Node], chevron: &impl Fn(&Node) -> bool) 
         ("section-top-header", 13.0),
         ("section-bottom", 0.0),
         ("section-bottom-footer", 0.0),
-        ("symbol-width", 19.0),
         ("symbol-gap", 0.0),
     ];
+    fn sized(at: Span, small: f64, medium: f64, large: f64) -> Expr {
+        let choose = |name: &str, value, other: Expr| {
+            Expr::Ternary(
+                Expr::Call(name.into(), vec![], at).into(),
+                Expr::Number(value, at).into(),
+                other.into(),
+                at,
+            )
+        };
+        let regular = choose("@sidebarLarge", large, Expr::Number(medium, at));
+        choose("@sidebarSmall", small, regular)
+    }
     fn resize(value: &mut Expr) {
         match value {
             Expr::Ternary(_, a, b, _) => {
@@ -237,6 +242,21 @@ pub(super) fn source_list(nodes: &mut [Node], chevron: &impl Fn(&Node) -> bool) 
             Expr::Str(name, span) => {
                 if let Some((_, size)) = SIZES.iter().find(|(size, _)| *name == metric(size)) {
                     *value = Expr::Number(*size, *span);
+                } else if ["cell-min-height", "row-min-height", "stack-min-height"]
+                    .iter()
+                    .any(|key| *name == metric(key))
+                {
+                    *value = sized(*span, 25., 32., 40.);
+                } else if *name == metric("row-padding-block")
+                    || *name == metric("stack-padding-block")
+                {
+                    *value = sized(*span, 5., 8., 10.);
+                } else if *name == metric("symbol-width") {
+                    *value = sized(*span, 16., 19., 24.);
+                } else if *name == metric("symbol-height") {
+                    *value = sized(*span, 14., 16., 20.);
+                } else if *name == super::BODY {
+                    *value = sized(*span, 11., 13., 15.);
                 } else if *name == metric("card-fill") {
                     *name = "transparent".into();
                 } else if *name == metric("header-font") {

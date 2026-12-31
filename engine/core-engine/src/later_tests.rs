@@ -1,8 +1,24 @@
 use super::*;
 use crate::failure_tests::{Host, Op};
 
-/// Row 48 is the first that starts one and a half windows below the top of its page.
 fn opened(rows: &str, press: &'static str) -> Host {
+    let mut host = opening(rows, press);
+    assert!(present(&mut host));
+    host
+}
+
+#[test]
+fn image_comparison_when_the_first_rows_wait() {
+    let mut host = opening("", "open");
+    assert!(!host.engine.view.scene.waits());
+    let (next, compare) = host.engine.take_image_update().unwrap();
+    assert!(next.is_some());
+    assert!(host.engine.view.scene.waits());
+    assert!(compare);
+}
+
+/// Row 48 is the first that starts one and a half windows below the top of its page.
+fn opening(rows: &str, press: &'static str) -> Host {
     let source = format!(
         r#"routes nav:
   home "/":
@@ -50,7 +66,6 @@ component App:
     host.apply(&Op::Open("/"));
     settle(&mut host);
     host.apply(&Op::Press(press));
-    assert!(present(&mut host));
     host
 }
 

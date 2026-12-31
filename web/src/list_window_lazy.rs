@@ -86,6 +86,56 @@ pub(crate) fn lazy_parent(
     crate::list_window::pitch(plan, p).filter(|w| w.lazy)
 }
 
+/// Give a recycled element the identity, artwork and styles of its new row.
+pub(crate) fn wire_recycling(
+    windows: &mut String,
+    plan: &Plan,
+    census: &crate::census::Census,
+    rows: crate::projection::nodes::LiveRows,
+) -> Result<(), String> {
+    use crate::events::Template;
+
+    if !census.list_windows.recycle {
+        return Ok(());
+    }
+    let artwork = crate::projection::nodes::reused_artwork(plan, rows);
+    windows.patch("/*list.artwork*/", artwork)?;
+    if plan.facts.mounted_refs {
+        windows.after("node._row=row;", "scopedIds.delete(node);")?;
+    }
+    if crate::commands::selected(plan).focus {
+        // The slot is detached. The focus observer indexes its IDs when it rejoins the list.
+        windows.after(
+            "node._row=row;",
+            "if(row.focus)focusRows.set(node,row.focus);else focusRows.delete(node);",
+        )?;
+    }
+    if crate::projection::props::image_aliases(plan) {
+        // The new row owns its spelling. A previous row's error cannot trigger a retry.
+        windows.before(
+            "if(node.getAttribute(name)!==s)",
+            "if(name==='$source')continue;if(name==='src')node._source=attrs.$source;",
+        )?;
+    }
+    if !crate::expr::Helper::Custom.needed(plan) {
+        return Ok(());
+    }
+    // A recycled node changes owners even when both rows have a style attribute.
+    windows.after(
+        "function windowReuse(node,row){",
+        "if(node._customAttrs||row.attrs.$css)node.removeAttribute('style');node._customStyle=node._customAttrs=node._row=null;",
+    )?;
+    let mut step = crate::bindings::custom_step(plan).to_owned();
+    if census.sdui_document {
+        windows.after("function windowReuse(node,row){", "node._x3st=null;")?;
+        if !census.development {
+            let write = crate::sdui::publish::ROW_STYLE;
+            step.push_str(&format!("if(name==='style'){{{write}continue;}}"));
+        }
+    }
+    windows.after("const value=attrs[name];", &step)
+}
+
 #[cfg(test)]
 #[path = "list_window_lazy_tests.rs"]
 mod tests;

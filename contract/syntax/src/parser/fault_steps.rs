@@ -33,7 +33,7 @@ impl Parser<'_> {
         }
         if !self.at_ident("fetch") {
             let families = if word == "fail" {
-                "`fetch`, `call` or `secret`"
+                "`fetch`, `call`, `capture` or `secret`"
             } else {
                 "`fetch`"
             };

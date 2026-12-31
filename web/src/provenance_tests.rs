@@ -278,6 +278,190 @@ fn disabled_style_selection_reads_the_current_app_source() {
     assert!(html.contains(r#"reads:["book"]"#));
 }
 
+/// Each derive reads the one before it twice, so the text of the last one in full holds the first
+/// 32,768 times.
+#[test]
+fn a_style_selection_calls_the_derives_that_it_reads() {
+    let mut source =
+        String::from("component App:\n  state count = 1\n  derive d0 = count + count\n");
+    for i in 1..16 {
+        source += &format!("  derive d{i} = d{0} + d{0}\n", i - 1);
+    }
+    source += r#"  action more:
+    count = count + 1
+  view:
+    button "More" appearance="none" press=more disabled=(d15 > 100):
+      :disabled:
+        opacity=0.5
+"#;
+    let (_temp, request) = fixture(&source);
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    let selection = html.split("'data-selection':").nth(1).unwrap();
+    let selection = &selection[..selection.find("}})").unwrap()];
+    assert!(selection.len() < 1_000, "{}", selection.len());
+    assert!(selection.contains(r#"reads:["count"]"#), "{selection}");
+}
+
+/// Both styles give the same opacity, so only the selection reads `other`.
+#[test]
+fn a_page_defines_the_derives_that_only_a_style_selection_reads() {
+    let (_temp, request) = fixture(
+        r#"style On:
+  opacity=0.5
+style Off:
+  opacity=0.5
+component App:
+  state count = 1
+  derive shown = count > 5
+  derive other = count > 3
+  action more:
+    count = count + 1
+  view:
+    column:
+      button "More" press=more
+      text `${shown}` class=(other ? On : Off)
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("winner:(d1('')?0:1)"), "{html}");
+    assert!(html.contains("function d1("), "{html}");
+}
+
+/// The row's derive reads no row, but on a development page its function still takes the rows.
+#[test]
+fn a_style_selection_gives_a_row_derive_the_arguments_of_its_function() {
+    let (_temp, request) = fixture(
+        r#"style On:
+  opacity=0.5
+style Off:
+  opacity=0.5
+routes nav:
+  home "/" Home:
+    other "/other" Other
+  notfound render=build
+component App:
+  state count = 1
+  state extra = 0
+  derive total = extra + count
+  action follow(url: string):
+    nav = go(nav, url)
+  action more:
+    count = count + 1
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      button "More" press=more
+      text total.toString()
+      for row in [10, 20] key=row:
+        let hot = count > 3
+        text row.toString() class=(hot ? On : Off)
+      outlet
+component Home:
+  view:
+    text "Home"
+component Other:
+  view:
+    text "Other"
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("function d1(k,items)"), "{html}");
+    assert!(html.contains("winner:(d1(k,items)?0:1)"), "{html}");
+}
+
+/// Both styles give the same opacity, so only the selection makes a range.
+#[test]
+fn a_page_defines_the_helpers_that_only_a_style_selection_calls() {
+    let (_temp, request) = fixture(
+        r#"style On:
+  opacity=0.5
+style Off:
+  opacity=0.5
+component App:
+  state count = 1
+  action more:
+    count = count + 1
+  view:
+    column:
+      button "More" press=more
+      text count.toString() class=(range(count).filter(n => n > 1).length > 1 ? On : Off)
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("winner:($range(s0).some("), "{html}");
+    assert!(html.contains("const $range="), "{html}");
+}
+
+/// A page never counts the steps of a condition that it skips, but the record evaluates it.
+#[test]
+fn a_style_selection_does_not_count_list_steps() {
+    let (_temp, request) = fixture(
+        r#"style Few:
+  opacity=0.3
+style Many:
+  opacity=0.6
+style Some:
+  opacity=0.9
+component App:
+  state count = 1
+  action more:
+    count = count + 1
+  view:
+    column:
+      button "More" press=more
+      text count.toString() class=(count < 9 ? Few : ([1, 2, 3].filter(n => n > count).length > 1 ? Many : Some))
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    let selection = html.split("'data-selection':").nth(1).unwrap();
+    let (selection, binding) = selection.split_once("}})").unwrap();
+    assert!(selection.contains("[1,2,3].some("), "{selection}");
+    assert!(!selection.contains("$each("), "{selection}");
+    assert!(binding.contains("$each("), "{html}");
+}
+
+/// The function of a row's derive counts its steps. The page skips this one, but the record reads it.
+#[test]
+fn a_style_selection_reads_list_derives_uncounted() {
+    let (_temp, request) = fixture(
+        r#"style Few:
+  opacity=0.3
+style Many:
+  opacity=0.6
+style Some:
+  opacity=0.9
+component App:
+  state count = 1
+  action more:
+    count = count + 1
+  view:
+    column:
+      button "More" press=more
+      for row in [10, 20] key=row:
+        let big = [1, 2, 3].filter(n => n > count + row).length
+        text `${row} ${count}` class=(count < 9 ? Few : (big > 1 ? Many : Some))
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("value:(d0(k,v)>1)"), "{html}");
+    assert!(html.contains("const $uncounted="), "{html}");
+    assert!(
+        html.contains("'data-selection':$uncounted(()=>JSON"),
+        "{html}"
+    );
+}
+
 #[test]
 fn consulted_inputs_skip_absent_watches_and_refuse_outside_app() {
     let temp = tempfile::tempdir().unwrap();

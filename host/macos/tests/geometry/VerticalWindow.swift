@@ -36,7 +36,20 @@ extension ExactMacAppDelegate {
       require(runs.layer!.contents != nil)
       let padded = host.views[id("padded")!] as! SceneTextView
       require(MacParagraph.reader(padded) != nil)
-      let hit = macCharacterRange(padded, padded.convert(CGPoint(x: 84, y: 49), to: nil))
+      // The font AppKit picks for 今日 depends on the Mac's languages.
+      let style = padded.label!
+      let words = padded.readerText(style)
+      let line = macColumns(words, style.font, style.lineHeight, padded.bounds.height).lines[0]
+      let a = (words.string as NSString).range(of: "A").location
+      require(a != NSNotFound && a > 2, "missing padding before A")
+      func hitBetween(_ start: Int, _ end: Int) -> String {
+        let top = CTLineGetOffsetForStringIndex(line, start, nil)
+        let bottom = CTLineGetOffsetForStringIndex(line, end, nil)
+        let point = CGPoint(x: 84, y: (top + bottom) / 2)
+        return macCharacterRange(padded, padded.convert(point, to: nil))
+      }
+      require(hitBetween(2, a) == ",-1,-1", "padding selected a character")
+      let hit = hitBetween(a, a + 1)
       require(hit == ",2,3", "padded A returned \(hit)")
       require(host.views[id("empty")!]!.bounds.size == .zero)
       let view = preview()!

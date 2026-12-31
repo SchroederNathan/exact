@@ -1,10 +1,7 @@
-// Shared tables held by Exact (LLP 1279 D4).
+// Low-level turn table (`RawTable`) and explicit kept table (`Kept`) held by Exact (LLP 1279 D4).
 //
-// `Table` is valid only during the turn that delivered it. It is `@unchecked Sendable` only so
-// structured concurrency on the library's executor (`async let`, `TaskGroup`) can hold two
-// concurrent `keep()` calls in the same turn; every access validates the turn thread and turn
-// number before touching the underlying pointer.
-// `Kept` is `Sendable` and remains valid on any thread until the last copy is released.
+// `RawTable` is valid only during the turn that delivered it. Typed app code receives `Table<Row>`
+// (in `Slab.swift`), which automatically keeps an incoming table if held past its turn.
 
 import CExactLibrary
 
@@ -13,9 +10,9 @@ internal struct TableError: Error, CustomStringConvertible {
   let description: String
 }
 
-/// A table that Exact holds for one turn. Read it in place during that turn, or `keep()` it for
-/// longer.
-public struct Table: @unchecked Sendable {
+/// A raw byte-level table that Exact holds for one turn. Read it in place during that turn, or
+/// `keep()` it for longer.
+public struct RawTable: @unchecked Sendable {
   internal let opening: UInt64
   internal let turn: UInt64
   internal let handle: UInt64
@@ -70,8 +67,8 @@ public struct Table: @unchecked Sendable {
   }
 }
 
-/// A kept table that any thread can read in place. The library does not finish closing before the
-/// last copy is gone.
+/// A kept raw table that any thread can read in place. The library does not finish closing before
+/// the last copy is gone.
 public struct Kept: Sendable, Equatable {
   private let hold: Hold
 

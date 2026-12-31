@@ -71,6 +71,23 @@ mod app_http;
 mod app_library;
 #[cfg(all(exact_app_library, exact_app_http))]
 mod app_library_http;
+#[cfg(all(
+    exact_app_library,
+    any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    )
+))]
+mod app_library_services;
+#[cfg(all(exact_app_library, exact_app_sockets))]
+mod app_library_sockets;
 #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
 mod clipboard;
 #[cfg(exact_dynamic_colours)]
@@ -168,7 +185,19 @@ const JNI_VERSION_1_6: JInt = 0x0001_0006;
 union JValue {
     z: JBoolean,
     i: JInt,
-    #[cfg(exact_app_http)]
+    #[cfg(any(
+        exact_app_http,
+        exact_app_sockets,
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
     j: JLong,
     f: JFloat,
     l: JObject,
@@ -198,13 +227,14 @@ const FN_SET_FLOAT_ARRAY_REGION: usize = 213;
 const FN_SET_DOUBLE_ARRAY_REGION: usize = 214;
 const FN_GET_JAVA_VM: usize = 219;
 const FN_GET_STRING_REGION: usize = 220;
-#[cfg(any(exact_app_http, feature = "uniform"))]
+#[cfg(any(exact_app_http, exact_app_sockets, feature = "uniform"))]
 const FN_NEW_DIRECT_BYTE_BUFFER: usize = 229;
 
 // JNIInvokeInterface function table indices.
 const VM_ATTACH_CURRENT_THREAD: usize = 4;
 const VM_DETACH_CURRENT_THREAD: usize = 5;
 const VM_GET_ENV: usize = 6;
+const VM_ATTACH_CURRENT_THREAD_AS_DAEMON: usize = 7;
 
 #[inline]
 unsafe fn env_fn(env: JNIEnv, index: usize) -> *const c_void {
@@ -212,7 +242,7 @@ unsafe fn env_fn(env: JNIEnv, index: usize) -> *const c_void {
 }
 
 /// A `ByteBuffer` over `data`, which must stay while the buffer is used.
-#[cfg(any(exact_app_http, feature = "uniform"))]
+#[cfg(any(exact_app_http, exact_app_sockets, feature = "uniform"))]
 pub(crate) unsafe fn lend(env: JNIEnv, data: &[u8]) -> JObject {
     let lend: extern "C" fn(JNIEnv, *const u8, JLong) -> JObject =
         std::mem::transmute(env_fn(env, FN_NEW_DIRECT_BYTE_BUFFER));
@@ -355,13 +385,35 @@ unsafe fn new_string_array(env: JNIEnv, items: &[String]) -> JObjectArray {
     arr
 }
 
-/// Scoped JNI attachment guard: attaches the current thread transiently when it is not
-/// already attached to `vm`, and detaches it on drop so Rust worker threads never leak
-/// JVM thread attachments.
+/// Per-OS-thread daemon JVM attachment guard so Rust worker threads attach once and detach on
+/// thread exit, eliminating per-JNI-call `AttachCurrentThread`/`DetachCurrentThread` overhead
+/// (2-5 ms on ART) while leaving zero session state across threads (P12).
+struct ThreadJvmDetach(std::cell::Cell<JavaVM>);
+
+impl Drop for ThreadJvmDetach {
+    fn drop(&mut self) {
+        let vm = self.0.get();
+        if !vm.is_null() {
+            unsafe {
+                let detach: extern "C" fn(JavaVM) -> JInt =
+                    std::mem::transmute(vm_fn(vm, VM_DETACH_CURRENT_THREAD));
+                let _ = detach(vm);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_JVM_DETACH: ThreadJvmDetach = const { ThreadJvmDetach(std::cell::Cell::new(ptr::null())) };
+}
+
+/// Scoped JNI attachment guard: reuses the current thread's daemon JVM attachment when present,
+/// or attaches once as a daemon (detaching cleanly on OS thread exit). Falls back to transient
+/// attach/detach if daemon attachment is unavailable.
 pub(super) struct ScopedEnv {
     vm: JavaVM,
     env: JNIEnv,
-    attached_by_guard: bool,
+    attached_transiently: bool,
 }
 
 impl ScopedEnv {
@@ -376,7 +428,21 @@ impl ScopedEnv {
             return Some(Self {
                 vm,
                 env: env.cast(),
-                attached_by_guard: false,
+                attached_transiently: false,
+            });
+        }
+        let attach_daemon: extern "C" fn(JavaVM, *mut *mut c_void, *mut c_void) -> JInt =
+            std::mem::transmute(vm_fn(vm, VM_ATTACH_CURRENT_THREAD_AS_DAEMON));
+        if attach_daemon(vm, &mut env, ptr::null_mut()) == JNI_OK && !env.is_null() {
+            let registered = THREAD_JVM_DETACH
+                .try_with(|slot| {
+                    slot.0.set(vm);
+                })
+                .is_ok();
+            return Some(Self {
+                vm,
+                env: env.cast(),
+                attached_transiently: !registered,
             });
         }
         let attach: extern "C" fn(JavaVM, *mut *mut c_void, *mut c_void) -> JInt =
@@ -385,7 +451,7 @@ impl ScopedEnv {
             return Some(Self {
                 vm,
                 env: env.cast(),
-                attached_by_guard: true,
+                attached_transiently: true,
             });
         }
         None
@@ -399,7 +465,7 @@ impl ScopedEnv {
 
 impl Drop for ScopedEnv {
     fn drop(&mut self) {
-        if self.attached_by_guard {
+        if self.attached_transiently {
             unsafe {
                 let detach: extern "C" fn(JavaVM) -> JInt =
                     std::mem::transmute(vm_fn(self.vm, VM_DETACH_CURRENT_THREAD));
@@ -644,7 +710,7 @@ unsafe fn create_with_kept_and_ibc_inner(
                 if !crate::tier2_text::install_jni(&mut engine, Some(&decoded), vm, env, measurer) {
                     return Err("failed to initialize Android Tier-2 JNI shaper bridge".into());
                 }
-                Session::open_window(engine, viewport, insets, inputs, "/", None)
+                Session::open_window(engine.into(), viewport, insets, inputs, "/", None)
             },
         )
     };
@@ -1364,6 +1430,7 @@ session_jni!(Java_exact_android_LocalCalls_complete(
         1 => Some("targetGone"),
         2 => Some("TooLarge"),
         3 => Some("PermissionDenied"),
+        5 => Some("error Presentation needs a foreground user action"),
         4 => {
             let named = bytes.and_then(|text| String::from_utf8(text).ok());
             return session.answer_local_call(id as u64, Err(named.as_deref()), now as u64) as JBoolean;

@@ -432,6 +432,10 @@ fn host_selected_session_uses_its_generated_bodies_and_rejects_a_foreign_plan() 
 
 #[path = "contract/eager_lists.rs"]
 mod eager_lists;
+#[path = "contract/empty_texts.rs"]
+mod empty_texts;
+#[path = "contract/view_that_fits.rs"]
+mod view_that_fits;
 
 fn find(engine: &mut exact_core_engine::CoreEngine, id: &str) -> Option<u32> {
     use exact_engine_api::{Answered, Question};
@@ -531,6 +535,8 @@ fn a_receipt_another_construction_issued_is_refused() {
 
 #[path = "contract/scroll_overflow.rs"]
 mod scroll_overflow;
+#[path = "contract/shared_scrollers.rs"]
+mod shared_scrollers;
 
 #[path = "contract/bound_display.rs"]
 mod bound_display;

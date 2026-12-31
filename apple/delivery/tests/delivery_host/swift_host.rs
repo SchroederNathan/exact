@@ -68,6 +68,20 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
             (200, b"swift-x2".to_vec(), None),
         );
     }
+    let refused = build_signed_bundle(&keys, 10, base_now + 110, b"unsupported");
+    let metadata = SignedUpdateMetadata {
+        root_chain: refused.root_chain,
+        timestamp: refused.timestamp,
+        targets: refused.targets,
+        manifest: refused.manifest,
+    };
+    routes.insert(
+        "/refused.json".into(),
+        (200, serde_json::to_vec(&metadata).unwrap(), None),
+    );
+    for (digest, bytes) in refused.blobs {
+        routes.insert(format!("/blobs/{digest}"), (200, bytes, None));
+    }
     let server = MockServer::start(routes);
     let meta_url = format!("{}/metadata.json", server.base_url);
     let redir_url = format!("{}/redirect.json", server.base_url);
@@ -91,6 +105,7 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
         build_release(&keys, 7, base_now + 110, b"unlinked", Some(b"new")),
         build_release(&keys, 8, base_now + 110, b"new plan", Some(b"throws")),
         build_signed_bundle(&keys, 9, base_now + 110, b"without its file"),
+        build_signed_bundle(&keys, 11, base_now + 110, b"unsupported"),
     ]
     .map(|update| {
         format!(
@@ -234,6 +249,12 @@ fn seeded_swift_host_mutations_are_refused() {
             Some(-67),
         ),
         (
+            "skips_stage_admission",
+            "deliveryAdmitsStage(h, sequence, mp)",
+            "true",
+            Some(-68),
+        ),
+        (
             "latches_first_pixel_on_failure",
             "        self.firstPixelRequested = false\n        self.reportError(Self.lastErr(h))\n",
             "        self.reportError(Self.lastErr(h))\n",
@@ -299,6 +320,13 @@ func deliveryScriptRefusal(_ plan: Data, _ script: () -> Data?) -> String? {
   script() == Data("throws".utf8) ? "failed at load" : nil
 }
 func deliveryPlanFiles(_: DeliveryHost) -> [String] { planFiles }
+func deliveryAdmitsStage(_ h: UnsafeMutableRawPointer, _ sequence: UInt64,
+  _ digest: UnsafeBufferPointer<UInt8>) -> Bool {
+  exact_delivery_check_mac_plan(h, sequence, digest.baseAddress, digest.count) { bytes, count in
+    guard let bytes else { return false }
+    return Data(bytes: bytes, count: count) != Data("unsupported".utf8)
+  }
+}
 
 final class Box: @unchecked Sendable {
   var sequence: UInt64 = 0
@@ -510,6 +538,35 @@ public func exactSwiftVerifyDelivery(
   guard DeliveryHost.loadPlan(attachedTo: drawn, name: "app.plan") == Data("linked".utf8),
     DeliveryHost.planFile("app.ibc", attachedTo: drawn) == Data("good".utf8)
   else { return -66 }
+  let refusedURL = url.deletingLastPathComponent().appendingPathComponent("refused.json")
+  guard let check = try? DeliveryHost(configJSON: cfg) else { return -70 }
+  defer { check.close() }
+  do {
+    _ = try check.fetchAndApplyUpdateSync(from: refusedURL, nowUnixSeconds: nowSec + 10)
+    return -68
+  } catch {
+    guard error.localizedDescription.contains("cannot open the update plan") else { return -71 }
+  }
+  #if EXACT_UPDATE_REFUSALS
+    guard check.refusal() == ("incompatible", 10) else { return -76 }
+    _ = try? check.fetchAndApplyUpdateSync(from: refusedURL, nowUnixSeconds: nowSec + 10)
+    guard check.refusal() == ("incompatible", 10) else { return -77 }
+  #endif
+  do {
+    try check.applyUpdate(bundleJSON: updates[7], nowUnixSeconds: nowSec + 10)
+    return -69
+  } catch {
+    guard error.localizedDescription.contains("cannot open the update plan") else { return -72 }
+  }
+  #if EXACT_UPDATE_REFUSALS
+    guard check.refusal() == ("incompatible", 11) else { return -73 }
+    try? check.applyUpdate(bundleJSON: updates[7], nowUnixSeconds: nowSec + 10)
+    guard check.refusal() == ("incompatible", 11) else { return -74 }
+  #endif
+  guard let kept = try? DeliveryHost(configJSON: cfg),
+    (try? kept.openAsset("app.plan")) == Data("linked".utf8)
+  else { return -75 }
+  kept.close()
   finalAsset.copyBytes(to: outPtr, count: finalAsset.count)
   return finalAsset.count
 }

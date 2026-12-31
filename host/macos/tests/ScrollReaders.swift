@@ -119,6 +119,15 @@ let macCoreOffMain = true
   }
   precondition(
     tiling.resolve(.zero, previous: prior, document: CGSize(width: 40, height: 40)) == .zero)
+  var strip = MacScrollGeometry.Tiling(generation: 1, size: CGSize(width: 320, height: 96))
+  let bottom = SIMD2<UInt8>(0, 34)
+  let full = CGSize(width: 54_990, height: 96)
+  precondition(strip.resolve(both, previous: .zero, document: full) == bottom, "transient track")
+  precondition(
+    strip.resolve(bottom, previous: bottom, document: CGSize(width: full.width, height: 79))
+      == bottom)
+  precondition(strip.resolve(both, previous: bottom, document: full) == both, "vertical travel")
+
   let plain = SessionView()
   plain.targets = []
   let pane = SceneScrollView()

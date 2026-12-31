@@ -21,6 +21,11 @@ component Forecast
     title: string
   view
     text (snapshot_configuration.city ?? title)
+component Timer
+  props
+    title: string
+  view
+    progress start=1000 end=3000 width=58 height=58 border-radius="50%" aria-label=title
 component Plain
   props
     title: string
@@ -121,9 +126,9 @@ fn mac_refuses_keychain_access_or_invalid_shapes_for_saved_values() {
     }
 }
 
-fn static_widget(app: &std::path::Path) -> (Vec<String>, bool) {
+fn static_widget(app: &std::path::Path, component: &str) -> (Vec<String>, bool) {
     let mut json = manifest();
-    json["widgets"][0]["component"] = json!("Plain");
+    json["widgets"][0]["component"] = json!(component);
     json["widgets"][0]
         .as_object_mut()
         .unwrap()
@@ -147,8 +152,9 @@ fn static_widget(app: &std::path::Path) -> (Vec<String>, bool) {
 #[test]
 fn mac_static_widget_needs_no_app_intent_sources_or_metadata() {
     let dir = tempfile::tempdir().unwrap();
-    let (args, choices) = static_widget(dir.path());
+    let (args, choices) = static_widget(dir.path(), "Plain");
     assert!(!choices);
+    assert!(!args.iter().any(|arg| arg.ends_with("WidgetProgress.swift")));
     assert!(!args.iter().any(|arg| arg.ends_with("WidgetChoices.swift")
         || arg.ends_with("WidgetRows.swift")
         || arg.ends_with(".swiftconstvalues")));
@@ -441,7 +447,8 @@ fn mac_restricts_the_shared_module_to_explicit_authenticated_refreshes() {
 fn widget_background_picture() {
     use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
-    let (args, _) = static_widget(dir.path());
+    let (args, _) = static_widget(dir.path(), "Timer");
+    assert!(args.iter().any(|arg| arg.ends_with("WidgetProgress.swift")));
     let work = dir.path().join("work");
     let source = work.join("Declared.swift");
     let declared = fs::read_to_string(&source).unwrap().replace("@main", "");

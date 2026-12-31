@@ -177,6 +177,9 @@ pub(crate) fn held_kind(prop: u16) -> Option<K> {
     if prop == crate::vocab::PropId::ConfirmLeave as u16 {
         return Some(K::Bool);
     }
+    if WRITING_SUGGESTIONS && prop == crate::vocab::PropId::WritingTools as u16 {
+        return Some(K::Bool);
+    }
     if WINDOW_REQUESTS && prop == crate::vocab::PropId::Screenbrightness as u16 {
         return Some(K::Float);
     }
@@ -246,6 +249,9 @@ pub(crate) fn lookup_for(
                 K::Str,
             ))
         }
+        "prop.writingTools" if WRITING_SUGGESTIONS && apple => {
+            Some(Column(crate::vocab::PropId::WritingTools as u16, K::Bool))
+        }
         "prop.writingSuggestions" if WRITING_SUGGESTIONS && (apple || windows_fields) => Some(
             Column(crate::vocab::PropId::WritingSuggestions as u16, K::Str),
         ),
@@ -264,7 +270,8 @@ pub(crate) fn lookup_for(
             K::Str,
         )),
         "prop.decorations"
-            if FIELD_PAINT && (apple_canvas || host == crate::AdmissionHost::Gtk) =>
+            if FIELD_PAINT
+                && (apple_canvas || windows_fields || host == crate::AdmissionHost::Gtk) =>
         {
             Some(Column(crate::vocab::PropId::Decorations as u16, K::Str))
         }
@@ -315,7 +322,15 @@ pub(crate) fn lookup_for(
             None
         }
         "command.showPopover" | "command.togglePopover" | "command.hidePopover" if !apple => None,
-        "style.symbol_effect" | "style.symbol_scale" | "style.symbol_value" if !apple => None,
+        "style.symbol_effect"
+        | "style.symbol_scale"
+        | "style.symbol_color_rendering_mode"
+        | "style.symbol_variable_value_mode"
+        | "style.symbol_value"
+            if !apple =>
+        {
+            None
+        }
         "style.resize" if !apple => None,
         "style.overscroll_behavior_y" if !appkit => None,
         "style.content_transition"
@@ -368,7 +383,8 @@ pub(crate) fn lookup_for(
         {
             None
         }
-        "style.scroll_snap_stop" if !apple_canvas => None,
+        "style.animation_start_time" if !apple_canvas => None,
+        "style.scroll_snap_stop" if !apple_canvas && host != crate::AdmissionHost::Gtk => None,
         "style.press_haptic" if !apple => Some(Metadata),
         _ => lookup(key),
     }
@@ -395,8 +411,10 @@ pub(crate) fn moves_no_box(key: &str) -> bool {
 
 /// Contract validates this declaration and the browser reads it. A native plan
 /// keeps the wire binding for indexing, with no admission key or presenter.
+pub(crate) const BROWSER_ONLY: exact_schema::StyleId = exact_schema::StyleId::TouchCallout;
+
 pub(crate) fn browser_only(b: &exact_plan::BindingsRow) -> bool {
-    crate::BindingKey::is_style(b, exact_schema::StyleId::TouchCallout)
+    crate::BindingKey::is_style(b, BROWSER_ONLY)
 }
 
 pub(crate) fn binding(kind: exact_plan::BindingKind, id: u16) -> Option<Lower> {

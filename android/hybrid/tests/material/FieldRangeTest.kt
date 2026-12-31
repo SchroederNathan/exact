@@ -1,7 +1,10 @@
 package exact.android
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -104,6 +107,31 @@ class FieldRangeTest {
         type()
         assertEquals("123", edit.text.toString())
         assertEquals(InputType.TYPE_CLASS_NUMBER, edit.inputType)
+    }
+
+    /** The number pad of an English phone has a comma key, and a paste can hold anything. The app decides. */
+    @Test fun aNumberPadLeavesEveryCharacterToTheApp() {
+        val pad = InputType.TYPE_CLASS_NUMBER
+        val decimal = pad or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val pin = pad or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        for ((hints, type) in listOf(
+            (3 shl 3) to decimal, (2 shl 3) to pad, (4 shl 3) to InputType.TYPE_CLASS_PHONE,
+            ((2 shl 3) or SECURE_BIT) to pin, (3 shl 3) to decimal,
+        )) {
+            open("", hints = FieldHints(hints, 0))
+            fields.applyFieldCommand(1, blur = false)
+            edit.setText("")
+            val info = EditorInfo()
+            val keyboard = edit.onCreateInputConnection(info)!!
+            assertEquals(type, info.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_FLAGS or InputType.TYPE_MASK_VARIATION))
+            for (key in listOf("-", "7", ",", "5")) keyboard.commitText(key, 1)
+            assertEquals("-7,5", edit.text.toString())
+            edit.selectAll()
+            activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", "1.234,5 km"))
+            edit.onTextContextMenuItem(android.R.id.paste)
+            assertEquals("1.234,5 km", edit.text.toString())
+            assertEquals(type == pin, edit.transformationMethod is PasswordTransformationMethod)
+        }
     }
 
     @Test fun offsetsStayInTheTextAndOutOfACharacter() {

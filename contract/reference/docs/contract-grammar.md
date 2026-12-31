@@ -78,6 +78,7 @@ others are called as functions.
 | `text.toLowerCase()` | String; Unicode's default lowercase, final sigma kept, no locale (the web core links the case tables by use) | `"Milk".toLowerCase()` is `"milk"` |
 | `text.toUpperCase()` | String; Unicode's default uppercase through the same tables, its full mappings included (`"ß"` is `"SS"`), no locale. Text on screen is uppercased by `text-transform="uppercase"`, which each platform applies as it draws; `toUpperCase` is for a string handed elsewhere: a native view's argument, `share`, a value stored or sent | `"Straße".toUpperCase()` is `"STRASSE"` |
 | `text.normalize(form?)` | String; the web's `String.prototype.normalize`: `"NFC"` (also when omitted), `"NFD"`, `"NFKC"` or `"NFKD"`, written as a literal. `"NFKC"` makes half-width kana, full-width letters and ligatures ordinary letters and joins a separate voicing mark or accent to its letter | `"ｶﾞ".normalize("NFKC")` is `"ガ"` |
+| `foldLatinAccents(text)` | String. In NFD, remove each run of nonspacing marks (`Mn`) immediately after a character with Unicode script Latin, then return NFC. Case stays the same. Apply it to both the query and the text to keep kana voicing distinct | `foldLatinAccents("Café が パ")` is `"Cafe が パ"` |
 | `foldAccents(text)` | String; Exact's own, not the web's: `text` without its accents, a key to match on and not text to show. It is canonical decomposition (NFD) with every nonspacing mark (`Mn`) removed and Hangul syllables as written, with no locale and no change of case. Letters without a decomposition (`ß`, `ø`, `ł`, `æ`) and compatibility forms (`ﬁ`) stay. Every nonspacing mark goes: `が` folds to `か`, and Arabic and Hebrew points and some Thai and Devanagari vowel signs are removed too | `foldAccents("Café".toLowerCase())` is `"cafe"` |
 | `graphemes(text)` | List of `Grapheme { segment: string, index: number }`: the characters of `text` as people see them, in order. The fields have the names of the web's `Intl.Segmenter`: `segment` is the character in the text's own spelling and `index` is where it starts in UTF-16 units, as `slice` counts. `g.segment.length` is its length in the same units. One list step for each character, so bound a long text as for `split` | `graphemes("か\u{3099}𠮷")` has the indexes 0 and 2 |
 | `isIdeographic(text)` | `true` when a character of `text` has Unicode's `Ideographic` property: Han characters, `〇` and `〆`, and not kana or `々` | `isIdeographic("葛")` is `true` |
@@ -187,7 +188,7 @@ compare `reading.normalize("NFKC")` and still show `reading` as it was typed. Th
 compiler and the native hosts use Unicode 18's data, and the web uses the
 browser's. They can differ only for a character newer than the browser's Unicode
 version. A native app carries the data only when it calls one of the functions that
-read it: `normalize`, `foldAccents` or `isIdeographic`.
+read it: `normalize`, `foldAccents`, `foldLatinAccents` or `isIdeographic`.
 
 `<`, `<=`, `>` and `>=` take two numbers or two strings. Two strings compare as
 JavaScript's do, by UTF-16 code units in order with a proper prefix first, no
@@ -574,8 +575,7 @@ plan; a host carries none.
   `-u-hc-h12` or `-u-hc-h23`. On iOS, macOS, Android and a GNOME desktop the tag has it
   when the person's setting differs from the hours of the locale: `en-US-u-hc-h23` on a
   phone in the United States that is set to 24-hour time. That choice still applies after
-  `setLocale` switches languages. Other Linux desktops, Windows and the web leave it out,
-  and so does a macOS app with an account collection and no strings tables.
+  `setLocale` switches languages. Other Linux desktops, Windows and the web leave it out.
   The viewer's region does not otherwise change a format.
 - **Digits are the locale's own** (`ar-EG` and `fa` print their digits, `ar` Latin
   ones), as `Intl` and Apple choose them. **Dates are Gregorian** in every locale
@@ -632,7 +632,7 @@ A role expression can have several results. At least one must allow the attribut
 
 macOS passes on known `aria-rowcount` and `aria-colcount` totals on a `table` or `grid`, `aria-rowindex` on a `row`, and `aria-posinset` on a `treeitem`. It refuses the counts, the row index and the `treeitem` role in an app with a `collection`, or with `worlds` or `surfaces` in `app.json`. `exact check` warns about each attribute that a host never passes on. It does not warn about counts on a `treegrid` or a row index on a cell, which macOS leaves out.
 
-`aria-actions` takes the literal ids of one or more buttons, separated by spaces. Each is a `button` with `press` in the same component. Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it, so the box stays a single stop on iOS and Android. iOS, macOS and Android offer each press as an accessibility action on that element, the web writes the attribute, and the other targets refuse it.
+`aria-actions` takes the literal ids of one or more buttons, separated by spaces. Each is a `button` with `press` in the same component. Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it, so the box stays a single stop on iOS and Android. iOS, macOS, Android and Linux offer each press as an accessibility action on that element, Windows gives the screen reader the buttons themselves, the web writes the attribute, and tvOS refuses it. Linux also refuses it on a `summary` and on an element that has its own `press` or `href`.
 
 `aria-details` takes the literal ids of one or more `dl` elements in the same component, separated by spaces. It goes on the same elements as `aria-actions`. iOS and macOS offer each term with its description on demand, Linux and the web lead a screen reader to the list, and the other targets refuse the attribute.
 
@@ -669,6 +669,7 @@ the first component on its own. It must take no props.
 | `exact test` | Each test without `on` in a fresh hostless session. It accepts every step below except [those that need a host](#steps-that-need-a-host). |
 | `exact verify` | The same tests in `app.test.contract`, under the same rules, as one claim each. |
 | [`exact test ios`](recipes/ios-driving.md) | On a Mac with Xcode, each test without `on` or with `ios` in its list opens a fresh simulator app. Use a leading `at`, plain `tap`, replacement `type`, `back` and `expect text` by test ID. A straight drag along a scroll view’s main axis, such as `tap "list" drag 0 -80 over 300`, runs the case on live time without a replay checkpoint. Other steps make the case `unknown` before launch. |
+| [`exact test windows`](../../../docs/site/pages/platforms/windows.md#run-tests-for-windows) | On Windows x64 or Arm, each test without `on` or with `windows` in its list opens a real window on a private desktop. The driver accepts taps, drags, typing, key presses, checks for text, focus and availability, and screenshot comparisons. Tests for other hosts and tests with unsupported steps are `unknown` before launch. |
 | [`exact test web`](../../../docs/site/pages/testing.md#run-a-file-in-a-browser) | Each test without `on` or with `web` in its list, in a fresh browser context. At launch it accepts `at`, `size`, `epoch`, `time-zone`, `locale`, `prefer prefers-color-scheme`, `prefer prefers-reduced-motion`, `prefer pointer`, `prefer permission.notifications`, `stored NAME JSON` and `before data`. It runs `tap`, `scroll`, `type`, `pick`, `burst`, `back` and [the browser’s pointer, key and drag steps](#steps-that-need-a-host), `answer events` for a stream in `event_streams`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `remember layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and [screenshot comparisons](#steps-that-need-a-host). Any other step makes the whole test `unknown`. |
 
 In this example, `exact test web` runs both tests. The tap opens a detail page so the
@@ -697,7 +698,7 @@ prefix, method and `body`. You can change `answer`, `fail` and `prefer` between 
 | `time-zone "<zone>"` | An IANA time zone. | `time-zone "Asia/Tokyo"` |
 | `locale "<tag>"` | A BCP 47 language tag. The app chooses among the languages it ships as it does on a device. | `locale "fr-FR"` |
 | `prefer NAME VALUE` | `prefers-color-scheme` (`dark`, `light`), `prefers-reduced-motion` (`reduce`, `no-preference`), `pointer` (`coarse`, `fine`), `visibility-state` (`hidden`, `visible`), `root-font-size`, `safe-area`, `hinge` or `permission.notifications` (`granted`, `denied`). Quote a value that holds a number. | `prefer safe-area "47 0 34 0"` |
-| `answer events "<resource>" with [at MS JSON, …] [close at MS or error at MS]` | Supply an ordered list, optionally empty, for each subscription to a declared HTTP, local module or standard package stream. Resources that share a call share its list. Times are whole milliseconds since subscription. Omit the end to keep the stream open. | `answer events "message" with [at 99 {"text":"Hi"}, at 100 {"text":"!"}] close at 101` |
+| `answer events "<name>" with [at MS JSON, …] [close at MS or error at MS]` | Supply an ordered list, optionally empty, for each subscription to a declared HTTP, local module or standard package stream. The name is that of the resource, or of the local module's stream if `app.ts` reads it. Resources that share a call share its list. Times are whole milliseconds since subscription. Omit the end to keep the stream open. | `answer events "message" with [at 99 {"text":"Hi"}, at 100 {"text":"!"}] close at 101` |
 | `answer socket "<prefix>" with [at MS MESSAGE, …] [close [CODE] at MS or error at MS]` | Accepts each `WebSocket` that a [session actor](../../../docs/site/pages/testing.md#answer-a-websocket-from-typescript) opens at an address with this prefix, and sends the messages. The longest matching prefix wins. A message is quoted text or JSON, up to 64 KiB. Times are whole milliseconds since opening. The code is from 1000 through 4999, or 1000 when omitted. | `answer socket "wss://feed.example.com/" with [at 0 "Hi"] close 4000 at 50` |
 | `answer fetch "<prefix>" [method METHOD] [body JSON] with STATUS [header "<name>" "<value>"]… [BODY]` | Answers matching requests. The longest matching prefix wins. With `body`, the request’s JSON body must hold these values, and an object in it can have more fields. At the same prefix, a rule with a `body` wins over one without, and the longer JSON over the shorter. Then a rule for the method wins over one for all methods. The status is from 200 through 599, without the redirects 301, 302, 303, 307 and 308. `BODY`, the body of the reply, is quoted text or JSON, up to 64 KiB, and empty for 204, 205 and 304. | `answer fetch "https://api.example.com/meals" method GET with 200 header "ETag" "1" [{"id": 1}]` |
 | `answer call "<name>" with JSON`, `answer source "<name>" with JSON` | Supplies up to 64 KiB of JSON matching the return type of the named source or module operation. In a hostless test, `answer source "exactActivities"` gives [what the host knows of the app's Live Activities](../../../modules/BUILTINS.md#start-an-activity-by-push-on-ios). | `answer call "loadMeals" with "Soup"` |
@@ -705,6 +706,32 @@ prefix, method and `body`. You can change `answer`, `fail` and `prefer` between 
 | `fail call "<name>" as KIND times N` | Fails the next `N` calls, where `N` is a positive whole number. If the app makes none, the test fails. The kind is `unknown-source`, `bad-arguments` or `unavailable`. | `fail call "loadMeals" as unavailable times 1` |
 | `fail call "<name>" as error "<code>" times N` | Fails the next `N` calls with an application `code` of 1 to 64 printable ASCII characters without spaces, leaving `reason` empty. | `fail call "loadMeals" as error "menu_closed" times 1` |
 | `fail secret "<name>" as unavailable` | Fails the next `exact:secrets` operation on a name that `secret.keep` declares, with `SecretUnavailable`, and keeps the stored value. If the app makes none, the test fails. | `fail secret "totp.entries" as unavailable` |
+
+### Steps for some platforms
+
+Indent steps under `on` and a list of platforms to run them there only. The names are those of a
+`test` line. Use such a block inside a test, or above the tests for launch lines that they share:
+
+```contract-test
+on macos
+  answer call "saveWord" with {"ok":true}
+
+test "Edit a word":
+  tap "save"
+  on macos, ios
+    expect text "status" == "Saved"
+  expect text "title" == "Tokyo"
+```
+
+`exact test --target macos` runs the steps for `macos`. Without `--target`, `exact test` runs those
+for `web`. `exact test ios`, `exact test web` and `exact test windows` run those of their platform.
+A block for other platforms is skipped, and its calls are not checked against the app.
+With `--json`, `skipped` gives the line of each skipped step and the platforms of its block.
+
+A block names only platforms that its test runs on. Blocks do not nest, and a `perf` block cannot
+hold one. The rules for launch lines apply on each platform by itself, so two blocks for different
+platforms can each give a `size`. A test's own launch line replaces the shared one only on the
+platforms that run it.
 
 ### Input, time and device steps
 
@@ -744,6 +771,8 @@ list. If the list still lacks focus when `j` arrives, the key step fails.
 | `release send SLOT` | Ends the deferral and delivers live replies in the order they became ready. A reload drops both the deferral and its replies. | `release send saved` |
 | `defer fetch "<prefix>" [method METHOD]` | Keeps replies to matching requests pending, including requests already out that have no reply yet. Each reply is the one its request matched when it was made. The longest matching prefix wins. At the same prefix, a deferral for the method wins over one for all methods. Advancing the clock leaves the replies pending until the source's `timeout`. If it holds no reply, the test fails. A function in `app.ts` waits in `fetch` while its reply is held. Stream events aren't held. | `defer fetch "https://api.example.com/meals" method GET` |
 | `release fetch "<prefix>" [method METHOD] [times N]` | Ends the deferral with the same prefix and method, and delivers live replies in the order they became ready. With `times`, delivers the oldest `N` and keeps the deferral. Fails if there is no such deferral or it holds fewer than `N`. A reload drops both the deferral and its replies. | `release fetch "https://api.example.com/meals" method GET times 1` |
+| `answer capture "id" "path" [clip X Y W H] with WIDTHxHEIGHT` | In a hostless test, answers the oldest matching canvas or iframe request with its path and pixel dimensions. Omit the clip to require the whole element. | `answer capture "ink" "app:/data/picture.png" with 64x32` |
+| `fail capture "id" "path" [clip X Y W H] with "error" ["message"]` | Answers the same request with its path, zero dimensions and an error. Both steps fail if no request matches. | `fail capture "ink" "app:/data/picture.png" clip 1 2 20 10 with "UnknownError"` |
 | `defer call "<name>"` | Keeps replies to calls of the named source or package operation pending, whether the function, `answer call`, `answer source` or `fail call` gives them. The call is still made and counted, and its reply stays as it was when it became ready. Advancing the clock leaves the replies pending. If it holds no reply, the test fails. Package calls from `app.ts` and stream events aren't held. A reply that `defer send` also matches waits for both releases. | `defer call "loadMeals"` |
 | `release call "<name>" [times N]` | Ends the deferral and delivers live replies in the order they became ready. With `times`, delivers the oldest `N` and keeps the deferral. Fails if there is no such deferral or it holds fewer than `N`. A reload drops both the deferral and its replies. | `release call "loadMeals" times 1` |
 | `emit "<id>" EVENT [with JSON] [expect refusal]` | The native view sends an event that its module declares, with the payload as JSON. The test does not start if no such view listens for the event or if the payload has the wrong type. A device drops an event from a view that is gone, disabled or inert. So does this step, and it then fails unless it ends with `expect refusal`, which also accepts a refused action. | `emit "pad" strokes with 2` |
@@ -919,7 +948,7 @@ clock, up to 20,000 milliseconds each. A finger's drag scrolls the page unless t
 The remaining forms parse, but no command runs them. `exact test` reports a
 test as `unknown` before launch if it has an `on` list, a gesture listed below or a
 held key or key phase. The other forms below fail when the test reaches
-them. `exact verify`, `exact test ios` and `exact test web` report unsupported steps as `unknown`.
+them. `exact verify`, `exact test ios`, `exact test windows` and `exact test web` report unsupported steps as `unknown`.
 
 `mediasession` can end with `expect refusal`.
 

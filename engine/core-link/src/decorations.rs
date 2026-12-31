@@ -65,7 +65,6 @@ pub(super) fn pair(plan: &Plan, owner: &str, colour: ColorValue) -> Result<[u32;
             }
             style::resolve_role_pair(plan, id)
         }
-        ColorValue::Wide(_) | ColorValue::Platform(_) => style::literal_pair(colour.fallback()),
         other => style::literal_pair(other),
     }
     .ok_or_else(|| format!("`{owner}` has a colour that a native app cannot resolve. {COLOUR_REPAIR}"))

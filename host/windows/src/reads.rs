@@ -106,6 +106,8 @@ pub(crate) fn provider<C: Sources>(
         let web = match web_pictures(_plan, calls) {
             true => Some(crate::web_pictures::open(
                 artwork.codec.clone(),
+                #[cfg(feature = "provider-images")]
+                Some(artwork.clone()),
                 detail.clone(),
                 display::Http::pictures(_http).cloned(),
                 _wake.clone(),
@@ -136,6 +138,8 @@ pub(crate) fn provider<C: Sources>(
     if web_pictures(_plan, calls) {
         let (pictures, _) = crate::web_pictures::open(
             Default::default(),
+            #[cfg(feature = "provider-images")]
+            None,
             Default::default(),
             display::Http::pictures(_http).cloned(),
             _wake,

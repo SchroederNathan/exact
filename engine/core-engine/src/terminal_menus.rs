@@ -1,10 +1,20 @@
-//! Mounted automatic popovers. Each window owns one stack (LLP 1231.000 D27).
+//! Mounted popovers. Each window owns one stack (LLP 1231.000 D27).
 use crate::TerminalCompanion;
 use exact_scene::{flag, Snapshot};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Panel {
+    pub manual: bool,
+    pub anchored: bool,
+    pub default_surface: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Popover {
+    /// A panel drawn with the page's controls, in a window with system menus.
+    pub panel: Option<Panel>,
+    pub system_menu: bool,
     pub site: u32,
     pub target: Option<String>,
     pub hide: bool,
@@ -111,11 +121,39 @@ impl TerminalCompanion {
         self.nodes.get(&menu)?.popover.as_ref()?.anchor
     }
 
+    pub fn system_menu(&self, node: u32) -> bool {
+        self.node(node)
+            .and_then(|m| m.popover.as_ref())
+            .is_some_and(|p| p.system_menu)
+    }
+
+    pub fn panel(&self, node: u32) -> Option<&Panel> {
+        self.node(node)?.popover.as_ref()?.panel.as_ref()
+    }
+
+    /// Whether this element opens as a popover. A `dialog` with `popover` is a modal dialog, and
+    /// no popover, while `showModal` or `show-modal` has it open.
     pub fn menu_root(&self, node: u32) -> bool {
+        self.popover_root(node) && !self.open_dialog(node)
+    }
+
+    fn popover_root(&self, node: u32) -> bool {
         self.nodes
             .get(&node)
             .and_then(|m| m.popover.as_ref())
             .is_some_and(|p| p.target.is_none())
+    }
+
+    /// Whether this element is a `dialog`, and not one that opens as a popover now.
+    pub fn modal_box(&self, node: u32) -> bool {
+        self.node(node)
+            .is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
+            && !self.menu_root(node)
+    }
+
+    /// Whether this element is a modal dialog that is closed.
+    pub fn closed_dialog(&self, node: u32) -> bool {
+        self.modal_box(node) && !self.open_dialog(node)
     }
 
     pub fn mounted(&self, scene: &Snapshot, node: u32) -> Option<Occurrence> {
@@ -127,11 +165,7 @@ impl TerminalCompanion {
                 .find(|(e, _)| e.node == id)
                 .map(|(e, _)| e.visit)
         });
-        let surface = ancestors(scene, node).find(|id| {
-            self.nodes
-                .get(id)
-                .is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
-        });
+        let surface = ancestors(scene, node).find(|&id| self.modal_box(id));
         let modal = surface.and_then(|id| self.nodes.get(&id)?.id.as_ref());
         if modal != self.open_modals.last()
             || (surface.is_some() && modal.is_none())
@@ -249,7 +283,7 @@ impl TerminalCompanion {
             .map_or(&[][..], |own| &open[..=own]);
         let reaches = |to| self.window_menu(to) || chain.iter().any(|b| b.root == to);
         let root = self.resolve_id(scene, opener, name, reaches, &covered)?;
-        if !self.menu_root(root.node) {
+        if !self.popover_root(root.node) {
             return None;
         }
         let menu = self.nodes[&root.node].popover.as_ref()?;
@@ -258,7 +292,8 @@ impl TerminalCompanion {
             root,
             area: menu.area,
             rtl: self.rtl(scene, root.node),
-            hide: p.hide,
+            // A popover command does not change an open modal dialog.
+            hide: p.hide || !self.menu_root(root.node),
             anchor: None,
             name: name.clone(),
             site: p.site,
@@ -373,14 +408,16 @@ impl Menus {
         companion: &TerminalCompanion,
         covered: impl Fn(u32) -> bool,
     ) {
-        for depth in 0..self.stack.len() {
+        let mut depth = 0;
+        while depth < self.stack.len() {
             let next = companion.rebind(scene, &self.stack[depth], &self.stack, &covered);
             if let Some(next) = &next {
                 self.stack[depth].follow(next);
             }
             if next.as_ref() != Some(&self.stack[depth]) {
-                self.dismiss(depth);
-                break;
+                self.dismiss_branch(depth);
+            } else {
+                depth += 1;
             }
         }
         self.hint = self.hint.take().and_then(|open| {
@@ -398,28 +435,70 @@ impl Menus {
         }
     }
 
-    pub fn activate(&mut self, binding: Binding) {
+    /// An opener always precedes the layer it opened, even when another panel sits between them.
+    pub fn in_branch(&self, depth: usize, mut root: u32) -> bool {
+        for layer in self.stack[depth + 1..].iter().rev() {
+            if layer.root.node == root {
+                let Some(parent) = layer.parent else {
+                    return false;
+                };
+                root = parent;
+            }
+        }
+        root == self.stack[depth].root.node
+    }
+
+    /// An unrelated panel above this one can still have a visible anchor.
+    pub fn dismiss_branch(&mut self, depth: usize) {
+        for i in (depth..self.stack.len()).rev() {
+            if self.in_branch(depth, self.stack[i].root.node) {
+                self.stack.remove(i);
+            }
+        }
+        self.serial += 1;
+    }
+
+    /// Apply a button's command and report whether the menu stack changed.
+    pub fn activate(&mut self, binding: Binding) -> bool {
+        self.activate_with(binding, |_| false)
+    }
+
+    /// Manual panels neither replace nor are replaced by independent openings.
+    pub fn activate_with(&mut self, binding: Binding, manual: impl Fn(u32) -> bool) -> bool {
         let depth = match binding.parent {
             None => 0,
             Some(parent) => {
                 let Some(i) = self.stack.iter().position(|b| b.root.node == parent) else {
-                    return;
+                    return false;
                 };
                 i + 1
             }
         };
+        let serial = self.serial;
         let open = self.stack.iter().position(|b| b.root == binding.root);
         if binding.hide {
             if let Some(i) = open.filter(|i| *i < depth) {
-                self.dismiss(i);
+                self.dismiss_branch(i);
             }
-        } else if open == Some(depth) && self.stack[depth].opener == binding.opener {
-            self.dismiss(depth);
         } else if open.is_none_or(|i| i >= depth) {
-            self.stack.truncate(depth);
+            if let Some(i) = open {
+                let toggle = self.stack[i].opener == binding.opener;
+                self.dismiss_branch(i);
+                if toggle {
+                    return true;
+                }
+            }
+            if !manual(binding.root.node) {
+                for i in (depth..self.stack.len()).rev() {
+                    if !manual(self.stack[i].root.node) {
+                        self.dismiss_branch(i);
+                    }
+                }
+            }
             self.stack.push(binding);
             self.serial += 1;
         }
+        self.serial != serial
     }
 }
 

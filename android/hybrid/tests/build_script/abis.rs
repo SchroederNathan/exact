@@ -8,7 +8,7 @@ fn only_a_development_host_has_features_that_the_plan_does_not_use() {
         .unwrap();
     let probe = format!(
         r#"set -eu
-all_features=$1 profile=$2 tier=$3 root=$4 installed=0 drawn= export_kit= has_native_views=0
+all_features=$1 profile=$2 tier=$3 root=$4 installed=0 drawn= export_kit= has_native_views=0 has_collection=0
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 app_dir='app with spaces'
@@ -22,7 +22,7 @@ plan_answers() {{
 }}
 . "$root/android/hybrid/plan-features.sh"
 app_ibc=$has_ibc{take}
-set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
+set | sed -n -e 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p' -e 's/^\(links_records\)=1$/\1/p'"#
     );
     let taken = |all: &str, profile: &str, tier2: &str| {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -38,11 +38,20 @@ set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
     };
     let every = taken("1", "host-dev", "0");
     let has = |feature: &str| every.lines().any(|line| line == feature);
-    for feature in ["has_haptics", "has_ibc", "has_keyboard", "has_transforms"] {
+    for feature in [
+        "has_field_toolbar", // The Markdown field calls it.
+        "has_haptics",
+        "has_ibc",
+        "has_keyboard",
+        "has_transforms",
+        "links_records",
+    ] {
         assert!(has(feature), "{feature} is missing: {every}");
     }
     // These change the manifest, which the plan alone decides.
     assert!(!has("has_share") && !has("has_background_playback"));
+    // Their Kotlin reads `app.collection` as the app opens, and this app has none.
+    assert!(!has("has_collection"));
     // Their host is a part of the one for native views, which this app lacks.
     assert!(!has("has_native_slots"));
     assert_eq!(taken("0", "host-dev", "0"), "");

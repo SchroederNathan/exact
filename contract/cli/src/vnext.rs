@@ -76,8 +76,13 @@ impl EvalScope for PureAssertScope<'_> {
         Ok(val)
     }
 
-    fn executable(&self, _id: u32) -> Option<Rc<[Step]>> {
-        None
+    // An unsettled derive has no constant value.
+    fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
+        let id = Some(id).filter(|id| id & exact_core_eval::FUNCTION != 0)?;
+        let body = exact_core_eval::executable_code(self.plan, id)?;
+        exact_core_eval::lower(self.plan.code(body))
+            .ok()
+            .map(Rc::from)
     }
 
     fn cut(&self, _region: Option<u32>) -> Option<u16> {

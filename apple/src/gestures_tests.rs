@@ -454,37 +454,33 @@ fn seeded_apple_reorder_c_abi_drag_commit_and_a11y() {
             assert!(!s.runtime.reorder().is_active());
         }
 
+        let step = |pointer, phase, y, time| {
+            exact_gesture_reorder_step_pointer(
+                raw,
+                pointer,
+                phase,
+                20.,
+                y,
+                time,
+                &201,
+                usize::from(phase == 0),
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+        assert_eq!(step(1, 0, 125., 0.), 2);
+        assert_eq!(step(1, 6, 132., 0.01), 2, "small drift stays armed");
+        assert_eq!(step(1, 6, 133., 0.02), 0, "a swipe leaves the row in place");
+
         // Drag row 101 ("a", y=0..50 in list at y=100 -> root y=125) past row 102 ("b").
-        let hit = [201u64];
-        let down = exact_gesture_reorder_step_pointer(
-            raw,
-            1,
-            0,
-            20.0,
-            125.0,
-            0.0,
-            hit.as_ptr(),
-            hit.len(),
-            core::ptr::null_mut(),
-            None,
-        );
+        assert_eq!(step(2, 0, 125., 0.03), 2);
         assert_eq!(
-            down, 0b010,
-            "handle down arms (active) without claiming until slop passes"
+            step(1, 7, 125., 0.04),
+            2,
+            "the previous hold cannot lift this grip"
         );
-        let drag = exact_gesture_reorder_step_pointer(
-            raw,
-            1,
-            1,
-            20.0,
-            190.0,
-            0.05,
-            core::ptr::null(),
-            0,
-            core::ptr::null_mut(),
-            None,
-        );
-        assert_eq!(drag & 0b111, 0b111, "vertical drag should enter Dragging");
+        assert_eq!(step(2, 7, 125., 0.04), 7, "a stationary hold lifts");
+        assert_eq!(step(2, 1, 190., 0.05), 7, "the held row follows the drag");
 
         let mut nodes = [0u64; 4];
         let mut vals = [0.0f64; 9];
@@ -557,18 +553,7 @@ fn seeded_apple_reorder_c_abi_drag_commit_and_a11y() {
             let n = f64::from(step);
             assert!(refresh(200., n * 50., 600., 0.15 + n * 0.01));
         }
-        let _ = exact_gesture_reorder_step_pointer(
-            raw,
-            1,
-            2,
-            20.0,
-            190.0,
-            0.26,
-            core::ptr::null(),
-            0,
-            core::ptr::null_mut(),
-            None,
-        );
+        step(2, 2, 190., 0.26);
         assert_eq!(take(&mut []), 0);
         assert_eq!(take(&mut cues), 8);
         assert_eq!(cues, [0; 8]);

@@ -17,8 +17,9 @@ func exact_actor_socket_install(
     if signal.wait(timeout: .now() + 15) != .success { exit(2) }
   }
   let url = CommandLine.arguments[1]
+  let peer = CommandLine.arguments[2]
   let auth = url.hasSuffix("/echo") ? "\0Bearer account-test" : ""
-  let head = Array((url + "\nv1\nv2" + auth).utf8)
+  let head = Array((url + "\n" + peer + "\nv1\nv2" + auth).utf8)
   let socket = open(head, head.count, worker) { out, kind, code, bytes, count in
     let signal = Unmanaged<DispatchSemaphore>.fromOpaque(out!).takeUnretainedValue()
     let text = { String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self) }
@@ -43,7 +44,7 @@ func exact_actor_socket_install(
   } else if url.hasSuffix("/drop") {
     control(socket, 3, 1000, nil, 0)
   }
-  if !url.hasSuffix("/reset") { wait() }
+  if !url.hasSuffix("/reset"), !url.hasPrefix("wss:") { wait() }
   control(socket, 4, 0, nil, 0)
   if url.hasSuffix("/reset") { wait() }
   wait()

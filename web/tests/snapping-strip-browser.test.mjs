@@ -1,9 +1,9 @@
-// A virtualized strip that snaps, and a pager, hold the items near the screen (LLP 1070).
-import {expect} from 'bun:test';
+// A virtualized list that snaps, and a pager, hold the items near the screen (LLP 1070).
+import {expect, test} from 'bun:test';
 import {press, publishedPages, requested, text} from './support/published-pages.mjs';
 
 const engine = process.env.EXACT_WINDOW_BROWSER ?? 'chromium';
-const {published} = publishedPages(engine);
+const {newPage, publish, published} = publishedPages(engine);
 
 const COUNT = 2000;
 const app = (list, item) => `component App:
@@ -57,21 +57,23 @@ const cards = ['gap=8 scroll-snap-type="x mandatory" scrollsnapchange=settled', 
 const pages = ['gap=8 scroll-snap-type="x mandatory" scrollsnapchange=settled', 'width="100%" scroll-snap-align="center" scroll-snap-stop="always"'];
 const strips = [['cards', cards, 128], ['pages', pages, 398]];
 
-/** Waits until the strip has rested for several frames, and reads it. */
-const rest = page => page.getByTestId('strip').evaluate(async node => {
+/** Waits until the list has rested for several frames, and reads it along the axis that scrolls. */
+const rest = (page, down = false, id = 'strip') => page.getByTestId(id).evaluate(async (node, down) => {
+  const at = down ? 'scrollTop' : 'scrollLeft', from = down ? 'top' : 'left', to = down ? 'bottom' : 'right';
   for (let last, still = 0; still < 12;) {
     await new Promise(requestAnimationFrame);
-    const now = node.scrollLeft;
+    const now = node[at];
     still = now === last ? still + 1 : 0;
     last = now;
   }
   const port = node.getBoundingClientRect(), items = {};
   for (const item of node.querySelectorAll('[data-testid^=item-]')) {
     const box = item.getBoundingClientRect();
-    items[item.dataset.testid.slice(5)] = [box.left - port.left, box.right - port.left];
+    items[item.dataset.testid.slice(5)] = [box[from] - port[from], box[to] - port[from]];
   }
-  return {at: node.scrollLeft, end: node.scrollWidth - node.clientWidth, elements: node.querySelectorAll('*').length, items};
-});
+  const end = down ? node.scrollHeight - node.clientHeight : node.scrollWidth - node.clientWidth;
+  return {at: node[at], end, elements: node.querySelectorAll('*').length, items};
+}, down);
 const near = (a, b, why) => expect(Math.abs(a - b), `${why}: ${a}, not ${b}`).toBeLessThanOrEqual(1);
 /** The strip rests with the item `key` at its start, has its neighbours, and few others. */
 const rests = (seen, key, why) => {
@@ -199,14 +201,16 @@ published('cards of a computed width follow it', 'snap-computed',
     expect(next[0] - first[0]).toBeLessThan(10);
   }, [], {}, engine);
 
-published('cards that rest at the end stay there with a new width', 'snap-end',
-  app(cards[0] + ' estimated-item-width=size', 'width=size scroll-snap-align="end"'), '/', async page => {
-    await rest(page);
-    await scroll(page, 1500 * 128 + 120 - 390);
-    near((await rest(page)).items[1500][1], 390, 'before');
-    await press(page, 'Grow');
-    near((await rest(page)).items[1500][1], 390, 'after');
-  }, [], {}, engine);
+// Of two words, the second is for the axis of a strip, whatever the space between them.
+for (const [name, align] of [['one word', 'end'], ['two words', 'start  end']])
+  published(`cards that rest at the end stay there with a new width: ${name}`, `snap-end-${name.replace(' ', '-')}`,
+    app(cards[0] + ' estimated-item-width=size', `width=size scroll-snap-align="${align}"`), '/', async page => {
+      await rest(page);
+      await scroll(page, 1500 * 128 + 120 - 390);
+      near((await rest(page)).items[1500][1], 390, 'before');
+      await press(page, 'Grow');
+      near((await rest(page)).items[1500][1], 390, 'after');
+    }, [], {}, engine);
 
 for (const align of ['start', 'center', 'end'])
   published(`a page that rests at its ${align} stays in view at every width, and so does the last`, `snap-turn-${align}`,
@@ -333,4 +337,303 @@ if (engine === 'chromium')
       // pass it, also when every page is built.
       if (name === 'pages') expect([2, 3]).toContain(key);
       else expect(key).toBeGreaterThan(built);
+    }, [], {}, engine);
+
+/** Moves a finger over the strip from `from` to `to`, in `steps` of `ms`. */
+async function flick(page, down, from, to, steps, ms) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', {enabled: true});
+  const box = await page.getByTestId('strip').boundingBox();
+  let at = Date.now() / 1000;
+  const send = (type, along) => cdp.send('Input.dispatchTouchEvent', {type, timestamp: at, touchPoints:
+    along === undefined ? [] : [down ? {x: box.x + 200, y: box.y + along} : {x: box.x + along, y: box.y + 48}]});
+  await send('touchStart', from);
+  for (let i = 1; i <= steps; i++) {
+    at += ms / 1000;
+    await send('touchMove', from + (to - from) * i / steps);
+  }
+  await send('touchEnd');
+}
+
+// Each form has 1,000 items: how the list and its items look, what the window needs to know, the
+// part of an item that rests and where, and how many items the end of a scroll can be off. Null
+// allows any: with a wrong estimate the browser chooses among positions that are still to move.
+const varied = 'height=(200 + i * 37 % 5 * 40)';
+const forms = [
+  ['pages', true, 'height=400 scroll-snap-type="y mandatory"', 'height="100%" scroll-snap-align="start"', '', 0, 0, 0],
+  ['posts', true, 'height=400 scroll-snap-type="y mandatory"', `${varied} scroll-snap-align="start"`, 'estimated-item-height=280', 0, 0, 1],
+  ['posts of twice the estimate', true, 'height=400 scroll-snap-type="y mandatory"', `${varied} scroll-snap-align="start"`, 'estimated-item-height=140', 0, 0, null],
+  ['centered posts', true, 'height=400 scroll-snap-type="y mandatory"', `${varied} scroll-snap-align="center"`, 'estimated-item-height=280', .5, 200, 1],
+  ['spaced posts', true, 'height=400 padding-top=16 scroll-snap-type="y mandatory"', 'margin-bottom=12 scroll-margin-bottom=4 scroll-snap-align="end"', 'estimated-item-height=292', 1, 412, 1, varied],
+  ['cards of several widths', false, 'height=96 display="flex" gap=8 scroll-snap-type="x mandatory"',
+    'width=(90 + i * 37 % 5 * 30) flex-shrink=0 height="100%" scroll-snap-align="start"', 'estimated-item-width=150', 0, 0, 1],
+];
+
+// The browser scrolls as after a fling: it knows only the distance, and the script not even that.
+for (const [name, down, list, item, estimate, part, place, off, inner = ''] of forms) {
+  const column = (id, asked, prefix) => `      list ${asked} testId="${id}" listStyle="none" ${list}:
+        for i in range(1000) key=i:
+          view ${item} testId=\`${prefix}-\${i}\`:
+            view ${inner}:
+              text \`\${i}\`
+`;
+  published(`${name}: a scroll ends at the item where it would with every item in the page`, `snap-same-${name.replaceAll(' ', '-')}`,
+    `component App:
+  view:
+    column width=390:
+${column('strip', `virtualized=true ${estimate}`, 'item')}${column('whole', 'virtualized=false', 'item')}`, '/', async page => {
+      page.setDefaultTimeout(30000);
+      await rest(page, down);
+      for (const by of [300, 5200, 7000, -1300, -6500, 7900, -7000]) {
+        await page.evaluate(([by, side]) => Promise.all(['strip', 'whole'].map(id => {
+          const node = document.querySelector(`[data-testid=${id}]`), ended = new Promise(done => node.addEventListener('scrollend', done, {once: true}));
+          // The list's own `scrollBy` would first put positions at the destination.
+          Element.prototype.scrollBy.call(node, {[side]: by, behavior: 'smooth'});
+          return ended;
+        })), [by, down ? 'top' : 'left']);
+        const [seen, whole] = [await rest(page, down), await rest(page, down, 'whole')];
+        expect(Object.keys(seen.items).length, `${by}`).toBeLessThan(20);
+        const resting = ({items}) => Number(Object.entries(items)
+          .find(([, [from, to]]) => Math.abs(from + (to - from) * part - place) <= 1)?.[0]);
+        expect(resting(seen), `${by}: at rest from ${seen.at}`).not.toBeNaN();
+        if (off !== null) expect(Math.abs(resting(seen) - resting(whole)), `${by}`).toBeLessThanOrEqual(off);
+        // The next scroll starts at the same item in both, so that differences do not add up.
+        await page.getByTestId('whole').evaluate((node, [key, part, place, at, from, to]) => {
+          const port = node.getBoundingClientRect(), box = node.querySelector(`[data-testid=item-${key}]`).getBoundingClientRect();
+          node[at] += box[from] - port[from] + (box[to] - box[from]) * part - place;
+        }, [resting(seen), part, place, ...(down ? ['scrollTop', 'top', 'bottom'] : ['scrollLeft', 'left', 'right'])]);
+        await rest(page, down, 'whole');
+      }
+    }, [], {}, engine);
+}
+
+const feed = (item, estimate) => `component App:
+  state more = 0
+  state said = ""
+  state tall = 400
+  action settled(e: SnapEvent):
+    said = \`\${said}\${e.snapTargetBlock?.id ?? "-"}/\${e.snapTargetBlock?.key ?? "-"} \`
+  action far:
+    scrollIntoView("strip", 700)
+  action before:
+    more = 5
+  action taller:
+    tall = 520
+  view:
+    column width=390:
+      list virtualized=true id="strip" testId="strip" listStyle="none" height=tall scroll-snap-type="y mandatory" scrollsnapchange=settled ${estimate}:
+        for i in range(1000 + more).map(n => n - more) key=i:
+          view id=\`card-\${i}\` ${item} scroll-snap-align="start" testId=\`item-\${i}\`:
+            input aria-label=\`Field \${i}\` width=60
+      row:
+        button "Far" press=far
+        button "Before" press=before
+        button "Taller" press=taller
+      text said testId="said"
+`;
+for (const [name, item, estimate] of [['pages', 'height="100%"', ''], ['posts', varied.replaceAll('i ', '(i + 5) '), 'estimated-item-height=140']])
+  published(`a feed of ${name} keeps its item through a jump, new items, a resize and keys`, `snap-feed-${name}`, feed(item, estimate), '/', async page => {
+    rests(await rest(page, true), 0, 'start');
+    await page.getByRole('textbox', {name: 'Field 1', exact: true}).focus({preventScroll: true});
+    await press(page, 'Far');
+    let seen = await rest(page, true);
+    rests(seen, 700, 'jump');
+    await page.waitForFunction(() => document.querySelector('[data-testid=said]').textContent.includes('card-700/700 '));
+    await press(page, 'Before');
+    rests(await rest(page, true), 700, 'insertion');
+    await press(page, 'Taller');
+    seen = await rest(page, true);
+    rests(seen, 700, 'resize');
+    if (name === 'pages') near(seen.items[700][1], 520, 'page');
+    await page.getByRole('textbox', {name: 'Field 700', exact: true}).focus();
+    await page.getByTestId('strip').evaluate(node => { node.tabIndex = 0; node.focus(); });
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(at => document.querySelector('[data-testid=strip]').scrollTop > at + 50, seen.at);
+    seen = await rest(page, true);
+    const [key] = Object.entries(seen.items).find(([, [top]]) => Math.abs(top) <= 1) ?? [];
+    expect(Number(key), 'arrow').toBeGreaterThan(700);
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => document.querySelector('[data-testid=item-999]'));
+    seen = await rest(page, true);
+    near(seen.items[999][1], 520, 'end');
+    expect(Object.keys(seen.items).length).toBeLessThan(20);
+  }, [], {}, engine);
+
+const upright = 'height=400 scroll-snap-type="y mandatory"';
+for (const [name, down, list, item, size] of [
+  ['feed of pages', true, upright, 'height="100%"', 400],
+  ['feed of posts', true, `estimated-item-height=140 ${upright}`, varied, 400],
+  ['strip', false, 'height=96 display="flex" gap=8 scroll-snap-type="x mandatory"', 'width=120', 390],
+  ['strip of pages', false, 'height=96 display="flex" gap=8 scroll-snap-type="x mandatory"', 'width="100%"', 390],
+])
+  published(`a ${name} opens at its end and stays there`, `snap-end-${name.replaceAll(' ', '-')}`, `component App:
+  state count = 1000
+  action add:
+    count = count + 1
+  view:
+    column width=390:
+      list virtualized=true testId="strip" listStyle="none" scroll-start="end" scrollFollowEnd=true ${list}:
+        for i in range(count) key=i:
+          view ${item} scroll-snap-align="end" testId=\`item-\${i}\`:
+            text \`\${i}\`
+      button "Add" press=add
+`, '/', async page => {
+    near((await rest(page, down)).items[999]?.[1], size, 'opening');
+    await press(page, 'Add');
+    const seen = await rest(page, down);
+    near(seen.items[1000]?.[1], size, 'new item');
+    expect(Object.keys(seen.items).length).toBeLessThan(20);
+    // A reader who leaves the end scrolls as in any other list.
+    const moved = await page.getByTestId('strip').evaluate(async (node, down) => {
+      const at = down ? 'scrollTop' : 'scrollLeft', from = node[at];
+      const ended = new Promise(done => node.addEventListener('scrollend', () => done(node[at] - from), {once: true}));
+      Element.prototype.scrollBy.call(node, {[down ? 'top' : 'left']: -5200, behavior: 'smooth'});
+      return ended;
+    }, down);
+    expect(Math.abs(moved + 5200), `moved by ${moved}`).toBeLessThanOrEqual(size);
+    const away = await rest(page, down);
+    expect(Object.values(away.items).some(([, to]) => Math.abs(to - size) <= 1), 'at rest on an item').toBe(true);
+    expect(away.items[1000]).toBeUndefined();
+    await page.getByTestId('strip').evaluate((node, down) =>
+      node.scrollTo({[down ? 'top' : 'left']: down ? node.scrollHeight : node.scrollWidth, behavior: 'instant'}), down);
+    await rest(page, down);
+    await press(page, 'Add');
+    near((await rest(page, down)).items[1001]?.[1], size, 'new item after a return');
+  }, [], {}, engine);
+
+published('a list that rests inside an item longer than itself stays there', 'snap-long', `component App:
+  view:
+    list virtualized=true testId="strip" listStyle="none" width=390 height=400 estimated-item-height=1000 scroll-snap-type="y mandatory":
+      for i in range(200) key=i:
+        view height=(900 + i % 3 * 100) scroll-snap-align="start" testId=\`item-\${i}\`:
+          text \`\${i}\`
+`, '/', async page => {
+  await rest(page, true);
+  const [at, ends] = await page.getByTestId('strip').evaluate(async node => {
+    let ends = 0;
+    node.addEventListener('scrollend', () => ends++);
+    Element.prototype.scrollBy.call(node, {top: 250, behavior: 'smooth'});
+    for (let i = 0; i < 90; i++) await new Promise(requestAnimationFrame);
+    return [node.scrollTop, ends];
+  });
+  near(at, 250, 'offset');
+  expect(ends).toBeLessThanOrEqual(2);
+}, [], {}, engine);
+
+published('rows with a margin on both sides keep the space of a block layout', 'snap-margins', `component App:
+  view:
+    list virtualized=true testId="strip" listStyle="none" width=390 height=400 estimated-item-height=60 scroll-snap-type="y mandatory":
+      for i in range(200) key=i:
+        view height=48 margin-top=8 margin-bottom=12 scroll-snap-align="start" testId=\`item-\${i}\`:
+          text \`\${i}\`
+`, '/', async page => {
+  const {items} = await rest(page, true);
+  near(items[1][0] - items[0][1], 12, 'space between two rows');
+}, [], {}, engine);
+
+published('an item rests at its place with a margin inside it', 'snap-inner-margin', `component App:
+  view:
+    list virtualized=true testId="strip" listStyle="none" width=390 height=400 scroll-snap-type="y mandatory":
+      for i in range(200) key=i:
+        view height=200 scroll-snap-align="start" testId=\`item-\${i}\`:
+          text \`\${i}\` margin-top=20 margin-bottom=10
+`, '/', async page => {
+  await rest(page, true);
+  await page.getByTestId('strip').evaluate(node => node.scrollTo(0, 12000));
+  const {items} = await rest(page, true);
+  expect(Object.values(items).some(([start]) => Math.abs(start) <= 1), 'at rest on an item').toBe(true);
+}, [], {}, engine);
+
+for (const [name, down, list, item] of [
+  ['feed', true, 'height=400 scroll-snap-type="y mandatory"', 'height="100%"'],
+  ['strip', false, 'height=96 display="flex" scroll-snap-type="x mandatory"', 'width=400'],
+])
+  published(`a script that writes the offset of a ${name} lands on the item there`, `snap-write-${name}`, `component App:
+  view:
+    list virtualized=true testId="strip" listStyle="none" width=390 ${list}:
+      for i in range(1000) key=i:
+        view ${item} scroll-snap-align="start" testId=\`item-\${i}\`:
+          text \`\${i}\`
+`, '/', async page => {
+    await rest(page, down);
+    const act = write => page.getByTestId('strip').evaluate(write, down);
+    await act((node, down) => { node[down ? 'scrollTop' : 'scrollLeft'] = 200000; });
+    rests(await rest(page, down), 500, 'offset');
+    await act((node, down) => node.scroll({[down ? 'top' : 'left']: 320000}));
+    rests(await rest(page, down), 800, 'scroll');
+    await act((node, down) => { node[down ? 'scrollTop' : 'scrollLeft'] -= 120000; });
+    rests(await rest(page, down), 500, 'step');
+  }, [], {}, engine);
+
+test('a strip of mixed widths in an embedded app follows the direction of the page around it', async () => {
+  const {site} = publish('snap-embed', `component App:
+  view:
+    column width=390:
+      list virtualized=true testId="strip" listStyle="none" height=96 display="flex" gap=8 estimated-item-width=150 scroll-snap-type="x mandatory":
+        for i in range(200) key=i:
+          view width=(90 + i * 37 % 5 * 30) flex-shrink=0 height="100%" scroll-snap-align="start" testId=\`item-\${i}\`:
+            text \`\${i}\`
+`, '--embed', '--element', 'x-strip');
+  const page = await newPage();
+  try {
+    await page.setContent('<div dir="rtl"><x-strip></x-strip></div>');
+    await page.addScriptTag({type: 'module', path: `${site}/index.js`});
+    near((await rest(page)).items[0][1], 390, 'the first card is at the right');
+    await page.getByTestId('strip').evaluate(node => { node.scrollLeft = -3000; });
+    const {items} = await rest(page);
+    expect(Object.values(items).some(([, right]) => Math.abs(right - 390) <= 1), 'a card at the right').toBe(true);
+  } finally {
+    await page.close();
+  }
+}, 60000);
+
+for (const [name, list, item] of [
+  ['snapping cards', 'gap=8 scroll-snap-type="x mandatory"', 'width=120 scroll-snap-align="start"'],
+  ['pages', 'gap=8 scroll-snap-type="x mandatory"', 'width="100%" scroll-snap-align="start"'],
+  ['cards', 'gap=8 estimated-item-width=120', 'width=120 flex-shrink=0'],
+])
+  test(`a strip of ${name} in an embedded app fills its box from the right on a right-to-left page`, async () => {
+    const {site} = publish(`snap-embed-${name.replace(' ', '-')}`, `component App:
+  view:
+    column width=390:
+      list virtualized=true testId="strip" listStyle="none" height=96 display="flex" ${list}:
+        for i in range(1000) key=i:
+          view ${item} height="100%" testId=\`item-\${i}\`:
+            text \`\${i}\`
+`, '--embed', '--element', 'x-strip');
+    const page = await newPage(), pitch = name === 'pages' ? 398 : 128;
+    try {
+      await page.setContent('<div dir="rtl"><x-strip></x-strip></div>');
+      await page.addScriptTag({type: 'module', path: `${site}/index.js`});
+      for (const key of [0, 400, 900, 20]) {
+        await page.getByTestId('strip').evaluate((node, left) => { node.scrollLeft = left; }, -key * pitch);
+        const {items} = await rest(page);
+        expect(Object.keys(items).length).toBeLessThan(20);
+        near(items[key]?.[1], 390, `the right edge of card ${key}`);
+        expect(Math.min(...Object.values(items).map(([left]) => left)), `the cards from ${key} fill the box`).toBeLessThanOrEqual(8);
+      }
+    } finally {
+      await page.close();
+    }
+  }, 60000);
+
+if (engine === 'chromium')
+  for (const [name, down, list, item, estimate] of forms.filter(([name]) => /^pages|twice|cards/.test(name)))
+    published(`${name}: a fling stops on an item`, `snap-fling-${name.replaceAll(' ', '-')}`, `component App:
+  view:
+    list virtualized=true testId="strip" listStyle="none" width=390 ${estimate} ${list}:
+      for i in range(1000) key=i:
+        view ${item} testId=\`item-\${i}\`:
+          text \`\${i}\`
+`, '/', async page => {
+      let last = await rest(page, down);
+      for (const [from, to] of [[350, 20], [350, 20], [30, 330]]) {
+        await flick(page, down, from, to, 8, 2);
+        const seen = await rest(page, down);
+        const [key] = Object.entries(seen.items).find(([, [start]]) => Math.abs(start) <= 1) ?? [];
+        expect(key, `from ${last.at} to ${seen.at}`).toBeDefined();
+        expect(Math.sign(seen.at - last.at)).toBe(Math.sign(from - to));
+        expect(Object.keys(seen.items).length).toBeLessThan(20);
+        last = seen;
+      }
     }, [], {}, engine);

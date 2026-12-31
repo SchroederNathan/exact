@@ -18,6 +18,10 @@ const APP_DESIGN: &str = "forma app\n\naxes\n  density = roomy | tight\n";
 /// entry is `card` (a `Card` component's source); `private` and `design`
 /// say whether it is a library.
 fn build(card: &str, private: bool, design: bool) -> Vec<CompileError> {
+    build_call(card, private, design, "Card()")
+}
+
+fn build_call(card: &str, private: bool, design: bool, call: &str) -> Vec<CompileError> {
     let dir = Folder::new();
     let at = "app/node_modules/@acme/lib";
     dir.write(
@@ -33,7 +37,7 @@ fn build(card: &str, private: bool, design: bool) -> Vec<CompileError> {
     dir.write("app/app.forma", APP_DESIGN);
     let app = dir.write(
         "app/app.contract",
-        "use Card from \"@acme/lib\"\n\ncomponent App\n  view\n    Card()\n      text \"fill\"\n",
+        &format!("use Card from \"@acme/lib\"\n\ncomponent App\n  view\n    {call}\n      text \"fill\"\n"),
     );
     let src = std::fs::read_to_string(&app).unwrap();
     match contract::compile_path_source_all(Path::new(&app), &src, false) {
@@ -1004,4 +1008,62 @@ fn slot_chains_follow_export_maps_and_type_token_leading() {
             .any(|e| e.message.contains("line-height")),
         "{all:?}"
     );
+}
+
+#[test]
+fn a_slot_can_turn_about_y_until_it_is_edge_on() {
+    for (turn, hidden) in [
+        ("perspective(800px) rotateY(6deg)", false),
+        ("perspective(0px) rotateY(6deg)", false),
+        ("rotateY(89.99deg)", false),
+        ("rotateY(1.5707963rad)", true),
+        ("rotateY(-1.5707964rad)", true),
+        ("rotateY(90deg)", true),
+        ("rotateY(-270deg)", true),
+    ] {
+        let errors = build(
+            &card(&format!(
+                "    column transform=\"{turn}\"\n      children\n"
+            )),
+            true,
+            true,
+        );
+        assert_eq!(!errors.is_empty(), hidden, "{turn}: {errors:?}");
+        if hidden {
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.message.contains("collapses its area")),
+                "{errors:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn slot_turns_are_checked_after_prop_substitution() {
+    let source = r#"component Card
+  props
+    turn: TYPE
+  slot
+  view
+    column transform=turn
+      children
+"#;
+    for ty in [r#"enum<"rotateY(90deg)", "rotateY(6deg)">"#, "string"] {
+        let card = source.replace("TYPE", ty);
+        for (angle, hidden) in [(90, true), (6, false)] {
+            let call = format!(r#"Card(turn="rotateY({angle}deg)")"#);
+            let errors = build_call(&card, true, true, &call);
+            assert_eq!(!errors.is_empty(), hidden, "{ty} {call} {errors:?}");
+            if hidden {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|e| e.message.contains("collapses its area")),
+                    "{errors:?}"
+                );
+            }
+        }
+    }
 }

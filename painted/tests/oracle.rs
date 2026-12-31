@@ -391,6 +391,9 @@ fn seeded_empty_text_frame_is_refused() {
         assert!(exact_painted::read(&broken)
             .unwrap_err()
             .contains("publish text placement"));
+        // A host draws the rest of the page all the same.
+        let part = exact_painted::read_part(&broken, exact_painted::Part::default()).unwrap();
+        assert_eq!(part.display.len(), 1);
     }
 }
 

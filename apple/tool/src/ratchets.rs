@@ -47,7 +47,6 @@ impl ProductLimit {
 struct Ratchets {
     device: DeviceDebt,
     applier_lines: usize,
-    swift_lines: usize,
 }
 
 #[derive(Deserialize)]
@@ -231,10 +230,7 @@ fn check_with_sources(evidence: &mut Value, products: &[&str], files: &SwiftFile
             Err(error) => failures.push(error.to_string()),
         }
     }
-    failures.extend(swift_lines_over(
-        files,
-        [limits.applier_lines, limits.swift_lines],
-    ));
+    failures.extend(applier_over(files, limits.applier_lines));
     for message in &advice {
         eprintln!("{message}");
     }

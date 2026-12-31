@@ -158,3 +158,63 @@ fn quiet_turns_use_the_published_snapshot_even_in_flight() {
         assert_eq!(h.engine.table_work().unwrap().sites_projected, before);
     }
 }
+
+// The host can read an earlier scene while a new one is in flight.
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_follow_the_acknowledged_panes() {
+    let source = TABBED
+        .replace("item/:id\"", "item/:id\" modal")
+        .replace("column navigationKey=", "column height=40 navigationKey=")
+        .replace(
+            "component App\n",
+            r#"type Pane = { id: string, interactive: bool, width: number }
+type Shown = { entries: Pane[] }
+component App
+  resource displayed = exactSurface("exact.navigation") as shape Shown
+"#,
+        );
+    let plan = contract::compile(&source).unwrap();
+    let (mut h, _) = host(&plan);
+    let entries = |h: &Host| {
+        let Some(Value::Record(fields)) = h.engine.session.as_ref().unwrap().resource_value(0)
+        else {
+            panic!("expected the displayed panes");
+        };
+        let Value::List(panes) = &fields[0] else {
+            panic!("expected a list")
+        };
+        panes.clone()
+    };
+    let home = entries(&h);
+    assert_eq!(home.len(), 1);
+    let Value::Record(first) = &home[0] else {
+        panic!()
+    };
+    assert_eq!(first[1], Value::Bool(true));
+    assert!(matches!(first[2], Value::Number(width) if width > 0.));
+    h.apply(&Op::Press("open"));
+    h.apply(&Op::Take);
+    h.apply(&Op::StaleReceipt);
+    assert_eq!(entries(&h), home);
+    h.apply(&Op::Present);
+    let shown = entries(&h);
+    assert_eq!(shown.len(), 2);
+    let (Value::Record(backdrop), Value::Record(sheet)) = (&shown[0], &shown[1]) else {
+        panic!()
+    };
+    assert_eq!(backdrop[0], first[0]);
+    assert_eq!(backdrop[1], Value::Bool(false));
+    assert_eq!(sheet[1], Value::Bool(true));
+    h.apply(&Op::Back);
+    h.apply(&Op::Present);
+    assert_eq!(entries(&h), home);
+    h.apply(&Op::Press("away"));
+    h.apply(&Op::Present);
+    let other = entries(&h);
+    assert_eq!(other.len(), 1);
+    let Value::Record(tab) = &other[0] else {
+        panic!()
+    };
+    assert_ne!(tab[0], first[0]);
+}

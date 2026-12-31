@@ -8,6 +8,7 @@ import android.graphics.Paint
 internal const val PROGRESS = false
 internal typealias ProgressOwner = ControlOwner
 internal fun SceneState.trackRing(node: SceneNode, mounted: Boolean) {}
+internal inline fun SceneState.forEachRing(width: Float, height: Float, root: Int, visit: (SceneNode) -> Unit) {}
 internal fun SceneState.prepareRings(width: Float, height: Float, root: Int, enabled: Boolean) = false
 
 internal fun Canvas.drawProgress(

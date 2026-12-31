@@ -391,7 +391,10 @@ fn check_named_fields(
             if is_bind_param(value) {
                 message.push_str(". Replace `bind=` with the value and an explicit setter");
             }
-            return err("type-argument", message, value.span());
+            let (at, hint) = crate::enums::rejected(want, value)
+                .unwrap_or_else(|| (value.span(), String::new()));
+            message.push_str(&hint);
+            return err("type-argument", message, at);
         }
     }
     Ok(given)

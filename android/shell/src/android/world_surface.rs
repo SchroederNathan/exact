@@ -149,6 +149,8 @@ unsafe extern "system" fn world_open<'local, P: Product>(
         let report = report_to(env, host)?;
         let clock = LaunchClock::for_activity();
         let posts = PostInbox::new();
+        #[cfg(feature = "models")]
+        let models = crate::models::ModelPort::default();
         let boot_posts = posts.clone();
         let haptics = HapticInbox::with_notify(haptics_notify);
         let boot_haptics = haptics.clone();
@@ -169,6 +171,8 @@ unsafe extern "system" fn world_open<'local, P: Product>(
                 clock,
                 report: report.clone(),
                 posts: boot_posts,
+                #[cfg(feature = "models")]
+                models: models.clone(),
                 record: Some(record),
                 haptics: Some(boot_haptics),
                 shake,
@@ -185,6 +189,8 @@ unsafe extern "system" fn world_open<'local, P: Product>(
                 clock,
                 thermal: Some(thermal),
                 posts,
+                #[cfg(feature = "models")]
+                models,
                 haptics,
                 ndk_events: NdkEvents::find(symbol),
                 #[cfg(feature = "surfaces")]
@@ -345,6 +351,11 @@ pub(super) unsafe fn register_world_surface<P: Product>(
         match env.find_class(jni_str!("dev/exact/shell/ExactWorldSurface")) {
             Ok(class) => unsafe {
                 env.register_native_methods(&class, &shared[2..])?;
+                #[cfg(feature = "models")]
+                return super::model_worker::register(env, |env| {
+                    env.register_native_methods(&class, &extra)
+                });
+                #[cfg(not(feature = "models"))]
                 env.register_native_methods(&class, &extra)
             },
             Err(err) => {

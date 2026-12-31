@@ -93,27 +93,28 @@ fn translated_titles(plan: &Plan, binding: &exact_plan::BindingsRow, mut add: im
     }
 }
 
-/// The values that `text-transform` can pass to a caption from these ancestors.
-fn transforms(plan: &Plan, ancestors: &[NodesId]) -> BTreeSet<u8> {
+/// Cases a caption can set itself or inherit.
+fn transforms(plan: &Plan, caption: &exact_plan::NodesRow, ancestors: &[NodesId]) -> BTreeSet<u8> {
     use exact_core::style_ir::{literal, StylePropId, StyleValue};
     let mut transforms = BTreeSet::new();
-    for &id in ancestors {
-        for binding in node_bindings(plan, &plan.node(id)) {
-            if !binding.is_style(StyleId::TextTransform) {
-                continue;
-            }
-            let known = exact_core_plan::binding_closed_values(plan, &binding, |value| {
-                let word = literal::Literal::Str(value.as_str()?);
-                let value = literal::value(StylePropId::TEXT_TRANSFORM, word)?;
-                let StyleValue::Keyword(transform) = value else {
-                    return None;
-                };
-                transforms.insert(transform as u8);
-                Some(())
-            });
-            if known.is_none() {
-                return (1..=3).collect();
-            }
+    let inherited = ancestors
+        .iter()
+        .flat_map(|&id| node_bindings(plan, &plan.node(id)));
+    for binding in node_bindings(plan, caption).chain(inherited) {
+        if !binding.is_style(StyleId::TextTransform) {
+            continue;
+        }
+        let known = exact_core_plan::binding_closed_values(plan, &binding, |value| {
+            let word = literal::Literal::Str(value.as_str()?);
+            let value = literal::value(StylePropId::TEXT_TRANSFORM, word)?;
+            let StyleValue::Keyword(transform) = value else {
+                return None;
+            };
+            transforms.insert(transform as u8);
+            Some(())
+        });
+        if known.is_none() {
+            return (1..=3).collect();
         }
     }
     transforms
@@ -176,7 +177,7 @@ pub(super) fn content(plan: &Plan) -> Content {
         if faces.is_empty() {
             continue;
         }
-        let transforms = transforms(plan, &ancestors);
+        let transforms = transforms(plan, &node, &ancestors);
         for binding in node_bindings(plan, &node) {
             // The other titles of the button, one to a line.
             let listed = prop == PropId::Text && binding.is_prop(PropId::TextReservation);
@@ -193,13 +194,15 @@ pub(super) fn content(plan: &Plan) -> Content {
                     let words = words.filter(|s| !s.is_empty());
                     for &face in &faces {
                         if face.0 == 0 {
-                            let title = word.split("\t\n").next().unwrap_or_default();
-                            if !title.is_empty() {
-                                content
-                                    .options
-                                    .entry(face.1)
-                                    .or_default()
-                                    .insert(title.to_owned());
+                            for label in &shown {
+                                let title = label.split("\t\n").next().unwrap_or_default();
+                                if !title.is_empty() {
+                                    content
+                                        .options
+                                        .entry(face.1)
+                                        .or_default()
+                                        .insert(title.to_owned());
+                                }
                             }
                             continue;
                         }
@@ -407,6 +410,38 @@ impl Content {
              @MainActor func buttonOpening(_ view: SessionView, _ open: Bool) -> Bool {{ false }}\n\
              @MainActor func prepareButtonMetrics(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ open: Bool) throws {{ try ButtonEnvironment.install(view, raw, open) }}\n\
              @MainActor func refreshButtonMetrics(_ view: SessionView) {{ ButtonEnvironment.refresh(view) }}\n"
+        );
+    }
+}
+
+#[test]
+fn popup_measures_the_case_it_shows() {
+    for (attribute, local, expected) in [
+        ("", "", vec!["Straße", "ab"]),
+        (
+            "",
+            r#"text-transform="uppercase""#,
+            vec!["STRASSE", "Straße", "ab"],
+        ),
+        (
+            r#"text-transform="uppercase""#,
+            "",
+            vec!["AB", "STRASSE", "Straße", "ab"],
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    select {attribute} aria-label="Street":
+      option "Straße" value="street" {local}
+      option "ab" value="other"
+"#
+        ))
+        .unwrap();
+        let options = content(&plan).options;
+        assert_eq!(
+            options.into_values().flatten().collect::<Vec<_>>(),
+            expected
         );
     }
 }

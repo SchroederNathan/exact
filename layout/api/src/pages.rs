@@ -283,12 +283,13 @@ impl<V> Pages<V> {
         self.page(i).slots.get(at)?.as_ref()
     }
 
-    /// `locate` notes the page. Where nothing is written here, the compiler loads the table's
+    /// Forgets the page noted last. Where nothing is written here, the compiler loads the table's
     /// fields ahead of each loop with a `get_mut`, and saves them around the loop's calls.
     #[cold]
     #[inline(never)]
     fn get_mut_overflow(&mut self, slot: u128) -> Option<&mut V> {
-        let (i, at) = self.locate(slot)?;
+        let (i, at) = self.locate_overflow(slot)?;
+        self.recent.set(NO_RECENT);
         self.page_mut(i).slots.get_mut(at)?.as_mut()
     }
 
@@ -382,10 +383,8 @@ impl<V> Pages<V> {
         let i = self
             .primary_index(pnum)
             .unwrap_or_else(|| self.push_page(pnum));
-        let occupied = {
-            let page = self.page(i);
-            (at < page.slots.len() && page.slots[at].is_some()).then(|| page.tag_at(at))
-        };
+        let page = self.page(i);
+        let occupied = (at < page.slots.len() && page.slots[at].is_some()).then(|| page.tag_at(at));
         if let Some(stored) = occupied {
             core::hint::cold_path();
             if stored == tag {

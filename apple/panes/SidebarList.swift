@@ -30,6 +30,7 @@ import UIKit
   var scroll: UInt32 = 0
   var flags: UInt32 = 0
   var visit: UInt64?
+  var detailNode: UInt32?
   var fills = Set<UInt32>()
   var cards = Set<UInt32>()
   private var disclosures: [UInt32: UIView] = [:]
@@ -73,21 +74,19 @@ import UIKit
 
   func display(
     _ host: SessionView, _ scene: Snapshot, _ next: UIView?, _ chrome: ExactSceneChrome?,
-    _ destination: UInt64?
+    _ destination: ExactSceneEntry?
   ) {
     page = next
     flags = chrome?.implicit_backgrounds ?? 0
     scroll = chrome?.scroll ?? 0
-    visit = destination
+    visit = destination?.visit
+    detailNode = destination?.node
     let oldCards = cards
     let oldFills = fills
     cards.removeAll(keepingCapacity: true)
     fills.removeAll(keepingCapacity: true)
     var arrows: [UInt32: UIView] = [:]
-    var matches: [UInt32] = []
-    let path = destination.map { visit in
-      stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.entry.rawValue, visit, $0) }
-    }
+    var selection = SidebarSelection(scene, destination)
     if scroll != 0 {
       for section in groupedSections(scene, scroll) {
         for card in scene.children(section) {
@@ -101,14 +100,7 @@ import UIKit
             guard let href: ExactSceneHref = scene.row(id, .href), href.external == 0 else {
               continue
             }
-            if let path, !path.isEmpty,
-              path
-                == stringBytes({
-                  exact_snapshot_side_text(scene.raw, SceneTable.href.rawValue, UInt64(id), $0)
-                })
-            {
-              matches.append(id)
-            }
+            selection.consider(scene, id)
             let children = scene.children(id)
             if children.count > 1, let tail = children.last,
               let child = scene.node(tail), groupedSymbol(scene, child),
@@ -124,7 +116,7 @@ import UIKit
     for (id, view) in disclosures where arrows[id] !== view { view.isHidden = false }
     for view in arrows.values where !view.isHidden { view.isHidden = true }
     disclosures = arrows
-    let selected = matches.count == 1 ? matches.first : nil
+    let selected = selection.selected
     count.select(host, scene, selected)
     select(selected.flatMap { host.views[$0] })
     mount(cards.isEmpty ? nil : next)
@@ -153,8 +145,8 @@ import UIKit
     lists.columns.removeValue(forKey: key)?.display(host, scene, nil, nil, nil)
     return
   }
-  let visit = detail.viewControllers.first?.viewIfLoaded.flatMap { view in
-    UInt32(exactly: view.tag).flatMap { host.entryByNode[$0]?.visit }
+  let entry = detail.viewControllers.first?.viewIfLoaded.flatMap { view in
+    UInt32(exactly: view.tag).flatMap { host.entryByNode[$0] }
   }
   let column = lists.columns[key] ?? SidebarColumn()
   if column.primary !== primary {
@@ -163,9 +155,9 @@ import UIKit
   }
   column.detail = detail
   if force || column.page !== content || column.scroll != chrome.scroll
-    || column.flags != chrome.implicit_backgrounds || column.visit != visit
+    || column.flags != chrome.implicit_backgrounds || column.visit != entry?.visit
   {
-    column.display(host, scene, content, chrome, visit)
+    column.display(host, scene, content, chrome, entry)
   }
 }
 
@@ -212,7 +204,7 @@ import UIKit
 }
 
 @MainActor func updateSidebars(
-  _ host: SessionView, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>
+  _ host: SessionView, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>, _ revision: SceneRevision
 ) {
   let lists = host.groupedLines.sidebars
   if lists.inspectorScroll != 0, ancestors.contains(lists.inspectorScroll) {
@@ -222,7 +214,11 @@ import UIKit
     guard let primary = column.primary else { continue }
     // Moving the viewport alone leaves the card contents and selection intact.
     let descendants = ancestors.contains(column.scroll)
-    if descendants || touched.contains(column.scroll)
+    if let node = column.detailNode,
+      touched.contains(node) || revision.route_sources.contains(where: { $0.node == node })
+    {
+      refreshSidebar(host, primary, column.detail, force: true)
+    } else if descendants || touched.contains(column.scroll)
       || column.page.map({ touched.contains(UInt32($0.tag)) }) == true
     {
       refreshSidebar(host, primary, column.detail, force: descendants)

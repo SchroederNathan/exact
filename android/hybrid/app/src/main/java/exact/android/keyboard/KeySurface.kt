@@ -35,7 +35,7 @@ internal object KeyNative {
 /** A canvas or box with `tabindex` that hears keys. */
 internal val SceneNode.takesKeys: Boolean
     get() = flags and (TAKES_KEYS or FLAG_DISABLED) == TAKES_KEYS &&
-        (kind == KIND_BOX || kind == KIND_PRESSABLE || kind == KIND_SCROLL)
+        (kind == KIND_BOX || kind == KIND_PRESSABLE || kind == KIND_SCROLL || APP_SURFACES && kind == KIND_SURFACE)
 
 /** A scroller uses the bits of these flags for its drags. */
 private fun SceneNode.hears(focused: Boolean) =

@@ -3,6 +3,10 @@ import CryptoKit
 import Dispatch
 import Foundation
 
+#if MAC_QUIT_HTTP
+  import AppKit
+#endif
+
 private func carrierText(_ get: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
   var n = 0
   guard let p = get(&n) else {
@@ -449,7 +453,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
     guard let url = URL(string: address),
       ["https", "http"].contains(url.scheme?.lowercased() ?? "")
     else {
-      queue.async { [self] in
+      postReply { [self] in
         defer { exact_carrier_release(raw) }
         guard !closed else { return }
         let live = retire(ticket)
@@ -494,7 +498,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
               return false
             }
             let (resp, body, msg, kind) = (entry.response, entry.body, entry.message, entry.kind)
-            queue.async { [self] in
+            postReply { [self] in
               defer { exact_carrier_release(raw) }
               guard !closed, retire(ticket) else { return }
               finish(raw, resp, body, msg, kind)
@@ -647,7 +651,16 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
         return
       }
     #endif
-    queue.async(execute: complete)
+    postReply(complete)
+  }
+
+  private func postReply(_ complete: @escaping () -> Void) {
+    #if MAC_QUIT_HTTP
+      // AppKit can hold the main dispatch queue until the app answers a deferred quit.
+      RunLoop.main.perform(inModes: [.common, .modalPanel], block: complete)
+    #else
+      queue.async(execute: complete)
+    #endif
   }
   private func finish(
     _ raw: UnsafeMutableRawPointer, _ response: HTTPURLResponse?, _ body: Data, _ message: String?,

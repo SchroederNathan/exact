@@ -1,4 +1,5 @@
 //! Build-time vector catalogue. Hosts receive bounded records.
+pub mod course;
 pub mod lower;
 pub mod record;
 pub mod shapes;

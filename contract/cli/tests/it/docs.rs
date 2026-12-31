@@ -5,6 +5,7 @@
 //! verifies an `exact new` app with each starter pattern (LLP 1116.001 D3).
 
 use crate::folder::Folder;
+use crate::vocab::hosts;
 use contract_syntax::fmt::format_canonical;
 use std::path::{Path, PathBuf};
 
@@ -994,5 +995,192 @@ fn readout_examples_pass_native_admission_without_width_warnings() {
             let missing = links.admit_on(target, &plan, |_, _| {}).unwrap().missing;
             assert!(missing.is_empty(), "{recipe} on {host}: {missing:?}");
         }
+    }
+}
+
+/// The guide's table names the hosts that have each command.
+#[test]
+fn no_host_refuses_a_command_that_the_guide_gives_it() {
+    let guide = std::fs::read_to_string(site_page("contract-grammar.md")).unwrap();
+    let table = guide.split("### Text and the clipboard").nth(1).unwrap();
+    let mut read = 0;
+    for name in hosts::json(&[])["commands"].as_array().unwrap() {
+        let name = name.as_str().unwrap();
+        let call = format!("`{name}(");
+        let row = table
+            .lines()
+            .find(|line| line.starts_with('|') && line.contains(&call));
+        let Some(given) = row.and_then(|row| row.trim_end_matches(" |").rsplit(" | ").next())
+        else {
+            continue;
+        };
+        read += 1;
+        // What follows the first sentence is about what the hosts lack.
+        let has = given.split(". ").next().unwrap();
+        for host in hosts::refused_by(&hosts::json(&[name])) {
+            assert!(
+                !has.contains(host),
+                "`{name}` is refused by {host}, and the guide says: {given}"
+            );
+        }
+    }
+    assert!(read > 40, "only {read} commands were read");
+}
+
+/// The app in `page` that contains `holds`.
+fn guide_app(page: &str, holds: &str) -> String {
+    let mut apps = blocks_of(|doc| doc.ends_with(page)).into_iter();
+    let app = apps.find(|block| block.is_app() && block.body.contains(holds));
+    app.unwrap_or_else(|| panic!("{page} shows no app with {holds}"))
+        .body
+}
+
+fn boot_guide(source: &str) -> crate::exact_runner::Runner {
+    use crate::exact_runner::{Kernel, Runner};
+    let plan = contract::compile(source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
+}
+
+/// The one request that is out.
+fn request(app: &mut crate::exact_runner::Runner) -> crate::exact_runner::PendingRequest {
+    let mut out = app.take_requests();
+    assert_eq!(out.len(), 1, "one request");
+    out.remove(0)
+}
+
+fn reply(status: u16, body: &str) -> crate::exact_runner::Outcome {
+    crate::exact_runner::Outcome::Response(crate::exact_runner::Response {
+        status,
+        headers: vec![],
+        body: body.into(),
+    })
+}
+
+/// What `last` holds for the next person after a write answers late.
+fn after_a_late_answer(source: &str) -> String {
+    use exact_plan::Value;
+    let mut app = boot_guide(source);
+    app.act("signIn", vec![Value::str("t1")]).unwrap();
+    app.act("save", vec![Value::str("Kit's note")]).unwrap();
+    let saving = request(&mut app).ticket;
+    app.act("signOut", vec![]).unwrap();
+    app.act("signIn", vec![Value::str("t2")]).unwrap();
+    app.fulfill(saving, reply(200, r#"{"text":"Kit's note"}"#))
+        .unwrap();
+    app.slot("last").unwrap().as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_sign_out_guide_drops_the_answer_of_the_person_who_left() {
+    let app = guide_app("sign-in.md", "saved = none");
+    assert_eq!(after_a_late_answer(&app), "");
+    // Without the line that the guide names, the next person has the text.
+    let forgets = app.replace("    saved = none\n", "");
+    assert_eq!(after_a_late_answer(&forgets), "Kit's note");
+    // `none` does not stop a queue, as the guide says.
+    let queue = app.replace("shape Saved\n", "shape Saved queue\n");
+    assert_eq!(after_a_late_answer(&queue), "Kit's note");
+    // The key of a parallel mutation tells whose answer it is.
+    let parallel = [
+        ("shape Saved\n", "shape Saved parallel\n"),
+        (
+            "notes.save(token, text)",
+            "notes.save(token, text) key=token",
+        ),
+        (
+            "landed(reply: Saved):\n    last = reply.text",
+            "landed(reply: Saved, by: string):\n    if by == token:\n      last = reply.text",
+        ),
+        ("    saved = none\n", ""),
+    ];
+    let parallel = parallel.iter().fold(app, |app, (from, to)| {
+        assert!(app.contains(from), "{from}");
+        app.replace(from, to)
+    });
+    assert_eq!(after_a_late_answer(&parallel), "");
+}
+
+#[test]
+fn the_member_guide_forgets_the_member_and_leads_a_newcomer_to_a_page() {
+    use exact_plan::Value;
+    let page = |app: &crate::exact_runner::Runner| {
+        let has = |id| !app.kernel().find_by_test_id(id).is_empty();
+        ["sign-in", "welcome", "sign-out"].map(has)
+    };
+    let guide = guide_app("sign-in.md", "state member = \"\" persist");
+    let mut app = boot_guide(&guide);
+    assert_eq!(page(&app), [true, false, false]);
+    app.act("signIn", vec![Value::str("t1")]).unwrap();
+    let asked = request(&mut app).ticket;
+    assert_eq!(page(&app), [true, false, false]);
+    app.fulfill(asked, reply(200, r#"{"id":"1","name":"Kit"}"#))
+        .unwrap();
+    app.advance(10.).unwrap();
+    assert_eq!(page(&app), [false, false, true]);
+    app.act("signOut", vec![]).unwrap();
+    assert_eq!(page(&app), [true, false, false]);
+    assert_eq!(app.slot("member"), Some(&Value::str("")));
+
+    // The chain of guards below the example.
+    let text = std::fs::read_to_string(site_page("sign-in.md")).unwrap();
+    let chain = text.split("let one guard lead to the next").nth(1).unwrap();
+    let chain = chain.split("```text\n").nth(1).unwrap();
+    let routes = chain.split("```").next().unwrap();
+    let (from, to) = (
+        guide.find("routes nav:").unwrap(),
+        guide.find("component App:").unwrap(),
+    );
+    let chained = format!(
+        "{}{routes}  notfound render=build\n\n{}\ncomponent Welcome:\n  view:\n    text \"Your profile\" testId=\"welcome\"\n",
+        &guide[..from],
+        &guide[to..]
+    );
+    let chained = chained.replace(
+        "    token = value\n",
+        "    token = value\n    nav = reset(nav, \"/\")\n",
+    );
+    let mut app = boot_guide(&chained);
+    assert_eq!(page(&app), [true, false, false]);
+    app.act("signIn", vec![Value::str("t1")]).unwrap();
+    assert_eq!(page(&app), [false, true, false]);
+    let asked = request(&mut app).ticket;
+    app.fulfill(asked, reply(200, r#"{"id":"1","name":"Kit"}"#))
+        .unwrap();
+    app.advance(10.).unwrap();
+    assert_eq!(page(&app), [false, false, true]);
+}
+
+#[test]
+fn the_first_example_of_a_failure_says_why() {
+    use crate::exact_runner::{FailureKind, Outcome};
+    let failed = |kind| Outcome::Failed {
+        kind,
+        message: String::new(),
+    };
+    for (outcome, says) in [
+        (failed(FailureKind::Network), "No connection to the server."),
+        (failed(FailureKind::Timeout), "The server took too long"),
+        (
+            reply(409, r#"{"error":"not_available"}"#),
+            "This is not available right now.",
+        ),
+        (
+            reply(403, r#"{"error":"not_yours"}"#),
+            "The server refused this (not_yours).",
+        ),
+        (reply(200, "[]"), "This did not work (shape)."),
+        (reply(500, ""), "This did not work (error)."),
+    ] {
+        let mut app = boot_guide(&guide_app(
+            "contract.md",
+            "mutation added as shape Reply refreshes items",
+        ));
+        let items = request(&mut app).ticket;
+        app.fulfill(items, reply(200, r#"{"data":[]}"#)).unwrap();
+        app.act("save", vec![]).unwrap();
+        let saving = request(&mut app).ticket;
+        app.fulfill(saving, outcome).unwrap();
+        let tree = crate::exact_runner::agent::tree(&app);
+        assert!(tree.contains(says), "{says}: {tree}");
     }
 }

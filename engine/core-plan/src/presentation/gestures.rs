@@ -1,11 +1,11 @@
 //! What the text of a gesture asks for: cues, cancelled presses and the axes of a drag.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 use super::{gesture_spec, may_have_gesture, node_bindings, BindingKey, GESTURE};
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 use exact_motion::Property;
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 use exact_plan::{BindingsRow, NodesId, NodesRow, Opcode, Plan, StrId};
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 use exact_schema::PropId;
 
 /// The admission key of `haptic` in a gesture.
@@ -30,7 +30,7 @@ pub fn swipe_haptic(text: &str) -> bool {
 }
 
 /// Whether such a text can ask for a cue. `haptic=none` cannot.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub(crate) fn swipe_cue(text: &str) -> bool {
     option_values(text, "haptic").any(|value| {
         !value
@@ -44,7 +44,7 @@ pub(crate) fn swipe_cue(text: &str) -> bool {
 }
 
 /// The code of a computed dataset after its gesture key.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 fn gesture_code<'a>(
     p: &'a Plan,
     b: &BindingsRow,
@@ -57,7 +57,7 @@ fn gesture_code<'a>(
 
 /// The gesture in a computed dataset. One string, before the next key or the end of the record,
 /// is the whole gesture.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 fn whole_gesture<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
     let mut code = gesture_code(p, b);
     let first = code.next().filter(|i| i.op == Opcode::Str)?;
@@ -68,7 +68,7 @@ fn whole_gesture<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
 
 /// Whether the gesture of an element can move it along the x axis, or else the y axis. A gesture
 /// that reads a value can.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub fn may_drag_along(p: &Plan, node: &NodesRow, x: bool) -> bool {
     use exact_motion::gesture::{GestureClause, GestureProgram, InputChannel};
     may_have_gesture(p, node)
@@ -88,7 +88,7 @@ pub fn may_drag_along(p: &Plan, node: &NodesRow, x: bool) -> bool {
         })
 }
 
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 fn known_gesture(p: &Plan, node: &NodesRow) -> Option<exact_motion::gesture::GestureDsl> {
     let spec = node_bindings(p, node)
         .filter(|b| b.is_prop(PropId::Dataset))
@@ -123,14 +123,14 @@ pub fn appkit_clauses(spec: &str) -> (bool, bool, bool) {
 }
 
 /// AppKit moves a box only for a swipe. A standalone pan reports its travel.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub fn may_swipe(plan: &Plan, node: &NodesRow) -> bool {
     may_have_gesture(plan, node)
         && known_gesture(plan, node).is_none_or(|dsl| classify_pointer(dsl).0)
 }
 
 /// A computed gesture may gain a pan after launch.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub fn may_recognize_pan(plan: &Plan, node: &NodesRow) -> bool {
     super::has_gesture(plan, node)
         && known_gesture(plan, node).is_none_or(|dsl| classify_pointer(dsl).1)
@@ -161,7 +161,7 @@ fn classify_pointer(dsl: exact_motion::gesture::GestureDsl) -> (bool, bool, bool
 }
 
 /// A computed gesture may acquire a cue after launch.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub fn gesture_cues(plan: &Plan) -> bool {
     use exact_motion::gesture::{CrossingDirection, GestureClause, GestureProgram, GestureSpec};
     plan.nodes.iter().any(|node| {
@@ -184,13 +184,13 @@ pub fn gesture_cues(plan: &Plan) -> bool {
 
 /// A state slot or an interpolation can draw the swipe text from elsewhere in the plan.
 /// A choice between literal gestures needs only the clauses in its own arms.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub fn changes_swipes(plan: &Plan) -> bool {
     let swipe = |text: &str| text.contains("swipe");
     if !plan.strings.iter().any(swipe) {
         return false;
     }
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         if !b.is_prop(PropId::Dataset)
             || crate::native_tables::literal_string(plan, b.expr).is_some()
             || whole_gesture(plan, &b).is_some()
@@ -220,7 +220,7 @@ pub fn changes_swipes(plan: &Plan) -> bool {
 }
 
 /// Only explicit cues play on a trackpad.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub fn trackpad_swipe_cues(plan: &Plan) -> bool {
     let mut found = false;
     gesture_option_sites(plan, swipe_cue, |_| found = true);
@@ -229,7 +229,7 @@ pub fn trackpad_swipe_cues(plan: &Plan) -> bool {
 
 /// Report the site of each gesture whose text `has` an option, or `None` when a gesture that
 /// reads a value can take the option from text elsewhere in the plan.
-#[cfg(not(exact_core_product))]
+#[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub(crate) fn gesture_option_sites(
     p: &Plan,
     has: fn(&str) -> bool,

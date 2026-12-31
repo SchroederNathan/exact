@@ -107,7 +107,7 @@ pub(crate) fn note_refreshes(plan: &Plan, runtime: String) -> String {
 }
 
 /// Where a page finds a published file. Every page of a `standalone` app with routes has the root.
-fn address(plan: &Plan, file: &str, standalone: bool) -> String {
+pub(crate) fn address(plan: &Plan, file: &str, standalone: bool) -> String {
     let routed = standalone && !plan.routes.is_empty();
     format!("{}{file}", if routed { "/" } else { "./" })
 }
@@ -133,6 +133,8 @@ fn module_host(plan: &Plan, census: &crate::census::Census) -> String {
             });
             let batches = crate::resource::comma(batches);
             format!("{}:()=>m.pinnedAll([{batches}])", quote(ext))
+        } else if ext == "app" && census.shell_entry.is_some() {
+            r#""app":()=>import($appEntry)"#.into()
         } else if let Some(asset) = path.strip_prefix("exact-pkg/local/") {
             use base64::Engine;
             let hex = asset.rsplit('/').next().unwrap().trim_end_matches(".mjs");
@@ -153,10 +155,11 @@ fn module_host(plan: &Plan, census: &crate::census::Census) -> String {
         urls[&name] = crate::assets::url_for(plan, &name).as_ref().into();
     }
     if copies_pictures(plan) && !plan.facts.asset_urls.is_empty() {
+        let root = crate::embed_build::root(plan);
         let urls = plan.facts.asset_urls.iter();
         let urls: Value = urls
             .filter(|(name, _)| crate::assets::picture(name).is_some())
-            .map(|(name, url)| (name.clone(), format!("/{url}")))
+            .map(|(name, url)| (name.clone(), format!("{root}{url}")))
             .collect();
         configs.entry("clipboard".into()).or_default()["images"] = urls;
     }

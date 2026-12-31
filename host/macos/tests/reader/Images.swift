@@ -83,9 +83,9 @@ struct ReaderPictures {
       """, "A"
     ) { _ in ("image/png", blue) }
     await wait("embedded pictures") { loaded }
-    let onlyRaster = await test(
-      "return document.images[0].naturalWidth === 0 && document.images[1].naturalWidth === 1")
-    precondition(onlyRaster && calls.isEmpty, "embedded SVG loaded or PNG refused")
+    let bothLoaded = await test(
+      "return document.images[0].naturalWidth === 7 && document.images[1].naturalWidth === 1")
+    precondition(bothLoaded && calls.isEmpty, "embedded picture refused or sent to the provider")
     let identifiers = await store.availableIdentifiers()
     precondition(identifiers?.contains(identifier) == false, "stale rule list")
 

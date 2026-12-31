@@ -1,0 +1,1 @@
+../1283-when-an-app-is-interrupted.research.md

@@ -198,6 +198,7 @@ fn bindings_preserve_wire_names_and_refuse_ambiguous_fields() {
             "ModuleCallError",
         ),
         ("async read(foo-bar: string) -> string", "foo-bar"),
+        ("async read($type: string) -> string", "$type"),
         ("async read(validate: string) -> string", "validate"),
         (
             "async read(ModuleCallError: number) -> string",

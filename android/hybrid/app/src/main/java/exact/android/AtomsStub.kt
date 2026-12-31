@@ -27,6 +27,7 @@ internal inline fun SceneNode.atomPicture(url: String, density: Float) = 0
 internal inline val SceneNode.hasPills get() = false
 internal inline fun SceneState.atomAround(node: SceneNode, offset: Int): IntRange? = null
 internal inline fun SceneState.atomSource(node: SceneNode, start: Int, end: Int) = ""
+internal inline fun Spanned.pillEditRange(start: Int, end: Int): Pair<Int, Int>? = null
 internal inline fun Spanned.showPills(fills: Boolean, labels: Boolean) {}
 internal inline fun Spanned.hidePills(hidden: Boolean) {}
 internal inline fun ExactCanvasView.drawSelectedPills(canvas: Canvas, node: SceneNode) = false

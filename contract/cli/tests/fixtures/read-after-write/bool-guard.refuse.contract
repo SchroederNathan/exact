@@ -1,0 +1,21 @@
+component App:
+  state on = false
+  state n = 0
+  state m = 0
+  action save:
+    if on:
+      n = 1
+      on = false
+  action go:
+    if on:
+      n = 2
+    if !on:
+      m = n
+  action find:
+    if on:
+      save()
+      m = n
+  view:
+    column:
+      button "Go" press=go
+      button "Find" press=find

@@ -5,6 +5,7 @@ extern crate alloc;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use exact_layout::no_std_prelude::{self, *};
+pub mod anchor;
 mod bands;
 mod button;
 mod button_scope;
@@ -35,6 +36,7 @@ pub use margin_trim::BlockMarginTrim;
 mod overflow_seed;
 #[cfg(all(test, debug_assertions))]
 mod place_seed;
+mod plain_text;
 mod position;
 pub mod positioned;
 mod resume;
@@ -802,6 +804,11 @@ impl MeasuredBlockFrame {
         }
         if let (true, Some(size)) = (self.intrinsic(), s.size_containment()) {
             self.intrinsics = MinMaxSizes::fixed(size.inline.unwrap_or(Z));
+            self.phase = Phase::Publish;
+            return FrameStep::Continue;
+        }
+        if let (true, Some(width)) = (self.intrinsic(), s.contained_width()) {
+            self.intrinsics = MinMaxSizes::fixed(width);
             self.phase = Phase::Publish;
             return FrameStep::Continue;
         }

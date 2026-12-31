@@ -548,6 +548,11 @@ pub(crate) fn parameters(
             },
         )
         .collect::<String>();
+    let prefix = if prefix.contains("t._eventComposing") && plan.reads_selection_affinity(h) {
+        prefix.replace("t._eventComposing)]", "t._eventComposing),'automatic']")
+    } else {
+        prefix
+    };
     let prefix = if exact_core_plan::relative_paths(plan) {
         prefix.replace("f.duration??null", "f.duration??null,f.relativePath??''")
     } else {
@@ -613,20 +618,24 @@ pub(crate) fn arguments(
 }
 
 pub(crate) fn event_field(kind: EventKind) -> String {
-    attached_field(admit_for(kind, true).expect("admission checked the event row"))
-}
-
-/// The field of a handler on this element, which can decide how the event is heard.
-pub(crate) fn node_field(plan: &Plan, id: NodesId, kind: EventKind) -> String {
     let row = admit_for(kind, true).expect("admission checked the event row");
-    attached_field(on_node(plan, id, kind, row).unwrap_or(row))
+    format!(",event:{}", event_descriptor(row))
 }
 
-fn attached_field(row: Lowered) -> String {
-    format!(
-        ",event:{}",
-        serde_json::json!([row.dom, format!("{:?}", row.attachment)])
-    )
+/// The element can change how the event is heard.
+pub(crate) fn node_event(plan: &Plan, id: NodesId, kind: EventKind) -> String {
+    let row = admit_for(kind, true).expect("admission checked the event row");
+    event_descriptor(on_node(plan, id, kind, row).unwrap_or(row))
+}
+
+fn event_descriptor(row: Lowered) -> String {
+    // An ordinary listener needs only its DOM name. A capture of the same event
+    // keeps its own entry in the element's handler table.
+    let event = match row.attachment {
+        Attachment::Listener => serde_json::json!([row.dom]),
+        mode => serde_json::json!([row.dom, format!("{mode:?}")]),
+    };
+    event.to_string()
 }
 #[path = "drops.rs"]
 pub(crate) mod drops;
@@ -699,6 +708,7 @@ pub(crate) fn direct_form_runtime() -> String {
 pub(crate) struct Mount {
     pub(crate) hosted: bool,
     pub(crate) embedded: bool,
+    pub(crate) styled_markdown: bool,
     pub(crate) pointer_fields: String,
 }
 
@@ -735,6 +745,7 @@ pub(crate) fn runtime_for_plan(
             source_selection: selects_source(plan),
             hosted: mount.hosted,
             embedded: mount.embedded,
+            styled_markdown: mount.styled_markdown,
             formats: selects_formats(plan),
             choices: chooses_several(plan),
             field_press: presses_field(plan),
@@ -911,11 +922,29 @@ fn runtime_for(
         hooks.text_input,
         "if(n._control&&row.event[0]==='input')return;",
     );
-    out.push_str(if multi {
-        "const id=row.event.join(':');(n._events??={})[id]=row.press;"
+    const HOVER: &str = "if(row.event[1]==='Hover'){attachHover(n,row);return;}";
+    if hover {
+        removal.push_str(include_str!("hover.js"));
+        removal.push_if(hooks.hover_record, include_str!("hover-box.js"));
+        out.push_if(!hooks.native_views, HOVER);
+    }
+    // A window scroll callback belongs to the list state the continuation replaces.
+    // Its own key leaves the continuation to install its callback.
+    let handoff = owned && hooks.window_scroll;
+    if multi {
+        out.push_str("const t=row.event,");
+        out.push_if(
+            handoff,
+            "own=t[1]==='Frame'&&windowLists.get(n)?.scrollRecord,",
+        );
+        out.push_str("id=");
+        out.push_if(handoff, "own?'window':");
+        out.push_str(
+            "t[1]?t.join(':'):t[0],seen=Object.hasOwn(n._events??={},id);n._events[id]=row.press;",
+        );
     } else {
-        "n._eventRun=row.press;"
-    });
+        out.push_str("n._eventRun=row.press;");
+    }
     let live = if retire { "!n._retired&&" } else { "" };
     if has(Attachment::Form) {
         let form_live = if retire { "&&!n._retired" } else { "" };
@@ -954,21 +983,21 @@ fn runtime_for(
         } else {
             edge
         };
+        let edge = if hooks.window_leftward {
+            reach::leftward(&edge)
+        } else {
+            edge
+        };
         out = edge + &out;
         out.push_str("if(row.event[1]==='Edge'){");
         out.push_if(multi, "n._eventRun=row.press;");
         out.push_str("listEdge(n,row);return;}");
     }
-    let attach = choose(
-        multi,
-        "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);",
-        "if(n._eventAttached)return;n._eventAttached=true;",
-    );
-    // A window scroll callback belongs to the list state the continuation replaces.
-    let attach = if owned && hooks.window_scroll {
-        format!("if(row.event[1]!=='Frame'||!windowLists.get(n)?.scrollRecord){{{attach}}}")
-    } else {
-        attach.to_owned()
+    let attach = match (multi, handoff) {
+        (true, true) => "if(seen&&!own)return;",
+        (true, false) => "if(seen)return;",
+        (false, true) => "if(row.event[1]!=='Frame'||!windowLists.get(n)?.scrollRecord){if(n._eventAttached)return;n._eventAttached=true;}",
+        (false, false) => "if(n._eventAttached)return;n._eventAttached=true;",
     };
     let call = choose(multi, "n._events[id]", "n._eventRun");
     let mut guard = String::new();
@@ -1021,6 +1050,8 @@ fn runtime_for(
         Press, Change, Hover, Focus, Blur, Key, Submit, Load, Message,
     ];
     out.push_if(hooks.native_views && kinds.iter().any(|kind| MODULE_EVENTS.contains(kind)), "const mv=row.press.moduleEvent?'exact:event:'+row.press.moduleEvent:{click:'press',change:'change',pointerenter:'hover',focus:'focus',blur:'blur',keydown:'key',submit:'submit',load:'load',message:'message'}[row.event[0]];if(mv)(n._modEvents??={})[mv]=row.press;");
+    // Native views also need the handler in their module event table.
+    out.push_if(hover && hooks.native_views, HOVER);
     if hooks.text_input && controls == Some(true) {
         out.push_str(&format!("{attach}const run=e=>{guard}{dispatch};"));
     } else {
@@ -1271,11 +1302,6 @@ fn runtime_for(
         intersect,
         "if(row.event[1]==='Intersection'){observeIntersection(n,run);return;}",
     );
-    if hover {
-        removal.push_str(include_str!("hover.js"));
-        removal.push_if(hooks.hover_record, include_str!("hover-box.js"));
-        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>queueHover(n,deliver,e);n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
-    }
     removal.push_if(
         hooks.layout_pan || kinds.contains(&EventKind::Heightrelease),
         include_str!("drag-velocity.js"),
@@ -1339,8 +1365,16 @@ fn runtime_for(
     out.push_str("n.addEventListener(row.event[0],");
     // A short key handler stops propagation implicitly. A stopped key still
     // gets its default action unless the handler canceled it.
-    if hooks.press_keys && (kinds.contains(&Key) || kinds.contains(&EventKind::Keycapture)) {
-        out.push_str("e=>{run(e);if(e.cancelBubble&&e.type==='keydown')(n.closest('[data-exact-tabs],[data-exact-inst]')??n.getRootNode())._exactPress?.(e)}");
+    if (hooks.press_keys || hooks.styled_markdown)
+        && (kinds.contains(&Key) || kinds.contains(&EventKind::Keycapture))
+    {
+        out.push_str("e=>{run(e);");
+        out.push_if(
+            hooks.styled_markdown,
+            "if(e.cancelBubble&&e.type==='keydown')e.target._styled?.backspace(e);",
+        );
+        out.push_if(hooks.press_keys, "if(e.cancelBubble&&e.type==='keydown')(n.closest('[data-exact-tabs],[data-exact-inst]')??n.getRootNode())._exactPress?.(e)");
+        out.push('}');
     } else {
         out.push_str(choose(hooks.text_input, "run", "e=>{run(e)}"));
     }

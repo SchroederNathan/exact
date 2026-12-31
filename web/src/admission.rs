@@ -636,7 +636,7 @@ pub(crate) fn admit(
     let host_record = delivery.map(|name| (
         name,
         format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
-        format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
+        format!("Remove `{name}` or use a fixed record with version, buildNumber, production or staged"),
     )).or_else(|| unsupplied_record.map(|name| (
         name,
         format!("Nothing in this app supplies the `exactSurface` record for resource `{name}`"),

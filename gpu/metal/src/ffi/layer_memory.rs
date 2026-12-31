@@ -122,8 +122,7 @@ impl LayerMemory {
         self.set(Purgeable::PurgeableEmpty).is_some()
     }
 
-    /// The rows of a picture that the CPU has written.
-    #[doc(hidden)]
+    /// The rows of its picture, once the CPU or the GPU has written it.
     pub fn pixels(&self) -> Vec<u8> {
         use objc2_io_surface::IOSurfaceLockOptions as Lock;
         let (surface, mut seed) = (&self.0, 0);

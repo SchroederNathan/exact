@@ -32,11 +32,17 @@ const fn max_table_bytes() -> usize {
     }
 }
 
-/// Owned, 8-byte-aligned IBSL v1 byte image built by Rust on any thread.
+#[derive(Clone)]
+enum SlabStorage {
+    Words(Vec<u64>),
+    Raw(Vec<u8>),
+}
+
+/// Owned, 8-byte-aligned IBSL v1 byte image (or raw byte buffer) built by Rust on any thread.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct SlabBuf {
-    words: Vec<u64>,
+    storage: SlabStorage,
     length: usize,
     row_count: usize,
     rows_offset: usize,
@@ -48,13 +54,26 @@ pub struct SlabBuf {
 impl SlabBuf {
     fn from_words(words: Vec<u64>, length: usize, header: Header) -> Self {
         Self {
-            words,
+            storage: SlabStorage::Words(words),
             length,
             row_count: header.row_count,
             rows_offset: header.rows_offset,
             pool_offset: header.pool_offset,
             pool_len: header.pool_end - header.pool_offset,
             ascii_only: header.flags & FLAG_ASCII_ONLY != 0,
+        }
+    }
+
+    pub(crate) fn from_raw_bytes(bytes: Vec<u8>) -> Self {
+        let length = bytes.len();
+        Self {
+            storage: SlabStorage::Raw(bytes),
+            length,
+            row_count: 0,
+            rows_offset: 0,
+            pool_offset: 0,
+            pool_len: 0,
+            ascii_only: false,
         }
     }
 
@@ -72,12 +91,25 @@ impl SlabBuf {
 
     #[inline]
     pub(crate) fn bytes(&self) -> &[u8] {
-        // SAFETY: `words` holds at least `self.length` initialized bytes.
-        unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.length) }
+        match &self.storage {
+            // SAFETY: `words` holds at least `self.length` initialized bytes.
+            SlabStorage::Words(words) => unsafe {
+                core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), self.length)
+            },
+            SlabStorage::Raw(bytes) => bytes.as_slice(),
+        }
     }
 
-    #[cfg(target_arch = "wasm32")]
     #[inline]
+    fn words_mut(&mut self) -> &mut Vec<u64> {
+        match &mut self.storage {
+            SlabStorage::Words(words) => words,
+            SlabStorage::Raw(_) => unreachable!("IBSL table editor only opens Words storage"),
+        }
+    }
+
+    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn len(&self) -> usize {
         self.length
     }
@@ -96,8 +128,9 @@ impl SlabBuf {
 /// Transfers ownership of one `Arc<SlabBuf>` reference into an ABI `View` with a nonzero handle.
 /// The host must later call [`drop_view`] once with `view.handle` from any thread.
 pub(crate) fn into_raw_view(buf: Arc<SlabBuf>) -> abi::View {
-    let data = buf.words.as_ptr().cast::<u8>();
-    let length = buf.length;
+    let slice = buf.bytes();
+    let data = slice.as_ptr();
+    let length = slice.len();
     let handle = Arc::into_raw(buf) as usize as u64;
     abi::View {
         handle,
@@ -207,7 +240,7 @@ impl AnswerTable {
             dst.copy_from_slice(bytes);
         }
         Self::Owned(Arc::new(SlabBuf {
-            words,
+            storage: SlabStorage::Words(words),
             length: bytes.len(),
             row_count: 0,
             rows_offset: 0,
@@ -507,8 +540,7 @@ impl<T: Row> Table<T> {
             // SAFETY: caller guarantees `view.handle` is a live `Arc<SlabBuf>` from this library.
             unsafe { Arc::increment_strong_count(ptr) };
             let buf = unsafe { Arc::from_raw(ptr) };
-            if buf.length != view.bytes.length || buf.words.as_ptr().cast::<u8>() != view.bytes.data
-            {
+            if buf.length != view.bytes.length || buf.bytes().as_ptr() != view.bytes.data {
                 return Err(ERR_TABLE);
             }
             return Ok(Self {
@@ -898,18 +930,20 @@ impl<T: Row> TableEditor<T> {
                 let row_off = buf.rows_offset + index * T::ROW_STRIDE;
                 let word_start = row_off >> 3;
                 let word_count = T::ROW_STRIDE >> 3;
-                let backup = buf.words[word_start..word_start + word_count].to_vec();
                 let old_pool_len = buf.pool_len;
                 let old_ascii = buf.ascii_only;
-                let old_words_len = buf.words.len();
-                buf.words[word_start..word_start + word_count].fill(0);
-                let mut pool_len = buf.pool_len;
-                let mut ascii_only = buf.ascii_only;
+                let pool_offset = buf.pool_offset;
+                let words = buf.words_mut();
+                let backup = words[word_start..word_start + word_count].to_vec();
+                let old_words_len = words.len();
+                words[word_start..word_start + word_count].fill(0);
+                let mut pool_len = old_pool_len;
+                let mut ascii_only = old_ascii;
                 let res = {
                     let mut sink = WordsRowSink::new(
-                        &mut buf.words,
+                        words,
                         row_off,
-                        buf.pool_offset,
+                        pool_offset,
                         &mut pool_len,
                         max_table_bytes(),
                         &mut ascii_only,
@@ -918,26 +952,22 @@ impl<T: Row> TableEditor<T> {
                     row.write_row(&mut sink)
                 };
                 if let Err(why) = res {
-                    buf.words.truncate(old_words_len);
-                    buf.words[word_start..word_start + word_count].copy_from_slice(&backup);
+                    words.truncate(old_words_len);
+                    words[word_start..word_start + word_count].copy_from_slice(&backup);
                     if old_words_len > 0 {
-                        zero_tail(
-                            &mut buf.words,
-                            buf.pool_offset + old_pool_len,
-                            old_words_len * 8,
-                        );
+                        zero_tail(words, pool_offset + old_pool_len, old_words_len * 8);
                     }
                     buf.pool_len = old_pool_len;
                     buf.ascii_only = old_ascii;
                     return Err(Error::code("E_TABLE", why));
                 }
+                let total = align8(pool_offset + pool_len);
+                if words.len() < (total >> 3) {
+                    words.resize(total >> 3, 0);
+                }
+                zero_tail(words, pool_offset + pool_len, total);
                 buf.pool_len = pool_len;
                 buf.ascii_only = ascii_only;
-                let total = align8(buf.pool_offset + buf.pool_len);
-                if buf.words.len() < (total >> 3) {
-                    buf.words.resize(total >> 3, 0);
-                }
-                zero_tail(&mut buf.words, buf.pool_offset + buf.pool_len, total);
                 buf.length = total;
                 Ok(self)
             }
@@ -999,17 +1029,25 @@ impl<T: Row> TableEditor<T> {
     pub fn finish(self) -> Table<T> {
         match self.state {
             EditorState::InPlace(mut buf) => {
-                write_header(
-                    &mut buf.words,
-                    T::SCHEMA_ID,
+                let (row_count, ascii_only, rows_offset, pool_offset, pool_len, length) = (
                     buf.row_count as u32,
-                    T::ROW_STRIDE as u32,
-                    T::HAS_NULL_MASK,
                     buf.ascii_only,
                     buf.rows_offset as u32,
                     buf.pool_offset as u32,
                     buf.pool_len as u32,
                     buf.length as u64,
+                );
+                write_header(
+                    buf.words_mut(),
+                    T::SCHEMA_ID,
+                    row_count,
+                    T::ROW_STRIDE as u32,
+                    T::HAS_NULL_MASK,
+                    ascii_only,
+                    rows_offset,
+                    pool_offset,
+                    pool_len,
+                    length,
                 );
                 Table::from_buf(buf)
             }

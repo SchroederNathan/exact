@@ -56,11 +56,22 @@ pub(super) fn sources(app: &Path, plan: &exact_plan::Plan) -> Result<Vec<(&'stat
         source!("Picture.kt")
     );
     let mut sources = vec![("VisionFiles.kt", files), ("Picture.kt", picture)];
-    if faces(plan) {
-        sources.push(("Faces.kt", source!("Faces.kt").into()));
-    }
-    if uses(plan, "cropImage") {
-        sources.push(("Crop.kt", source!("Crop.kt").into()));
+    let (faces, crop, resize) = (
+        faces(plan),
+        uses(plan, "cropImage"),
+        uses(plan, "resizeImage"),
+    );
+    for (used, name, source) in [
+        (faces || resize, "Decode.kt", source!("Decode.kt")),
+        (crop || resize, "Copies.kt", source!("Copies.kt")),
+        (crop || resize, "Region.kt", source!("Region.kt")),
+        (faces, "Faces.kt", source!("Faces.kt")),
+        (crop, "Crop.kt", source!("Crop.kt")),
+        (resize, "Resize.kt", source!("Resize.kt")),
+    ] {
+        if used {
+            sources.push((name, source.into()));
+        }
     }
     Ok(sources)
 }

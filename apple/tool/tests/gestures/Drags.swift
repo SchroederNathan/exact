@@ -1162,7 +1162,6 @@ final class Observe: XCTestCase {
     app.launch()
     defer { app.terminate() }
     continueAfterFailure = false
-    let archive = app.buttons["Archive"].firstMatch
     let b = app.staticTexts["B"]
     XCTAssertTrue(b.waitForExistence(timeout: 5))
     let closed = b.frame.minX
@@ -1190,12 +1189,12 @@ final class Observe: XCTestCase {
     tap.tap()
     XCTAssertTrue(
       app.staticTexts["Archived [B]"].waitForExistence(timeout: 4), app.debugDescription)
-    for (row, keys) in [("D", "D"), ("B", "A,B,C")] {
-      let target = app.descendants(matching: .any)[row].firstMatch
-      XCTAssertTrue(target.waitForExistence(timeout: 5))
-      target.press(forDuration: 1)
-      XCTAssertTrue(
-        archive.wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
+    for (row, title, keys) in [("D", "Clear all", "D"), ("B", "Clear 3 Items", "A,B,C")] {
+      app.staticTexts[row].press(forDuration: 1)
+      let archive = app.buttons["Archive"].firstMatch
+      XCTAssertTrue(archive.wait(for: \.isHittable, toEqual: true, timeout: 4))
+      XCTAssertEqual(app.buttons["Rename"].exists, row == "D")
+      XCTAssertEqual(app.buttons[title].firstMatch.isEnabled, row == "D")
       archive.tap()
       XCTAssertTrue(app.staticTexts["Archived [\(keys)]"].waitForExistence(timeout: 4))
     }
@@ -1215,6 +1214,7 @@ final class Observe: XCTestCase {
     _ = swipe(d)
     XCTAssertEqual(d.frame.minX, closed, accuracy: 1)
     d.press(forDuration: 1)
+    let archive = app.buttons["Archive"].firstMatch
     XCTAssertTrue(archive.waitForExistence(timeout: 4))
     XCTAssertFalse(archive.isEnabled)
   }

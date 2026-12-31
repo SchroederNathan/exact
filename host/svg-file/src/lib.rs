@@ -359,6 +359,21 @@ mod tests {
     }
 
     #[test]
+    fn svg_images_drop_box_turns() {
+        for turn in ["rotateY(5deg)", "perspective(800px) rotateY(-6deg)"] {
+            let svg = format!(r#"<svg><rect width="8" height="8" transform="{turn}"/></svg>"#);
+            let doc = parse(&svg).unwrap();
+            assert!(
+                doc.warnings.iter().any(|w| w.contains("transform")),
+                "{:?}",
+                doc.warnings
+            );
+            let rect = created_types(&doc)[1].0;
+            assert!(node_style(&doc, rect).transform.is_none());
+        }
+    }
+
+    #[test]
     fn sniffing_reads_the_bytes_not_the_name() {
         assert!(sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
         assert!(sniff(

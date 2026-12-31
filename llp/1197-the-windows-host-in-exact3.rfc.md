@@ -577,9 +577,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   - Select `list-seek` for the seven-argument keyed form of
     `scrollIntoView`. Keep the request in action order on both button
     presses and key events. Resolve its key after applying the revision
-    that changes the rows. Use the vertical start, center, end, nearest
-    or explicit offset. The preview moves immediately and ignores
-    inline alignment. A seek inside the measured quiet interval finishes
+    that changes the rows. Use the start, center, end, nearest or
+    explicit offset on the axis of the list: `block` for a vertical
+    list and `inline` for a strip. The list moves immediately. A seek inside the measured quiet interval finishes
     in place, including a following focus request. Only a seek that posts
     a scroll report resolves the key again after measurement. Correct
     the offset only for the same list node and generation. A later scroll on that
@@ -1132,9 +1132,23 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   that also paints frames. Keep `DESKTOP_AUDIO` closed to video.
   Require `Sources::VIDEO`, the window's file map and the same
   playback bindings as audio. Permit an audio site and a video site
-  in separate branches. Mount only one media element at a time.
-  Use an MP4 snapshot for video. Reject a mismatched file type.
-  Keep the window's picture provider exclusive to the player.
+  in separate branches of Player. Player mounts one media element
+  at a time and takes an MP4 snapshot for video. Reject a mismatched file type.
+  In a packaged video app (LLP 1271.000), give each of up to four
+  visible videos a worker. Use the painter when several share the
+  window. Key frames by node, generation and source so two rows can
+  play the same address independently. Retire the worker when a row
+  leaves and cancel outstanding reads when the source changes. A video
+  alone on the page keeps its worker out of view, as the audio and the
+  clock of one clip go on there. An empty address gets no worker.
+  Ask the player for each new video frame even when the window caches
+  still pictures. Keep the still decoder for the other sources.
+  [Check](../host/windows/app/tests/artwork.rs) that a PNG mounted after
+  playback starts and an SVG remain visible across a change of frame.
+  Send `play` when the player starts, `playing` with the clock position
+  on the first frame, and `pause` when it stops. Send `seeked` when an
+  explicit seek lands or the worker installs the requested timeline.
+  A loop or a transition between parts keeps the player running.
   - For a part of a file (LLP 1042), set the exclusive end on a
     [timeline](https://learn.microsoft.com/en-us/uwp/api/windows.media.mediatimelinecontroller)
     owned by the playback worker. Extend it when the next part starts at
@@ -1696,8 +1710,11 @@ colour inherits the field ink. Selection and system contrast colours take
 precedence over the run's foreground and background. Use a multithreaded
 factory when the shaping worker can hold a brush. [Check typing and Undo at both
 edges and inside a comment](../host/windows/editor/tests/decorations.rs).
-The packaged runner must also paint the unfocused field before admitting
-`decorations`.
+The packaged runner resolves each property in span order and combines
+the lines. Map offsets through line ending normalization before applying
+the pending draft edit. The painter clips runs to visible paragraphs and
+checks their styles before reusing a layout. A layout with a foreground
+brush belongs to its drawing target and stays out of the cache. [Check focus and scrolling](../host/windows/app/tests/fields.rs).
 
 The first W2 check connects [a Contract note](../host/windows/tests/edit.contract)
 to the [window-thread store](../host/windows/editor/src/lib.rs) through a
@@ -5753,7 +5770,12 @@ DirectWrite supplies its own boundaries independently of the bitmap feature.
 By default use the first run for a paragraph. Center a single line on a button.
 Read the first baseline and round the measured extent up to whole layout pixels.
 Use [ink bounds](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_overhang_metrics)
-with two pixels for rasterization. On the first software draw allocate a
+with two pixels for rasterization. For a label with an underline or
+line-through on any run, include the text bounds before scaling.
+DirectWrite omits both decorations from glyph ink. Check the underline
+on a word without descenders at 96, 144 and 240 DPI
+(`seeded_underlines_survive_display_scaling`).
+On the first software draw allocate a
 256 KiB color bitmap and a 256 KiB readback buffer for the window. Use
 1,024 × 64 tiles to draw a short centered line in an 800-pixel window
 in one pass. Align the columns
@@ -7316,7 +7338,7 @@ loss and signed update qualification remain open.
    - Qualify durable storage on Windows (atomic renames under antivirus/indexer locks, crash recovery) before enabling an update store.
    - An absent `deploy.store.windows` means no update store and zero updater bytes. Requesting a store level the Windows host cannot satisfy fails at **bake time** naming `app.json` (fixing the runtime-only refusal at `exact2` audit pin `9c0431fd5`, `host/windows/src/window.rs:197`).
 2. **Per-user installer, desktop identity, and scoped self-updater (`LLP 1172.014` E4, E7; `LLP 1185.003` D5):**
-   - **Installer and desktop identity:** Signed per-user `%LOCALAPPDATA%` installer (no elevation; registers the app's `AppUserModelID` and Start-menu shortcut for taskbar grouping and toast notifications, with optional sparse MSIX identity on Windows 10 2004+ for share target / WNS; full MSIX is not mandatory) coordinating graceful app shutdown via Restart Manager (`D1`).
+   - **Installer and desktop identity:** Signed per-user `%LOCALAPPDATA%` installer (no elevation; registers the app's `AppUserModelID` and Start-menu shortcut for taskbar grouping and for toast clicks after the app has ended; without an installer, the first toast registers its sender, LLP 1271.008 D14, with optional sparse MSIX identity on Windows 10 2004+ for share target / WNS; full MSIX is not mandatory) coordinating graceful app shutdown via Restart Manager (`D1`).
    - **Scoped self-updater (`direct` profile only):** Updating the host binary or runtime uses versioned side-by-side install directories, atomic activation/relaunch, and rollback bound to `LLP 1172.014` E4's persisted-state compatibility rule. Binary self-update is permitted **only under the `direct` distribution profile** (`LLP 1172.014` E7, `LLP 1185.003` D5—never for Store/MSIX or enterprise-managed distributions) and links as an **opt-in P9 unit** (zero self-updater bytes when outside `direct` or not reached by the generated reachability set). Restart Manager coordinates installer shutdown and does not replace a running binary.
    - Sign both executables and installers; qualify downloaded installation under default Windows security (SmartScreen / Smart App Control), noting that code signing is required but does not by itself establish reputation.
 3. **Unified CRT policy from the complete native artifact closure:**

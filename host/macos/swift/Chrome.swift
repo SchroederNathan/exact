@@ -16,7 +16,7 @@ import Foundation
 private func macCommandDefaults<T>(_: T, _: NSToolbar, restoring: Bool) -> [NSToolbarItem
   .Identifier]?
 { nil }
-@inline(__always) private func macSearchPreview<T>(_: T) -> NSToolbarItem? { nil }
+@inline(__always) private func macItemPreview<T>(_: T) -> NSToolbarItem? { nil }
 @inline(__always) private func macCommandItem<T>(_: T, _: NSToolbar, _: NSToolbarItem.Identifier)
   -> NSToolbarItem?
 { nil }
@@ -167,9 +167,11 @@ final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemVal
     willBeInsertedIntoToolbar flag: Bool
   ) -> NSToolbarItem? {
     if let searchItem, itemIdentifier == searchItem.itemIdentifier {
-      return flag ? searchItem : macSearchPreview(searchItem)
+      return flag ? searchItem : macItemPreview(searchItem)
     }
-    if let item = segments.first(where: { $0.itemIdentifier == itemIdentifier }) { return item }
+    if let item = segments.first(where: { $0.itemIdentifier == itemIdentifier }) {
+      return flag ? item : macItemPreview(item)
+    }
     if itemIdentifier == Self.backId {
       let item = NSToolbarItem(itemIdentifier: itemIdentifier)
       nameBack(item)
@@ -510,7 +512,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard let window = sender as? ExactWindow else { return true }
-    return !hideMacWindowIfKept(window) && canCloseMacWorkspace(window)
+    return allowsMacClose(window) && !hideMacWindowIfKept(window) && canCloseMacWorkspace(window)
   }
 
   func windowWillClose(_ notification: Notification) {

@@ -846,7 +846,7 @@ fn carrier_open_kept_strips_per_app_url_scheme() {
 component App:
   view:
     box:
-      outlet nav
+      outlet
 
 component Home:
   view:
@@ -1168,6 +1168,57 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
 #[cfg(all(exact_native, exact_host_appkit))]
 #[path = "worker_motion_tests.rs"]
 mod motion;
+
+#[cfg(exact_native)]
+#[test]
+fn a_start_time_in_the_opening_worker_scene_and_after_a_press() {
+    let source = r#"keyframes fade:
+  from opacity=0
+  to opacity=1
+component App:
+  state start: number? = none
+  action play:
+    start = some(performanceNow() - 100)
+  view:
+    column:
+      box animation="fade 1s linear both" -exact-animation-start-time=250
+      button "Play" press=play animation="fade 1s linear both" -exact-animation-start-time=start
+"#;
+    // The verifier's engine admits what iOS does.
+    let worker = WorkerSession::start(
+        move |_| {
+            let (plan, map) = contract::compile_path_source_mapped("app.contract".as_ref(), source)
+                .map_err(|e| e.to_string())?;
+            let app = exact_core_engine::Compiled::mapped(plan, &map, ".")?;
+            CoreEngine::compiled_for_verification(&app, 7)
+        },
+        true,
+        700.,
+    );
+    // Publish the opening scene before the main thread lends its clock.
+    worker.worker.as_ref().unwrap().turns(0).unwrap();
+    unsafe {
+        let raw = Box::into_raw(Box::new(worker)).cast();
+        let wake = attach_wake(raw);
+        assert!(exact_worker_live_clock(raw, test_fixed_uptime));
+        let first = wait_revision(raw, &wake);
+        let origin = exact_worker_clock_origin(raw);
+        assert_eq!(first.keyframe_anims[0].start, 250);
+        let button = first
+            .nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
+            .unwrap();
+        let target = Target::new(first.header.revision, button.node, button.generation);
+        let mut queued = false;
+        assert!(exact_worker_press(raw, &target, ptr::null(), &mut queued) && queued);
+        let played = wait_revision(raw, &wake);
+        let start = f64::from(played.keyframe_anims[0].start as i32);
+        let wanted = test_fixed_uptime() - origin - 100.;
+        assert!((start - wanted).abs() <= 2., "{start} is not {wanted}");
+        exact_worker_free(raw);
+    }
+}
 
 static WORKER_CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "C" fn test_worker_uptime() -> f64 {

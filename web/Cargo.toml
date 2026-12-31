@@ -10,12 +10,10 @@ description = "Static Contract routes as documents and scoped fragments"
 worker-counts = []
 packed-toolchain = ["dep:exact-toolchain"]
 
-[build-dependencies]
-jobserver = "0.1.36"
-
 [dependencies]
 exact-color = { path = "../color" }
 exact-stdlib = { path = "../engine/stdlib" }
+exact-web-readers = { path = "readers" }
 exact-web-sdui = { path = "sdui" }
 exact-toolchain = { path = "../toolchain", optional = true }
 exact-filesystem = { path = "../filesystem" }
@@ -27,7 +25,7 @@ url = "2"
 icu_casemap = { version = "2.3", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 exact-location = { path = "../location" }
-contract = { path = "../contract/cli" }
+contract = { path = "../contract/cli", features = ["exact-delivery"] }
 contract-lower = { path = "../contract/lower" }
 contract-syntax = { path = "../contract/syntax" }
 contract-types = { path = "../contract/types" }

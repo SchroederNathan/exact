@@ -1,6 +1,9 @@
 //! Tells an element with a `resize` action the size of its content box, when the element first
-//! shows and after each change.
+//! shows and after each change. Tells a text with a `truncationchange` action whether it is cut in
+//! the same way.
 use super::{Action, Backend, Target};
+use exact_core_engine::Cuts;
+use exact_plan::EventKind;
 use std::collections::{HashMap, HashSet};
 
 fn size(host: &impl Backend, node: u32) -> Option<[f32; 2]> {
@@ -16,15 +19,48 @@ pub(in crate::desktop) struct Sizes {
     /// The scene in which every element has heard its size.
     scene: Option<(u64, u64)>,
     told: HashMap<(u32, u32), [f32; 2]>,
+    /// What the texts were told, in an app that asks. The plan is read once.
+    cuts: Option<Option<Box<Cuts>>>,
 }
 
 impl Sizes {
     /// An action can change the scene. The elements after it are measured when the new frame is
     /// on screen.
     pub fn report(&mut self, host: &mut impl Backend, active: u64) -> Result<(), String> {
+        self.report_sizes(host, active)?;
+        self.report_cuts(host, active)
+    }
+
+    fn report_cuts(&mut self, host: &mut impl Backend, active: u64) -> Result<(), String> {
+        let surface = host.surface();
+        let plan = surface.engine.plan();
+        let Some(cuts) = self.cuts.get_or_insert_with(|| Cuts::of(plan)) else {
+            return Ok(());
+        };
+        if host.stale() {
+            return Ok(());
+        }
+        for (text, cut) in cuts.due(surface.engine, surface.view.snapshot) {
+            host.input(Action::Truncation(Target {
+                visit: active,
+                node: text.0,
+                generation: text.1,
+            }))?;
+            cuts.tell(text, cut);
+            if host.stale() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn report_sizes(&mut self, host: &mut impl Backend, active: u64) -> Result<(), String> {
         let surface = host.surface();
         let engine = surface.engine;
-        if !*self.hears.get_or_insert_with(|| engine.hears_resizes()) {
+        if !*self
+            .hears
+            .get_or_insert_with(|| engine.hears(EventKind::Resize))
+        {
             return Ok(());
         }
         let scene = surface.view.snapshot;
@@ -32,7 +68,7 @@ impl Sizes {
         if self.scene == shown {
             return Ok(());
         }
-        let observers = engine.resize_observers(scene);
+        let observers = engine.observers(scene, EventKind::Resize);
         let mounted: HashSet<_> = observers.iter().collect();
         self.told.retain(|told, _| mounted.contains(told));
         for (node, generation) in observers {

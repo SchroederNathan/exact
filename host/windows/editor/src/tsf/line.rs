@@ -173,7 +173,7 @@ pub struct Contrast {
 
 pub struct Line {
     contrast: Cell<Option<Contrast>>,
-    own_colors: Cell<bool>,
+    pub(super) form_contrast: Cell<Option<bool>>,
     clip: Cell<Option<(i32, i32)>>,
     #[cfg(feature = "gpu-fields")]
     device: Option<FieldDevice>,
@@ -228,7 +228,11 @@ impl Line {
 
     /// Keep placeholder and source colours when a form supplies its own palette.
     pub fn keep_hint_color(&self) {
-        if !self.own_colors.replace(true) {
+        self.set_form_contrast(false);
+    }
+
+    pub fn set_form_contrast(&self, high: bool) {
+        if self.form_contrast.replace(Some(high)) != Some(high) {
             self.rendered.take();
         }
     }
@@ -323,7 +327,7 @@ impl Line {
             let ink = target.CreateSolidColorBrush(&color(0), None)?;
             Ok(Self {
                 contrast: Cell::default(),
-                own_colors: Cell::default(),
+                form_contrast: Cell::default(),
                 clip: Cell::default(),
                 #[cfg(feature = "gpu-fields")]
                 device: None,
@@ -410,7 +414,7 @@ impl Line {
         let contrast = self.contrast();
         let foreground = contrast.map_or(COLORREF(0), |c| c.text);
         if let Some((text, brush)) = placeholder {
-            let recolor = contrast.is_some() && !self.own_colors.get();
+            let recolor = contrast.is_some() && self.form_contrast.get().is_none();
             let brush = if recolor && brush.GetColor().a > 0. {
                 self.ink.SetColor(&color(foreground.0));
                 &self.ink
@@ -527,12 +531,14 @@ impl Line {
                         #[cfg(feature = "decorations")]
                         if let Some(style) = &span.source {
                             visit |= style.underline;
-                            let tint =
-                                tint.filter(|_| selected.is_some() || !self.own_colors.get());
-                            let foreground = if span.rgba as u8 == 0 {
+                            let tint = tint.filter(|_| {
+                                selected.is_some() || self.form_contrast.get().is_none()
+                            });
+                            let value = span.field_ink(self.form_contrast.get().unwrap_or(false));
+                            let foreground = if value as u8 == 0 {
                                 ink.GetColor()
                             } else {
-                                rgba(span.rgba)
+                                rgba(value)
                             };
                             brush.SetColor(&tint.unwrap_or(foreground));
                             if tint.is_none() && style.background as u8 != 0 {

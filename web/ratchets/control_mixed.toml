@@ -3,6 +3,7 @@
 # Caret-preserving controlled <input> writer (writeTextarea with selectable-type guard) adds 199 raw / 157 Brotli bytes (LLP 1245 Wave 2).
 [control_mixed]
 # The page keeps the presses and edits made before its script (LLP 1172.011.000 §9): +476 raw, +336 Brotli.
-raw = 11217
+# New text that extends the letter before the caret keeps the caret behind it (+84 raw, +14 Brotli).
+raw = 11283
 # An edit after no composition reads the field's value once less (+4 Brotli).
-brotli = 3691
+brotli = 3715

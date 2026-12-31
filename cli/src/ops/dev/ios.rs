@@ -234,6 +234,20 @@ pub(super) fn resources(bundle: &Path) -> std::io::Result<Vec<(PathBuf, String)>
     resource_files(bundle, Path::new("Hello"), false)
 }
 
+// Standalone builds overwrite the same directory. Keep the link token and
+// resource digests from launch, including any app bytecode.
+pub(super) fn edit_key(bundle: &Path) -> Option<String> {
+    if !bundle.join(actor::EDIT_LINK).is_file() {
+        return None;
+    }
+    let files = resource_files(bundle, Path::new(bundle.file_stem()?), false).ok()?;
+    Some(exact_toolchain::digest(format!("{files:?}").as_bytes()))
+}
+
+pub(super) fn publish_linked(dir: &Path, bundle: &Path) -> Result<()> {
+    send_edit(dir, &edit(bundle, false)?)
+}
+
 // The cohort records the unsigned executable and plan. Signing changes the executable
 // even when only preview.json and the source positions changed.
 pub(super) fn setup_digest(bundle: &Path) -> Option<String> {
@@ -423,7 +437,7 @@ pub(super) fn edit(bundle: &Path, selections: bool) -> Result<Vec<u8>> {
 }
 
 #[cfg(unix)]
-fn exchange(dir: &Path, bytes: &[u8], binary: bool) -> Result<Vec<u8>> {
+pub(super) fn exchange(dir: &Path, bytes: &[u8], binary: bool) -> Result<Vec<u8>> {
     use std::{
         io::{BufRead, BufReader, Write},
         os::unix::net::UnixStream,
@@ -638,6 +652,16 @@ fn ios_app_code_restart_reads_the_running_url_over_the_edit_socket() {
         fs::read(base.join(app_code::IOS_BUNDLED)).unwrap(),
         b"new-bytes"
     );
+}
+
+#[test]
+fn ios_preview_reopens_when_only_the_date_changes() {
+    let bundle = tempfile::tempdir().unwrap();
+    let date = bundle.path().join("preview.now");
+    std::fs::write(&date, "1799999999999").unwrap();
+    let before = resources(bundle.path()).unwrap();
+    std::fs::write(date, "1800000000000").unwrap();
+    assert_ne!(before, resources(bundle.path()).unwrap());
 }
 
 #[test]

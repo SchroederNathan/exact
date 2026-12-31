@@ -1,7 +1,10 @@
 //! The seam's own tests, and the driver double other modules' tests mount.
 use super::*;
 use crate::{CoreFault, CoreSession, CoreVerdict, RefusalCause};
+use core::ops::Range;
 
+#[cfg(all(exact_markdown_runs, not(exact_inline_atoms)))]
+mod markdown_fragments;
 mod moves;
 
 /// Every box is 100 points wide at its declared height; a scroll box's port is inset
@@ -79,6 +82,22 @@ impl LayoutDriver for MockDriver {
                 .collect(),
         );
         Ok(())
+    }
+    fn run_fragments(
+        &self,
+        _: SlotId,
+        runs: &[(SlotId, Range<usize>)],
+    ) -> Option<driver::PlacedRuns> {
+        let part = |texts: &Range<usize>| driver::RunFragment {
+            x: texts.start as f32,
+            width: texts.len() as f32,
+            ..Default::default()
+        };
+        Some(
+            (runs.iter())
+                .map(|(id, texts)| (*id, alloc::vec![part(texts)]))
+                .collect(),
+        )
     }
     fn set_kind(&mut self, _: SlotId, _: LayoutKind) -> Result<(), CoreFault> {
         Ok(())
@@ -805,6 +824,34 @@ fn platform_text_preserves_run_order_across_the_inline_limit() {
     }
 }
 
+/// A host can report less than no width for a letter with a large negative letter spacing.
+#[test]
+fn a_host_width_below_zero_is_zero_and_one_that_is_no_number_is_refused() {
+    let refused = Err(CoreFault::OutOfBounds);
+    for (width, expected) in [
+        (-5., Ok((0, 0.))),
+        (5., Ok((5 * 64, 5.))),
+        (f32::NAN, refused),
+        (f32::INFINITY, refused),
+        (f32::NEG_INFINITY, refused),
+    ] {
+        let platform = points::PlatformText(alloc::rc::Rc::new(move |_| [width, 20., 15.]));
+        let font = MeasureFont {
+            size: font_size(LayoutKind::Text, &ComputedStyle::default()),
+            typography: None,
+            runs: None,
+        };
+        let reply = platform.unwrapped("a", font, i32::MAX);
+        assert_eq!(
+            reply.map(|(m, p)| (m.width, p.unwrap()[0])),
+            expected,
+            "{width}"
+        );
+        let least = platform.min_content("a", font);
+        assert_eq!(least.map(|m| m.width), expected.map(|e| e.0), "{width}");
+    }
+}
+
 #[test]
 fn a_single_line_editor_is_distinct_from_equal_label_and_text_area_samples() {
     let platform = points::PlatformText(alloc::rc::Rc::new(|r| {
@@ -1056,6 +1103,7 @@ fn check_prepared_mounts(prepend: bool) {
                 vec![
                     node("inner".into(), 2, height(at), vec![]),
                     node("tail".into(), 3, 9, vec![]),
+                    node("copy".into(), 2, height(at), vec![]),
                 ],
             ),
         })
@@ -1085,6 +1133,11 @@ fn check_prepared_mounts(prepend: bool) {
         let mut children = s.collection(id).unwrap().iter();
         let child = children.next().unwrap();
         let tail = children.next().unwrap();
+        let copy = children.next().unwrap();
+        assert_eq!(
+            s.layout.row(copy).unwrap().rect.height,
+            height(i as u32) * 64
+        );
         assert_eq!(s.layout.row(tail).unwrap().rect.height, 9 * 64);
         assert_eq!(s.layout.row(id).unwrap().rect.height, 40 * 64);
         assert_eq!(
@@ -1092,7 +1145,7 @@ fn check_prepared_mounts(prepend: bool) {
             height(i as u32) * 64
         );
     }
-    // One wrapper, two children, the different height and its reversal.
+    // One wrapper, two child styles, the different height and its reversal.
     assert_eq!(s.layout.mount_cascades - before, 5);
     assert_eq!(reads.get(), 5);
 

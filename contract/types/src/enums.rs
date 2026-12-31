@@ -1,6 +1,6 @@
 //! Finite strings: assignment admission differs from expression unification.
 use super::{checks, err, infer, Ref, Scope, Shapes, Ty, TypeError};
-use contract_syntax::Expr;
+use contract_syntax::{Expr, Span};
 use exact_plan::Stdlib;
 
 pub(super) fn contains(ty: &Ty) -> bool {
@@ -91,6 +91,28 @@ fn accepts(
             inner.push(vec![(name.clone(), Ref::Local(0), t)]);
             child(body, &inner)
         }
+        Expr::EnumMatch {
+            subject,
+            outcome,
+            arms,
+            span,
+        } if constrained() => {
+            let mut fits = true;
+            super::match_arms::each_arm(
+                subject,
+                outcome.as_deref(),
+                arms,
+                *span,
+                scope,
+                shapes,
+                |body, inner| {
+                    fits = fits && child(body, inner);
+                    Ok(())
+                },
+            )
+            .is_ok()
+                && fits
+        }
         _ => match (want, expr, have) {
             (Ty::Enum(values), Expr::Str(value, span), _)
                 if !shapes.defaulted_inputs.contains_key(span) =>
@@ -103,8 +125,12 @@ fn accepts(
                 accepts(inner, v, None, scope, shapes, writer)
             }
             (Ty::Option(inner), Expr::Call(name, args, _), _) if name == super::BUILTIN_SOME => {
-                let held = |v| accepts(inner, v, None, scope, shapes, writer);
-                args.iter().all(|v| held(v) || child(v, scope))
+                args.iter().all(|v| {
+                    if let Some(choice) = super::optional_choice(v, scope, shapes) {
+                        return child(&choice, scope);
+                    }
+                    accepts(inner, v, None, scope, shapes, writer) || child(v, scope)
+                })
             }
             (Ty::BoundedList(_, n), Expr::List(xs, _), _) if xs.len() > *n as usize => false,
             (Ty::List(t) | Ty::BoundedList(t, _), Expr::List(xs, _), _) => {
@@ -289,7 +315,9 @@ fn meant(value: &str, members: &[String]) -> String {
 /// The literal in `expr` that `want`'s enum refuses, and the member it
 /// misspells, as a clause to append to a refusal; empty when there is none.
 pub(super) fn rejection(want: &Ty, expr: &Expr) -> String {
-    rejected(want, expr).unwrap_or_default()
+    rejected(want, expr)
+        .map(|(_, hint)| hint)
+        .unwrap_or_default()
 }
 
 /// An assignment diagnostic keeps the rejected literal visible through wrappers.
@@ -332,19 +360,27 @@ fn literal_error(want: &Ty, expr: &Expr) -> String {
     }
 }
 
-fn rejected(want: &Ty, expr: &Expr) -> Option<String> {
+/// The refused literal's place, and the clause of [`rejection`].
+pub(super) fn rejected(want: &Ty, expr: &Expr) -> Option<(Span, String)> {
     match (want, expr) {
-        (Ty::Enum(values), Expr::Str(value, _)) if !values.contains(value) => Some(format!(
-            "; {value:?} is not a declared member{}",
-            meant(value, values)
+        (Ty::Enum(values), Expr::Str(value, span)) if !values.contains(value) => Some((
+            *span,
+            format!(
+                "; {value:?} is not a declared member{}",
+                meant(value, values)
+            ),
         )),
         (Ty::Option(inner), Expr::Some(value, _)) => rejected(inner, value),
+        (Ty::Option(inner), Expr::Call(name, args, _)) if name == super::BUILTIN_SOME => {
+            args.iter().find_map(|value| rejected(inner, value))
+        }
         (Ty::List(inner) | Ty::BoundedList(inner, _), Expr::List(values, _)) => {
             values.iter().find_map(|v| rejected(inner, v))
         }
         (_, Expr::Ternary(_, some, none, _) | Expr::Match { some, none, .. }) => {
             rejected(want, some).or_else(|| rejected(want, none))
         }
+        (_, Expr::EnumMatch { arms, .. }) => arms.iter().find_map(|arm| rejected(want, &arm.body)),
         (_, Expr::Let { body, .. }) => rejected(want, body),
         _ => None,
     }

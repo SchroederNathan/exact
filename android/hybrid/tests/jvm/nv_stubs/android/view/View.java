@@ -28,6 +28,15 @@ public class View {
 
     public boolean performLongClick(float x, float y) { return tooltipText != null; }
     public void cancelLongPress() {}
+    public interface OnDragListener {
+        boolean onDrag(View view, DragEvent event);
+    }
+    public interface OnAttachStateChangeListener {
+        void onViewAttachedToWindow(View view);
+        void onViewDetachedFromWindow(View view);
+    }
+    public void setOnDragListener(OnDragListener listener) {}
+    public void addOnAttachStateChangeListener(OnAttachStateChangeListener listener) {}
     public void setOnClickListener(OnClickListener listener) {}
     public void setPadding(int left, int top, int right, int bottom) {}
     public interface OnClickListener {

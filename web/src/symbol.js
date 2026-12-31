@@ -18,6 +18,6 @@ function $symbolRow(row,tinted){
     out['aria-label']=alt;
     if(!old.role&&out['aria-hidden']==null)out['aria-hidden']=alt==='';
   }
-  out['data-symbol']=src[1];
+  out['data-symbol']=/*ink*/src[1];
   return row;
 }

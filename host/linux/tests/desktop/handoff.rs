@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in super::super) const SOURCE: &str = r#"type Status = { seq: number, staged: bool, version: string, buildNumber: string }
+pub(in crate::desktop) const SOURCE: &str = r#"type Status = { seq: number, staged: bool, version: string, buildNumber: string }
 component App:
   resource status = exactDelivery() as shape Status
   state count = 0
@@ -21,7 +21,7 @@ component App:
         button "Update now" press=apply testId="apply"
 "#;
 
-pub(in super::super) fn package(source: &str, slots: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+pub(in crate::desktop) fn package(source: &str, slots: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     package_in(tempfile::tempdir().unwrap().path(), source, slots)
 }
 
@@ -50,7 +50,7 @@ pub(in super::super) fn package_in(
     Ok(bytes)
 }
 
-pub(in super::super) const SLOTS: &[(&str, &str)] = &[("count", "board.passengers.v1")];
+pub(in crate::desktop) const SLOTS: &[(&str, &str)] = &[("count", "board.passengers.v1")];
 
 #[test]
 fn seeded_live_gtk_only_admits_declared_state_and_owned_commands() {
@@ -77,7 +77,7 @@ fn seeded_live_gtk_only_admits_declared_state_and_owned_commands() {
     .is_err());
 }
 
-pub(in super::super) fn publish(
+pub(in crate::desktop) fn publish(
     f: &Fixture,
     app: &Installation,
     seq: u64,

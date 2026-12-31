@@ -75,13 +75,13 @@ pub(super) fn boxed(
     let columns = || {
         let values = written(&children[value], class);
         let both = |f: &dyn Fn(&Attr) -> bool| rows.iter().any(f) && values.iter().any(f);
-        rows.iter().rev().find_map(growth) == Some(false)
-            || both(&|a| growth(a) == Some(true))
-            || both(&|a| a.name == "width")
+        both(&|a| growth(a) == Some(true)) || both(&|a| a.name == "width")
     };
+    // Such as the number of a row before its title.
+    let still = rows.iter().rev().find_map(growth) == Some(false);
     if !(button || second(value))
         || !(tag(title) == Some("column")
-            || text && (button || end > value || !labels() && !columns()))
+            || text && (button || !still && (end > value || !labels() && !columns())))
     {
         return parts;
     }

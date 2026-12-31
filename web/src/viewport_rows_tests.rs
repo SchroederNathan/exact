@@ -183,3 +183,18 @@ fn a_page_answers_its_name_and_refuses_a_field_by_what_it_answers() {
     assert!(refused.contains("exactPage().persisted"), "{refused}");
     assert!(refused.contains("It answers platform, "), "{refused}");
 }
+
+#[test]
+fn geometry_admission_checks_a_shared_gate_without_printing_its_tree() {
+    let mut source = String::from("type Frame = { width: number }\ntype Reading = { frame: Frame? }\ncomponent App:\n  state g0 = true\n");
+    for i in 0..8 {
+        source.push_str(&format!("  derive g{} = g{i} || (g0 && g{i})\n", i + 1));
+    }
+    source.push_str("  resource box = exactGeometry(\"label\") when g8 as shape Reading\n  action toggle:\n    g0 = !g0\n  view:\n    button \"Size\" id=\"label\" press=toggle\n");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    let row = &plan.resources[0];
+    let ordinary = gate(&plan, row, &Scope::default()).unwrap();
+    assert!(ordinary.len() >= 256, "{ordinary}");
+    assert!(gate(&plan, row, &Scope::gate_check()).unwrap().len() < 32);
+}

@@ -677,3 +677,79 @@ fn seeded_numbered_labels_keep_the_unmoved_rows() {
         }
     }
 }
+
+/// One unit a character. A `z` takes two where an `a` stands up to twenty characters before it, and
+/// no run may be broken between the two.
+#[derive(Default)]
+struct Distant(MeasuredHost);
+impl Shaper for Distant {
+    fn shape(&mut self, r: &ShapeRequest<'_>) -> ShapedRun {
+        let mut run = self.0.shape(r);
+        let text = &r.paragraph.as_bytes()[r.target.clone()];
+        let mut breaks = vec![false; text.len()];
+        for z in (0..text.len()).filter(|&at| text[at] == b'z') {
+            if let Some(a) = (z.saturating_sub(20)..z).find(|&at| text[at] == b'a') {
+                run.glyphs[z].advance = 2.;
+                breaks[a + 1..=z].fill(true);
+            }
+        }
+        // Any character can come to stand near one that changes it.
+        run.unsafe_to_concat = Some(vec![true; text.len()]);
+        run.unsafe_to_break = Some(breaks);
+        run
+    }
+    fn metrics(&mut self, f: FontId) -> FontMetrics {
+        self.0.metrics(f)
+    }
+    fn fallback(
+        &mut self,
+        s: &str,
+        f: &FontStyle,
+        l: Lang,
+    ) -> Vec<(std::ops::Range<usize>, FontId)> {
+        self.0.fallback(s, f, l)
+    }
+    fn fallback_is_edit_local(&self) -> bool {
+        true
+    }
+    fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
+        None
+    }
+    fn capabilities(&self) -> ShaperCapabilities {
+        DeterministicShaper::default().capabilities()
+    }
+}
+
+/// A line may cut a run where the shaper allows a break. The lines that an edit keeps were broken
+/// beside other text, whose change can widen a word in them, so keeping them takes more.
+#[test]
+fn an_edit_keeps_no_line_that_the_new_text_breaks_elsewhere() {
+    let narrow = Settings {
+        width: LayoutUnit::from_raw(3 * 64),
+        ..Default::default()
+    };
+    let mut shaper = Distant::default();
+    let mut lay = |text: &str| {
+        let state = ParagraphState::new(
+            text.into(),
+            TextStyle::default(),
+            narrow.clone(),
+            Epoch(0),
+            &mut shaper,
+            None,
+        );
+        let calls = std::mem::take(&mut shaper.0.calls);
+        (state.unwrap(), calls)
+    };
+    let (mut edited, shaped) = lay("b c c c c c c c c z");
+    assert_eq!((edited.lines().len(), shaped), (5, 1));
+    let fresh = lay("a c c c c c c c c z").0;
+    assert_eq!(fresh.lines().len(), 6);
+    let edit = EditReceipt {
+        range: 0..1,
+        new_text: "a".into(),
+        epoch: Epoch(1),
+    };
+    edited.apply(edit, &mut shaper, None).unwrap();
+    assert_eq!(edited.lines(), fresh.lines());
+}

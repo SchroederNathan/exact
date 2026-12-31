@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Canvas;
 import android.graphics.RenderNode;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import exact.android.images.ImageStore;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -292,13 +294,261 @@ public final class PixelGridTest {
         }
     }
 
-    public static void main(String[] args) {
+    /** A geometry-only change pins the mounted group without changing its layout. */
+    private static void sticky(Page page, boolean pinned) {
+        var scene = page.scene;
+        var group = scene.getNodes().get(GROUP);
+        var outer = scene.getNodes().get(OUTER);
+        outer.setRenderDirty(false);
+        int version = scene.getTransforms$main().getVersion$main();
+        int layout = scene.getNativeViewLayoutSeq();
+        var delta = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
+        delta.putLong(scene.getRevision() + 1).putInt(scene.getGeneration()).put((byte) 0);
+        delta.putInt(1).putInt(PAGE).putInt(0).putInt(0).putInt(1);
+        delta.putInt(GROUP).put((byte) SceneKt.MASK_GEOM).putInt(group.getGeneration());
+        delta.put((byte) group.getKind()).put((byte) 0).putInt(group.getFlags()).putInt(OUTER);
+        delta.putFloat(group.getX()).putFloat(group.getY()).putFloat(group.getWidth()).putFloat(group.getHeight());
+        delta.put((byte) (pinned ? 128 : 0));
+        for (int i = 0; i < 4; i++) delta.putInt(0);
+        scene.applyDelta(java.util.Arrays.copyOf(delta.array(), delta.position()));
+        if (!outer.getRenderDirty() || !scene.getAxTopologyChanged() || scene.getNativeViewLayoutSeq() == layout
+                || scene.getTransforms$main().getVersion$main() == version) {
+            throw new AssertionError("stale parent or accessibility bounds after sticky=" + pinned);
+        }
+    }
+
+    private static void pinnedGroup(float density) throws ReflectiveOperationException {
+        var page = new Page(density, 0);
+        var scene = page.scene;
+        var port = scene.getNodes().get(PAGE);
+        port.setContentHeight(3000);
+        port.setScrollY(100);
+        var group = scene.getNodes().get(GROUP);
+        group.setFlags(SceneKt.FLAG_PRESSABLE);
+        group.setLabel("Header");
+        scene.enableAccessibilityTracking();
+        scene.setTrackNativeViews(true);
+        sticky(page, true);
+        var bounds = new android.graphics.Rect();
+        page.view.getAccessibilityNodeProvider().createAccessibilityNodeInfo(GROUP).getBoundsInScreen(bounds);
+        near(0, bounds.top, "the pinned accessibility frame");
+        var uniform = scene.getUniform$main();
+        var moves = uniform.moves$main(page.view);
+        if (moves.length != 4 || moves[0] != GROUP) throw new AssertionError("missing uniform header");
+        near(round(port.getScrollY() * density) - 24, moves[2], "uniform displacement");
+        var held = page.draw(false);
+        near(round(6.5f * density), only(held, "drawBitmap").t, "the pinned picture");
+        for (float offset : new float[]{100.25f, 100.49f, 100.51f, 100.75f}) {
+            port.setScrollY(offset / density);
+            same(held, page.draw(false), "steady across a fractional scroll");
+        }
+        var handle = UniformPage.class.getDeclaredField("view");
+        handle.setAccessible(true);
+        for (int step = 1; step <= 8; step++) {
+            CanvasTouchMathKt.moveScroll(port, 0, (100.75f + step * 0.375f) / density);
+            same(held, page.draw(true), "steady during a drag after placement");
+            // Uniform places the parent at a whole pixel before the canvas draws the moving group.
+            handle.setLong(uniform, 1);
+            float dy = scene.getTransforms$main().dy(group, density, page.view) * density;
+            handle.setLong(uniform, 0);
+            near(uniform.moves$main(page.view)[2], dy, "uniform and its canvas agree during a drag");
+        }
+        sticky(page, false);
+        near(0, scene.getTransforms$main().dy(group), "unpin the mounted box");
+        sticky(page, true);
+        group.setGestureSpec("drag()");
+        scene.getGestureNodeIds().add(GROUP);
+        page.view.syncGesturesFromScene$main();
+        same(held, page.draw(false), "sampling a resting gesture preserves the pin");
+    }
+
+    private static Page photo(float density, float height) {
+        var page = new Page(density, 0);
+        var nodes = page.scene.getNodes();
+        nodes.get(PAGE).setContentHeight(34000);
+        nodes.get(GROUP).setY(0);
+        nodes.get(IMAGE).setY(0);
+        nodes.get(IMAGE).setHeight(height);
+        return page;
+    }
+
+    private static void sameBox(boolean cached, float row, float scroll, float height, float shift, float origin) {
+        var page = photo(2.625f, height);
+        var port = page.scene.getNodes().get(PAGE);
+        var outer = page.scene.getNodes().get(OUTER);
+        port.setY(origin);
+        outer.setY(row);
+        port.setScrollY(scroll);
+        var before = only(page.draw(cached), "drawBitmap");
+        outer.setY(row + shift);
+        port.setScrollY(scroll + shift);
+        var after = only(page.draw(cached), "drawBitmap");
+        same(List.of(before), List.of(after), "row " + row + ", cached " + cached);
+        near(round((origin + (row - scroll)) * page.density), before.t, "visible top");
+        near(round((origin + (row - scroll) + height) * page.density), before.b, "visible bottom");
+    }
+
+    private static void movesRecording(float density) {
+        var page = photo(density, 174.984375f);
+        var port = page.scene.getNodes().get(PAGE);
+        var outer = page.scene.getNodes().get(OUTER);
+        outer.setY(100);
+        var initial = page.draw(true);
+        float top = only(initial, "drawBitmap").t;
+        var recording = outer.getRenderNode().recorded.ops;
+        recording.add(new Canvas.DrawOp("kept", 0, 0, 0, 0, 0, 0, false, false));
+        for (int i = 1; i <= 60; i++) {
+            float y = i * 0.375f;
+            CanvasTouchMathKt.moveScroll(port, 0, y);
+            var mark = only(page.draw(true), "drawBitmap");
+            near(top - round(y * density), mark.t, "drag at " + y);
+            if (!recording.get(recording.size() - 1).op.equals("kept"))
+                throw new AssertionError("recorded again at " + y);
+        }
+        var held = only(page.draw(true), "drawBitmap");
+        outer.setY(101);
+        port.setScrollY(port.getScrollY() + 1);
+        same(List.of(held), List.of(only(page.draw(true), "drawBitmap")), "prepend after drag");
+        outer.setY(100);
+        port.setScrollY(0);
+        same(initial, page.draw(false), "jump to zero");
+    }
+
+    private static void scrollOrigin(boolean clamp) {
+        var page = photo(2.625f, 174.984375f);
+        var port = page.scene.getNodes().get(PAGE);
+        page.scene.getNodes().get(OUTER).setY(100);
+        port.setScrollY(5);
+        var expected = page.draw(false);
+        CanvasTouchMathKt.moveScroll(port, 0, 5.25f);
+        if (clamp) port.setContentHeight(port.getHeight() + 5);
+        var request = clamp ? null : new ScrollRequest(0, null, 5f, 1, false, null);
+        applyScrollBounds(port, null, request, false, () -> Unit.INSTANCE);
+        same(expected, page.draw(true), clamp ? "clamp" : "authored jump");
+        if (clamp) return;
+        CanvasTouchMathKt.moveScroll(port, 0, 5.25f);
+        port.reset(PAGE);
+        port.setFlags(SceneKt.FLAG_SCROLLS);
+        port.setWidth(700);
+        port.setHeight(700);
+        port.setContentHeight(34000);
+        port.setChildren(new int[]{OUTER});
+        port.setScrollY(5);
+        same(expected, page.draw(true), "new mount");
+    }
+
+    private static void touch(Page page, int action, float y) {
+        var event = MotionEvent.obtain(1, 20 + action, action, 80, y, 0);
+        event.setPointerIdForTest(7);
+        if (!page.view.onTouchEvent(event)) throw new AssertionError("unhandled drag");
+        event.recycle();
+    }
+
+    private static void flingRecording() {
+        var page = photo(2.625f, 174.984375f);
+        var port = page.scene.getNodes().get(PAGE);
+        var row = page.scene.getNodes().get(OUTER);
+        row.setY(110);
+        port.setFlags(0);
+        var token = port.inputIdentity$main();
+        port.setFlags(SceneKt.FLAG_SCROLLS);
+        port.setKind(SceneKt.KIND_SCROLL);
+        port.setScrollY(5);
+        page.view.syncGesturesFromScene$main();
+        var initial = only(page.draw(true), "drawBitmap");
+        var recording = row.getRenderNode().recorded.ops;
+        recording.add(new Canvas.DrawOp("kept", 0, 0, 0, 0, 0, 0, false, false));
+        VelocityTracker.yForTest.put(7, -400f);
+        touch(page, MotionEvent.ACTION_DOWN, 316);
+        touch(page, MotionEvent.ACTION_MOVE, 259.75f);
+        var dragged = only(page.draw(true), "drawBitmap");
+        touch(page, MotionEvent.ACTION_UP, 259.75f);
+        VelocityTracker.yForTest.remove(7);
+        same(List.of(dragged), List.of(only(page.draw(true), "drawBitmap")), "release");
+        page.view.frameForTest.run();
+        var flung = only(page.draw(true), "drawBitmap");
+        if (dragged.t >= initial.t || flung.t >= dragged.t) throw new AssertionError("drag or fling stalled");
+        if (token != port.inputIdentity$main() || !recording.get(recording.size() - 1).op.equals("kept"))
+            throw new AssertionError("lost mount or recording during fling");
+        row.setY(110.125f);
+        port.setScrollY(port.getScrollY() + 0.125f);
+        same(List.of(flung), List.of(only(page.draw(true), "drawBitmap")), "fractional prepend");
+    }
+
+    private static void nestedScroll(boolean cached) {
+        var page = photo(2.625f, 174.984375f);
+        var nodes = page.scene.getNodes();
+        var inner = nodes.get(OUTER);
+        inner.setFlags(SceneKt.FLAG_SCROLLS);
+        inner.setContentWidth(1000);
+        nodes.get(PAGE).setScrollY(5);
+        inner.setY(10);
+        nodes.get(GROUP).setX(10);
+        nodes.get(IMAGE).setX(0);
+        nodes.get(IMAGE).setWidth(174.984375f);
+        inner.setScrollX(5);
+        var before = only(page.draw(cached), "drawBitmap");
+        inner.setScrollX(6);
+        nodes.get(GROUP).setX(11);
+        inner.setY(11);
+        nodes.get(PAGE).setScrollY(6);
+        same(List.of(before), List.of(only(page.draw(cached), "drawBitmap")), "nested scrollers");
+        inner.setContentHeight(500);
+        inner.setScrollY(2.5f);
+        nodes.get(GROUP).setY(2.5f);
+        same(List.of(before), List.of(only(page.draw(cached), "drawBitmap")), "two vertical scrollers");
+    }
+
+    private static void heldPlacement() {
+        var page = photo(2.625f, 174.984375f);
+        var nodes = page.scene.getNodes();
+        var port = nodes.get(PAGE);
+        port.setScrollY(5);
+        nodes.get(OUTER).setY(10);
+        var placement = page.scene.getPlacements$main();
+        placement.attach(report -> Unit.INSTANCE, node -> Unit.INSTANCE);
+        var mounts = ByteBuffer.allocate(36).putInt(0x504c5845).putInt(1).putInt(PAGE).putInt(0).putInt(0);
+        placement.read(page.scene, mounts.flip(), new int[0]);
+        placement.commit(page.scene);
+        var original = page.draw(false);
+        CanvasTouchMathKt.moveScroll(port, 0, 5.25f);
+        port.setContentHeight(port.getHeight() + 5);
+        placement.read(page.scene, mounts.rewind(), new int[0]);
+        placement.commit(page.scene);
+        same(original, page.draw(true), "list placement clamp");
+        port.setContentHeight(34000);
+        placement.begin(page.scene, PAGE, new Object());
+        var before = only(page.draw(true), "drawBitmap");
+        nodes.get(OUTER).setY(11);
+        mounts.clear().position(16).putInt(7).putInt(1).putInt(1).putInt(11).putFloat(1);
+        placement.read(page.scene, mounts.flip(), new int[0]);
+        placement.commit(page.scene);
+        near(5, port.getScrollY(), "held offset");
+        near(6, placement.shown(page.scene, port, port.getScrollY()), "shown offset");
+        same(List.of(before), List.of(only(page.draw(true), "drawBitmap")), "held prepend");
+    }
+
+    public static void main(String[] args) throws ReflectiveOperationException {
+        flingRecording();
+        scrollOrigin(false);
+        scrollOrigin(true);
+        heldPlacement();
+        for (boolean cached : new boolean[]{false, true}) {
+            nestedScroll(cached);
+            sameBox(cached, 10, 5, 174.984375f, 1, 0);
+            sameBox(cached, 1549.25f, 1437.4286f, 175.0625f, 19, 0);
+            for (float row : new float[]{1010, 1212})
+                sameBox(cached, row, 942.796875f, 150, 31476.25f, 0.11328125f / 2.625f);
+        }
+        movesRecording(2.625f);
+        movesRecording(3);
         sharesInsideASheet();
         sharesPastHiddenOverlays();
         sharesOnlyPaintedImages();
         for (float density : new float[]{1, 2.625f}) {
             keepsHeldHeightOfEmptied(density);
             followsTranslation(density);
+            pinnedGroup(density);
             keepsClipOfEmptied(density);
             for (float fraction : new float[]{0, 0.25f, 0.5f, 0.75f}) {
                 String at = fraction + " of a pixel at " + density;

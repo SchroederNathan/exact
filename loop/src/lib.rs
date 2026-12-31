@@ -18,9 +18,7 @@ pub mod units;
 mod work;
 
 use exact_piece_table::under;
-pub use gate::{
-    gate, gate_report, AppendLine, Finding, GateOptions, GateReport, Pass, Verdict, BUILD_FILES,
-};
+pub use gate::{gate, gate_report, Finding, GateOptions, GateReport, Pass, Verdict, BUILD_FILES};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;

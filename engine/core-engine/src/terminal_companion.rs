@@ -22,6 +22,9 @@ pub use facts::*;
 #[cfg(feature = "gtk-video")]
 pub use video::VideoFacts;
 
+/// An element that hears a key, the event and its action.
+type KeyListener = (SlotId, EventKind, exact_plan::ActionsId);
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
@@ -124,30 +127,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.take_companion::<true>(previous)
     }
 
-    fn take_companion<const SPARSE: bool>(
-        &mut self,
-        previous: Option<&TerminalCompanion>,
-    ) -> Result<Option<(Revision, TerminalCompanion)>, String> {
-        // The first publication selects the presenter for this scene. Both
-        // companion hosts resolve menu targets and track open modals themselves.
-        #[cfg(exact_native)]
-        if self.view.last.is_none() {
-            self.view.sites.dialogs = false;
-        }
-        let mut walked = false;
-        let rev = match self.take_revision_observing_edits(|_| walked = true)? {
-            Some(rev) => rev,
-            None if walked
-                && previous.is_some_and(|p| self.has_terminal_metadata_change::<SPARSE>(p)) =>
-            {
-                self.metadata_revision()?
-            }
-            None => return Ok(None),
-        };
-        let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
-        Ok(Some((rev, companion)))
-    }
-
     #[cfg(feature = "desktop-audio")]
     fn track(&self, node: u32, row: &TextNode) -> Option<AudioTrack> {
         let props = row.properties.carried()?;
@@ -219,12 +198,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 EventKind::Error,
                 Some(Value::str("playbackRate")),
             ),
+            AudioEvent::Play => self.companion_event(track.node, EventKind::Play, None),
+            AudioEvent::Pause => self.companion_event(track.node, EventKind::Pause, None),
+            AudioEvent::Seeked => self.companion_event(track.node, EventKind::Seeked, None),
             AudioEvent::Ended => self.companion_event(track.node, EventKind::Ended, None),
             AudioEvent::Error => {
                 self.companion_event(track.node, EventKind::Error, Some(Value::str("error")))
             }
-            AudioEvent::TimeUpdate(s) | AudioEvent::DurationChange(s) => {
+            AudioEvent::Playing(s) | AudioEvent::TimeUpdate(s) | AudioEvent::DurationChange(s) => {
                 let kind = match event {
+                    AudioEvent::Playing(_) if s >= 0.0 => EventKind::Playing,
                     AudioEvent::TimeUpdate(_) if s >= 0.0 => EventKind::Timeupdate,
                     AudioEvent::DurationChange(_) if s > 0.0 => EventKind::Durationchange,
                     _ => return Ok(()),
@@ -351,7 +334,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let columns = columns.as_deref();
             #[cfg(feature = "gtk-video")]
             if let Some(old) = previous.videos.get(&node_num) {
-                if VideoFacts::read(columns).as_ref() != Some(old) {
+                if VideoFacts::read(columns) != *old {
                     return true;
                 }
             }
@@ -360,6 +343,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 || text(columns, PropId::Dataset) != prev.dataset
                 || menu_action(columns).as_ref().map(|(t, h)| (t, *h))
                     != prev.popover.as_deref().map(|p| (&p.target, p.hide))
+                || prev
+                    .popover
+                    .as_ref()
+                    .and_then(|p| p.panel.as_ref())
+                    .is_some_and(|p| {
+                        p.default_surface != carried_bool(columns, PropId::DefaultSurface)
+                    })
                 || string(row, StringProperty::Id) != prev.id
             {
                 return true;
@@ -385,7 +375,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             let control = self.view.sites.control(site);
             let colour = paint.as_ref().and_then(|p| p.placeholder);
-            if self.field_preferences(row, control, colour) != prev.preferences
+            if (kind == exact_scene::Kind::Field
+                && carried::control_is(Some(&row.properties), control, "password") != prev.secure)
+                || self.field_preferences(row, control, colour) != prev.preferences
                 || carried::markdown_in(columns) != prev.markup_markdown
                 || navigation(row) != prev.navigation
                 || widget(columns) != prev.widget
@@ -466,7 +458,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
             // A timer or an answer leaves its commands in the session. One can use the last press.
             #[cfg(exact_show_picker)]
-            if self.window.picker.is_some() {
+            if self.calls_picker() {
                 self.collect_host_commands(None);
             }
             let text = |s: &str| alloc::vec![Value::str(s)];
@@ -495,6 +487,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     ShowFile(_) => continue,
                     #[cfg(exact_motion_transaction)]
                     StillTransitions => continue,
+                    // A build without the results creates none.
+                    #[cfg(not(any(exact_core_product, exact_motion_results)))]
+                    AwaitMotion(..) => continue,
                     // It resolves against the revision that starts the motion.
                     #[cfg(exact_motion_results)]
                     AwaitMotion(..) => {
@@ -521,6 +516,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     FocusWindow => ("focus", Vec::new()),
                     HideWindow => ("hideWindow", Vec::new()),
                     CloseWindow => ("close", Vec::new()),
+                    CancelClose => ("cancelClose", Vec::new()),
                     Fullscreen(true) => ("requestFullscreen", Vec::new()),
                     Fullscreen(false) => ("exitFullscreen", Vec::new()),
                     SetWindowAlwaysOnTop(on) => {
@@ -570,10 +566,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let pending = &mut self.window.pending_host_commands;
                 pending.extend(crate::HostCommand::await_motion(&args));
             }
-            #[cfg(feature = "desktop-capture")]
-            out.extend(s.drain_matching_commands(|name| name != "captureScreenshot"));
-            #[cfg(not(feature = "desktop-capture"))]
-            out.extend(s.drain_commands());
+            out.extend(s.drain_matching_commands(|name| {
+                name != "motion"
+                    && !(cfg!(feature = "desktop-capture") && name == "captureScreenshot")
+            }));
         }
         out
     }
@@ -595,7 +591,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// states, and a repeat flag. A terminal supplies one encoded chord. `locks` has the bits
     /// `CAPS_LOCK` and `NUM_LOCK`.
     ///
-    /// The key goes from the focused element out, as on macOS (`dispatch_routed_key`).
+    /// As on macOS (`dispatch_routed_key`), `keycapture` runs from the outside in, and then the
+    /// key goes from the focused element out.
     pub fn dispatch_display_key(
         &mut self,
         node: Option<u32>,
@@ -610,57 +607,139 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let reader = session.reader();
         let resolve = |n| self.view.numbers.resolve(&reader, n);
         let modal = modal_node.and_then(resolve);
-        let handler = |slot| Some((slot, session.handler(slot, EventKind::Key)?));
-        let target = node.and_then(resolve);
-        let mut route = Vec::new();
+        let handler = |slot, event| {
+            let action = session.handler(slot, event)?;
+            self.takes_event(&reader, slot)
+                .then_some((slot, event, action))
+        };
+        let mut target = node.and_then(resolve);
+        let mut path = Vec::new();
         if let Some(id) = target {
             let dialog = reader.ancestor(id, |slot| {
-                route.extend(handler(slot).filter(|_| !self.view.slot_disabled(&reader, slot)));
+                path.push(slot);
                 Some(slot) == modal
             });
             // The focus can still be in the page when a dialog opens over it.
             if modal.is_some() && dialog.is_none() {
-                route.clear();
+                path.clear();
+                target = None;
             }
         }
         // A modal bounds the search and takes keys when it has no focused child.
-        if route.is_empty() {
+        let outermost = |event| {
             let mut roots = self.view.sites.roots.iter().copied();
-            let outermost = match modal {
-                Some(id) => handler(id),
-                None => roots.find_map(handler),
-            };
-            route.extend(outermost.filter(|&(slot, _)| self.takes_event(&reader, slot)));
+            match modal {
+                Some(id) => handler(id, event),
+                None => roots.find_map(|id| handler(id, event)),
+            }
+        };
+        let on = |event| move |slot| handler(slot, event);
+        let inward = path.iter().rev().copied();
+        let mut route: Vec<_> = inward.filter_map(on(EventKind::Keycapture)).collect();
+        if path.is_empty() {
+            route.extend(outermost(EventKind::Keycapture));
         }
-        if route.is_empty() {
+        let outward = path.iter().copied();
+        let mut bubble: Vec<_> = outward.filter_map(on(EventKind::Key)).collect();
+        if bubble.is_empty() {
+            bubble.extend(outermost(EventKind::Key));
+        }
+        self.keep_key(&mut bubble);
+        route.extend(bubble);
+        self.run_key(target, route, key, stroke, locks)
+    }
+
+    /// A key came up. Its release starts at the element that heard the press, also when that is
+    /// disabled or covered by now. With no focus, only the dialog or page that heard the press
+    /// receives its release, and the event target stays empty.
+    pub fn dispatch_display_release(
+        &mut self,
+        focus: Option<(u32, u32)>,
+        dialog: Option<(u32, u32)>,
+        key: &str,
+        held: [bool; 4],
+        locks: u8,
+    ) -> Result<bool, String> {
+        let Some(session) = self.session.as_ref() else {
             return Ok(false);
-        }
+        };
+        let reader = session.reader();
+        let handler = |slot| {
+            let event = EventKind::Keyup;
+            Some((slot, event, session.handler(slot, event)?))
+        };
+        let mut route = Vec::new();
+        let target = match focus.or(dialog) {
+            Some((node, generation)) => {
+                let mounted = self.mounted_node(node).map(|(_, id)| id);
+                let Some(id) = mounted.filter(|&id| self.slot_generation(id) == Some(generation))
+                else {
+                    return Ok(false);
+                };
+                reader.ancestor(id, |slot| {
+                    use exact_core::scene_delta::StringProperty::SemanticTag;
+                    route.extend(handler(slot));
+                    let row = reader.get(slot);
+                    row.and_then(|row| row.properties.string(SemanticTag))
+                        .is_some_and(|tag| tag == "dialog")
+                });
+                focus.map(|_| id)
+            }
+            None => {
+                route.extend(self.view.sites.roots.iter().copied().find_map(handler));
+                None
+            }
+        };
+        self.keep_key(&mut route);
+        self.run_key(target, route, key, Some((held, false)), locks)
+    }
+
+    /// Ends the way out at the first action that keeps the key (`bubbling_keys`).
+    fn keep_key(&self, route: &mut Vec<KeyListener>) {
         if route.len() > 1 {
             #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
-            let passes = exact_core_plan::bubbling_keys(&self.plan);
+            let passes = self.view.sites.bubbling_keys();
             #[cfg(not(any(not(exact_core_product), exact_host_appkit, exact_key_routes)))]
             let passes = alloc::collections::BTreeSet::<exact_plan::ActionsId>::new();
             let last = route
                 .iter()
-                .position(|(_, action)| !passes.contains(action));
+                .position(|(.., action)| !passes.contains(action));
             route.truncate(last.map_or(route.len(), |at| at + 1));
+        }
+    }
+
+    fn run_key(
+        &mut self,
+        target: Option<SlotId>,
+        route: Vec<KeyListener>,
+        key: &str,
+        stroke: Option<([bool; 4], bool)>,
+        locks: u8,
+    ) -> Result<bool, String> {
+        if route.is_empty() {
+            return Ok(false);
         }
         // The answer to an earlier key says nothing about this one.
         let session = self.session.as_mut().expect("a session delivers the key");
         session.drain_named_commands("preventDefault");
-        let cmds_before = session.commands().len();
+        let mut acted = false;
         let font_before = session.root_font_preference();
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
         let mut changed = Vec::new();
-        for (at, (slot, _)) in route.into_iter().enumerate() {
-            if at > 0 && !self.event_goes_on(target, slot, modals_before.as_deref()) {
+        for (at, (slot, event, _)) in route.into_iter().enumerate() {
+            let goes_on = || match event {
+                EventKind::Keyup => self.release_goes_on(target, slot),
+                _ => self.event_goes_on(target, slot, modals_before.as_deref()),
+            };
+            if at > 0 && !goes_on() {
                 break;
             }
             let session = self.session.as_mut().expect("a session delivers the key");
             let facts = session.key_facts(target, locks);
+            let before = session.commands().len();
             let turn = session
-                .dispatch_terminal_key(slot, key, || {
+                .dispatch_terminal_key(slot, event, key, || {
                     let record = match stroke {
                         Some((held, repeat)) => {
                             crate::carried::keyboard_record(key, held, ("", repeat, false))
@@ -671,11 +750,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 })
                 .map_err(|e| format!("key dispatch failed: {e:?}"))?;
             changed.extend(turn);
+            acted |= session.commands().len() > before;
+            if event != EventKind::Keyup && crate::input::delivery::key_is_press(key) {
+                self.collect_after_key(slot);
+            }
         }
         let session = self.session.as_ref().expect("a session delivered the key");
-        let acted = !changed.is_empty()
+        acted |= !changed.is_empty()
             || session.root_font_preference() != font_before
-            || session.commands().len() > cmds_before
             || session.open_modals().map(<[String]>::to_vec) != modals_before
             || session.queued_terminal_work_count() > work_before;
         if acted {
@@ -692,16 +774,30 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         next: SlotId,
         modals: Option<&[String]>,
     ) -> bool {
-        let Some(session) = self.session.as_ref() else {
+        let Some(session) = self.session.as_ref().filter(|_| !self.event_stopped()) else {
             return false;
         };
-        #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
-        if session.stopped_key() {
-            return false;
-        }
         let reader = session.reader();
         let takes = |id| reader.get(id).is_some() && self.takes_event(&reader, id);
         session.open_modals() == modals && takes(next) && target.is_none_or(takes)
+    }
+
+    /// A release ends what its press began, so a dialog that opens on the way does not keep it.
+    fn release_goes_on(&self, target: Option<SlotId>, next: SlotId) -> bool {
+        let Some(session) = self.session.as_ref().filter(|_| !self.event_stopped()) else {
+            return false;
+        };
+        let reader = session.reader();
+        let mut ends = target.into_iter().chain([next]);
+        ends.all(|id| reader.get(id).is_some())
+    }
+
+    /// Whether the last action called `stopPropagation()`.
+    fn event_stopped(&self) -> bool {
+        #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+        return self.session.as_ref().is_some_and(|s| s.stopped_key());
+        #[cfg(not(any(not(exact_core_product), exact_host_appkit, exact_key_routes)))]
+        false
     }
 
     pub(super) fn takes_event(
@@ -1073,6 +1169,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub(super) fn extract_terminal_companion<const SPARSE: bool>(
         &self,
         revision: u64,
+        previous: Option<&TerminalCompanion>,
     ) -> TerminalCompanion {
         let mut companion = TerminalCompanion {
             revision,
@@ -1140,39 +1237,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             #[cfg(feature = "gtk-video")]
             if matches!(site_info, Some((exact_scene::Kind::Video, _))) {
-                companion
-                    .videos
-                    .extend(VideoFacts::read(columns).map(|facts| (node_num, facts)));
+                companion.videos.insert(node_num, VideoFacts::read(columns));
             }
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
                 || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {
                 let ctrl = self.view.sites.control(site);
-                meta.secure = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("password"));
+                meta.secure = item.node.kind == Kind::Field as u32
+                    && carried::control_is(Some(&row.properties), ctrl, "password");
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
                     if carried {
-                        if let Some((target, hide)) = menu_action(columns) {
-                            meta.popover = Some(Box::new(terminal_menus::Popover {
-                                site: site.declaration,
-                                target,
-                                hide,
-                                anchor: None,
-                                area: declaration
-                                    .bindings
-                                    .iter()
-                                    .find_map(|id| {
-                                        let b = self.plan.binding(id);
-                                        if !b.is_style(exact_schema::StyleId::PositionArea) {
-                                            return None;
-                                        }
-                                        exact_schema::PositionArea::from_name(
-                                            b.direct_text(&self.plan)?.trim(),
-                                        )
-                                    })
-                                    .unwrap_or_default(),
-                            }));
-                        }
+                        meta.popover = popover(
+                            &self.plan,
+                            site.declaration,
+                            row,
+                            columns,
+                            self.windows_forms(),
+                        );
                         meta.has_gesture = meta.dataset.is_some()
                             && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     }
@@ -1327,7 +1409,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 match last.get(&site.declaration) {
                     Some(previous) if **previous == meta => previous.clone(),
                     _ => {
-                        let value = Arc::new(meta);
+                        // A node number can be recycled. Only share identical facts.
+                        let value = previous
+                            .and_then(|p| p.nodes.get(&node_num))
+                            .filter(|old| ***old == meta)
+                            .cloned()
+                            .unwrap_or_else(|| Arc::new(meta));
                         last.insert(site.declaration, value.clone());
                         value
                     }

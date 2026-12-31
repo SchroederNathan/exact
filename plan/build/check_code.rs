@@ -32,8 +32,17 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         // Check the whole range before fetching its pages. Zero marks an unused
         // entry and must still go through the empty body check.
         let key = (u64::from(c.offset) << 32) | u64::from(c.len);
-        let slot = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 55) as usize;
-        if key != 0 && scratch.validated[slot] == key {
+        let hash = key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let slot = (hash >> 55) as usize;
+        let validated = &mut scratch.validated;
+        #[cfg(not(any(exact_flat_code, exact_text_root)))]
+        let (validated, slot) = if scratch.wide.is_empty() {
+            (&mut validated[..], slot)
+        } else {
+            let slot = validation_slot(&scratch.wide, key, hash);
+            (&mut scratch.wide[..], slot)
+        };
+        if key != 0 && validated[slot] == key {
             return Ok(());
         }
         let bytes = code.get(c).ok_or(CodeError::Truncated { pc: 0 })?;
@@ -43,7 +52,9 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         let mut last = 0;
         #[cfg(exact_send_keys)]
         let mut keyed = None;
-        let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
+        #[cfg(test)]
+        { scratch.scans += 1; }
+        let JumpChecks { boundaries, jumps, bodies, .. } = scratch;
         jumps.clear();
         bodies.clear();
         boundaries.clear();

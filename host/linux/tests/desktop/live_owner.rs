@@ -4,6 +4,10 @@ use super::super::tests::{
 };
 use super::*;
 
+#[cfg(all(feature = "origin", feature = "videos"))]
+#[path = "live_videos.rs"]
+mod videos;
+
 fn press(host: &mut Host, name: &str, request: Option<Request>) {
     host.frame().unwrap();
     host.press(host.find(name).unwrap()).unwrap();

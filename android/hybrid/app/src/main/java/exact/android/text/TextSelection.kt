@@ -497,6 +497,23 @@ internal class TextSelection(
         target.drawPath(path, ink)
     }
 
+    /** Draw the highlight from the left top of the text's box, for a renderer that draws only the words. */
+    fun highlightBox(target: Canvas, node: SceneNode) {
+        val shaped = scene.shapedLines(node, density) != null
+        // The platform's lines stand inside the padding.
+        val edges = node.fieldHints?.takeIf { !shaped }
+        val save = target.save()
+        target.translate((edges?.left ?: 0f) * density, (edges?.top ?: 0f) * density)
+        highlight(target, node, shaped)
+        target.restoreToCount(save)
+    }
+
+    fun forEachText(visit: (SceneNode) -> Unit) {
+        if (!live()) return
+        val blocks = if (TEXT_GROUPS) document?.blocks?.keys else null
+        for (text in blocks ?: setOf(node)) if (local(text) != null) visit(text)
+    }
+
     /** Draw the handles over the page and keep the menu beside the selection. */
     fun drawHandles(target: Canvas) {
         val range = range ?: return
@@ -854,6 +871,16 @@ internal fun SceneState.leaveSelection(canvas: ExactCanvasView, x: Float, y: Flo
 
 internal fun SceneState.drawHighlight(canvas: ExactCanvasView, target: Canvas, node: SceneNode, shaped: Boolean) {
     selection?.let { if (it.on(canvas)) it.highlight(target, node, shaped) }
+}
+
+/** Draws what is selected of a text, from the left top of its box. */
+internal fun SceneState.highlightBox(canvas: ExactCanvasView, target: Canvas, node: SceneNode) {
+    selection?.let { if (it.on(canvas)) it.highlightBox(target, node) }
+}
+
+/** Visits each text that shows a part of the selection. */
+internal fun SceneState.forEachSelected(canvas: ExactCanvasView, visit: (SceneNode) -> Unit) {
+    selection?.let { if (it.on(canvas)) it.forEachText(visit) }
 }
 
 /** Whether [node] shows a part of the selection. */

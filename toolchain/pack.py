@@ -405,6 +405,7 @@ def stage_mac_sources(core):
         "apple/clipboard/ClipboardCommands.swift",
         "modules/packages/webview/swift/ExactWebView.swift",
         "modules/packages/webview/swift/BrowserProvider.swift",
+        "modules/packages/age-range/swift/*.swift",
         "modules/packages/app-icon/swift/*.swift",
         "modules/packages/barcode-scanner/swift/*.swift",
         "modules/packages/maps/swift/*.swift",
@@ -544,6 +545,51 @@ def stage_android(core, directory, commit):
             dest = core / source.relative_to(ROOT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
+    stage_app_library(core)
+
+
+def stage_app_library(root):
+    """Stage the standalone compiled app-code SDK without workspace deps."""
+    replacements = {
+        "version.workspace = true": 'version = "0.1.0"',
+        "edition.workspace = true": 'edition = "2021"',
+        "license.workspace = true": 'license = "MIT"',
+    }
+    for rel in (
+        "app-library/abi",
+        "app-library/c",
+        "app-library/cpp",
+        "app-library/zig",
+        "app-library/laser",
+        "app-library/blood",
+        "app-library/sdk",
+        "app-library/slab",
+        "app-library/kotlin/src",
+    ):
+        for source in sorted((ROOT / rel).rglob("*")):
+            if not source.is_file():
+                continue
+            if source.suffix not in (".rs", ".h", ".hpp", ".zig", ".lsr", ".blood", ".kt", ".toml") and source.parent.name != "wasm_inc":
+                continue
+            if source.name == "Cargo.toml":
+                lines = []
+                skip_dev = False
+                for line in source.read_text(encoding="utf-8").splitlines():
+                    if line.strip() == "[dev-dependencies]":
+                        skip_dev = True
+                        continue
+                    if skip_dev and line.startswith("["):
+                        skip_dev = False
+                    if skip_dev or "exact-plan" in line or line.strip().startswith("plan ="):
+                        continue
+                    lines.append(replacements.get(line.strip(), line))
+                dest = root / source.relative_to(ROOT)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            else:
+                dest = root / source.relative_to(ROOT)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
 
 def typescript_libraries(directory):
     # The first two lead to every library that a check of app.ts loads. Each library names

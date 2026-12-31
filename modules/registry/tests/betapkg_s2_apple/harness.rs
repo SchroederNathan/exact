@@ -12,6 +12,8 @@ pub const SIM_TARGET: &str = "arm64-apple-ios17.0-simulator";
 const RUST_SIM_TARGET: &str = "aarch64-apple-ios-sim";
 /// The runtime and device type the repository's Simulator runs use.
 const SIM_RUNTIME: &str = "com.apple.CoreSimulator.SimRuntime.iOS-26-5";
+/// The Simulator of iOS 26.5 refuses a spawned probe the photo library that `simctl privacy` granted.
+pub const PHOTO_RUNTIME: &str = "com.apple.CoreSimulator.SimRuntime.iOS-27-0";
 const SIM_DEVICE_TYPE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
 const PROBE_DEADLINE: Duration = Duration::from_secs(120);
 
@@ -240,16 +242,20 @@ impl Device {
     /// A new device, or the booted one `EXACT_BETAPKG_APPLE_DEVICE` names while a probe is
     /// being written (left as it was).
     pub fn create() -> Device {
+        Device::create_on(SIM_RUNTIME)
+    }
+
+    pub fn create_on(runtime: &str) -> Device {
         if let Ok(id) = std::env::var("EXACT_BETAPKG_APPLE_DEVICE") {
             return Device { id, owned: false };
         }
         let name = format!("exact3-betapkg-s2-apple-{}", std::process::id());
-        let id = simctl(&["create", &name, SIM_DEVICE_TYPE, SIM_RUNTIME])
-            .unwrap_or_else(|e| panic!("{e}; install the iOS 26.5 runtime in Xcode Settings"));
+        let id = simctl(&["create", &name, SIM_DEVICE_TYPE, runtime])
+            .unwrap_or_else(|e| panic!("{e}; install the runtime in Xcode Settings"));
         let device = Device { id, owned: true };
         simctl(&["boot", &device.id]).unwrap();
         simctl(&["bootstatus", &device.id, "-b"]).unwrap();
-        println!("Simulator {name} ({}) on {SIM_RUNTIME}", device.id);
+        println!("Simulator {name} ({}) on {runtime}", device.id);
         device
     }
 
@@ -479,6 +485,7 @@ fn run_on(
             | "notifications"
             | "photos"
             | "photo-library"
+            | "age-range"
             | "photo-provider"
     ) {
         args.push("-lExactAppModules".into());

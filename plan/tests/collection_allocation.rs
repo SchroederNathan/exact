@@ -531,6 +531,11 @@ fn repeated_bindings_keep_their_ids_without_retaining_a_row_per_id() {
     assert_eq!(copy.get(0), Some(row));
     assert_eq!(decoded.bindings.get(4), Some(row));
 
+    plan.bindings.to_mut()[8189].expr.len = 0;
+    assert!(matches!(
+        Plan::decode(&plan.encode()),
+        Err(PlanError::BadCode { row: 8189, .. })
+    ));
     plan.bindings.to_mut()[8189].expr.len = u32::MAX;
     assert_eq!(
         Plan::decode(&plan.encode()),
@@ -736,4 +741,46 @@ fn fast_single_instruction_checks_and_non_lent_table_discriminants_fail_closed()
         })
     );
     assert!(Plan::decode(&plan.encode()).is_ok());
+}
+
+#[test]
+fn colliding_bindings_share_only_complete_matches_in_one_pass() {
+    use exact_plan::{BindingCache, Code};
+
+    let style = BindingsRow {
+        kind: BindingKind::Style,
+        id: 1,
+        expr: Code {
+            offset: 256,
+            len: 6,
+        },
+        written: true,
+    };
+    // Kind and the written bit do not enter the hash. The last row
+    // cancels the property change with the offset in the same bucket.
+    let rows = [
+        style,
+        BindingsRow {
+            kind: BindingKind::Prop,
+            ..style
+        },
+        BindingsRow {
+            written: false,
+            ..style
+        },
+        BindingsRow {
+            id: 0,
+            expr: Code { offset: 0, len: 6 },
+            ..style
+        },
+    ];
+    let mut cache = BindingCache::new(131_072);
+    for (i, row) in rows.into_iter().enumerate() {
+        assert_eq!(cache.get_or_insert_with(row, || i), i);
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        assert_eq!(cache.get_or_insert_with(row, || panic!("lost {i}")), i);
+    }
+    cache.clear();
+    assert_eq!(cache.get_or_insert_with(style, || 4), 4);
 }

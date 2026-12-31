@@ -139,7 +139,9 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     let policy = box.pointerTarget.touch
     guard policy & 4 != 0 else { return false }
     guard policy.panStartLength > 0 else { return true }
-    let p = event.locationInWindow
+    guard let local = listWindowPoint(box as NSView, event.locationInWindow) else { return false }
+    // Remove the layer transform but keep the start distance in window points.
+    let p = box.convert(local, to: nil)
     let b = box.convert(box.bounds, to: nil)
     guard p.x >= b.minX, p.x <= b.maxX, p.y >= b.minY, p.y <= b.maxY else { return false }
     let distance: CGFloat

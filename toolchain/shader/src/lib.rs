@@ -1,6 +1,6 @@
 //! The canvases of `@exact/shader` in an app's plan (LLP 1181). The web and the Android build
 //! share this reading of a canvas's WGSL and the check of its arguments.
-use exact_core_eval::{lower, run, Scope, Step, Trap};
+use exact_core_eval::{executable_code, lower, run, Scope, Step, Trap, FUNCTION};
 use exact_filesystem::Directory;
 use exact_gpu_bake::canvas::{fragment, ARGUMENTS, BUILT_INS};
 use exact_plan::{ArmsId, Code, NodesId, NodesRow, Plan, RegionKind, SlotsId, SurfacesId, Value};
@@ -130,8 +130,11 @@ impl Scope for Constants<'_> {
         self.values.insert(index, value.clone());
         Ok(value)
     }
-    fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-        None
+    // An unsettled derive has no constant value.
+    fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>> {
+        let id = Some(id).filter(|id| id & FUNCTION != 0)?;
+        let body = executable_code(self.plan, id)?;
+        lower(self.plan.code(body)).ok().map(Into::into)
     }
     fn cut(&self, _: Option<u32>) -> Option<u16> {
         Some(0)

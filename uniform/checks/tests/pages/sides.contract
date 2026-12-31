@@ -1,0 +1,15 @@
+component Sides:
+  view:
+    column width=200 padding=10 gap=8 background-color="#ffffff":
+      row gap=8:
+        box width=54 height=36 box-sizing="border-box" border-style="solid" border-width=6 border-color="#d62a0a #0a62d6 #0a8a4a #ffb000"
+        box width=54 height=36 box-sizing="border-box" border-style="solid" border-width="3px 9px 7px 2px" border-color="#d62a0a #0a62d6 #0a8a4a #ffb000"
+        box width=56 height=36 box-sizing="border-box" border-style="solid" border-width="3px 9px 7px 2px" border-radius=14 border-color="#d62a0a #0a62d6 #0a8a4a #ffb000" background-color="#eef3f7"
+      row gap=8 padding=6 background-color="#ffd6f3":
+        box width=48 height=36 box-sizing="border-box" border-style="solid" border-width=7 border-color="#0a62d680 #d62a0a80 #0a62d680 #d62a0a80"
+        box width=48 height=36 box-sizing="border-box" border-style="solid" border-width=7 border-radius=16 border-color="#0a62d680 #d62a0a40 #1c1b1980 #d62a0a40"
+        box width=36 height=36 box-sizing="border-box" border-style="solid" border-width=4 border-radius=18 border-color="#0a62d6 #0a62d620 #0a62d620 #0a62d620"
+      row gap=8.25:
+        box width=60 height=30 box-sizing="border-box" border-style="solid" border-width="1px 1px 1px 5px" border-radius=8 border-color="#8899aa #8899aa #8899aa #0a62d6"
+        box width=0 height=0 border-style="solid" border-width="0px 15px 26px 15px" border-color="#00000000 #00000000 #7a5cff #00000000"
+        box width=60 height=26 margin-top=0.5 box-sizing="border-box" border-style="solid" border-width=2.5 border-radius=13 border-color="#1c3d5a #1c3d5a #ffb000 #ffb000"

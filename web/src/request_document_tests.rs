@@ -102,6 +102,34 @@ fn the_document_is_the_published_page_with_the_settled_markup_and_its_answers() 
     }
 }
 
+#[test]
+fn a_paused_request_places_a_box_at_the_settled_offset() {
+    let source = replaced(&[
+        (
+            "component App:",
+            "type Viewport = {width: number}
+component App:
+  resource port = exactViewport() as shape Viewport",
+        ),
+        (
+            "        SaveButton()",
+            r#"        scroll height=80 scrollTop=item.price:
+          column height=600:
+            text `Width ${port.width}`
+        for i in range(600) key=i:
+          row:
+            text `Line ${i}`
+        SaveButton()"#,
+        ),
+    ]);
+    let page = render(&server(&source), "/products/7", LIMITS, found);
+    assert_eq!((page.status, &page.refusal), (200, &None));
+    let (box_html, rest) = page.html.split_once("Line 599").unwrap();
+    assert!(box_html.contains("data-exact-top=\"40\""));
+    assert!(box_html.contains(&projection::placement_script()));
+    assert!(rest.contains("<script type=\"application/json\""));
+}
+
 /// The published page asks for no image here, so it marks no place for them.
 #[test]
 fn an_image_of_an_answer_is_asked_for_where_a_published_page_asks() {

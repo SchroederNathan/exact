@@ -1,6 +1,6 @@
 //! When the pointer comes over an element and leaves it. A browser counts everything written in
 //! the element, also a fixed box drawn away from it. GTK tells a widget only of what it holds, so
-//! such an element has a watch on each widget.
+//! such an element has a watch on each widget. A move between those widgets stays in the element.
 use super::*;
 use gtk4::EventControllerMotion;
 use std::rc::Weak;
@@ -25,15 +25,67 @@ impl Crossing {
         watches.any(|watch| watch.contains_pointer())
     }
 
-    /// Whether the pointer goes from the widget of `left` to another one of the element.
-    fn keeps(&self, left: &EventControllerMotion) -> bool {
+    /// Whether the pointer can go from one widget of the element to another one.
+    fn several(&self) -> bool {
         let watches = self.watches.borrow();
         let watches = watches.iter().filter_map(|watch| watch.upgrade());
-        let others = watches.filter(|watch| watch != left);
-        let mut others = others.filter_map(|watch| watch.widget()).peekable();
-        // Most elements have one widget, and need no search.
-        let over = others.peek().and_then(aim::under);
-        over.is_some_and(|over| others.any(|w| over == w || over.is_ancestor(&w)))
+        watches.take(2).count() == 2
+    }
+}
+
+/// GTK reports crossings before it sends the motion through the window. By the capture phase
+/// every widget knows whether it holds the pointer, and the move has yet to reach its target.
+#[derive(Default)]
+pub(in crate::desktop) struct Queue {
+    pending: RefCell<Vec<Box<dyn FnOnce(Option<&gdk::Event>)>>>,
+    listening: Cell<bool>,
+}
+
+impl Queue {
+    fn settle(&self, event: Option<&gdk::Event>) {
+        for notify in self.pending.take() {
+            notify(event);
+        }
+    }
+
+    fn wait(
+        self: &Rc<Self>,
+        motion: &EventControllerMotion,
+        notify: impl FnOnce(Option<&gdk::Event>) + 'static,
+    ) {
+        let first = self.pending.borrow().is_empty();
+        self.pending.borrow_mut().push(Box::new(notify));
+        if !first {
+            return;
+        }
+        if !self.listening.get() {
+            self.listen(motion);
+        }
+        // Unmapping a widget or leaving the window can give a crossing without a motion.
+        let queue = self.clone();
+        let settles = async move { queue.settle(None) };
+        glib::MainContext::default().spawn_local_with_priority(glib::Priority::HIGH, settles);
+    }
+
+    fn listen(self: &Rc<Self>, motion: &EventControllerMotion) {
+        let Some(root) = motion.widget().and_then(|w| w.root()) else {
+            return;
+        };
+        let events = gtk4::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let queue = self.clone();
+        events.connect_event(move |_, event| {
+            use gdk::EventType::{ButtonPress, ButtonRelease, MotionNotify};
+            if matches!(
+                event.event_type(),
+                MotionNotify | ButtonPress | ButtonRelease
+            ) {
+                queue.settle(Some(event));
+            }
+            glib::Propagation::Proceed
+        });
+        root.add_controller(events);
+        self.listening.set(true);
     }
 }
 
@@ -43,45 +95,44 @@ impl Crossing {
 pub(in crate::desktop) fn watch(
     widget: &Widget,
     elements: Vec<Rc<Crossing>>,
-    crossed: impl Fn(usize, Option<(f64, f64)>) + 'static,
+    queue: Rc<Queue>,
+    crossed: impl Fn(usize, Option<(f64, f64)>, Option<&gdk::Event>) + 'static,
 ) -> EventControllerMotion {
     let motion = EventControllerMotion::new();
     elements.iter().for_each(|element| element.add(&motion));
     let watch = Rc::new((elements, crossed));
-    let enters = watch.clone();
-    motion.connect_enter(move |_, x, y| {
+    let (enters, enter_queue) = (watch.clone(), queue.clone());
+    motion.connect_enter(move |motion, x, y| {
         let (elements, crossed) = &*enters;
         for (i, element) in elements.iter().enumerate().rev() {
-            if !element.inside.replace(true) {
-                crossed(i, Some((x, y)));
+            if element.inside.replace(true) {
+                continue;
+            }
+            // An arrival waits behind any departures from the same move.
+            let at = Some((x, y));
+            if enter_queue.pending.borrow().is_empty() {
+                crossed(i, at, None);
+            } else {
+                let watch = enters.clone();
+                enter_queue.wait(motion, move |event| watch.1(i, at, event));
             }
         }
     });
     motion.connect_leave(move |motion| {
-        // As in a browser, the pointer leaves an element before it enters the next one.
         let (elements, crossed) = &*watch;
-        let mut kept = false;
         for (i, element) in elements.iter().enumerate() {
-            if element.keeps(motion) {
-                kept = true;
+            if element.several() || !queue.pending.borrow().is_empty() {
+                let watch = watch.clone();
+                queue.wait(motion, move |event| {
+                    let (elements, crossed) = &*watch;
+                    if !elements[i].held() && elements[i].inside.replace(false) {
+                        crossed(i, None, event);
+                    }
+                });
             } else if element.inside.replace(false) {
-                crossed(i, None);
+                crossed(i, None, None);
             }
         }
-        if !kept {
-            return;
-        }
-        // The pointer can have moved on since the event, and then comes over no other widget.
-        let watch = watch.clone();
-        let settles = async move {
-            let (elements, crossed) = &*watch;
-            for (i, element) in elements.iter().enumerate() {
-                if !element.held() && element.inside.replace(false) {
-                    crossed(i, None);
-                }
-            }
-        };
-        glib::MainContext::default().spawn_local_with_priority(glib::Priority::HIGH, settles);
     });
     widget.add_controller(motion.clone());
     motion
@@ -92,6 +143,7 @@ pub(in crate::desktop) fn watch(
 pub(super) fn watch_hover(
     widget: &Widget,
     targets: Vec<((Target, bool), Rc<Crossing>)>,
+    queue: Rc<Queue>,
     shown: impl Fn(&Widget, Target) -> Option<Widget> + 'static,
     tx: Sender<Action>,
 ) {
@@ -100,7 +152,7 @@ pub(super) fn watch_hover(
     let last = targets.iter().any(|(_, crosses)| *crosses);
     let last = last.then(Rc::<Cell<(f64, f64)>>::default);
     let (at, on) = (last.clone(), widget.downgrade());
-    let motion = watch(widget, elements, move |i, entered| {
+    let motion = watch(widget, elements, queue, move |i, entered, event| {
         let (target, crosses) = targets[i];
         let placed = || {
             let widget = on.upgrade()?;
@@ -113,7 +165,7 @@ pub(super) fn watch_hover(
         }
         let mouse = placed.as_ref().filter(|_| crosses).and_then(|(w, r)| {
             let at = entered.or(at.as_ref().map(|at| at.get()))?;
-            aim::crossing(w, entered.is_some(), at, [r.x(), r.y()])
+            aim::crossing(w, entered.is_some(), at, [r.x(), r.y()], event)
         });
         let bounds = placed.filter(|_| entered.is_some());
         let bounds = bounds.map(|(_, r)| [r.x(), r.y(), r.width(), r.height()]);
@@ -154,6 +206,7 @@ impl<T: Default> Shared<T> {
 #[derive(Default)]
 pub(super) struct Pointer {
     pub hovers: Shared<Crossing>,
+    pub queue: Rc<Queue>,
     #[cfg(feature = "commands")]
     pub trails: Shared<contacts::Trail>,
 }

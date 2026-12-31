@@ -158,6 +158,17 @@ fn seeded_a_collection_menu_opens_for_what_its_action_left() {
     shown.behind([turn, context(note)]);
     assert!(shown.find("Other").is_some());
     assert_eq!(menus(&shown), 0);
+
+    #[cfg(feature = "commands")]
+    {
+        // The first read can itself ask for a frame.
+        shown.wait_for_read();
+        shown.press("Cover");
+        assert_eq!(shown.view.companion.open_modals, ["cover"]);
+        shown.view.dirty = false;
+        shown.press("Toggle");
+        assert!(!shown.view.dirty);
+    }
 }
 
 #[cfg(feature = "context-menus")]

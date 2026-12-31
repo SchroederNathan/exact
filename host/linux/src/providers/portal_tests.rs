@@ -83,6 +83,10 @@ fn seeded_linux_portal_replaces_and_withdraws_only_its_session() {
     });
 }
 
+fn open(path: &str) -> notifications::Tap {
+    notifications::Tap::Open(path.into())
+}
+
 fn queue(
     services: &mut Services,
     key: u64,
@@ -118,6 +122,36 @@ fn call(
     operation: &str,
     args: &[(&str, Value)],
 ) -> impl FnOnce() -> Result<(), String> {
+    let answer = ask(services, key, operation, args);
+    move || answer().map(|_| ())
+}
+
+fn ask(
+    services: &mut Services,
+    key: u64,
+    operation: &str,
+    args: &[(&str, Value)],
+) -> impl FnOnce() -> Result<Value, String> {
+    start(services, key, operation, args, false)
+}
+
+/// As [`ask`], in the action of a person's press.
+fn press(
+    services: &mut Services,
+    key: u64,
+    operation: &str,
+    args: &[(&str, Value)],
+) -> impl FnOnce() -> Result<Value, String> {
+    start(services, key, operation, args, true)
+}
+
+fn start(
+    services: &mut Services,
+    key: u64,
+    operation: &str,
+    args: &[(&str, Value)],
+    activated: bool,
+) -> impl FnOnce() -> Result<Value, String> {
     let mail = Arc::new(Mailbox::default());
     let (wake, ready) = mpsc::channel();
     mail.wake_with(Box::new(move || wake.send(()).unwrap()));
@@ -128,18 +162,33 @@ fn call(
     let fields = export.fields.iter().map(value);
     let fields = fields.map(|given| given.map_or(Value::Option(None), |(_, value)| value.clone()));
     let (source, args) = (source.clone(), Value::record(fields.collect()));
-    services.call(&source, &[args], Answer::to(key, mail.clone()));
+    let mut answer = Answer::to(key, mail.clone());
+    answer.activated = activated;
+    services.call(&source, &[args], answer);
     move || {
         ready.recv_timeout(LIMIT).unwrap();
         let [Mail::Called(k, result)]: [Mail; 1] = mail.take(true).try_into().ok().unwrap() else {
             panic!("expected a module reply")
         };
         assert_eq!(key, k);
-        result.map(|_| ()).map_err(|e| {
+        let bytes = result.map_err(|e| {
             let denied = e.message.starts_with("PermissionDenied");
             assert_eq!(e.failure_code() == "PermissionDenied", denied, "{e:?}");
             e.message
-        })
+        })?;
+        Ok(Value::from_bytes(&bytes).unwrap())
+    }
+}
+
+/// Posts the reminder `Late` as the package's worker does, without a call.
+struct Late(Box<dyn Service>);
+
+impl Service for Late {
+    fn invoke(&mut self, ctx: &Context, operation: &str, args: &Fields) -> Result<Json, String> {
+        let late = args.get("title").is_some_and(|title| title == "Late");
+        let standing = Context::standing(ctx.folders.clone(), false);
+        let ctx = if late { &standing } else { ctx };
+        self.0.invoke(ctx, operation, args)
     }
 }
 
@@ -266,6 +315,7 @@ component App:
         let (id, fields) = args.get::<(String, BTreeMap<String, Variant>)>().unwrap();
         assert_eq!(fields["title"].str(), Some(title));
         assert_eq!(fields.get("body").map(|v| v.str().unwrap()), body);
+        assert!(!fields.contains_key("default-action"));
         id
     };
     let post = |package| {
@@ -380,7 +430,7 @@ component App:
         let take = |token: &str, session: &str| notifications::consume(root, token, Some(session));
         assert_eq!(take(&old, &id), None);
         assert_eq!(take(&token, "other"), None);
-        assert_eq!(take(&token, &id).as_deref(), Some("/notes/42#cards"));
+        assert_eq!(take(&token, &id), Some(open("/notes/42#cards")));
         assert_eq!(take(&token, &id), None);
         assert_eq!(take("../other", &id), None);
         let (_, withdrawn) = routed(3);
@@ -399,14 +449,53 @@ component App:
             "#/notes/42",
         ] {
             let args = Fields::from([("id".into(), "one".into()), ("tapUrl".into(), bad.into())]);
-            assert!(
-                notifications::validate(&args, Some(&plan)).is_err(),
-                "{bad}"
-            );
+            assert!(reminders::validate(&args, Some(&plan)).is_err(), "{bad}");
         }
         Ok(())
     })
     .unwrap();
+    // Beside a handler, a reminder without a path carries what the handler receives.
+    let hearing = compile(
+        &source
+            .replace(
+                "scheduleLocal as post",
+                "notificationclick, NotificationEvent, scheduleLocal as post",
+            )
+            .replace(
+                "component App:\n",
+                "component App:\n  action hear(e: NotificationEvent):\n    dismiss(id=e.id)\n",
+            )
+            .replace("    column:\n", "    column notificationclick=hear:\n"),
+    );
+    Package::with_reminders(&bytes, |package| {
+        let mut session = serve(&hearing, package);
+        for (key, body, url) in [
+            (1, None, None),
+            (2, Some("Door"), None),
+            (3, None, Some("/notes/42")),
+        ] {
+            let result = submit(&mut session, key, "gate", "Visitor", body, url);
+            session.flush_reminders();
+            result()?;
+            let (id, fields) = next("AddNotification")
+                .get::<(String, BTreeMap<String, Variant>)>()
+                .unwrap();
+            assert_eq!(fields["default-action"].str(), Some("open-reminder"));
+            let token = fields["default-action-target"].str().unwrap();
+            let run = || {
+                notifications::Tap::Run(serde_json::json!({
+                    "id": "gate", "title": "Visitor", "body": body.unwrap_or_default(),
+                    "action": "", "reply": "", "data": "{}",
+                }))
+            };
+            let take = || notifications::consume(root, token, Some(&id));
+            assert_eq!(take(), Some(url.map_or_else(run, open)));
+            assert_eq!(take(), None);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(removed().ends_with(".gate"));
     let mut first = String::new();
     Package::with_reminders(&bytes, |package| {
         let (_host, id) = post(package);
@@ -424,7 +513,11 @@ component App:
     assert_eq!(removed(), first);
 
     Package::with_reminders(&bytes, |package| {
-        let mut session = services(package);
+        let open = package.open;
+        let mut session = services(Package {
+            open: Box::new(|| Box::new(Late(open()))),
+            ..package
+        });
         for key in 0..129 {
             let result = queue(&mut session, key, &key.to_string(), "New", None);
             session.flush_reminders();
@@ -442,17 +535,24 @@ component App:
         done()?;
         let fresh = queue(&mut session, 131, "128", "Fresh", None);
         session.flush_reminders();
-        fresh()
+        fresh()?;
+        let late = queue(&mut session, 132, "129", "Late", None);
+        session.flush_reminders();
+        late()
     })
     .unwrap();
-    let mut ids = (0..128)
-        .map(|_| added("New", None))
-        .collect::<BTreeSet<_>>();
+    let mut ids = (0..128).map(|_| added("New", None)).collect::<Vec<_>>();
+    let oldest = ids[1].clone();
+    let mut ids = ids.drain(..).collect::<BTreeSet<_>>();
     assert_eq!(ids.len(), 128);
     let replaced = added("Replaced", None);
     assert_eq!(removed(), replaced);
     assert!(ids.remove(&replaced));
     assert!(ids.insert(added("Fresh", None)));
+    // A reminder that comes at its time takes the place of the oldest.
+    assert_eq!(removed(), oldest);
+    assert!(ids.remove(&oldest));
+    assert!(ids.insert(added("Late", None)));
     for _ in 0..128 {
         assert!(ids.remove(&removed()));
     }
@@ -542,14 +642,14 @@ fn retained_tickets(root: &Path, post: impl FnOnce() -> Variant) {
     let token = fields["default-action-target"].str().unwrap();
     let active = live.file_name().unwrap().to_str().unwrap();
     assert_eq!(
-        notifications::consume(root, active, Some("old")).as_deref(),
-        Some("/notes/1")
+        notifications::consume(root, active, Some("old")),
+        Some(open("/notes/1"))
     );
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 128);
     assert!(!oldest.exists());
     assert_eq!(
-        notifications::consume(root, token, None).as_deref(),
-        Some("/notes/42")
+        notifications::consume(root, token, None),
+        Some(open("/notes/42"))
     );
     let stale = seed(8 * 86400);
     let token = stale.file_name().unwrap().to_str().unwrap();
@@ -567,4 +667,172 @@ fn seeded_linux_reminder_cleanup_reports_a_stalled_owner() {
     })
     .unwrap_err();
     assert!(err.contains("Timed out withdrawing"));
+}
+
+/// One application's switches in GNOME Settings, as `gsettings-desktop-schemas` declares them.
+const GNOME: &str = r#"<schemalist>
+<schema id="org.gnome.desktop.notifications.application">
+<key name="enable" type="b"><default>true</default></key>
+</schema></schemalist>"#;
+
+#[test]
+fn seeded_linux_permission_follows_the_portal_the_server_and_gnome_settings() {
+    if !private_session() {
+        return;
+    }
+    let schemas = tempfile::tempdir().unwrap();
+    fs::write(schemas.path().join("notifications.gschema.xml"), GNOME).unwrap();
+    let mut compiler = std::process::Command::new("glib-compile-schemas");
+    assert!(compiler.arg(schemas.path()).status().unwrap().success());
+    // This process runs one test, and nothing has read a setting yet.
+    std::env::set_var("GSETTINGS_SCHEMA_DIR", schemas.path());
+    std::env::set_var("GSETTINGS_BACKEND", "memory");
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = &dir.path().join("org.example-.my--notes-");
+    fs::create_dir(root).unwrap();
+    let applications = glib::user_data_dir().join("applications");
+    fs::create_dir_all(&applications).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Notes\nExec={}\n",
+        exe.display()
+    );
+    let desktop = applications.join("org.example-.my--notes-.desktop");
+    fs::write(&desktop, &entry).unwrap();
+    let package = exact_pkg_notifications::PACKAGE_ID;
+    let manifest = serde_json::json!({
+        "app":{"id":"org.example-.my--notes-","name":"Notes"},
+        "packages":[package], "grants":["notifications.deliver"]
+    });
+    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+    let source = format!(
+        r#"use notificationStatus, NotificationStatus, requestNotificationPermission from "{package}"
+component App:
+  resource permission = notificationStatus() as shape NotificationStatus
+  mutation answer as shape NotificationStatus
+  action ask:
+    send answer = requestNotificationPermission()
+  view:
+    button permission.state press=ask
+"#
+    );
+    let app = root.join("app.contract");
+    fs::write(&app, source).unwrap();
+    let compiled = contract::compile_path_ported_for_target(&app, "linux").unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+        panic!("the app has no collection")
+    };
+    exact_linux_api::providers::describe(root, &plan, false, [0; 32]).unwrap();
+    let schema = |_: &str| Some(exact_pkg_notifications::schema());
+    let (release, schemas) = local::linux_providers(root, &plan, b"", schema).unwrap();
+    let [schema] = schemas.try_into().unwrap();
+    let grants = SessionGrants {
+        capabilities: release.linux_capabilities(&[&schema]).unwrap(),
+        ..Default::default()
+    };
+    let bytes = serde_json::to_vec(&schema).unwrap();
+    let read = move |step: &'static str| {
+        let (plan, grants, root) = (plan.clone(), grants.clone(), root.clone());
+        let bytes = bytes.clone();
+        gio::spawn_blocking(move || {
+            Package::with_reminders(&bytes, |package| {
+                let packages = vec![package.with_permission(allowed)];
+                let services = Services::start(&plan, packages, grants, Some(&root), Target::Linux);
+                let mut services = services.unwrap();
+                let request = local::REQUEST_PERMISSION;
+                let early = ask(&mut services, 1, request, &[]);
+                let refusal = early().unwrap_err();
+                assert!(refusal.contains("UserActivation"), "{step}: {refusal}");
+                services.foreground.set(true);
+                let answer = ask(&mut services, 2, local::STATUS, &[]);
+                let requested = press(&mut services, 3, request, &[]);
+                services.flush_reminders();
+                let answer = answer()?;
+                assert_eq!(requested()?, answer, "{step}");
+                let Value::Record(fields) = answer else {
+                    panic!("{step}: no record")
+                };
+                let mut fields = fields.iter();
+                // The fields are in the order of the shape: `available`, then `state`.
+                assert_eq!(fields.next(), Some(&Value::Bool(step != "missing")));
+                let state = fields.next().and_then(Value::as_str).unwrap();
+                let expected = if step == "granted" { step } else { "denied" };
+                assert_eq!(state, expected, "{step}");
+                Ok(())
+            })
+            .unwrap()
+        })
+    };
+
+    let context = glib::MainContext::new();
+    context.block_on(async {
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+        let own = |name: &str| {
+            let service = "org.freedesktop.DBus";
+            let args = (name, 4u32).to_variant();
+            let (none, flags) = (gio::Cancellable::NONE, gio::DBusCallFlags::NONE);
+            bus.call_sync(
+                Some(service),
+                "/org/freedesktop/DBus",
+                service,
+                "RequestName",
+                Some(&args),
+                None,
+                flags,
+                5000,
+                none,
+            )
+            .unwrap()
+        };
+        let node = gio::DBusNodeInfo::for_xml(
+            r#"<node><interface name="org.freedesktop.portal.Notification">
+            <property name="version" type="u" access="read"/>
+            </interface>
+            <interface name="org.freedesktop.Notifications">
+            <method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+            </interface></node>"#,
+        )
+        .unwrap();
+        let interface = |name| node.lookup_interface(name).unwrap();
+        let named = std::rc::Rc::new(std::cell::Cell::new("dunst"));
+        let name = named.clone();
+        let server = "org.freedesktop.Notifications";
+        let _server = bus
+            .register_object("/org/freedesktop/Notifications", &interface(server))
+            .method_call(move |_, _, _, _, _, _, reply| {
+                let about = (name.get(), "example", "1", "1.2").to_variant();
+                reply.return_value(Some(&about));
+            })
+            .build()
+            .unwrap();
+        let _portal = bus
+            .register_object(notifications::PATH, &interface(notifications::INTERFACE))
+            .property(|_, _, _, _, _| 2u32.to_variant())
+            .build()
+            .unwrap();
+
+        read("missing").await.unwrap();
+        own(notifications::DESKTOP);
+        // The portal takes a post that no server shows.
+        read("missing").await.unwrap();
+        own(server);
+        read("granted").await.unwrap();
+
+        let settings = gio::Settings::with_path(
+            "org.gnome.desktop.notifications.application",
+            "/org/gnome/desktop/notifications/application/org-example-my-notes-/",
+        );
+        settings.set_boolean("enable", false).unwrap();
+        // Another desktop does not follow the settings of GNOME.
+        read("granted").await.unwrap();
+        named.set("gnome-shell");
+        read("denied").await.unwrap();
+        settings.set_boolean("enable", true).unwrap();
+        read("granted").await.unwrap();
+        // GNOME attributes the posts of a program without a desktop file to no app.
+        settings.set_boolean("enable", false).unwrap();
+        fs::write(&desktop, entry.replace(exe.to_str().unwrap(), "/bin/sh")).unwrap();
+        read("granted").await.unwrap();
+    });
 }

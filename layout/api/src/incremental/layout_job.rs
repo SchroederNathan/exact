@@ -190,7 +190,7 @@ impl LayoutJob {
                 }
                 FrameStep::Shape(inputs) => {
                     let mut w = self.state.current.take().unwrap();
-                    if self.shape_sync(&mut w, inputs) {
+                    if self.state.shape_sync(&mut w, inputs) {
                         self.state.current = Some(w);
                     } else {
                         self.state.retire(w);
@@ -231,8 +231,11 @@ impl LayoutJob {
                 break;
             };
             node = obs.parent();
-            if obs.held != Held::Below {
-                self.state.save_observed_for_txn(id);
+            let old = obs.held;
+            if old != Held::Below {
+                if self.state.txn.saves_observed_field(id) {
+                    self.state.txn.undo.push(TxnUndo::Held { key: id, old });
+                }
                 self.state.any_patched_descendant = true;
                 self.state.caches.observation_mut(&id).unwrap().held = Held::Below;
             }

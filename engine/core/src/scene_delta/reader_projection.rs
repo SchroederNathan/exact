@@ -29,8 +29,9 @@ impl ReaderProjection {
     pub fn child_order(&self, parent: SlotId) -> ChildOrder {
         self.orders.get(parent.bits()).cloned().unwrap_or_default()
     }
-    /// Visit the nodes that [`Properties::navigates`] accepts.
-    pub(crate) fn for_each_pane(&self, f: impl FnMut(&TextNode)) {
+    /// Borrow navigation rows in slot order. Keep snapshots alive and do not
+    /// write to the session during the visit.
+    pub fn for_each_pane(&self, f: impl FnMut(&TextNode)) {
         self.for_each_in(Members::Pane, f);
     }
     /// Visit the nodes with an `id`.
@@ -56,7 +57,9 @@ impl ReaderProjection {
             });
         }
     }
-    pub(crate) fn prior_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
+    /// Borrow a mounted row without cloning it. As in [`Self::with_resolved`],
+    /// keep snapshots alive and do not write to the session while reading.
+    pub fn with_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
         self.nodes.at(id.slot, |h| {
             let cur = self.nodes.read_row(h);
             (cur.id == id).then(|| read(&cur))
@@ -202,13 +205,22 @@ impl ReaderProjection {
                 }
                 None => {}
             }
-            if let Some(order) = self.orders.get(id.bits()) {
-                let start = pending.len();
-                order.children(0, order.len(), &mut pending);
-                pending[start..].reverse();
-            }
+            self.append_children(id, &mut pending).reverse();
         }
         Ok(texts)
+    }
+    /// Append one parent's children in display order and return the appended slice.
+    pub fn append_children<'a>(
+        &self,
+        parent: SlotId,
+        out: &'a mut Vec<SlotId>,
+    ) -> &'a mut [SlotId] {
+        let start = out.len();
+        if let Some(order) = self.orders.get(parent.bits()) {
+            out.reserve(order.len() as usize);
+            order.children(0, order.len(), out);
+        }
+        &mut out[start..]
     }
     pub fn ancestor(
         &self,
@@ -219,7 +231,7 @@ impl ReaderProjection {
             if accepts(id) {
                 return Some(id);
             }
-            id = self.prior_row(id, |row| row.layout?.parent)??;
+            id = self.with_row(id, |row| row.layout?.parent)??;
         }
     }
     /// Read each mounted node once, in displayed preorder.
@@ -278,7 +290,7 @@ impl ReaderProjection {
         } else {
             *self.numbers.get(number.into())?
         };
-        self.prior_row(id, read)
+        self.with_row(id, read)
     }
     pub fn node_at(&self, index: u32) -> Option<TextNode> {
         self.nodes.select(index)

@@ -53,7 +53,7 @@ pub(crate) fn row_covers_value(
     {
         return Ok(false);
     }
-    let value = crate::derive::inputs(plan, binding.expr, scope)?;
+    let value = crate::derive::binding_inputs(plan, binding.expr, scope, false)?.values;
     Ok(!value.is_empty() && value == crate::bindings::row_plan(plan, site.0 as usize, scope)?.deps)
 }
 

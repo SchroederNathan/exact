@@ -462,6 +462,25 @@ class MacWorldView: NSView, WorldGamepadHost {
 }
 
 extension SessionView {
+  /// A Mac has no motion sensor. A game that is not ready fails the request, as on iOS.
+  func answerMotion() {
+    guard let session else { return }
+    var node: UInt32 = 0
+    var answered = false
+    while exact_session_motion_target(session, &node) {
+      var ready = false
+      if let world = views[node] as? MacWorldView, let handle = world.handle, !world.isShader {
+        var enabled = false
+        ready = exact_world_gamepad_ready(handle, &enabled)
+      }
+      _ = exact_session_answer_motion(session, ready, false)
+      answered = true
+    }
+    if answered { DispatchQueue.main.async { [weak self] in self?.take() } }
+  }
+}
+
+extension SessionView {
   override func flagsChanged(with event: NSEvent) {
     if !forwardMacWorldKey(self, event: event, down: false) { super.flagsChanged(with: event) }
   }

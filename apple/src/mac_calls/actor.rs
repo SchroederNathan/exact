@@ -136,6 +136,19 @@ impl Lease {
     }
 }
 
+#[cfg(any(exact_app_socket, test))]
+pub(super) struct Sockets {
+    pub transport: Option<super::sockets::Transport>,
+    pub route: Option<super::sockets::Route>,
+    open: BTreeMap<u64, Connection>,
+}
+
+#[cfg(any(exact_app_socket, test))]
+enum Connection {
+    Resolving(Vec<String>),
+    Open(super::sockets::Socket),
+}
+
 /// The declared sources of a session in one realm. No VM is allocated until the first call.
 pub(super) struct Actor {
     pub sources: Sources,
@@ -145,7 +158,7 @@ pub(super) struct Actor {
     #[cfg(any(exact_app_http, test))]
     http: Option<super::url_session::Sender<()>>,
     #[cfg(any(exact_app_socket, test))]
-    pub(super) sockets: super::sockets::Sockets,
+    pub(super) sockets: Sockets,
     /// What happens outside the worker comes back to it here.
     requests: Sender<super::Request>,
     pub(super) calls: BTreeMap<u64, (ActorTicket, Ticket, String)>,
@@ -177,7 +190,13 @@ impl Actor {
             #[cfg(any(exact_app_http, test))]
             http: None,
             #[cfg(any(exact_app_socket, test))]
-            sockets: Default::default(),
+            sockets: Sockets {
+                transport: None,
+                route: (!bytes.is_empty())
+                    .then(|| super::sockets::Route::new(bytes))
+                    .transpose()?,
+                open: BTreeMap::new(),
+            },
             requests,
         })
     }
@@ -260,12 +279,12 @@ impl Actor {
         let read = matches!(event, SocketEvent::Message(_));
         #[cfg(any(exact_app_socket, test))]
         if matches!(event, SocketEvent::Closed { .. } | SocketEvent::Failed(_)) {
-            self.sockets.ended(id);
+            self.sockets.open.remove(&id);
         }
         let answers = self.turn(dispatch, |vm| vm.hear_socket(id, event));
         #[cfg(any(exact_app_socket, test))]
-        if read {
-            self.sockets.read(id);
+        if let Some(Connection::Open(socket)) = self.sockets.open.get(&id).filter(|_| read) {
+            socket.read();
         }
         answers
     }
@@ -367,12 +386,8 @@ impl Actor {
         // After everything that can retire the actor, which closes its sockets.
         for (id, request) in self.vm.take_sockets() {
             #[cfg(any(exact_app_socket, test))]
-            if self.sockets.ask(id, &request, || {
-                let requests = self.requests.clone();
-                move |event| {
-                    let _ = requests.send(super::Request::Socket(id, event));
-                }
-            }) {
+            if self.sockets.transport.is_some() && self.sockets.route.is_some() {
+                self.ask_socket(id, request);
                 continue;
             }
             if let SocketRequest::Open { .. } = request {
@@ -382,6 +397,72 @@ impl Actor {
             }
         }
         answers
+    }
+}
+
+#[cfg(any(exact_app_socket, test))]
+impl Actor {
+    fn fail_socket(&self, id: u64, why: String) {
+        let _ = self
+            .requests
+            .send(super::Request::Socket(id, SocketEvent::Failed(why)));
+    }
+
+    fn ask_socket(&mut self, id: u64, request: SocketRequest) {
+        if let SocketRequest::Open { url, protocols } = request {
+            let requests = self.requests.clone();
+            self.sockets
+                .open
+                .insert(id, Connection::Resolving(protocols));
+            let route = self.sockets.route.as_ref().unwrap();
+            if let Err(error) = route.resolve(url, move |result| {
+                let _ = requests.send(super::Request::Resolved(id, result));
+            }) {
+                self.fail_socket(id, error.to_string());
+            }
+        } else if let Some(slot) = self.sockets.open.get_mut(&id) {
+            match slot {
+                Connection::Open(socket) => socket.ask(&request),
+                Connection::Resolving(_) => {
+                    self.sockets.open.remove(&id);
+                    self.fail_socket(id, "The WebSocket closed before it opened".into());
+                }
+            }
+        }
+    }
+
+    pub(super) fn resolved(
+        &mut self,
+        id: u64,
+        result: Result<super::sockets::Destination, String>,
+    ) {
+        // A close or reset may have retired this opening while the name was resolving.
+        let Some(Connection::Resolving(protocols)) = self.sockets.open.remove(&id) else {
+            return;
+        };
+        if !self
+            .caller
+            .as_ref()
+            .is_some_and(|(_, lease)| lease.current())
+        {
+            return;
+        }
+        let destination = match result {
+            Ok(destination) => destination,
+            Err(why) => return self.fail_socket(id, why),
+        };
+        let requests = self.requests.clone();
+        let hear = move |event| {
+            let _ = requests.send(super::Request::Socket(id, event));
+        };
+        if let Some(socket) =
+            self.sockets
+                .transport
+                .unwrap()
+                .connect(&destination, &protocols, None, hear)
+        {
+            self.sockets.open.insert(id, Connection::Open(socket));
+        }
     }
 }
 

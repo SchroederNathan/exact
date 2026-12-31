@@ -126,6 +126,7 @@ fn admission() -> String {
                 }
                 _ if *id == StyleId::PressHaptic => "Requests vibration on primary pointer-down on an enabled control when the browser supports it".into(),
                 _ if *id == StyleId::DragTimeline => "Names the drag of an element, for the animations that follow it".into(),
+                styles::Disposition::AnimationStart => "Starts the element’s animations at a time of `performanceNow()`".into(),
                 _ if *id == StyleId::Mode => "Forma mode selection".into(),
                 styles::Disposition::Behaviour(why) if !nodes::keep_style("div", *id as u16, true) => {
                     format!("Accepted without effect ({why})")
@@ -133,6 +134,7 @@ fn admission() -> String {
                 _ if matches!(id, StyleId::Translate | StyleId::TranslatePercent | StyleId::TranslateZ) => {
                     "CSS `translate` for x and y offsets. Static pages refuse a nonzero z offset".into()
                 }
+                styles::Disposition::Attribute => "Shows the first child that fits the width of the box".into(),
                 styles::Disposition::RemovalOrLayout if *id == StyleId::ExitAnimation => "Plays a finite animation on an inert copy of the departing element, or on a closing dialog or popover".into(),
                 styles::Disposition::RemovalOrLayout => "Plays when an ordinary element takes another place or size. A dialog or popover changes immediately".into(),
                 styles::Disposition::MergedInto(owner) => format!("`{}`", styles::css_name(owner)),
@@ -400,11 +402,12 @@ fn author_static_translate_requires_a_zero_z_offset() {
 fn element_reference_examples_publish() {
     let reference =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(REFERENCE)).unwrap();
-    let [link, listbox, label, disclosure] = blocks(&reference, "contract")
+    let [link, list, listbox, label, disclosure] = blocks(&reference, "contract")
         .try_into()
-        .expect("the link, listbox, label and disclosure examples in the element reference");
+        .expect("the link, list, listbox, label and disclosure examples in the element reference");
     let markdown = guide();
     let manifest = blocks(&markdown, "json")[0];
+    checked_site(manifest, list, false).unwrap();
     checked_site(manifest, label, false).unwrap();
     let section = checked_site(manifest, disclosure, false).unwrap();
     contains(

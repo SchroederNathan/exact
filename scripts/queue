@@ -1,10 +1,87 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-if ! cargo build --offline --quiet --manifest-path "$root/loop/Cargo.toml" \
-    --target-dir "$root/target" --bin exact-loop >&2; then
-    printf '%s\n' '{"schema":1,"passed":false,"failures":[{"unit":"bootstrap","command":"cargo build --offline -p exact-loop --bin exact-loop","reason":"check-failed: build failed; see stderr, resolve the diagnostic and retry scripts/queue."}]}'
+sources='loop/src loop/Cargo.toml loop/build.rs piece-table'
+refuse() {
+    printf '{"schema":1,"passed":false,"failures":[{"unit":"bootstrap","command":"%s","reason":"check-failed: %s"}]}\n' "$1" "$2"
     exit 1
-fi
+}
+build_failed() {
+    refuse 'cargo build --offline -p exact-loop --bin exact-loop' \
+        'build failed; see stderr, resolve the diagnostic and retry scripts/queue.'
+}
+
+# Without a connection, the last fetched main chooses the checker. The loop fetches again and
+# reports it.
+fetch_main() {
+    GIT_TERMINAL_PROMPT=0 git -C "$root" fetch --quiet --no-tags --no-write-fetch-head \
+        origin +refs/heads/main:refs/remotes/origin/main </dev/null >/dev/null 2>&1 &
+    fetch=$!
+    tenths=0
+    limit=${EXACT3_FETCH_TENTHS:-600}
+    while kill -0 "$fetch" 2>/dev/null; do
+        # Git removes its locks and ends its transport when it is asked to stop.
+        [ "$tenths" -ne "$limit" ] || kill -TERM "$fetch" 2>/dev/null || :
+        if [ "$tenths" -ge $((limit + 20)) ]; then
+            kill -KILL "$fetch" 2>/dev/null || :
+            return 0
+        fi
+        tenths=$((tenths + 1))
+        sleep 0.1
+    done
+}
+
+# Builds the checker of the commit $1 as $2. Its two packages need no other part of the workspace.
+build_checker() {
+    mkdir -p "$checkers"
+    build=$(mktemp -d "$checkers/build.XXXXXX")
+    trap 'rm -rf "$build"' EXIT
+    # shellcheck disable=SC2086
+    git -C "$root" archive "$1" $sources Cargo.lock rust-toolchain.toml | tar -x -C "$build"
+    {
+        printf '[workspace]\nmembers = ["loop", "piece-table"]\nresolver = "2"\n'
+        printf '[profile.dev]\ndebug = false\n'
+        git -C "$root" show "$1:Cargo.toml" |
+            awk '/^\[/ { on = $0 == "[workspace.package]" } on'
+    } >"$build/Cargo.toml"
+    # Builds share their dependencies for a week, and each has its own output.
+    shared=$checkers/target-$(date +%G-%V)
+    mkdir -p "$shared"
+    touch "$shared"
+    (cd "$build" && CARGO_BUILD_BUILD_DIR=$shared cargo build --offline --quiet \
+        --manifest-path loop/Cargo.toml --target-dir "$build/out" --bin exact-loop) >&2 || build_failed
+    mkdir -p "$(dirname "$2")"
+    mv "$build/out/debug/exact-loop" "$2"
+    # Each use touches its directory. A move takes an unused one from later sessions at once,
+    # and deleting its files can take long.
+    find "$checkers" -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec mv {} "$build/" \; \
+        2>/dev/null || :
+    rm -rf "$build"
+    trap - EXIT
+}
+
+# The rules of main judge a landing, so a branch with another checker runs main's
+# (LLP 1176.000 D2).
+case ${1-} in check | land)
+    fetch_main
+    if main=$(git -C "$root" rev-parse --verify --quiet refs/remotes/origin/main); then
+        export EXACT3_QUEUE_CHECKER="$main $sources"
+        # shellcheck disable=SC2086
+        if ! git -C "$root" diff --quiet "$main" -- $sources; then
+            checkers=${EXACT3_GATE_CACHE:-$HOME/.cache/exact3/gate}/checker
+            key=$(git -C "$root" ls-tree "$main" $sources | git hash-object --stdin)
+            binary=$checkers/$key/exact-loop
+            touch -c "$checkers/$key"
+            [ -x "$binary" ] || build_checker "$main" "$binary"
+            cd "$root"
+            exec "$binary" queue "$@"
+        fi
+    elif git -C "$root" remote get-url origin >/dev/null 2>&1; then
+        refuse 'git fetch origin main' 'main was never fetched from origin; restore the connection and retry scripts/queue.'
+    fi
+    ;;
+esac
+cargo build --offline --quiet --manifest-path "$root/loop/Cargo.toml" \
+    --target-dir "$root/target" --bin exact-loop >&2 || build_failed
 cd "$root"
 exec "$root/target/debug/exact-loop" queue "$@"

@@ -8,6 +8,22 @@ use crate::{
 pub use crate::{FontFeatures, FontVariations};
 use alloc::borrow::Cow;
 
+/// Number of UTF-16 code units in a UTF-8 string.
+#[inline]
+pub fn utf16_units(value: &str) -> usize {
+    if value.is_ascii() {
+        return value.len();
+    }
+    // Each leading byte starts a unit. Four-byte scalars need a second one.
+    // Up to 64 contributions of at most two fit in byte lanes for vectorization.
+    let units = |&b: &u8| u8::from(b & 0xC0 != 0x80) + u8::from(b >= 0xF0);
+    value
+        .as_bytes()
+        .chunks(64)
+        .map(|block| block.iter().map(units).sum::<u8>() as usize)
+        .sum()
+}
+
 /// Typed available-space offer for one layout axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AxisOffer {

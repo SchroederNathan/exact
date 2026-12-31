@@ -305,7 +305,7 @@ class ExactSduiBridge(
 
         private const val ARTIFACT_CSP =
             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-                "img-src data:image/png data:image/jpeg data:image/webp data:image/gif; " +
+                "img-src data:; " +
                 "font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
                 "base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms; " +
                 "require-trusted-types-for 'script'"

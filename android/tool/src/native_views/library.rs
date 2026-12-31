@@ -303,9 +303,12 @@ pub(crate) fn check_stage(
     read: impl Fn(&str) -> Result<[String; 2]>,
 ) -> Result<()> {
     let mut names = Vec::new();
-    for file in fs::read_dir(stage.join(DIR)).map_err(|e| e.to_string())? {
-        let name = file.map_err(|e| e.to_string())?.file_name();
-        names.push(format!("{DIR}{}", name.display()));
+    let arm64 = stage.join(DIR);
+    if arm64.is_dir() {
+        for file in fs::read_dir(&arm64).map_err(|e| e.to_string())? {
+            let name = file.map_err(|e| e.to_string())?.file_name();
+            names.push(format!("{DIR}{}", name.display()));
+        }
     }
     for name in names.iter().filter(|name| is_library(name)) {
         let data = fs::read(stage.join(name)).map_err(|e| format!("Cannot read {name}: {e}"))?;

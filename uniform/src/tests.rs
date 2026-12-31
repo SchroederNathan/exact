@@ -5,7 +5,9 @@ mod gradients;
 #[path = "parts_tests.rs"]
 mod parts;
 #[path = "picture_tests.rs"]
-mod pictures;
+pub(crate) mod pictures;
+#[path = "shade_tests.rs"]
+mod shades;
 #[path = "shadow_tests.rs"]
 mod shadows;
 #[path = "tiles_tests.rs"]
@@ -24,11 +26,14 @@ use exact_layout::{
 };
 use exact_painted::{Clip, Clipper, Decor, Drawing, Faded, Figure};
 use exact_scene::{
-    Paint, Role, TextColour,
+    Paint, Role,
     exgl::{ExglDocument, ExglGlyph, ExglLine, ExglRun},
 };
-use exact_uniform_text::BundledShaper;
-use std::sync::Arc;
+use exact_uniform_text::{BundledShaper, Face, GlyphKey};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub(crate) fn boxed(paint: Paint) -> Drawing {
     Drawing {
@@ -42,6 +47,7 @@ pub(crate) fn boxed(paint: Paint) -> Drawing {
         font: None,
         heading: None,
         colour: None,
+        roles: Default::default(),
         figure: None,
         drawn_by_role: None,
         unread: None,
@@ -178,7 +184,7 @@ fn a_text_is_in_its_own_colour_or_in_its_schemes() {
     assert_eq!(text(Scheme::Light), [0, 0, 0, 255]);
     assert_eq!(text(Scheme::Dark), [255; 4]);
     let mut text = written("I", &FontStyle::default());
-    text.colour = Some(TextColour::new(7, 0x112233ff, 0x445566ff));
+    text.colour = Some([0x112233ff, 0x445566ff]);
     assert_eq!(
         glyphs(text.clone(), Scheme::Dark, 1.)[0].colour,
         [0x44, 0x55, 0x66, 0xff]
@@ -279,6 +285,20 @@ fn borders_wider_than_the_box_leave_no_hole() {
     assert_eq!(hole.edges[3] - hole.edges[1], 0.);
 }
 
+/// It has none on the page while a navigation bar shows it.
+#[test]
+fn a_text_without_lines_is_refused_only_where_it_has_a_place() {
+    let refused = |size| {
+        let mut title = boxed(Paint::default());
+        title.text = Some("Title".into());
+        (title.rectangle.2, title.rectangle.3) = size;
+        let (pictures, vectors) = (Pictures::default(), Vectors::default());
+        lower(&[title], &[], &pictures, &vectors, Scheme::Light, 1.).is_err()
+    };
+    assert!(refused((40., 20.)));
+    assert!(!refused((0., 0.)));
+}
+
 #[test]
 fn seeded_undrawn_parts_are_refused_by_name() {
     let refused = |change: &dyn Fn(&mut Drawing), part: &str| {
@@ -299,12 +319,7 @@ fn seeded_undrawn_parts_are_refused_by_name() {
         );
     };
     refused(&|d| d.text = Some("Hello".into()), "text");
-    refused(&|d| d.patterns = 1, "dashed");
     refused(&|d| d.clip = Clip::Unspecified, "clip");
-    refused(
-        &|d| d.paint.as_mut().unwrap().left_light = 0xff0000ff,
-        "differ in colour",
-    );
     let control = exact_painted::RoleDrawing {
         role: Role::Checkbox,
         flags: 0,
@@ -328,10 +343,6 @@ fn seeded_undrawn_parts_are_refused_by_name() {
     }
     let upright = style(FontId(0), 16.);
     refused(&|d| d.clone_from(&written("a 字", &upright)), "'字'");
-    refused(
-        &|d| d.clone_from(&written("I", &style(FontId(0), 600.))),
-        "taller",
-    );
     let lined = |d: &mut Drawing| {
         *d = written("Hello", &upright);
         run(d).decorations = 4;
@@ -344,9 +355,6 @@ fn seeded_undrawn_parts_are_refused_by_name() {
             d.figure = Some(Box::new(Figure::Picture(picture)));
         }
     };
-    refused(&shows(|p| p.kind = 2), "a symbol");
-    refused(&shows(|p| p.tinted = true), "tinted");
-    refused(&shows(|p| p.extend = 1), "beyond its box");
     refused(&shows(|p| p.fit = 6), "unknown way");
 }
 
@@ -469,6 +477,47 @@ fn list(count: usize) -> Page {
         1.,
     )
     .unwrap()
+}
+
+#[test]
+fn what_cuts_a_round_box_itself_has_square_corners() {
+    let round = Paint {
+        top_left_x: 8.,
+        top_left_y: 8.,
+        ..filled()
+    };
+    let page = |within| {
+        let inner = Drawing {
+            node: 6,
+            within: Some(5),
+            ..boxed(filled())
+        };
+        let around = Drawing {
+            node: 5,
+            within,
+            ..boxed(round)
+        };
+        let clipper = Clipper {
+            node: 5,
+            within: None,
+            clip: (2.4, 2.4, 20., 20.),
+            content: None,
+        };
+        let (pictures, vectors) = (Pictures::default(), Vectors::default());
+        lower(
+            &[around, inner],
+            &[clipper],
+            &pictures,
+            &vectors,
+            Scheme::Light,
+            1.,
+        )
+        .unwrap()
+    };
+    assert_ne!(page(None).groups[1].corners, Corners::default());
+    let cut = page(Some(5));
+    assert_eq!(cut.groups[1].corners, Corners::default());
+    assert_eq!(cut.groups[1].clip, [2., 2., 22., 22.]);
 }
 
 fn count(frame: &Frame, what: impl Fn(&Command) -> bool) -> usize {
@@ -704,27 +753,76 @@ fn a_clip_that_cuts_nothing_takes_no_group() {
     assert_eq!(drawn(&frame), [(0, 1000)]);
 }
 
-#[test]
-fn seeded_page_of_too_many_clips_is_refused() {
-    let mut host = Host::new();
-    host.show(&clipped(511, 99.), 0);
-    let why = host.renderer.show(&clipped(512, 99.)).unwrap_err();
-    assert!(
-        why.contains("512 boxes that scroll or cut") && why.contains("fix: "),
-        "{why}"
-    );
-    // A rounded clip takes twice as much again.
-    let rounded = |count| {
-        let mut page = clipped(count, 99.);
-        for group in &mut page.groups[1..] {
-            group.corners.x = [9.; 4];
-            group.corners.y = [9.; 4];
+/// The same with rounded clips.
+fn rounded(count: u32) -> Page {
+    let mut page = clipped(count, 99.);
+    for group in &mut page.groups[1..] {
+        group.corners.x = [9.; 4];
+        group.corners.y = [9.; 4];
+    }
+    page
+}
+
+/// Of each draw, the texture and the uniform buffer that its bind group shows.
+fn bound(frame: &Frame, groups: &mut HashMap<u32, [u32; 2]>) -> Vec<[u32; 2]> {
+    let mut now = 0;
+    let mut out = vec![];
+    for command in &frame.commands {
+        match command {
+            Command::CreateBindGroup(group, _, bindings) => {
+                let [
+                    BindingResource::Buffer(buffer, ..),
+                    BindingResource::Texture(texture),
+                ] = [0, 1].map(|at: usize| &bindings[at].resource)
+                else {
+                    panic!("other bindings");
+                };
+                groups.insert(group.index, [texture.index, buffer.index]);
+            }
+            Command::SetBindGroup(_, group) => now = group.index,
+            Command::Draw(..) => out.push(groups[&now]),
+            _ => {}
         }
-        page
-    };
-    host.show(&rounded(170), 0);
-    let why = host.renderer.show(&rounded(171)).unwrap_err();
-    assert!(why.contains("171 that are rounded"), "{why}");
+    }
+    out
+}
+
+#[test]
+fn more_clips_than_a_uniform_buffer_holds_take_more_of_them() {
+    let mut host = Host::new();
+    let mut groups = HashMap::new();
+    for (page, buffers) in [
+        (clipped(511, 99.), 1),
+        (clipped(512, 99.), 2),
+        // A rounded clip takes twice as much again.
+        (rounded(170), 1),
+        (rounded(400), 3),
+        (rounded(171), 2),
+        (rounded(3), 1),
+    ] {
+        let instances = page.items.len() as u32;
+        let frame = host.show(&page, 0);
+        let shown: HashSet<u32> = drawn(&frame)
+            .into_iter()
+            .flat_map(|(first, end)| first..end)
+            .collect();
+        assert_eq!(shown.len() as u32, instances);
+        let bound: HashSet<_> = bound(&frame, &mut groups).into_iter().collect();
+        assert_eq!(bound.len(), buffers);
+        // A page that is drawn again has all that it needs.
+        let again = host.draw(0);
+        assert_eq!(writes(&again), []);
+        assert_eq!(
+            count(&again, |it| matches!(it, Command::CreateBindGroup(..))),
+            0
+        );
+    }
+    let mut deep = rounded(300);
+    for (within, group) in deep.groups[1..].iter_mut().enumerate() {
+        group.within = within;
+    }
+    let why = host.renderer.show(&deep).unwrap_err();
+    assert!(why.contains("rounded boxes in each other") && why.contains("fix: "));
 }
 
 #[test]
@@ -803,7 +901,7 @@ fn a_page_with_no_new_glyph_draws_and_uploads_none() {
     let mut host = Host::new();
     let first = host.show(&page(text("one two one two", &style)), 0);
     let kept = host.renderer.atlas.masks.len();
-    assert!((5..=kept).contains(&uploads(&first)));
+    assert!(kept >= 5 && uploads(&first) > 0);
     assert_eq!(uploads(&host.draw(0)), 0);
     let later = host.show(&page(text("one two one", &style)), 0);
     assert_eq!(
@@ -815,6 +913,37 @@ fn a_page_with_no_new_glyph_draws_and_uploads_none() {
     more.extend(text("x", &style));
     host.renderer.show(&page(more)).unwrap();
     assert_eq!(uploads(&host.show(&page(text("x", &style)), 0)), 1);
+}
+
+#[test]
+fn new_masks_side_by_side_are_one_write() {
+    let mut host = Host::new();
+    let mut texels = vec![0; 1024 * 1024];
+    for (letters, most) in [("The quick brown fox", 4), ("jumps over the lazy dog", 5)] {
+        let frame = host.show(&page(text(letters, &FontStyle::default())), 0);
+        assert!((1..=most).contains(&uploads(&frame)));
+        let side = host.renderer.atlas.side;
+        for command in &frame.commands {
+            let Command::WriteTexture(_, Rect { x, y, width, .. }, bytes, pitch, _) = command
+            else {
+                continue;
+            };
+            assert_eq!(width, pitch);
+            let written = &frame.bytes[bytes.offset as usize..][..bytes.length as usize];
+            for (row, line) in (*y..).zip(written.chunks(*width as usize)) {
+                texels[(row * side + x) as usize..][..line.len()].copy_from_slice(line);
+            }
+        }
+        for (key, held) in &host.renderer.atlas.masks {
+            let (Some(mask), Some(place)) = (key.rasterize(), held.place) else {
+                continue;
+            };
+            for (row, line) in (place.at[1]..).zip(mask.coverage.chunks(mask.width as usize)) {
+                let at = (row * side + place.at[0]) as usize;
+                assert_eq!(&texels[at..at + line.len()], line);
+            }
+        }
+    }
 }
 
 #[test]
@@ -868,6 +997,70 @@ fn a_full_atlas_grows_and_keeps_the_frame() {
         sides.push(host.renderer.atlas.side);
     }
     assert_eq!((sides[0], sides[11]), (1024, 4096));
+}
+
+/// A page of large letters or of large drawings has more than fits.
+#[test]
+fn more_masks_than_the_largest_texture_holds_take_another() {
+    let mut host = Host::new();
+    let mut groups = HashMap::new();
+    let lines = |count: u8| {
+        let items = (0..count).flat_map(|line| {
+            let style = FontStyle {
+                size: 200. + f32::from(line),
+                ..FontStyle::default()
+            };
+            text("ABCDEFGHIJKLMNOPQRSTUVWXYZ", &style)
+        });
+        page(items.collect())
+    };
+    let mut textures = |host: &mut Host, page: &Page| {
+        host.renderer.show(page).unwrap();
+        // Each letter, for few are on the screen.
+        let drawn = host.renderer.chunks.iter().map(|chunk| chunk.shows);
+        let mut drawn: Vec<_> = drawn.collect();
+        drawn.dedup();
+        bound(&host.draw(0), &mut groups);
+        (drawn.len(), host.renderer.atlas.textures())
+    };
+    let (few, many) = (lines(1), lines(12));
+    assert_eq!(textures(&mut host, &few), (1, 1));
+    let (runs, several) = textures(&mut host, &many);
+    assert!(
+        several > 1 && runs == several,
+        "{runs} runs, {several} textures"
+    );
+    // They stay for the next page while it has room there.
+    assert_eq!(textures(&mut host, &few), (1, several));
+    assert_eq!(uploads(&host.draw(0)), 0);
+}
+
+#[test]
+fn a_large_letter_is_drawn() {
+    let style = FontStyle {
+        size: 700.,
+        ..FontStyle::default()
+    };
+    let items = text("g", &style);
+    let [Item::Outlined(large)] = &items[..] else {
+        panic!("not one outline: {items:?}");
+    };
+    let key = GlyphKey {
+        face: Face::of(400),
+        glyph: run(&mut written("g", &style)).glyphs[0].gid,
+        size: 700f32.to_bits(),
+        scale: 2f32.to_bits(),
+        quarter: 0,
+    };
+    assert_eq!(
+        large.outline.rasterize(),
+        exact_uniform_text::rasterize(&key)
+    );
+    let huge = FontStyle {
+        size: 4000.,
+        ..FontStyle::default()
+    };
+    assert!(text("g", &huge).len() > 1);
 }
 
 #[test]
@@ -970,6 +1163,7 @@ pub(crate) fn faded(node: u32, opacity: f32, around: Option<Arc<Faded>>) -> Opti
     Some(Arc::new(Faded {
         node,
         opacity,
+        casts: vec![],
         within: None,
         around,
     }))
@@ -1003,15 +1197,10 @@ fn what_is_refused_leaves_nothing_of_it_in_the_page() {
         }),
         ..boxed(filled())
     };
-    let shadow = Drawing {
-        node: 9,
-        unread: Some(exact_painted::SHADOW),
-        ..boxed(filled())
-    };
-    // Its background is drawn before the border is refused.
-    let dashed = Drawing {
+    // Its background is drawn before the text is refused.
+    let unshaped = Drawing {
         node: 10,
-        patterns: 1,
+        text: Some("Hello".into()),
         faded: faded(10, 0.5, None),
         ..boxed(Paint {
             background_light: 0x1122_33ff,
@@ -1019,7 +1208,7 @@ fn what_is_refused_leaves_nothing_of_it_in_the_page() {
         })
     };
     let (page, refused) = lower_rest(
-        &[boxed(filled()), control, shadow, dashed],
+        &[boxed(filled()), control, unshaped],
         &[],
         &Pictures::default(),
         &Vectors::default(),
@@ -1028,9 +1217,11 @@ fn what_is_refused_leaves_nothing_of_it_in_the_page() {
             scale: 1.,
             by: [0.; 2],
             looks: &[],
+            lines: &[],
+            colours: Colours::default(),
         },
     );
-    assert_eq!((page.items.len(), page.fades.len()), (2, 0));
+    assert_eq!((page.items.len(), page.fades.len()), (1, 0));
     assert!(matches!(&refused[..], [why] if why.starts_with("node 10:")));
 }
 

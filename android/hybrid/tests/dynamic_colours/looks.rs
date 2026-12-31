@@ -61,3 +61,41 @@ fn a_grouped_list_draws_compact_sections_and_a_prominent_heading() {
     let (_, prominent) = days("inset-grouped", "strong");
     assert!(prominent > heading, "{prominent} beside {heading}");
 }
+
+#[test]
+fn a_number_before_the_title_keeps_its_width_and_the_row_stays_on_one_line() {
+    let source = r##"component App:
+  view:
+    list listStyle="inset-grouped" width=390 height=844:
+      section:
+        row testId="row":
+          text "1" flex="0 0 24px" testId="number"
+          text "Waltz" flex=1 color="-exact-label" testId="title"
+          text "3:40" testId="value"
+"##;
+    let plan = contract::compile(source).unwrap().encode();
+    let mut session = Session::boot(
+        &plan,
+        1,
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let node = |id| mirror.by_test_id(id).unwrap();
+    let [row, number, title, value] =
+        ["row", "number", "title", "value"].map(|id| mirror.absolute(node(id)));
+    assert_eq!([title[1], value[1]], [number[1]; 2], "not on one line");
+    assert_eq!(number[2], 24.);
+    assert!(title[0] > number[0] + 24. && title[0] < number[0] + 48.);
+    // The title takes the free width, so the value stands at the row's end.
+    assert!(value[0] > title[0] + title[2] && value[0] + value[2] > row[0] + row[2] - 24.);
+    let ink = |id| mirror.nodes[&node(id)].text_color;
+    assert!(ink("title") == ink("number") && ink("title") != ink("value"));
+}

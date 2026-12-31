@@ -45,3 +45,13 @@ pub fn parse(text: &str) -> Option<[Place; 2]> {
     let crossed = a_axis != Some(Axis::Across) && b_axis != Some(Axis::Down);
     (crossed && keyword(first) && keyword(second)).then_some([b, a])
 }
+
+/// A named location in a semicolon-separated list of drag sources or destinations.
+pub fn named(item: &str) -> Option<([Place; 2], &str)> {
+    let (point, name) = item.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_control) {
+        return None;
+    }
+    Some((parse(point)?, name))
+}

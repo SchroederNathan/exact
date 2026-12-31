@@ -2,6 +2,7 @@ component App:
   state rows = range(40)
   state draft = ""
   state log = ""
+  state side = ""
   state other = ""
   state order = ""
   state count = 0
@@ -41,6 +42,7 @@ component App:
       caps = caps + `move[${e.value}]${e.selectionStart};`
   action edit(value: string, e: InputEvent):
     draft = value
+    side = e.selectionAffinity
     let data = match e.data { case some(s) => s, case none => "-" }
     log = log + (e.isComposing ? `marked[${e.value}];` : `${e.inputType}[${data}]${e.selectionStart}-${e.selectionEnd};`)
   view:
@@ -52,6 +54,7 @@ component App:
       text moves testId="moves"
       textarea testId="loud" aria-label="Shout" value=loud input=shout selectionchange=shouted width=240 height=60
       text log testId="log"
+      text side testId="side"
       text caps testId="caps"
       text `${size}` testId="size"
       text order testId="order"

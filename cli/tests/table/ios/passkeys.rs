@@ -104,6 +104,7 @@ export async function change() {
         (true, "none", Some(false)),
         (true, "`${2} names`", Some(true)),
         (true, "label", Some(true)),
+        (true, "shown", Some(true)),
         (false, "`${shown}`", Some(true)),
         (false, r#""New " + shown"#, Some(true)),
         (false, "shown", None),
@@ -135,11 +136,6 @@ export async function change() {
             }
         }
     }
-    // A module option takes no optional value on any host.
-    let optional = written("shown");
-    let files = [ACCOUNT[0], ("app.contract", optional.as_bytes())];
-    says("exact check android", &files, "type-option-option");
-    says("exact check web", &files, "type-option-option");
     let whole = String::from_utf8_lossy(ACCOUNT[0].1);
     let without = whole.replace(r#"{"passkeys.rpId": "example.org"}"#, "{}");
     assert_ne!(whole, without);

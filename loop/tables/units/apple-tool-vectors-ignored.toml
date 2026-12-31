@@ -13,7 +13,7 @@ paths = ["apple", "scene", "vector", "apps/apple-vectors", "tools/browser", "web
 
 requires = ["command -v xcrun", "command -v bun", "bun apple/tool/tests/vectors/runtime.mjs"]
 
-exclusive = ["simulator", "browser", "build:apple-catalogue", "bun-install"]
+exclusive = ["simulator", "browser", "build:apple-catalogue", "bun-install", "build:apple-session"]
 
 prebuilt = ["cache:apple-device", "cache:apple-simulator"]
 

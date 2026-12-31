@@ -182,6 +182,25 @@ fn receive(listener: &TcpListener) -> std::net::TcpStream {
     peer
 }
 
+/// Press Connect from the keyboard. It gives up the focus while it is disabled: Tab then goes on
+/// after it, and Shift+Tab returns to it.
+fn connect(display: &mut Display<Session>, again: bool) {
+    let back = again.then_some(("Tab", true));
+    for (key, shift) in [("Tab", false)]
+        .into_iter()
+        .chain(back)
+        .chain([("Enter", false)])
+    {
+        let held = Held {
+            shift,
+            ..Held::default()
+        };
+        display
+            .dispatch(Input::Stroke(key, held, false), |f, _| Ok(f))
+            .unwrap();
+    }
+}
+
 #[test]
 fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -201,7 +220,7 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    input(Input::Stroke("Tab", Held::default(), false));
+    let mut again = false;
     let large = format!(r#"{{"models":[]{}}}"#, " ".repeat(8 << 20));
     for (response, expected) in [
         (
@@ -225,9 +244,8 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
             "count",
         ),
     ] {
-        display
-            .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
-            .unwrap();
+        connect(&mut display, again);
+        again = true;
         let mut peer = receive(&listener);
         if let Err(e) = write!(peer, "HTTP/1.1 {response}") {
             assert!(response.len() > 8 << 20 && matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted), "{e}");
@@ -251,9 +269,7 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         "application/ndjson",
         "application/json-seq",
     ] {
-        display
-            .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
-            .unwrap();
+        connect(&mut display, true);
         let mut stream = receive(&listener);
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\n\r\n").unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -261,9 +277,7 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         assert!(display.host.find("failed").is_some(), "{media}");
     }
 
-    display
-        .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
-        .unwrap();
+    connect(&mut display, true);
     let mut peer = receive(&listener);
     peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{")
         .unwrap();

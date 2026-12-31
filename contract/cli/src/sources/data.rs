@@ -97,6 +97,33 @@ impl Loader<'_, '_> {
         self.load_packages(names, target)
     }
 
+    /// Loads the declaration of each `@exact/*` package referenced by compiled app code (`app.rs`,
+    /// `app.c`), applying the same host refusals, grants, and slice selection as `app.ts` (P11).
+    pub(super) fn load_compiled_packages(
+        &mut self,
+        target: Option<&str>,
+    ) -> Result<(), Vec<crate::CompileError>> {
+        let scanned =
+            exact_library_build::codegen_packages::scan_compiled_package_refs(self.app_root);
+        if scanned.is_empty() {
+            return Ok(());
+        }
+        let mut names = BTreeMap::new();
+        for (pkg, ops) in scanned {
+            let imported = ImportedNames {
+                all: ops.is_empty(),
+                names: ops,
+                compiled: true,
+                ..Default::default()
+            };
+            names.insert((self.app_root.to_owned(), pkg), imported);
+        }
+        if let Some(error) = target.and_then(|host| refused_on(host, &names)) {
+            return Err(vec![error]);
+        }
+        self.load_packages(names, target)
+    }
+
     /// LLP 1172.014 E7. Resolve these roots before name allocation so
     /// multiple packages can expose the same operation in an update.
     pub(super) fn link_locals(
@@ -142,6 +169,7 @@ impl Loader<'_, '_> {
                 if let Some(module) = ts_file(&self.app_root.join("app")) {
                     self.load_data_packages(&module, None, None)?;
                 }
+                self.load_compiled_packages(None)?;
             }
             let tags = self
                 .units
@@ -440,10 +468,13 @@ impl Loader<'_, '_> {
                 )]);
             }
         }
-        // Without a target the build of each host decides.
-        let reads = matches!(target, None | Some("linux" | "windows"));
-        let contract_only =
-            |m: &contract_syntax::ModuleDecl| contract_only(m).filter(|_| !(reads && streams(m)));
+        // Without a target the build of each host decides; compiled app code can subscribe to
+        // package streams on every host that implements the package.
+        let compiled = imported.is_some_and(|b| b.compiled);
+        let reads = matches!(target, None | Some("linux" | "windows" | "web"));
+        let contract_only = |m: &contract_syntax::ModuleDecl| {
+            contract_only(m).filter(|_| !((compiled && m.live) || (reads && streams(m))))
+        };
         let members = imported.into_iter().flat_map(|bindings| &bindings.members);
         if let Some(member) = names.iter().chain(members).find(|n| {
             file.modules
@@ -455,7 +486,7 @@ impl Loader<'_, '_> {
                 .iter()
                 .any(|m| m.declared == *member && streams(m));
             let more = if stream {
-                ", and read this stream only on Linux and Windows"
+                ", and read this stream only on Linux, Windows and the web"
             } else {
                 ""
             };
@@ -474,20 +505,42 @@ impl Loader<'_, '_> {
             .filter_map(|op| op["name"].as_str())
             .collect();
         let read = |op: &str| imported.is_some_and(|b| b.reads(op)) || names.contains(op);
-        if let Some(op) = presses.iter().find(|op| read(op)) {
-            return Err(vec![locate(op, needs_press(op, name, "", span))]);
+        self.sources.imports_module_stream |= file
+            .modules
+            .iter()
+            .any(|m| streams(m) && (read(&m.declared) || read(WHOLE)));
+        if !compiled {
+            if let Some(op) = presses.iter().find(|op| read(op)) {
+                return Err(vec![locate(op, needs_press(op, name, "", span))]);
+            }
         }
         let all = imported.is_some_and(|bindings| bindings.all);
         // Some host refuses these calls, so a whole-module import brings in only those it reads.
         let unread: BTreeSet<&str> = (declaration.iter())
             .flat_map(|d| {
-                let operations = d["operations"].as_array().into_iter().flatten();
-                operations.filter(|op| {
-                    let slice = op["slice"].as_str().unwrap_or_default();
-                    !d["slices"][slice]["targetRefusals"].is_null()
-                })
+                let ops = d["operations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|op| {
+                        Some((
+                            op["name"].as_str()?,
+                            op["slice"].as_str().unwrap_or_default(),
+                        ))
+                    });
+                let streams =
+                    d["streams"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(k, st)| {
+                            let name = st["name"].as_str().unwrap_or(k.as_str());
+                            Some((name, st["slice"].as_str().unwrap_or_default()))
+                        });
+                ops.chain(streams)
+                    .filter(move |&(_, slice)| !d["slices"][slice]["targetRefusals"].is_null())
             })
-            .filter_map(|op| op["name"].as_str())
+            .map(|(op, _)| op)
             .filter(|op| {
                 let group = op.split_once('.').map_or(*op, |(group, _)| group);
                 ![WHOLE, group, *op].into_iter().any(read)
@@ -498,9 +551,10 @@ impl Loader<'_, '_> {
             if linked || !name.starts_with("local/") || !module.declared.contains('.') {
                 // A whole-module import brings in only what TypeScript can call.
                 let callable = linked
-                    || contract_only(module).is_none()
+                    || module.kind != contract_syntax::ModuleKind::Event
+                        && contract_only(module).is_none()
                         && !unread.contains(module.declared.as_str())
-                        && !presses.contains(module.declared.as_str());
+                        && (compiled || !presses.contains(module.declared.as_str()));
                 module.imported |= all && callable || names.contains(&module.declared);
             }
             module.view_only |= view_only;
@@ -535,14 +589,16 @@ fn refused_operation(
             format!("On {host}, `writeText` from `@exact/clipboard` runs only as a Contract statement. Remove it from the TypeScript import and call it in an action."),
             Span::default(),
         ))),
-        // The Apple provider starts from the screen that holds the press.
-        "@exact/media" if matches!(host, "ios" | "macos") && reads("startAudioRecording") => {
+        // The Apple provider starts from the screen that holds the press for TypeScript;
+        // native compiled code runs it directly without a press.
+        "@exact/media"
+            if !used.compiled && matches!(host, "ios" | "macos") && reads("startAudioRecording") =>
+        {
             let on = format!("On {host}, ");
             Some(locate("startAudioRecording", needs_press("startAudioRecording", id, &on, Span::default())))
         }
-        // The Linux worker for app.ts sends no calls to a provider.
-        "@exact/notifications" if host == "linux" => {
-            let calls = ["scheduleLocal", "cancelLocal", "setAppBadge", "clearAppBadge"];
+        "@exact/notifications" if matches!(host, "linux" | "windows") => {
+            let calls = ["setAppBadge", "clearAppBadge"];
             let name = calls.into_iter().find(|name| reads(name))?;
             Some(locate(name, super::name_error(
                 "contract-module-target-unsupported",
@@ -603,6 +659,7 @@ fn secret_refusal(
     reserved: &exact_js_admit::secrets::Reservations,
     host: Option<&str>,
     collection: bool,
+    actor: bool,
 ) -> Option<crate::CompileError> {
     use exact_js_admit::secrets::{self, Forwarded, Links};
     // `exact:secrets` is module 0, and the file at `i` is module `i + 1`.
@@ -675,7 +732,7 @@ fn secret_refusal(
         ));
     }
     let host = host?;
-    if matches!(host, "ios" | "macos" | "android") {
+    if matches!(host, "ios" | "macos" | "android") || host == "linux" && actor && !collection {
         let store = secrets::secret_store(host, collection);
         let message = secrets::unapplied_policy(store, &kept)?;
         return Some(refuse("contract-module-target-unsupported", message, site));
@@ -683,6 +740,10 @@ fn secret_refusal(
     let message = if host == "web" {
         "The web cannot load `exact:secrets`, because every script of a page can read what the page \
          stores. Remove the import. Let your server keep the login in an HttpOnly cookie."
+            .into()
+    } else if host == "linux" && !collection {
+        "linux loads `exact:secrets` only in an app with `dataActor`. Remove the import from this \
+         target's entry, or name the sources that use the secret in `dataActor` in app.json."
             .into()
     } else {
         format!("{host} cannot load `exact:secrets`. Remove the import from this target's entry.")
@@ -776,7 +837,10 @@ fn imported(
         let mut local = Vec::new();
         for (spec, bindings, at) in imports {
             let site = (file.clone(), line_span(&text, at));
-            if spec == "exact:http" || spec == "exact:fetch" {
+            if matches!(
+                &*spec,
+                "exact:http" | "exact:fetch" | exact_js_admit::CONVEX_UPLOAD
+            ) {
                 *grants = None;
             } else if spec.starts_with('.') {
                 let Some(target) = ts_file(&lexical(&dir.join(&spec))) else {
@@ -792,6 +856,7 @@ fn imported(
             } else if !spec.starts_with("exact:")
                 && !spec.starts_with("node:")
                 && spec != exact_js_admit::CONVEX
+                && spec != exact_js_admit::CONVEX_STORAGE
             {
                 let key = (dir.to_path_buf(), spec);
                 if bindings.star {
@@ -833,9 +898,16 @@ fn imported(
             .units
             .iter()
             .any(|u| !u.file.collections().is_empty());
-        if let Some(error) =
-            secret_refusal(module, &walked, &secret_lines, &reserved, host, collection)
-        {
+        let actor = manifest.is_some_and(|m| !m.data_actor().is_empty());
+        if let Some(error) = secret_refusal(
+            module,
+            &walked,
+            &secret_lines,
+            &reserved,
+            host,
+            collection,
+            actor,
+        ) {
             return Err(vec![error]);
         }
     }
@@ -966,6 +1038,8 @@ struct ImportedNames {
     types: BTreeSet<String>,
     /// Names read from a namespace import or requested through `export *`, or [`WHOLE`].
     members: BTreeSet<String>,
+    /// True when scanned from compiled app code (`app.rs`/`app.c`) rather than `app.ts`.
+    compiled: bool,
     #[cfg(feature = "ts-imports")]
     star: bool,
     /// One package can be imported by several files in the same directory.

@@ -106,16 +106,19 @@ impl Content {
         self.nodes.iter().all(|node| node.links_allowed(&allowed))
     }
 
+    /// The markup and the number of its elements.
     pub(crate) fn html(
         &self,
         site: Option<(usize, &str)>,
         mut links: Option<(&Plan, &mut Vec<String>)>,
-    ) -> String {
+    ) -> (String, usize) {
         let mut serial = 0;
-        self.nodes
+        let html = self
+            .nodes
             .iter()
             .map(|n| n.html(site, &mut serial, &mut links))
-            .collect()
+            .collect();
+        (html, serial)
     }
     pub(crate) fn rows(&self, site: usize) -> String {
         self.descriptors(site, "+k")

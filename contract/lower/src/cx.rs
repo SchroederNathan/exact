@@ -323,7 +323,7 @@ const FONT_SIZE_END: f32 = 3_355_443.;
 const LENGTH_END: f32 = 33_554_430.;
 
 /// Refuse a value that `probe` holds in `row` and the engine does not: the app would not start.
-fn check_range(row: StyleId, probe: &StyleProps) -> Result<(), StyleValueError> {
+pub(crate) fn check_range(row: StyleId, probe: &StyleProps) -> Result<(), StyleValueError> {
     use StyleId::*;
     let end = match row {
         FontWeight if (1..=1000).contains(&probe.font_weight) => return Ok(()),

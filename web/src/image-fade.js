@@ -51,15 +51,15 @@ function start(image){
   // The background shares the request of the image only when both begin in the same task, so the
   // browser has to work out the style now. Otherwise it can ask the server for the picture twice.
   getComputedStyle(image).backgroundImage;
+  let sign;
   const failed=()=>{
     // The stand-in also takes the place of the browser's sign for a missing picture.
-    if(standIn)held.push(hold(image,{content:url(standIn)}));
-    else end.abort();
+    if(!standIn)end.abort();
+    else if(!sign)held.push(sign=hold(image,{content:url(standIn)}));
   };
   // Until then it hides what the browser has: the last picture, or a part of this one.
   const veil=(standIn||fades)&&hold(image,away);
   if(veil)held.push(veil);
-  if(image.complete)return failed();
   image.addEventListener('error',failed,{signal,once:true});
   image.addEventListener('load',async()=>{
     const waited=performance.now()-asked;
@@ -67,9 +67,10 @@ function start(image){
     await image.decode().catch(()=>{});
     if(signal.aborted)return;
     if(fades&&waited>=50){
-      // The backdrop goes where the picture will be, so the picture has to be back.
+      // The backdrop goes where the picture will be, so the picture has to be back, in its own size.
       veil.cancel();
-      const look=backdrop(image),from=url(standIn),to=url(image.src);
+      sign?.cancel();
+      const look=backdrop(image),from=url(standIn),to=url(image.currentSrc);
       // WebKit does not interpolate pictures, not even this percentage, so each step is a frame.
       const fade=image.animate(blends?Array.from({length:101},(_,i)=>({...look(`-webkit-cross-fade(${from},${to},${i}%)`),...away,easing:'step-end'})):[{opacity:0},{opacity:getComputedStyle(image).opacity}],time);
       held.push(fade);
@@ -77,6 +78,8 @@ function start(image){
     }
     end.abort();
   },{signal,once:true});
+  // The `error` may still be on its way, and a decoder of the app can then answer it with a picture.
+  if(image.complete)failed();
 }
 function find(records){
   for(const {type,target,attributeName} of records??[]){

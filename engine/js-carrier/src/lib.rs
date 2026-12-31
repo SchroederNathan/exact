@@ -305,16 +305,9 @@ impl Compiled {
         deadline: &Deadline,
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
-        let expected_sources: Vec<String> = plan
-            .sources
-            .iter()
-            .map(|row| plan.str(row.name))
-            .filter(|name| {
-                !exact_plan::host_owned_source(name)
-                    && plan.module_named(name).is_none()
-                    && plan.fetch_named(name).is_none()
-            })
-            .map(str::to_owned)
+        let expected_sources: Vec<_> = plan
+            .app_sources()
+            .map(|row| plan.str(row.name).to_owned())
             .collect();
         let dts = contract::typescript(&plan)?;
         let tools = Tools::resolve().map_err(|why| why.to_string())?;

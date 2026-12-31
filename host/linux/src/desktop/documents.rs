@@ -321,6 +321,14 @@ impl crate::Calls for StoreWithAppCode {
         self.app_code.poll();
     }
 
+    fn poll_frame(&mut self) {
+        self.app_code.poll_frame();
+    }
+
+    fn has_pending_latest_streams(&self) -> bool {
+        self.app_code.has_pending_latest_streams()
+    }
+
     fn dev_nav_dir(&self) -> Option<&std::path::Path> {
         self.app_code.dev_nav_dir()
     }

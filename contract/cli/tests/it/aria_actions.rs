@@ -21,7 +21,7 @@ fn hosts_without_element_actions_refuse_the_attribute() {
         let built = contract::check_plan_target(&plan, host, Some(&map), path);
         let saved = contract::check_plan_target(&plan, host, None, path);
         let checked = session.check_target(path, Some(host), &mut Default::default());
-        if matches!(host, "web" | "ios" | "macos" | "android") {
+        if host != "tvos" {
             built.unwrap();
             saved.unwrap();
             checked.unwrap();
@@ -35,6 +35,54 @@ fn hosts_without_element_actions_refuse_the_attribute() {
         );
         assert_eq!(saved.unwrap_err()[0].message, refusal.message);
         assert_eq!(built.unwrap_err()[0].message, refusal.message);
+    }
+}
+
+/// GTK tells AT-SPI only of the click of a button.
+#[test]
+fn linux_refuses_actions_on_an_element_that_is_pressed() {
+    let path = std::path::Path::new("app.contract");
+    let listen = r#"text "Example sentence" aria-actions"#;
+    for (element, refused) in [
+        (r#"button "Example sentence" press=play aria-actions"#, true),
+        (r#"link "Example sentence" href="/" aria-actions"#, true),
+        (
+            r#"view role="option" aria-label="Example" press=play aria-actions"#,
+            true,
+        ),
+        // A `summary` is the button that opens its `details`.
+        (
+            "details open=playing toggle=play:\n        summary \"More\" aria-actions",
+            true,
+        ),
+        (
+            r#"view role="option" aria-label="Example" tabindex=0 aria-actions"#,
+            false,
+        ),
+        (
+            r#"view role="spinbutton" aria-label="Speed" aria-valuenow=1 aria-actions"#,
+            false,
+        ),
+    ] {
+        let source = PLAYER.replace(listen, element);
+        assert_ne!(source, PLAYER);
+        let (plan, map) = contract::compile_path_source_mapped(path, &source).unwrap();
+        for host in ["linux", "windows"] {
+            for map in [Some(&map), None] {
+                let checked = contract::check_plan_target(&plan, host, map, path);
+                if !refused || host == "windows" {
+                    checked.unwrap_or_else(|e| panic!("{host}: {element}: {}", e[0]));
+                    continue;
+                }
+                let refusal = &checked.unwrap_err()[0];
+                assert!(
+                    refusal.message.contains("Move `aria-actions` to a `text`"),
+                    "{refusal}"
+                );
+                let line = 7 + element.matches('\n').count() as u32;
+                assert!(map.is_none() || refusal.span.line == line);
+            }
+        }
     }
 }
 

@@ -1,20 +1,36 @@
-//! Event-driven pooled HTTP requests for compiled app libraries (LLP 1279, LLP 1279.000 D4).
+//! Event-driven pooled streaming HTTP and background transfers for compiled app libraries
+//! (LLP 1279, LLP 1279.000 D4, step 5b).
 //!
-//! No concurrency cap and no thread per request: every request runs through
-//! [`exact_service_http::HttpExchange`] over one platform [`AsyncHttpClient`] per opened library,
-//! closed when that opening or the session ends (P12). Replies on native hosts have no 16 MB cap.
+//! No concurrency cap and no thread per request: both whole-reply `EXACT_SEND` and streaming
+//! `EXACT_HTTP_OPEN` run through the same [`exact_service_http::HttpExchange`] state machine over
+//! one platform [`AsyncHttpClient`] per opened library, closed when that opening or the session
+//! ends (P12). Replies on native hosts have no 16 MB cap.
 
-use exact_library_carrier::{Replies, Reply, Request, Services, Table, Timeout, Token};
+use exact_library_carrier::{
+    abi, HttpBodySpec, HttpOpenRequest, HttpResponseSpec, HttpStreamEvent, Replies, Reply, Request,
+    ServiceError, ServiceOp, ServiceReply, Services, Table, Timeout, Token, TransferEventWire,
+    TransferReply, TransferRequest,
+};
+use exact_plan::Value;
 use exact_service_authority::CapSecSession;
 use exact_service_http::{
-    AsyncHttpClient, CarrierError, HopOutcome, HopReply, HopTimeout, HttpExchange,
+    admit_transfer, b64_encode, classify_carrier_error, generate_transfer_id, AdmittedHop,
+    AsyncHttpClient, BackgroundTransferBackend, CarrierError, HeadOutcome, HopBody, HopDest,
+    HopEvent, HopRequest, HopTimeout, HttpExchange, NetErrorKind, TransferDirection,
+    TransferEventKind, TransferInfo, TransferNotification, TransferSpec, TransferUpdate,
 };
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{mpsc, Arc, Mutex},
 };
 
-/// Creates one pooled asynchronous HTTP client for one opened library.
+/// Upper bound on single upfront `Content-Length` pre-reservation for buffered replies so a
+/// bogus multi-gigabyte header cannot cause an upfront OOM allocation before bytes arrive.
+const MAX_PREALLOC_BYTES: usize = 256 * 1024 * 1024;
+
+/// Creates one pooled asynchronous streaming HTTP client for one opened library.
 pub type MakeClient = dyn Fn() -> Result<Arc<dyn AsyncHttpClient>, String> + Send + Sync;
 
 pub struct Network(Arc<Shared>);
@@ -23,17 +39,75 @@ struct Shared {
     session: CapSecSession,
     make_client: Arc<MakeClient>,
     replies: Replies,
+    file_root: Option<PathBuf>,
+    transfers: Option<Arc<dyn BackgroundTransferBackend>>,
+    transfer_worker: Mutex<Option<mpsc::Sender<Box<dyn FnOnce() + Send>>>>,
     state: Arc<Mutex<State>>,
+}
+
+struct ActiveRequest {
+    token: Token,
+    hop_id: u64,
+    client: Arc<dyn AsyncHttpClient>,
+    hop_url: String,
+    exchange: HttpExchange,
+    admitted: AdmittedHop,
+    mode: DeliveryMode,
+    head_accepted: bool,
+}
+
+enum ActiveSlot {
+    Live(ActiveRequest),
+    /// Placeholder kept while cancelling hop `hop_id` and starting its redirect target so a
+    /// concurrent `stop`, `HttpCancel`, or `close_opening` removes the key and stops the redirect.
+    Redirecting {
+        hop_id: u64,
+    },
+}
+
+impl ActiveSlot {
+    fn hop_id(&self) -> u64 {
+        match self {
+            Self::Live(req) => req.hop_id,
+            Self::Redirecting { hop_id } => *hop_id,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BufferedBody {
+    bytes: Vec<u8>,
+    has_body: bool,
+}
+
+enum DeliveryMode {
+    /// Legacy `EXACT_SEND` (whole reply assembled from the same streaming chunks).
+    /// Copying and pre-reservation happen under `body`'s per-request lock, never under `State`.
+    Buffered {
+        status: u16,
+        headers: Vec<(String, String)>,
+        expected_len: Option<usize>,
+        body: Arc<Mutex<BufferedBody>>,
+    },
+    /// Pull-based `EXACT_HTTP_OPEN` streaming response.
+    Stream {
+        download_done: u64,
+        download_total: Option<u64>,
+    },
+    /// Direct file download `EXACT_HTTP_OPEN` with `HopDest::File`.
+    File,
 }
 
 #[derive(Default)]
 struct State {
     closed: bool,
     next_hop: u64,
+    /// Openings already closed; prevents late redirects or connects from recreating a pool.
+    closed_openings: BTreeSet<u64>,
     /// One platform connection pool per library opening, dropped when the opening closes (P12).
     clients: BTreeMap<u64, Arc<dyn AsyncHttpClient>>,
-    /// Live requests mapped to `(current_hop_id, client)` for cancellation and redirect fencing.
-    active: BTreeMap<Token, (u64, Arc<dyn AsyncHttpClient>)>,
+    /// Live requests keyed by `(opening, request_id)` for streaming reads, body pushes, and cancel.
+    active: BTreeMap<(u64, u64), ActiveSlot>,
 }
 
 /// Cancels all in-flight requests and drops every per-opening connection pool when the session
@@ -50,8 +124,10 @@ impl Drop for Closes {
                 std::mem::take(&mut state.clients),
             )
         };
-        for (_, (hop_id, client)) in active {
-            client.cancel(hop_id);
+        for (_, slot) in active {
+            if let ActiveSlot::Live(req) = slot {
+                req.client.cancel(req.hop_id);
+            }
         }
         drop(clients);
     }
@@ -65,8 +141,9 @@ fn map_timeout(timeout: Timeout) -> HopTimeout {
     }
 }
 
-fn format_error(url: &str, why: CarrierError) -> String {
-    match why {
+fn format_error(url: &str, why: CarrierError) -> (NetErrorKind, String) {
+    let kind = classify_carrier_error(&why);
+    let msg = match why {
         CarrierError::Denied(denial) => {
             format!(
                 "{url} is outside grants in app.json: {}",
@@ -76,7 +153,56 @@ fn format_error(url: &str, why: CarrierError) -> String {
         CarrierError::InvalidInput(why)
         | CarrierError::HeapBudgetExceeded(why)
         | CarrierError::Transport(why) => why,
+    };
+    (kind, msg)
+}
+
+fn known_uncompressed_length(headers: &[(String, String)]) -> Option<usize> {
+    if headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("content-encoding") && !v.trim().eq_ignore_ascii_case("identity")
+    }) {
+        return None;
     }
+    let mut found = None;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("content-length") {
+            let len = v.trim().parse::<usize>().ok()?;
+            if let Some(prev) = found {
+                if prev != len {
+                    return None;
+                }
+            } else {
+                found = Some(len);
+            }
+        }
+    }
+    found
+}
+
+/// Resolves a file path for `body_file`, `save_to_file`, or background transfers.
+/// Relative paths resolve under `file_root` (matching `files::private`) while rejecting `..`.
+pub fn resolve_transfer_path(file_root: Option<&Path>, raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("file path must not be empty".into());
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Ok(raw.to_owned());
+    }
+    let Some(root) = file_root else {
+        return Ok(raw.to_owned());
+    };
+    let mut resolved = root.to_path_buf();
+    for part in raw.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains('\\') {
+            return Err(format!("path escapes app private directory: {raw}"));
+        }
+        resolved.push(part);
+    }
+    Ok(resolved.to_string_lossy().into_owned())
 }
 
 impl Network {
@@ -84,7 +210,15 @@ impl Network {
         grants: &str,
         make_client: Arc<MakeClient>,
     ) -> Result<(impl FnOnce(Replies) -> Self, Closes), String> {
-        // Other grants, such as the ones of modules, are not for requests.
+        Self::new_with_options(grants, make_client, None, None)
+    }
+
+    pub fn new_with_options(
+        grants: &str,
+        make_client: Arc<MakeClient>,
+        file_root: Option<PathBuf>,
+        transfers: Option<Arc<dyn BackgroundTransferBackend>>,
+    ) -> Result<(impl FnOnce(Replies) -> Self, Closes), String> {
         let fetch: Vec<_> = grants
             .lines()
             .filter(|line| line.split_whitespace().next() == Some("net.fetch"))
@@ -97,11 +231,20 @@ impl Network {
         let session = CapSecSession::new(Arc::new(policy.map_err(|why| why.join("; "))?));
         let state = Arc::<Mutex<State>>::default();
         let closes = Closes(state.clone());
-        let network = move |replies| {
+        let network = move |replies: Replies| {
+            if let Some(backend) = &transfers {
+                let r = replies.clone();
+                backend.set_listener(Arc::new(move |update: TransferUpdate| {
+                    r.push_transfer_event(None, wire_transfer_update(update));
+                }));
+            }
             Self(Arc::new(Shared {
                 session,
                 make_client,
                 replies,
+                file_root,
+                transfers,
+                transfer_worker: Mutex::new(None),
                 state,
             }))
         };
@@ -112,9 +255,10 @@ impl Network {
 impl Services for Network {
     fn send(&mut self, token: Token, request: Request) {
         let url = request.url.clone();
-        let body = request
-            .body
-            .map_or_else(Vec::new, |body| body.bytes().to_vec());
+        let body = match request.body {
+            Some(table) if !table.is_empty() => HopBody::from_bytes(table.bytes().to_vec()),
+            _ => HopBody::Empty,
+        };
         let exchange = match HttpExchange::new(
             self.0.session.clone(),
             exact_grants::policy::APP_PRINCIPAL,
@@ -122,17 +266,29 @@ impl Services for Network {
             &request.method,
             request.headers,
             body,
-            // Replies on native hosts are bounded only by memory (LLP 1279, step 2).
+            HopDest::Stream,
             None,
             map_timeout(request.timeout),
         ) {
             Ok(exchange) => exchange.with_tag(token.call_id()),
             Err(why) => {
-                self.0.replies.give(token, Err(format_error(&url, why)));
+                let (_, msg) = format_error(&url, why);
+                self.0.replies.give(token, Err(msg));
                 return;
             }
         };
-        self.0.start_hop(token, None, exchange, &url);
+        self.0.start_hop(
+            token,
+            None,
+            exchange,
+            DeliveryMode::Buffered {
+                status: 0,
+                headers: Vec::new(),
+                expected_len: None,
+                body: Arc::default(),
+            },
+            &url,
+        );
     }
 
     fn stop(&mut self, token: Token) {
@@ -142,19 +298,23 @@ impl Services for Network {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .active
-            .remove(&token);
-        if let Some((hop_id, client)) = cancelled {
-            client.cancel(hop_id);
+            .remove(&(token.opening(), token.request_id()));
+        if let Some(ActiveSlot::Live(req)) = cancelled {
+            req.client.cancel(req.hop_id);
         }
     }
 
     fn close_opening(&mut self, opening: u64) {
         let (cancelled, client) = {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed_openings.insert(opening);
             let cancelled: Vec<_> = state
                 .active
-                .extract_if(.., |token, _| token.opening() == opening)
-                .map(|(_, entry)| entry)
+                .extract_if(.., |(op, _), _| *op == opening)
+                .filter_map(|(_, slot)| match slot {
+                    ActiveSlot::Live(req) => Some((req.hop_id, req.client)),
+                    ActiveSlot::Redirecting { .. } => None,
+                })
                 .collect();
             let client = state.clients.remove(&opening);
             (cancelled, client)
@@ -164,149 +324,617 @@ impl Services for Network {
         }
         drop(client);
     }
+
+    fn clock(&mut self) -> Option<exact_library_carrier::ClockSample> {
+        None
+    }
+
+    fn service(&mut self, op: ServiceOp) {
+        match op {
+            ServiceOp::HttpOpen { token, req } => self.0.open_http(token, req),
+            ServiceOp::HttpRead { opening, request } => {
+                let target = {
+                    let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.active.get(&(opening, request)) {
+                        Some(ActiveSlot::Live(r)) => Some((r.hop_id, r.client.clone())),
+                        _ => None,
+                    }
+                };
+                if let Some((hop_id, client)) = target {
+                    client.read_next(hop_id);
+                }
+            }
+            ServiceOp::HttpBodyChunk {
+                opening,
+                request,
+                bytes,
+                eof,
+            } => {
+                let target = {
+                    let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.active.get(&(opening, request)) {
+                        Some(ActiveSlot::Live(r)) => Some((r.hop_id, r.client.clone())),
+                        _ => None,
+                    }
+                };
+                if let Some((hop_id, client)) = target {
+                    let data = bytes.map_or_else(Vec::new, |t| t.bytes().to_vec());
+                    client.push_body(hop_id, data, eof);
+                }
+            }
+            ServiceOp::HttpCancel { opening, request } => {
+                let cancelled = self
+                    .0
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .active
+                    .remove(&(opening, request));
+                if let Some(ActiveSlot::Live(req)) = cancelled {
+                    req.client.cancel(req.hop_id);
+                }
+            }
+            ServiceOp::Transfer { token, req } => self.0.handle_transfer(token, req),
+            other => {
+                exact_library_carrier::refuse_unsupported_service(
+                    &self.0.replies,
+                    other,
+                    "this host does not provide this service",
+                );
+            }
+        }
+    }
 }
 
 impl Shared {
+    fn open_http(self: &Arc<Self>, token: Token, req: HttpOpenRequest) {
+        let url = req.url.clone();
+        let body = match req.body {
+            HttpBodySpec::None => HopBody::Empty,
+            HttpBodySpec::Bytes(table) => HopBody::from_bytes(table.bytes().to_vec()),
+            HttpBodySpec::Stream { length } => HopBody::Stream { length },
+            HttpBodySpec::File {
+                path,
+                start,
+                length,
+            } => match resolve_transfer_path(self.file_root.as_deref(), &path) {
+                Ok(resolved) => HopBody::File {
+                    path: resolved,
+                    start,
+                    length,
+                },
+                Err(why) => {
+                    self.replies.push_http(
+                        token,
+                        HttpStreamEvent::Failed {
+                            kind: abi::net_error_kind::INVALID_INPUT,
+                            reason: why,
+                        },
+                    );
+                    return;
+                }
+            },
+        };
+        let (dest, mode) = match req.response {
+            HttpResponseSpec::Stream => (
+                HopDest::Stream,
+                DeliveryMode::Stream {
+                    download_done: 0,
+                    download_total: None,
+                },
+            ),
+            HttpResponseSpec::File { path } => {
+                match resolve_transfer_path(self.file_root.as_deref(), &path) {
+                    Ok(resolved) => (HopDest::File { path: resolved }, DeliveryMode::File),
+                    Err(why) => {
+                        self.replies.push_http(
+                            token,
+                            HttpStreamEvent::Failed {
+                                kind: abi::net_error_kind::INVALID_INPUT,
+                                reason: why,
+                            },
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+        let exchange = match HttpExchange::new(
+            self.session.clone(),
+            exact_grants::policy::APP_PRINCIPAL,
+            req.url,
+            &req.method,
+            req.headers,
+            body,
+            dest,
+            None,
+            map_timeout(req.timeout),
+        ) {
+            Ok(exchange) => exchange
+                .with_progress(req.report_progress)
+                .with_tag(token.call_id()),
+            Err(why) => {
+                let (kind, reason) = format_error(&url, why);
+                self.replies.push_http(
+                    token,
+                    HttpStreamEvent::Failed {
+                        kind: kind as u8,
+                        reason,
+                    },
+                );
+                return;
+            }
+        };
+        self.start_hop(token, None, exchange, mode, &url);
+    }
+
     fn start_hop(
         self: &Arc<Self>,
         token: Token,
         prev_hop: Option<u64>,
         mut exchange: HttpExchange,
+        mode: DeliveryMode,
         fallback_url: &str,
     ) {
-        let mut admitted = match exchange.next_hop() {
+        let key = (token.opening(), token.request_id());
+        let admitted = match exchange.next_hop() {
             Ok(admitted) => admitted,
             Err(why) => {
-                if self.finish_token(token, prev_hop) {
-                    self.replies
-                        .give(token, Err(format_error(fallback_url, why)));
+                if self.finish_key(key, prev_hop) {
+                    let (kind, reason) = format_error(fallback_url, why);
+                    self.deliver_error(token, &mode, kind, reason);
                 }
                 return;
             }
         };
 
         let opening = token.opening();
-        let reserved = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.closed {
+        let existing_client = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed || state.closed_openings.contains(&opening) {
                 return;
             }
             if let Some(prev) = prev_hop {
-                if !state.active.get(&token).is_some_and(|(id, _)| *id == prev) {
+                if !state.active.get(&key).is_some_and(|s| s.hop_id() == prev) {
                     return;
                 }
             }
-            if let Some(chosen) = state.clients.get(&opening).cloned() {
-                state.next_hop = state.next_hop.wrapping_add(1).max(1);
-                let hop_id = state.next_hop;
-                state.active.insert(token, (hop_id, chosen.clone()));
-                Some((hop_id, chosen))
-            } else {
-                None
-            }
+            state.clients.get(&opening).cloned()
         };
 
-        let (hop_id, chosen_client) = match reserved {
-            Some(pair) => pair,
-            None => {
-                let client = match (self.make_client)() {
-                    Ok(client) => client,
-                    Err(why) => {
-                        if self.finish_token(token, prev_hop) {
-                            self.replies.give(token, Err(why));
-                        }
-                        return;
+        let client = match existing_client {
+            Some(c) => c,
+            None => match (self.make_client)() {
+                Ok(c) => c,
+                Err(why) => {
+                    if self.finish_key(key, prev_hop) {
+                        self.deliver_error(token, &mode, NetErrorKind::Other, why);
                     }
-                };
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.closed {
                     return;
                 }
-                if let Some(prev) = prev_hop {
-                    if !state.active.get(&token).is_some_and(|(id, _)| *id == prev) {
-                        return;
-                    }
-                }
-                let chosen = state.clients.entry(opening).or_insert(client).clone();
-                state.next_hop = state.next_hop.wrapping_add(1).max(1);
-                let hop_id = state.next_hop;
-                state.active.insert(token, (hop_id, chosen.clone()));
-                (hop_id, chosen)
-            }
+            },
         };
 
-        let shared = self.clone();
         let hop_url = admitted.request.url.clone();
-        // Move headers and body into the transport request; `finish_hop` only uses `url`/`origin`.
-        let hop_req = exact_service_http::HopRequest {
+        let hop_req = HopRequest {
             url: hop_url.clone(),
             origin: admitted.request.origin.clone(),
             method: admitted.request.method,
-            headers: std::mem::take(&mut admitted.request.headers),
-            body: std::mem::take(&mut admitted.request.body),
+            headers: admitted.request.headers.clone(),
+            body: admitted.request.body.clone(),
+            dest: admitted.request.dest.clone(),
             timeout: admitted.request.timeout,
             writes: admitted.request.writes,
+            report_progress: admitted.request.report_progress,
             tag: admitted.request.tag,
         };
+
+        let (hop_id, chosen_client) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed || state.closed_openings.contains(&opening) {
+                return;
+            }
+            if let Some(prev) = prev_hop {
+                if !state.active.get(&key).is_some_and(|s| s.hop_id() == prev) {
+                    return;
+                }
+            }
+            let chosen = state.clients.entry(opening).or_insert(client).clone();
+            state.next_hop = state.next_hop.wrapping_add(1).max(1);
+            let hop_id = state.next_hop;
+            state.active.insert(
+                key,
+                ActiveSlot::Live(ActiveRequest {
+                    token,
+                    hop_id,
+                    client: chosen.clone(),
+                    hop_url,
+                    exchange,
+                    admitted,
+                    mode,
+                    head_accepted: false,
+                }),
+            );
+            (hop_id, chosen)
+        };
+
+        let shared = self.clone();
         chosen_client.start(
             hop_id,
             hop_req,
-            Box::new(move |result| {
-                shared.on_hop_done(token, hop_id, exchange, admitted, hop_url, result);
+            Arc::new(move |event| {
+                shared.on_hop_event(key, hop_id, event);
             }),
         );
     }
 
-    fn on_hop_done(
-        self: Arc<Self>,
-        token: Token,
-        hop_id: u64,
-        mut exchange: HttpExchange,
-        admitted: exact_service_http::AdmittedHop,
-        hop_url: String,
-        result: Result<HopReply, String>,
-    ) {
-        if !self.is_live(token, hop_id) {
-            return;
+    fn on_hop_event(self: &Arc<Self>, key: (u64, u64), hop_id: u64, event: HopEvent) {
+        enum Action {
+            None,
+            AppendBuffered {
+                body: Arc<Mutex<BufferedBody>>,
+                expected_len: Option<usize>,
+                bytes: Vec<u8>,
+                done: Option<(Token, u16, Vec<(String, String)>)>,
+                read_next: Option<(Arc<dyn AsyncHttpClient>, u64)>,
+            },
+            Redirect {
+                token: Token,
+                cancel: Arc<dyn AsyncHttpClient>,
+                exchange: HttpExchange,
+                mode: DeliveryMode,
+                hop_url: String,
+            },
+            GiveReply(Token, Result<Reply, String>),
+            PushHttp(Token, HttpStreamEvent),
+            PushHttpTwo(Token, HttpStreamEvent, HttpStreamEvent),
+            FailAndCancel {
+                token: Token,
+                buffered: bool,
+                kind: NetErrorKind,
+                reason: String,
+                cancel: Arc<dyn AsyncHttpClient>,
+            },
         }
-        let outcome = match result {
-            Ok(reply) => exchange.finish_hop(admitted, reply),
-            Err(error) => Err(exchange.fail_hop(admitted, error)),
+
+        let action = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed {
+                return;
+            }
+            let Some(ActiveSlot::Live(req)) = state.active.get_mut(&key) else {
+                return;
+            };
+            if req.hop_id != hop_id {
+                return;
+            }
+            match event {
+                HopEvent::Head { status, headers } => {
+                    match req.exchange.accept_head(&mut req.admitted, status, headers) {
+                        Ok(HeadOutcome::Redirect) => {
+                            let Some(ActiveSlot::Live(removed)) =
+                                state.active.insert(key, ActiveSlot::Redirecting { hop_id })
+                            else {
+                                unreachable!();
+                            };
+                            Action::Redirect {
+                                token: removed.token,
+                                cancel: removed.client,
+                                exchange: removed.exchange,
+                                mode: removed.mode,
+                                hop_url: removed.hop_url,
+                            }
+                        }
+                        Ok(HeadOutcome::Final { status, headers }) => {
+                            req.head_accepted = true;
+                            let token = req.token;
+                            match &mut req.mode {
+                                DeliveryMode::Buffered {
+                                    status: st,
+                                    headers: hdrs,
+                                    expected_len,
+                                    ..
+                                } => {
+                                    *expected_len = known_uncompressed_length(&headers);
+                                    *st = status;
+                                    *hdrs = headers;
+                                    Action::None
+                                }
+                                DeliveryMode::Stream { download_total, .. } => {
+                                    *download_total =
+                                        known_uncompressed_length(&headers).map(|n| n as u64);
+                                    Action::PushHttp(
+                                        token,
+                                        HttpStreamEvent::Head { status, headers },
+                                    )
+                                }
+                                DeliveryMode::File => Action::PushHttp(
+                                    token,
+                                    HttpStreamEvent::Head { status, headers },
+                                ),
+                            }
+                        }
+                        Err(why) => {
+                            let Some(ActiveSlot::Live(removed)) = state.active.remove(&key) else {
+                                unreachable!();
+                            };
+                            let (kind, reason) = format_error(&removed.hop_url, why);
+                            Action::FailAndCancel {
+                                token: removed.token,
+                                buffered: matches!(removed.mode, DeliveryMode::Buffered { .. }),
+                                kind,
+                                reason,
+                                cancel: removed.client,
+                            }
+                        }
+                    }
+                }
+                HopEvent::Chunk { bytes, done } => {
+                    if !req.head_accepted {
+                        return;
+                    }
+                    if let Err(why) = req
+                        .exchange
+                        .debit_response(&mut req.admitted, bytes.len() as u64)
+                    {
+                        let Some(ActiveSlot::Live(removed)) = state.active.remove(&key) else {
+                            unreachable!();
+                        };
+                        let (kind, reason) = format_error(&removed.hop_url, why);
+                        Action::FailAndCancel {
+                            token: removed.token,
+                            buffered: matches!(removed.mode, DeliveryMode::Buffered { .. }),
+                            kind,
+                            reason,
+                            cancel: removed.client,
+                        }
+                    } else {
+                        match &mut req.mode {
+                            DeliveryMode::Buffered {
+                                status,
+                                headers,
+                                expected_len,
+                                body,
+                            } => {
+                                let body_arc = body.clone();
+                                let expected = *expected_len;
+                                if done {
+                                    let st = *status;
+                                    let hdrs = std::mem::take(headers);
+                                    let token = req.token;
+                                    state.active.remove(&key);
+                                    Action::AppendBuffered {
+                                        body: body_arc,
+                                        expected_len: expected,
+                                        bytes,
+                                        done: Some((token, st, hdrs)),
+                                        read_next: None,
+                                    }
+                                } else {
+                                    let client = req.client.clone();
+                                    Action::AppendBuffered {
+                                        body: body_arc,
+                                        expected_len: expected,
+                                        bytes,
+                                        done: None,
+                                        read_next: Some((client, hop_id)),
+                                    }
+                                }
+                            }
+                            DeliveryMode::Stream {
+                                download_done,
+                                download_total,
+                            } => {
+                                let token = req.token;
+                                let report_progress = req.admitted.request.report_progress;
+                                let chunk_len = bytes.len() as u64;
+                                *download_done = download_done.saturating_add(chunk_len);
+                                let prog_done = *download_done;
+                                let prog_total = *download_total;
+                                if done {
+                                    state.active.remove(&key);
+                                }
+                                let table = (!bytes.is_empty()).then(|| Table::from_vec(bytes));
+                                let chunk_ev = HttpStreamEvent::Chunk { bytes: table, done };
+                                if report_progress && (chunk_len > 0 || done) {
+                                    Action::PushHttpTwo(
+                                        token,
+                                        HttpStreamEvent::Progress {
+                                            upload: false,
+                                            bytes_done: prog_done,
+                                            bytes_total: prog_total,
+                                        },
+                                        chunk_ev,
+                                    )
+                                } else {
+                                    Action::PushHttp(token, chunk_ev)
+                                }
+                            }
+                            DeliveryMode::File => Action::None,
+                        }
+                    }
+                }
+                HopEvent::BodyWant { max_bytes } => {
+                    let token = req.token;
+                    if matches!(req.mode, DeliveryMode::Buffered { .. }) {
+                        Action::None
+                    } else {
+                        Action::PushHttp(token, HttpStreamEvent::BodyWant { max_bytes })
+                    }
+                }
+                HopEvent::Progress {
+                    upload,
+                    bytes_done,
+                    bytes_total,
+                } => {
+                    let token = req.token;
+                    if matches!(req.mode, DeliveryMode::Buffered { .. }) {
+                        Action::None
+                    } else {
+                        Action::PushHttp(
+                            token,
+                            HttpStreamEvent::Progress {
+                                upload,
+                                bytes_done,
+                                bytes_total,
+                            },
+                        )
+                    }
+                }
+                HopEvent::FileDone { bytes_written } => {
+                    let Some(ActiveSlot::Live(mut removed)) = state.active.remove(&key) else {
+                        unreachable!();
+                    };
+                    if let Err(why) = removed
+                        .exchange
+                        .debit_response(&mut removed.admitted, bytes_written)
+                    {
+                        let (kind, reason) = format_error(&removed.hop_url, why);
+                        Action::PushHttp(
+                            removed.token,
+                            HttpStreamEvent::Failed {
+                                kind: kind as u8,
+                                reason,
+                            },
+                        )
+                    } else {
+                        Action::PushHttp(removed.token, HttpStreamEvent::FileDone { bytes_written })
+                    }
+                }
+                HopEvent::Failed(error) => {
+                    let Some(ActiveSlot::Live(removed)) = state.active.remove(&key) else {
+                        unreachable!();
+                    };
+                    let (kind, reason) = removed.exchange.fail_hop(&removed.admitted, error);
+                    if matches!(removed.mode, DeliveryMode::Buffered { .. }) {
+                        Action::GiveReply(removed.token, Err(reason))
+                    } else {
+                        Action::PushHttp(
+                            removed.token,
+                            HttpStreamEvent::Failed {
+                                kind: kind as u8,
+                                reason,
+                            },
+                        )
+                    }
+                }
+            }
         };
-        match outcome {
-            Ok(HopOutcome::Complete(reply)) => {
-                if self.finish_token(token, Some(hop_id)) {
+
+        match action {
+            Action::None => {}
+            Action::AppendBuffered {
+                body,
+                expected_len,
+                bytes,
+                done,
+                read_next,
+            } => {
+                // Append and pre-reserve outside the shared session lock so large copies never
+                // stall other requests.
+                let finished = {
+                    let mut guard = body.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((token, status, headers)) = done {
+                        let final_bytes = if !guard.has_body {
+                            bytes
+                        } else {
+                            if !bytes.is_empty() {
+                                guard.bytes.extend_from_slice(&bytes);
+                            }
+                            std::mem::take(&mut guard.bytes)
+                        };
+                        Some((token, status, headers, final_bytes))
+                    } else {
+                        if !bytes.is_empty() {
+                            if !guard.has_body {
+                                if let Some(cl) = expected_len
+                                    .filter(|&n| n > bytes.len() && n <= MAX_PREALLOC_BYTES)
+                                {
+                                    let mut reserved = Vec::new();
+                                    if reserved.try_reserve_exact(cl).is_ok() {
+                                        reserved.extend_from_slice(&bytes);
+                                        guard.bytes = reserved;
+                                    } else {
+                                        guard.bytes = bytes;
+                                    }
+                                } else {
+                                    guard.bytes = bytes;
+                                }
+                                guard.has_body = true;
+                            } else {
+                                guard.bytes.extend_from_slice(&bytes);
+                            }
+                        }
+                        None
+                    }
+                };
+                if let Some((token, status, headers, final_bytes)) = finished {
                     self.replies.give(
                         token,
                         Ok(Reply {
-                            status: reply.status,
-                            headers: reply.headers,
-                            body: Table::new(&reply.body),
+                            status,
+                            headers,
+                            body: Table::from_vec(final_bytes),
                         }),
                     );
+                } else if let Some((client, id)) = read_next {
+                    client.read_next(id);
                 }
             }
-            Ok(HopOutcome::Redirect) => {
-                self.start_hop(token, Some(hop_id), exchange, &hop_url);
+            Action::Redirect {
+                token,
+                cancel,
+                exchange,
+                mode,
+                hop_url,
+            } => {
+                cancel.cancel(hop_id);
+                self.start_hop(token, Some(hop_id), exchange, mode, &hop_url);
             }
-            Err(why) => {
-                if self.finish_token(token, Some(hop_id)) {
-                    self.replies.give(token, Err(format_error(&hop_url, why)));
+            Action::GiveReply(token, reply) => self.replies.give(token, reply),
+            Action::PushHttp(token, ev) => self.replies.push_http(token, ev),
+            Action::PushHttpTwo(token, first, second) => {
+                self.replies.push_http(token, first);
+                self.replies.push_http(token, second);
+            }
+            Action::FailAndCancel {
+                token,
+                buffered,
+                kind,
+                reason,
+                cancel,
+            } => {
+                cancel.cancel(hop_id);
+                if buffered {
+                    self.replies.give(token, Err(reason));
+                } else {
+                    self.replies.push_http(
+                        token,
+                        HttpStreamEvent::Failed {
+                            kind: kind as u8,
+                            reason,
+                        },
+                    );
                 }
             }
         }
     }
 
-    fn is_live(&self, token: Token, hop_id: u64) -> bool {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        !state.closed
-            && state
-                .active
-                .get(&token)
-                .is_some_and(|(id, _)| *id == hop_id)
+    fn deliver_error(&self, token: Token, mode: &DeliveryMode, kind: NetErrorKind, reason: String) {
+        if matches!(mode, DeliveryMode::Buffered { .. }) {
+            self.replies.give(token, Err(reason));
+        } else {
+            self.replies.push_http(
+                token,
+                HttpStreamEvent::Failed {
+                    kind: kind as u8,
+                    reason,
+                },
+            );
+        }
     }
 
-    fn finish_token(&self, token: Token, expected_hop: Option<u64>) -> bool {
+    fn finish_key(&self, key: (u64, u64), expected_hop: Option<u64>) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return false;
@@ -314,12 +942,8 @@ impl Shared {
         match expected_hop {
             None => true,
             Some(hop_id) => {
-                if state
-                    .active
-                    .get(&token)
-                    .is_some_and(|(id, _)| *id == hop_id)
-                {
-                    state.active.remove(&token);
+                if state.active.get(&key).is_some_and(|s| s.hop_id() == hop_id) {
+                    state.active.remove(&key);
                     true
                 } else {
                     false
@@ -327,469 +951,280 @@ impl Shared {
             }
         }
     }
+
+    /// Dispatches a background transfer backend operation off the library's own turn thread.
+    fn run_off_turn(self: &Arc<Self>, job: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        let mut slot = self
+            .transfer_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut boxed: Box<dyn FnOnce() + Send> = Box::new(job);
+        if let Some(tx) = slot.as_ref() {
+            match tx.send(boxed) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::SendError(returned)) => boxed = returned,
+            }
+        }
+        let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::Builder::new()
+            .name("exact-transfer-ops".into())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    task();
+                }
+            })
+            .map_err(|e| format!("cannot start transfer worker thread: {e}"))?;
+        let send_res = tx
+            .send(boxed)
+            .map_err(|_| "transfer worker exited".to_owned());
+        *slot = Some(tx);
+        send_res
+    }
+
+    fn handle_transfer(self: &Arc<Self>, token: Token, req: TransferRequest) {
+        let Some(backend) = self.transfers.clone() else {
+            self.replies.give_service(
+                token,
+                ServiceReply::Transfer(Err(ServiceError::unsupported(
+                    "this host has no background transfer service configured",
+                ))),
+            );
+            return;
+        };
+        let shared = self.clone();
+        let replies_on_err = self.replies.clone();
+        if let Err(msg) = self.run_off_turn(move || {
+            let reply = match req.action {
+                abi::transfer_action::START_DOWNLOAD | abi::transfer_action::START_UPLOAD => {
+                    let direction = if req.action == abi::transfer_action::START_DOWNLOAD {
+                        TransferDirection::Download
+                    } else {
+                        TransferDirection::Upload
+                    };
+                    match decode_start_transfer(&req.extra) {
+                        Err(msg) => Err(ServiceError::new("E_INVALID", msg)),
+                        Ok((method_str, url, headers, raw_path, user_initiated)) => {
+                            match resolve_transfer_path(shared.file_root.as_deref(), &raw_path) {
+                                Err(msg) => Err(ServiceError::new("E_INVALID", msg)),
+                                Ok(file_path) => match admit_transfer(
+                                    &shared.session,
+                                    exact_grants::policy::APP_PRINCIPAL,
+                                    &method_str,
+                                    &url,
+                                    headers,
+                                ) {
+                                    Err(why) => {
+                                        let code = match why {
+                                            CarrierError::Denied(_) => "E_DENIED",
+                                            CarrierError::InvalidInput(_) => "E_INVALID",
+                                            _ => "E_TRANSFER",
+                                        };
+                                        let (_, msg) = format_error(&url, why);
+                                        Err(ServiceError::new(code, msg))
+                                    }
+                                    Ok((method, normalized_url, headers)) => {
+                                        let id = if req.transfer_id.is_empty() {
+                                            generate_transfer_id()
+                                        } else {
+                                            req.transfer_id
+                                        };
+                                        let spec = TransferSpec {
+                                            id,
+                                            direction,
+                                            method,
+                                            url: normalized_url,
+                                            headers,
+                                            file_path,
+                                            user_initiated,
+                                        };
+                                        backend
+                                            .start(spec)
+                                            .map(|info| TransferReply {
+                                                value: encode_transfer_info(&info).to_bytes(),
+                                            })
+                                            .map_err(|err| ServiceError::new(err.code, err.message))
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+                abi::transfer_action::LIST => backend
+                    .list()
+                    .map(|rows| TransferReply {
+                        value: Value::list(rows.iter().map(encode_transfer_info).collect())
+                            .to_bytes(),
+                    })
+                    .map_err(|err| ServiceError::new(err.code, err.message)),
+                abi::transfer_action::STATUS => backend
+                    .status(&req.transfer_id)
+                    .map(|opt| TransferReply {
+                        value: match opt {
+                            Some(info) => Value::Option(Some(Rc::new(encode_transfer_info(&info)))),
+                            None => Value::Option(None),
+                        }
+                        .to_bytes(),
+                    })
+                    .map_err(|err| ServiceError::new(err.code, err.message)),
+                abi::transfer_action::CANCEL => backend
+                    .cancel(&req.transfer_id)
+                    .map(|ok| TransferReply {
+                        value: Value::Bool(ok).to_bytes(),
+                    })
+                    .map_err(|err| ServiceError::new(err.code, err.message)),
+                abi::transfer_action::FORGET => backend
+                    .forget(&req.transfer_id)
+                    .map(|ok| TransferReply {
+                        value: Value::Bool(ok).to_bytes(),
+                    })
+                    .map_err(|err| ServiceError::new(err.code, err.message)),
+                other => Err(ServiceError::new(
+                    "E_INVALID",
+                    format!("unknown background transfer action {other}"),
+                )),
+            };
+            shared
+                .replies
+                .give_service(token, ServiceReply::Transfer(reply));
+        }) {
+            replies_on_err.give_service(
+                token,
+                ServiceReply::Transfer(Err(ServiceError::new("E_TRANSFER", msg))),
+            );
+        }
+    }
+}
+
+fn decode_start_transfer(
+    extra: &[u8],
+) -> Result<
+    (
+        String,
+        String,
+        Vec<(String, String)>,
+        String,
+        Option<TransferNotification>,
+    ),
+    String,
+> {
+    let val = Value::from_bytes(extra).map_err(|e| format!("bad transfer payload: {e:?}"))?;
+    let Value::List(items) = val else {
+        return Err("transfer payload is not a list".into());
+    };
+    if items.len() != 4 && items.len() != 5 {
+        return Err("transfer payload expects 4 or 5 fields".into());
+    }
+    let method = items[0]
+        .as_str()
+        .ok_or_else(|| "missing method".to_owned())?
+        .to_owned();
+    let url = items[1]
+        .as_str()
+        .ok_or_else(|| "missing url".to_owned())?
+        .to_owned();
+    let Value::List(raw_hdrs) = &items[2] else {
+        return Err("invalid headers".into());
+    };
+    let mut headers = Vec::with_capacity(raw_hdrs.len());
+    for pair in raw_hdrs {
+        let Value::List(fields) = pair else {
+            return Err("invalid header pair".into());
+        };
+        if fields.len() != 2 {
+            return Err("invalid header pair length".into());
+        }
+        let k = fields[0]
+            .as_str()
+            .ok_or_else(|| "header name not text".to_owned())?
+            .to_owned();
+        let v = fields[1]
+            .as_str()
+            .ok_or_else(|| "header value not text".to_owned())?
+            .to_owned();
+        headers.push((k, v));
+    }
+    let file_path = items[3]
+        .as_str()
+        .ok_or_else(|| "missing file path".to_owned())?
+        .to_owned();
+    let user_initiated = match items.get(4) {
+        None | Some(Value::Option(None)) => None,
+        Some(Value::Option(Some(inner))) => {
+            let Value::List(parts) = inner.as_ref() else {
+                return Err("invalid transfer notification".into());
+            };
+            if parts.len() != 2 {
+                return Err("transfer notification expects [title, body]".into());
+            }
+            let title = parts[0]
+                .as_str()
+                .ok_or_else(|| "notification title not text".to_owned())?
+                .to_owned();
+            let body = match &parts[1] {
+                Value::Option(None) => None,
+                Value::Option(Some(b)) => Some(
+                    b.as_str()
+                        .ok_or_else(|| "notification body not text".to_owned())?
+                        .to_owned(),
+                ),
+                _ => return Err("invalid notification body".into()),
+            };
+            Some(TransferNotification { title, body })
+        }
+        _ => return Err("invalid user_initiated field".into()),
+    };
+    Ok((method, url, headers, file_path, user_initiated))
+}
+
+fn encode_transfer_info(info: &TransferInfo) -> Value {
+    let opt_num = |v: Option<u64>| match v {
+        Some(n) => Value::Option(Some(Rc::new(Value::Number(n as f64)))),
+        None => Value::Option(None),
+    };
+    let opt_str = |v: Option<&str>| match v {
+        Some(s) => Value::Option(Some(Rc::new(Value::str(s)))),
+        None => Value::Option(None),
+    };
+    let hdrs = info
+        .response_headers
+        .iter()
+        .map(|(k, v)| Value::list(vec![Value::str(k), Value::str(v)]))
+        .collect();
+    let body_b64 = info.response_body.as_deref().map(b64_encode);
+    Value::list(vec![
+        Value::str(&info.id),
+        Value::str(info.direction.as_str()),
+        Value::str(&info.url),
+        Value::str(&info.file_path),
+        Value::str(info.state.as_str()),
+        Value::Number(info.bytes_done as f64),
+        opt_num(info.bytes_total),
+        opt_num(info.status.map(u64::from)),
+        opt_str(info.error.as_deref()),
+        Value::list(hdrs),
+        opt_str(body_b64.as_deref()),
+    ])
+}
+
+fn wire_transfer_update(update: TransferUpdate) -> TransferEventWire {
+    let kind = match update.kind {
+        TransferEventKind::Progress => abi::transfer_event::PROGRESS,
+        TransferEventKind::Completed => abi::transfer_event::COMPLETED,
+        TransferEventKind::Failed => abi::transfer_event::FAILED,
+        TransferEventKind::Cancelled => abi::transfer_event::CANCELLED,
+    };
+    TransferEventWire {
+        transfer_id: update.id,
+        kind,
+        bytes_done: update.bytes_done,
+        bytes_total: update.bytes_total,
+        status: update.status,
+        error: update.error,
+        response_headers: update.response_headers,
+        response_body_b64: update.response_body.as_deref().map(b64_encode),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use exact_library_carrier::AnswerValue;
-    use exact_library_carrier::{abi, Carrier, Library};
-    use exact_service_http::{HopRequest, OnHopDone};
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    };
-
-    fn said(error: exact_app::http::Error) -> String {
-        let error = exact_app::Error::from(error);
-        format!("{}:{}", error.code, error.message)
-    }
-
-    #[derive(Default)]
-    struct MockPoolState {
-        created: AtomicUsize,
-        dropped: AtomicUsize,
-        cancelled: AtomicUsize,
-        in_flight: Mutex<BTreeMap<u64, (HopRequest, OnHopDone)>>,
-    }
-
-    struct MockClient(Arc<MockPoolState>);
-
-    impl Drop for MockClient {
-        fn drop(&mut self) {
-            self.0.dropped.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    impl AsyncHttpClient for MockClient {
-        fn start(&self, id: u64, req: HopRequest, done: OnHopDone) {
-            self.0.in_flight.lock().unwrap().insert(id, (req, done));
-        }
-
-        fn cancel(&self, id: u64) {
-            self.0.cancelled.fetch_add(1, Ordering::SeqCst);
-            self.0.in_flight.lock().unwrap().remove(&id);
-        }
-    }
-
-    fn value(answer: &AnswerValue) -> exact_plan::Value {
-        let AnswerValue::Bytes(bytes) = answer else {
-            panic!("expected a value, got a table")
-        };
-        exact_plan::Value::from_bytes(bytes).unwrap()
-    }
-
-    #[test]
-    fn two_hundred_requests_are_all_in_flight_at_once_on_one_client_and_closed_with_opening() {
-        let pool = Arc::new(MockPoolState::default());
-        let p = pool.clone();
-        let make: Arc<MakeClient> = Arc::new(move || {
-            p.created.fetch_add(1, Ordering::SeqCst);
-            Ok(Arc::new(MockClient(p.clone())))
-        });
-
-        let (make_net, closes) = Network::new("net.fetch https://api.example.test", make).unwrap();
-        #[derive(Default)]
-        struct FanOut;
-        impl exact_app::__private::App for FanOut {
-            fn call(
-                self: std::rc::Rc<Self>,
-                source: &str,
-                args: Vec<exact_app::__private::Value>,
-                _: Vec<exact_app::__private::RawTable>,
-            ) -> exact_app::__private::Answering {
-                let source = source.to_owned();
-                Box::pin(async move {
-                    match source.as_str() {
-                        "burst" => {
-                            let n = match args.first() {
-                                Some(exact_app::__private::Value::Number(n)) => *n as usize,
-                                _ => 0,
-                            };
-                            let results = exact_app::join_all((0..n).map(|i| {
-                                exact_app::http::get(format!("https://api.example.test/{i}"))
-                                    .timeout(std::time::Duration::from_secs(5))
-                                    .send()
-                            }))
-                            .await;
-                            let mut ok = 0usize;
-                            for r in results {
-                                if r?.status == 200 {
-                                    ok += 1;
-                                }
-                            }
-                            Ok(exact_app::__private::Value::Number(ok as f64).into())
-                        }
-                        "big" => {
-                            let reply = exact_app::http::get("https://api.example.test/big")
-                                .no_timeout()
-                                .send()
-                                .await?;
-                            Ok(exact_app::__private::Value::Number(reply.body.len() as f64).into())
-                        }
-                        "reopen" => {
-                            exact_app::reopen();
-                            Ok(exact_app::__private::Value::Unit.into())
-                        }
-                        _ => Err(exact_app::Error::code("E_UNKNOWN", source)),
-                    }
-                })
-            }
-        }
-        static LIB: std::sync::OnceLock<abi::Library> = std::sync::OnceLock::new();
-        let lib = LIB.get_or_init(|| {
-            exact_app::__private::library::<FanOut>(
-                exact_app::__private::exports(&["burst", "big", "reopen"]),
-                &[],
-            )
-        });
-        let library = unsafe { Library::new(lib) }.unwrap();
-        let carrier = Carrier::start(library, make_net);
-
-        let (tx, rx) = mpsc::channel();
-        carrier.ask(
-            "burst",
-            exact_plan::Value::list(vec![exact_plan::Value::Number(200.0)]).to_bytes(),
-            Vec::new(),
-            move |ans| {
-                let _ = tx.send(ans);
-            },
-        );
-
-        // Wait until all 200 requests are simultaneously in flight on ONE client!
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if pool.in_flight.lock().unwrap().len() == 200 {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "only {} requests reached transport",
-                pool.in_flight.lock().unwrap().len()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(pool.created.load(Ordering::SeqCst), 1);
-
-        let pending = std::mem::take(&mut *pool.in_flight.lock().unwrap());
-        assert_eq!(pending.len(), 200);
-        for (_, (req, done)) in pending {
-            assert!(
-                matches!(req.timeout, HopTimeout::LimitMs(ms) if (4000..=5000).contains(&ms)),
-                "unexpected timeout: {:?}",
-                req.timeout
-            );
-            assert!(!req.writes);
-            done(Ok(HopReply {
-                status: 200,
-                headers: Vec::new(),
-                body: b"ok".to_vec(),
-            }));
-        }
-        let ans = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        assert_eq!(value(&ans), exact_plan::Value::Number(200.0));
-
-        // Reply larger than 16 MiB succeeds on native hosts.
-        let (tx2, rx2) = mpsc::channel();
-        carrier.ask(
-            "big",
-            exact_plan::Value::list(vec![]).to_bytes(),
-            Vec::new(),
-            move |ans| {
-                let _ = tx2.send(ans);
-            },
-        );
-        let big_size = (16 << 20) + 4096;
-        loop {
-            if let Some((_, (req, done))) = pool.in_flight.lock().unwrap().pop_first() {
-                assert_eq!(req.timeout, HopTimeout::None);
-                done(Ok(HopReply {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: vec![b'z'; big_size],
-                }));
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let ans = rx2
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        assert_eq!(value(&ans), exact_plan::Value::Number(big_size as f64));
-
-        // Reopening closes opening 1's client.
-        let (tx3, rx3) = mpsc::channel();
-        carrier.ask(
-            "reopen",
-            exact_plan::Value::list(vec![]).to_bytes(),
-            Vec::new(),
-            move |ans| {
-                let _ = tx3.send(ans);
-            },
-        );
-        rx3.recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while pool.dropped.load(Ordering::SeqCst) < 1 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "client not dropped on reopen"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(pool.dropped.load(Ordering::SeqCst), 1);
-
-        drop(closes);
-        carrier.close();
-    }
-
-    #[test]
-    fn redirects_private_ips_and_spawned_session_work_are_enforced_without_relay() {
-        let pool = Arc::new(MockPoolState::default());
-        let p = pool.clone();
-        let make: Arc<MakeClient> = Arc::new(move || {
-            p.created.fetch_add(1, Ordering::SeqCst);
-            Ok(Arc::new(MockClient(p.clone())))
-        });
-        let grants = "net.fetch https://a.example.test\nnet.fetch https://b.example.test\nnet.fetch https://169.254.169.254\nnet.fetch https://100.100.100.200";
-        let (make_net, closes) = Network::new(grants, make).unwrap();
-
-        #[derive(Default)]
-        struct Cases;
-        impl exact_app::__private::App for Cases {
-            fn call(
-                self: std::rc::Rc<Self>,
-                source: &str,
-                args: Vec<exact_app::__private::Value>,
-                _: Vec<exact_app::__private::RawTable>,
-            ) -> exact_app::__private::Answering {
-                let source = source.to_owned();
-                Box::pin(async move {
-                    match source.as_str() {
-                        "redirect_cross" => {
-                            let r = exact_app::http::get("https://a.example.test/start")
-                                .header("authorization", "Bearer secret")
-                                .header("x-keep", "yes")
-                                .send()
-                                .await?;
-                            Ok(exact_app::__private::Value::Text(
-                                String::from_utf8_lossy(&r.body).into_owned(),
-                            )
-                            .into())
-                        }
-                        "redirect_denied" => {
-                            let err = exact_app::http::get("https://a.example.test/escape")
-                                .send()
-                                .await
-                                .err()
-                                .expect("expected outside_grant");
-                            Ok(exact_app::__private::Value::Text(said(err)).into())
-                        }
-                        "literal_ip" => {
-                            let url = match args.first() {
-                                Some(exact_app::__private::Value::Text(s)) => s.clone(),
-                                _ => String::new(),
-                            };
-                            let err = exact_app::http::get(url)
-                                .send()
-                                .await
-                                .err()
-                                .expect("expected refused_address");
-                            Ok(exact_app::__private::Value::Text(said(err)).into())
-                        }
-                        "spawn_bg" => {
-                            exact_app::spawn(async {
-                                let _ = exact_app::http::get("https://a.example.test/bg")
-                                    .send()
-                                    .await;
-                            });
-                            // Caller also starts a slow request that will be cancelled.
-                            let _ = exact_app::http::get("https://a.example.test/fg")
-                                .send()
-                                .await?;
-                            Ok(exact_app::__private::Value::Unit.into())
-                        }
-                        _ => Err(exact_app::Error::code("E_UNKNOWN", source)),
-                    }
-                })
-            }
-        }
-        static LIB: std::sync::OnceLock<abi::Library> = std::sync::OnceLock::new();
-        let lib = LIB.get_or_init(|| {
-            exact_app::__private::library::<Cases>(
-                exact_app::__private::exports(&[
-                    "redirect_cross",
-                    "redirect_denied",
-                    "literal_ip",
-                    "spawn_bg",
-                ]),
-                &[],
-            )
-        });
-        let library = unsafe { Library::new(lib) }.unwrap();
-        let carrier = Carrier::start(library, make_net);
-
-        let wait_hop = |pool: &Arc<MockPoolState>, expected_url: &str| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                {
-                    let mut map = pool.in_flight.lock().unwrap();
-                    if let Some((&id, _)) = map.iter().find(|(_, (r, _))| r.url == expected_url) {
-                        return map.remove(&id).unwrap();
-                    }
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "timed out waiting for hop {expected_url}"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
-
-        // 1. Cross-origin redirect strips Authorization but preserves x-keep on the same client.
-        let (tx, rx) = mpsc::channel();
-        let redirect_call = carrier.ask(
-            "redirect_cross",
-            exact_plan::Value::list(vec![]).to_bytes(),
-            Vec::new(),
-            move |a| {
-                let _ = tx.send(a);
-            },
-        );
-        let (hop1, done1) = wait_hop(&pool, "https://a.example.test/start");
-        assert_eq!(hop1.tag, redirect_call);
-        assert!(hop1
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
-        done1(Ok(HopReply {
-            status: 302,
-            headers: vec![("location".into(), "https://b.example.test/final".into())],
-            body: Vec::new(),
-        }));
-        let (hop2, done2) = wait_hop(&pool, "https://b.example.test/final");
-        assert_eq!(hop2.tag, redirect_call);
-        assert!(!hop2
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
-        assert!(hop2
-            .headers
-            .iter()
-            .any(|(k, v)| k == "x-keep" && v == "yes"));
-        done2(Ok(HopReply {
-            status: 200,
-            headers: Vec::new(),
-            body: b"arrived".to_vec(),
-        }));
-        let ans = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        assert_eq!(value(&ans), exact_plan::Value::str("arrived"));
-
-        // 2. Redirect to an ungranted origin fails with outside_grant without starting hop 2.
-        let (tx, rx) = mpsc::channel();
-        carrier.ask(
-            "redirect_denied",
-            exact_plan::Value::list(vec![]).to_bytes(),
-            Vec::new(),
-            move |a| {
-                let _ = tx.send(a);
-            },
-        );
-        let (_, done1) = wait_hop(&pool, "https://a.example.test/escape");
-        done1(Ok(HopReply {
-            status: 302,
-            headers: vec![("location".into(), "https://evil.example.test/steal".into())],
-            body: Vec::new(),
-        }));
-        let ans = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        let val = value(&ans);
-        assert!(
-            val.text().starts_with("E_NETWORK:") && val.text().contains("outside grants"),
-            "unexpected error: {}",
-            val.text()
-        );
-        assert!(pool.in_flight.lock().unwrap().is_empty());
-
-        // 3. Metadata IPs (even when granted) and ungranted private IPs are refused before transport.
-        let rfc1918 = format!("https://{}/secret", std::net::Ipv4Addr::new(10, 0, 0, 5));
-        for bad in [
-            "https://169.254.169.254/latest",
-            "https://100.100.100.200/latest",
-            rfc1918.as_str(),
-        ] {
-            let (tx, rx) = mpsc::channel();
-            carrier.ask(
-                "literal_ip",
-                exact_plan::Value::list(vec![exact_plan::Value::str(bad)]).to_bytes(),
-                Vec::new(),
-                move |a| {
-                    let _ = tx.send(a);
-                },
-            );
-            let ans = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-            let val = value(&ans);
-            assert!(
-                val.text().starts_with("E_NETWORK:") && val.text().contains("outside grants"),
-                "failed for {bad}: {}",
-                val.text()
-            );
-            assert!(pool.in_flight.lock().unwrap().is_empty());
-        }
-
-        // 4. Spawned request (EXACT_SESSION) survives caller cancellation and cancels on close.
-        let fg_call = carrier.ask(
-            "spawn_bg",
-            exact_plan::Value::list(vec![]).to_bytes(),
-            Vec::new(),
-            |_| {},
-        );
-        let (fg_hop, _fg_done) = wait_hop(&pool, "https://a.example.test/fg");
-        assert_eq!(fg_hop.tag, fg_call);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !pool
-            .in_flight
-            .lock()
-            .unwrap()
-            .values()
-            .any(|(r, _)| r.url == "https://a.example.test/bg" && r.tag == abi::SESSION)
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "spawned request did not start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        // Cancelling the calling source cancels /fg, NOT /bg.
-        carrier.drop_call(fg_call);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            pool.in_flight
-                .lock()
-                .unwrap()
-                .values()
-                .any(|(r, _)| r.url == "https://a.example.test/bg"),
-            "spawned request was cancelled when its calling source was cancelled"
-        );
-        assert_eq!(pool.created.load(Ordering::SeqCst), 1);
-
-        // Closing the library cancels the spawned request and drops the opening's pooled client.
-        drop(closes);
-        carrier.close();
-        assert!(pool.in_flight.lock().unwrap().is_empty());
-        assert_eq!(pool.dropped.load(Ordering::SeqCst), 1);
-    }
-}
+#[path = "network_tests.rs"]
+mod tests;

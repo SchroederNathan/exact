@@ -17,16 +17,22 @@ pub fn atoms(source: &str, kinds: &str, faces: &str, plain: bool) -> String {
     } else {
         crate::style_with(source, None, &atoms).atoms
     };
+    if found.is_empty() {
+        return "[]".into();
+    }
+    // Map iteration gives the wire order. Look up the index and accessible name together.
+    let faces: Vec<_> = atoms.faces.iter().collect();
     let mut json = String::from("[");
     for (n, atom) in found.iter().enumerate() {
-        let face = atoms.faces.keys().position(|key| *key == atom.source);
+        let face = faces
+            .binary_search_by(|&(source, _)| source.cmp(&atom.source))
+            .ok();
         let look = face.map_or(atom.kind, |at| atoms.kinds.len() + at);
         push_range_open(&mut json, n, atom.range);
         push_comma_u32(&mut json, look as u32);
         let label = crate::pieces::one_line(&atom.label);
-        let name = atoms
-            .face(&atom.source)
-            .map(|face| face.aria_label.as_str())
+        let name = face
+            .map(|i| faces[i].1.aria_label.as_str())
             .filter(|name| !name.is_empty())
             .unwrap_or(&label);
         for text in [label.as_str(), name] {

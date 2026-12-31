@@ -1,0 +1,125 @@
+// Typed Laser S suite program for `concurrent` (LLP 1279 D2, D6).
+use exact_app
+use exact_types
+use text
+
+const EXACT_SOURCES = "fastCall, slowCall, fanOut, startBg, bgState"
+
+const TAG_SLOW: u64 = 1
+const TAG_FAN: u64 = 2
+const TAG_BG: u64 = 3
+const TAG_FAN_DROP: u64 = 4
+
+record FanState:
+	total: u32
+	done: u32
+	failed: bool
+	_: u8[3]
+	bodies: u8[+][+]
+
+record App:
+	bg: u8[+]
+	fans: FanState[+]
+
+fn fastCall(edit app: App, call: u64, n: f64):
+	var out: u8[+]
+	out.add_all("fast:")
+	out.add_number(whole(n))
+	answer_fastCall(call, out)
+
+fn slowCall(edit app: App, call: u64, kind: u8[]):
+	if kind == "bad":
+		exact_fail(call, "E_REFUSED", "bad call")
+		return
+	http_get("https://api.example.test/slow").send(call, TAG_SLOW, 0)
+
+fn fanOut(edit app: App, call: u64, count: f64):
+	let total: u32 = u32(whole(count)) if count > 0.0 else 0
+	if total == 0:
+		answer_fanOut(call, "0")
+		return
+	var bodies: u8[+][+]
+	for i in 0..<total:
+		bodies.add(str(""))
+	app.fans.add(FanState(total:, done: 0, failed: false, bodies: take(edit bodies)))
+	let fan_idx = u64(app.fans.len - 1)
+	exact_on_drop(call, TAG_FAN_DROP, fan_idx)
+	for i in 0..<total:
+		let group: u32 = 0 if i < 17 else (1 if i < 34 else 2)
+		var url: u8[+]
+		url.add_all("https://api.example.test/fan/")
+		url.add_number(group)
+		url.add('/')
+		url.add_number(i)
+		let ctx = (fan_idx << 32) | u64(i)
+		http_get(url).send(call, TAG_FAN, ctx)
+
+fn startBg(edit app: App, call: u64):
+	http_post("https://api.example.test/bg").json_bytes("\"audit\"").spawn(call, TAG_BG, 0)
+	answer_startBg(call, "started")
+
+fn bgState(edit app: App, call: u64, n: f64):
+	if app.bg.len > 0:
+		answer_bgState(call, app.bg)
+	else:
+		answer_bgState(call, "idle")
+
+fn on_http(edit app: App, call: u64, tag: u64, ctx: u64, reply: HttpReply):
+	if tag == TAG_SLOW:
+		if not reply.ok:
+			exact_fail(call, "E_HTTP", reply_error(reply))
+			return
+		answer_slowCall(call, reply_body(reply))
+		return
+	if tag == TAG_BG:
+		if reply.ok:
+			app.bg = reply_body(reply)
+		return
+	if tag == TAG_FAN:
+		let fan_idx = u32(ctx >> 32)
+		let slot = u32(ctx & 0xffffffff)
+		if fan_idx >= app.fans.len: return
+		if app.fans[fan_idx].failed: return
+		if not reply.ok:
+			app.fans[fan_idx].failed = true
+			app.fans[fan_idx].bodies.cut(0)
+			exact_fail(call, "E_HTTP", reply_error(reply))
+			return
+		if slot < app.fans[fan_idx].bodies.len:
+			app.fans[fan_idx].bodies[slot] = reply_body(reply)
+		app.fans[fan_idx].done += 1
+		if app.fans[fan_idx].done < app.fans[fan_idx].total: return
+		let total = app.fans[fan_idx].total
+		var out: u8[+]
+		if total < 35:
+			out.add_number(total)
+		else:
+			let a = copy(app.fans[fan_idx].bodies[0])
+			let b = copy(app.fans[fan_idx].bodies[17])
+			let c = copy(app.fans[fan_idx].bodies[34])
+			var all_ok = true
+			for i in 0..<17:
+				if app.fans[fan_idx].bodies[i] != a: all_ok = false
+			for i in 17..<34:
+				if app.fans[fan_idx].bodies[i] != b: all_ok = false
+			for i in 34..<total:
+				if app.fans[fan_idx].bodies[i] != c: all_ok = false
+			if not all_ok:
+				out.add_all("mismatch")
+			else:
+				out.add_number(total)
+				out.add(':')
+				out.add_all(a)
+				out.add(':')
+				out.add_all(b)
+				out.add(':')
+				out.add_all(c)
+		app.fans[fan_idx].bodies.cut(0)
+		answer_fanOut(call, out)
+
+fn on_drop(edit app: App, tag: u64, ctx: u64):
+	if tag == TAG_FAN_DROP:
+		let fan_idx = u32(ctx)
+		if fan_idx < app.fans.len:
+			app.fans[fan_idx].failed = true
+			app.fans[fan_idx].bodies.cut(0)

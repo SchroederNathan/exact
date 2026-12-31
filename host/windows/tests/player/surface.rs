@@ -117,7 +117,14 @@ fn play(handle: usize, bounded: bool) -> Result<()> {
             )?);
         }
         listen(p, load, &state, &wake, true)?;
-        reader = Some(attach(p, load, state.clone(), signal, handle)?);
+        reader = Some(attach(
+            p,
+            load,
+            state.clone(),
+            signal,
+            handle,
+            wake.clone(),
+        )?);
         Ok(())
     })?;
     active.parts = parts;

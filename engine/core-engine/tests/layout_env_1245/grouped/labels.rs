@@ -219,3 +219,39 @@ fn texts_are_drawn_with_the_styles_they_are_measured_with() {
         }
     }
 }
+
+#[cfg(exact_typography)]
+#[test]
+fn a_uniform_heading_releases_its_title_face_when_its_role_changes() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"name":"Role","app":{"id":"com.example.role","name":"Role"},"renderer":"uniform"}"#,
+    )
+    .unwrap();
+    let source = r#"component App:
+  state active = false
+  action toggle:
+    active = !active
+  view:
+    column:
+      text "Title" role=(active ? "heading" : "none") testId="title"
+      button "Switch" press=toggle testId="toggle"
+"#;
+    let plan = contract::compile_path_source(&app.path().join("app.contract"), source).unwrap();
+    let mut inputs = host(sample_at(402., 780.).viewport());
+    inputs.column = Column::Ios;
+    let mut engine =
+        CoreEngine::product(&plan, 1, inputs, exact_core_link::dynamic(Column::Ios)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let title = node_id(&mut engine, "title");
+    let family = |scene: &Snapshot| drawn(scene, title, 16.).typography.family;
+    assert_eq!(family(&scene), 0);
+    for expected in [exact_core::style_ir::TITLE_FAMILY, 0] {
+        press_toggle(&mut engine);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(family(&scene), u32::from(expected));
+    }
+}

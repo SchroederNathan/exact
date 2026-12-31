@@ -1,6 +1,15 @@
 import Foundation
 import UniformTypeIdentifiers
 
+extension LinkOffer {
+  var fileLink: URL? {
+    guard let url = URL(string: plain), let scheme = url.scheme?.lowercased(),
+      ["http", "https"].contains(scheme), url.host?.isEmpty == false
+    else { return nil }
+    return url
+  }
+}
+
 extension LinkPhoto {
   static func collection(
     _ paths: [String], _ names: [String], _ resources: URL?, _ storage: ExactAppFiles

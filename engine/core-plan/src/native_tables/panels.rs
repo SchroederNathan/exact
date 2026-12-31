@@ -7,7 +7,7 @@ use exact_schema::{NodeType, PropId};
 /// Whether a popover stands beside a box that `position-anchor` names.
 pub fn popover_anchor(plan: &Plan) -> bool {
     plan.bindings
-        .iter()
+        .unique_iter()
         .any(|b| b.is_prop(PropId::PositionAnchor))
 }
 
@@ -53,7 +53,7 @@ pub fn uikit_popover_side(plan: &Plan) -> bool {
     popover_rect(plan)
         || uikit_popover_anchor(plan)
         || uikit_panel_has(plan, side)
-        || plan.bindings.iter().any(|b| side(&b)) && button_opens_anchored(plan)
+        || plan.bindings.unique_iter().any(|b| side(&b)) && button_opens_anchored(plan)
 }
 
 /// Whether a button can open a menu at a named box. Such an app links the code for sides, and the

@@ -466,6 +466,14 @@
       }
     },
     "PushMessage": {
+      "action": {
+        "optional": false,
+        "type": "string",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
       "data": {
         "optional": false,
         "type": "string",
@@ -570,7 +578,7 @@
       ],
       "linkUnit": "exact_pkg_notifications_dismiss",
       "targetRefusals": {
-        "web": "Remove cancelLocal() on the web. iOS, macOS, Android and Linux support it."
+        "web": "Remove cancelLocal() on the web. iOS, macOS, Android, Linux and Windows support it."
       }
     },
     "events": {
@@ -584,7 +592,8 @@
       "targetRefusals": {
         "ios": "Remove pushEvents() or use Android or the web.",
         "linux": "Remove pushEvents() or use Android or the web.",
-        "macos": "Remove pushEvents() or use Android or the web."
+        "macos": "Remove pushEvents() or use Android or the web.",
+        "windows": "Remove pushEvents() or use Android or the web."
       }
     },
     "local": {
@@ -612,10 +621,7 @@
           "name": "notifications.deliver"
         }
       ],
-      "linkUnit": "exact_pkg_notifications_permission",
-      "targetRefusals": {
-        "linux": "Use iOS, macOS, Android or the web to check or request permission. Linux lets the desktop decide whether to show a reminder."
-      }
+      "linkUnit": "exact_pkg_notifications_permission"
     },
     "push": {
       "androidPermissions": [
@@ -633,7 +639,8 @@
       ],
       "targetRefusals": {
         "linux": "Use iOS, Android or the web for push registration.",
-        "macos": "Use iOS, Android or the web for push registration."
+        "macos": "Use iOS, Android or the web for push registration.",
+        "windows": "Use iOS, Android or the web for push registration."
       }
     },
     "settings": {
@@ -646,7 +653,8 @@
       "linkUnit": "exact_pkg_notifications_settings",
       "targetRefusals": {
         "linux": "Remove notificationSettings() or use iOS, macOS or Android.",
-        "web": "Remove notificationSettings() or use iOS, macOS or Android."
+        "web": "Remove notificationSettings() or use iOS, macOS or Android.",
+        "windows": "Remove notificationSettings() or use iOS, macOS or Android."
       }
     },
     "show": {
@@ -658,8 +666,9 @@
       ],
       "linkUnit": "exact_pkg_notifications_show",
       "targetRefusals": {
-        "android": "iOS, macOS and the web report when a reminder appears. On Android and Linux, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder.",
-        "linux": "iOS, macOS and the web report when a reminder appears. On Android and Linux, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder."
+        "android": "iOS, macOS and the web report when a reminder appears. On Android, Linux and Windows, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder.",
+        "linux": "iOS, macOS and the web report when a reminder appears. On Android, Linux and Windows, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder.",
+        "windows": "iOS, macOS and the web report when a reminder appears. On Android, Linux and Windows, pass `tapUrl` to scheduleLocal to open a page when the person taps the reminder."
       }
     },
     "status": {
@@ -669,10 +678,7 @@
           "name": "notifications.deliver"
         }
       ],
-      "linkUnit": "exact_pkg_notifications_status",
-      "targetRefusals": {
-        "linux": "Use iOS, macOS, Android or the web to check or request permission. Linux lets the desktop decide whether to show a reminder."
-      }
+      "linkUnit": "exact_pkg_notifications_status"
     },
     "wake": {
       "grants": [
@@ -683,10 +689,11 @@
       ],
       "linkUnit": "exact_pkg_notifications_wake",
       "targetRefusals": {
-        "android": "Remove pushmessage or build a standalone iOS app with one window to receive silent pushes.",
-        "linux": "Remove pushmessage or build a standalone iOS app with one window to receive silent pushes.",
-        "macos": "Remove pushmessage or build a standalone iOS app with one window to receive silent pushes.",
-        "web": "Remove pushmessage or build a standalone iOS app with one window to receive silent pushes."
+        "android": "Remove pushmessage or build a standalone iOS app with one window to handle silent pushes and push button replies.",
+        "linux": "Remove pushmessage or build a standalone iOS app with one window to handle silent pushes and push button replies.",
+        "macos": "Remove pushmessage or build a standalone iOS app with one window to handle silent pushes and push button replies.",
+        "web": "Remove pushmessage or build a standalone iOS app with one window to handle silent pushes and push button replies.",
+        "windows": "Remove pushmessage or build a standalone iOS app with one window to handle silent pushes and push button replies."
       }
     }
   },
@@ -769,8 +776,7 @@
     }
   },
   "targetRefusals": {
-    "tvos": "tvOS does not show interactive notification banners.",
-    "windows": "This host has no notification provider."
+    "tvos": "tvOS does not show interactive notification banners."
   },
   "version": "0.1.0",
   "views": {}

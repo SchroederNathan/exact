@@ -12,7 +12,7 @@ clipboard-html = ["dep:exact-pkg-clipboard"]
 clipboard-writer = ["clipboard-html"]
 captured-archive = []
 canvas-draw = ["exact-core-engine/canvas-draw", "dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-text"]
-actor-sockets = ["dep:exact-js-ibex"]
+actor-sockets = ["dep:exact-js-ibex", "dep:exact-service-http"]
 data-actor = ["ibex-carrier", "app-modules", "dep:sha2"]
 ibex-carrier = ["dep:exact-js-ibex", "dep:exact-js-api"]
 share-handler = ["dep:exact-js-ibex", "dep:exact-js-api", "dep:exact-js-value"]
@@ -24,6 +24,7 @@ uniform-text = ["tier2-text", "exact-core-engine/uniform", "dep:exact-uniform-te
 tier2-stress-lab = ["tier2-text", "dep:exact-text-typeset"]
 
 [dependencies]
+exact-service-http = { path = "../services/http", optional = true }
 sha2 = { version = "0.10", optional = true }
 exact-js-value = { path = "../js/value", optional = true }
 exact-pkg-clipboard = { path = "../modules/packages/clipboard", optional = true }
@@ -89,8 +90,10 @@ exact-js-value = { path = "../js/value" }
 libc = { version = "0.2", default-features = false }
 
 # The checks of a request need no engine, so an app without `app.ts` compiles none.
-[target.'cfg(exact_app_http)'.dependencies]
+[target.'cfg(any(exact_app_http, exact_app_socket))'.dependencies]
 exact-service-http = { path = "../services/http" }
+
+[target.'cfg(exact_app_http)'.dependencies]
 socket2 = "0.6"
 
 [target.'cfg(exact_app_download)'.dependencies]
@@ -105,6 +108,48 @@ exact-library-session = { path = "../app-library/session" }
 [target.'cfg(all(exact_app_library, exact_app_http))'.dependencies]
 exact-library-session = { path = "../app-library/session", features = ["http"] }
 
+[target.'cfg(all(exact_app_library, exact_app_sockets))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["sockets"] }
+exact-service-sockets = { path = "../services/sockets" }
+
+# Step 5a compiled app services on Apple (pay-for-what-you-use, zero JS engine pulled, P9).
+[target.'cfg(all(exact_app_library, exact_app_timers))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["timers"] }
+exact-service-timers = { path = "../services/timers" }
+
+[target.'cfg(all(exact_app_library, exact_app_life))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["life"] }
+
+[target.'cfg(all(exact_app_library, exact_app_library_secrets))'.dependencies]
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
+exact-library-session = { path = "../app-library/session", features = ["secrets"] }
+exact-apple-keychain = { path = "keychain", features = ["native-services"] }
+exact-service-secrets = { path = "../services/secrets" }
+
+[target.'cfg(all(exact_app_library, exact_app_files))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["files"] }
+exact-service-files = { path = "../services/files" }
+
+[target.'cfg(all(exact_app_library, exact_app_background))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["background"] }
+exact-pkg-background = { path = "../modules/packages/background" }
+
+# Step 5c compiled app services on Apple (packages, platform handles, streams, refresh; P9).
+[target.'cfg(all(exact_app_library, exact_app_packages))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["packages"] }
+exact-js-value = { path = "../js/value" }
+
+[target.'cfg(all(exact_app_library, exact_app_platform))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["platform"] }
+
+[target.'cfg(all(exact_app_library, exact_app_streams))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["streams"] }
+exact-core-engine = { path = "../engine/core-engine", features = ["app-modules"] }
+
+[target.'cfg(all(exact_app_library, exact_app_refresh))'.dependencies]
+exact-library-session = { path = "../app-library/session", features = ["refresh"] }
+
 # Direct functions (`exact:app`) and shared tables (`exact:table`) link only when both
 # `app.rs` and `app.ts` are present (LLP 1279 D1, D4; P9).
 [target.'cfg(exact_app_direct)'.dependencies]
@@ -115,6 +160,7 @@ exact-js-ibex = { path = "../js/ibex", features = ["direct"] }
 core-foundation = "0.10.1"
 core-foundation-sys = "0.8.7"
 exact-apple-keychain = { path = "keychain" }
+exact-service-secrets = { path = "../services/secrets" }
 
 # A Rust data source keeps its secrets and files under the identifier of the bundle.
 [target.'cfg(all(target_vendor = "apple", exact_live_queries))'.dependencies]
@@ -125,14 +171,24 @@ core-foundation-sys = "0.8.7"
 exact-plan-analysis = { path = "../plan/analysis" }
 
 [dev-dependencies]
+base64 = "0.23"
+exact-slab = { path = "../app-library/slab", features = ["plan"] }
 exact-plan-analysis = { path = "../plan/analysis" }
 exact-scene = { path = "../scene", features = ["native_headers"] }
 exact-app = { path = "../app-library/sdk" }
+exact-library-build = { path = "../app-library/build" }
 exact-js-api = { path = "../js/api" }
 exact-js-ibex = { path = "../js/ibex" }
 exact-js-value = { path = "../js/value" }
 exact-service-authority = { path = "../services/authority" }
 exact-service-http = { path = "../services/http", features = ["reply-files"] }
+exact-service-secrets = { path = "../services/secrets", features = ["memory-keys"] }
+exact-service-sockets = { path = "../services/sockets" }
+exact-service-timers = { path = "../services/timers" }
+exact-service-files = { path = "../services/files" }
+exact-library-session = { path = "../app-library/session", features = ["timers", "secrets", "files", "background", "packages", "platform", "streams", "refresh"] }
+exact-apple-keychain = { path = "keychain", features = ["native-services"] }
+tempfile = "3"
 socket2 = "0.6"
 libc = "0.2"
 # Tests read both screen reducers through the development engine (LLP 1172.008.001).
@@ -145,4 +201,4 @@ exact-location = { path = "../location" }
 toml = "1"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_leave_reply)', 'cfg(exact_mac_margins)', 'cfg(exact_access_disabled)', 'cfg(exact_access_sets)', 'cfg(exact_access_focus)', 'cfg(exact_access_options)', 'cfg(exact_delivery_check)', 'cfg(exact_event_streams)', 'cfg(exact_socket_streams)', 'cfg(exact_range_frames)', 'cfg(exact_ios_development)', 'cfg(exact_core_development)', 'cfg(exact_names_issuers)', 'cfg(exact_no_system_spacing)', 'cfg(exact_audio_reports)', 'cfg(exact_reveal_results)', 'cfg(exact_motion_results)', 'cfg(exact_motion_transaction)', 'cfg(exact_text_ranges)', 'cfg(exact_text_language)', 'cfg(exact_box_edges)', 'cfg(exact_scroll_clip)', 'cfg(exact_scroll_zoom)', 'cfg(exact_slider_limits)', 'cfg(exact_suggestions)', 'cfg(exact_video_picture)', 'cfg(exact_modal_blur)', 'cfg(exact_share_files)', 'cfg(exact_share_html)', 'cfg(exact_share_preview)', 'cfg(exact_show_picker)', 'cfg(exact_control_focus)', 'cfg(exact_mac_key_groups)', 'cfg(exact_mac_type_select)', 'cfg(exact_field_decorations)', 'cfg(exact_inline_atoms)', 'cfg(exact_atom_press)', 'cfg(exact_localized)', 'cfg(exact_app_http)', 'cfg(exact_bundled_plan)', 'cfg(exact_bundle_version)', 'cfg(exact_wall_clock)', 'cfg(exact_page)', 'cfg(exact_activities)', 'cfg(exact_widget_values)', 'cfg(exact_app_intents)', 'cfg(exact_button_metrics)', 'cfg(exact_checkbox_control)', 'cfg(exact_date_metrics)', 'cfg(exact_button_subtitles)', 'cfg(exact_switch_control)', 'cfg(exact_typography)', 'cfg(exact_grouped_rows)', 'cfg(exact_core_no_std)', 'cfg(exact_frame_counts)', 'cfg(exact_core_product)', 'cfg(exact_push_wakes)', 'cfg(exact_forget)', 'cfg(exact_text_root)', 'cfg(exact_core_dynamic)', 'cfg(exact_canvas_capture)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_canvas_draw)', 'cfg(exact_native)', 'cfg(exact_popovers)', 'cfg(exact_app_calls)', 'cfg(exact_scene_admission)', 'cfg(exact_apple_canvas)', 'cfg(exact_apple_world)', 'cfg(exact_canvas_field_events)', 'cfg(exact_canvas_measure)', 'cfg(exact_canvas_seek)', 'cfg(exact_tier2_text)', 'cfg(exact_no_scene_colours)', 'cfg(exact_host_appkit)', 'cfg(exact_pinch)', 'cfg(exact_mac_text_export)', 'cfg(exact_show_file)', 'cfg(exact_document_commands)', 'cfg(exact_apple_markdown)', 'cfg(exact_key_routes)', 'cfg(exact_mac_store)', 'cfg(exact_live_queries)', 'cfg(exact_mac_table)', 'cfg(exact_mac_save)', 'cfg(exact_wakelock)', 'cfg(exact_sounds)', 'cfg(exact_root_settings)', 'cfg(exact_watch_state)', 'cfg(exact_orientationlock)', 'cfg(exact_hatches)', 'cfg(exact_shortcuts)', 'cfg(exact_advisory)', 'cfg(exact_app_upload)', 'cfg(exact_app_secrets)', 'cfg(exact_update_script)', 'cfg(exact_app_download)', 'cfg(exact_audio_level)', 'cfg(exact_inset_clip)', 'cfg(exact_text_line_ink)', 'cfg(exact_text_size_limit)', 'cfg(exact_restart_session)', 'cfg(exact_url_results)', 'cfg(exact_share_results)', 'cfg(exact_shared_labels)', 'cfg(exact_route_motion)', 'cfg(exact_list_rotors)', 'cfg(exact_keyboard_context)', 'cfg(exact_tile_reorder)', 'cfg(exact_mac_meter)', 'cfg(exact_app_socket)', 'cfg(exact_hover_look)', 'cfg(exact_focus_look)', 'cfg(exact_image_fade)', 'cfg(exact_module_emissions)', 'cfg(exact_app_library)', 'cfg(exact_app_direct)', 'cfg(exact_window_requests)', 'cfg(exact_scene_capture)', 'cfg(exact_check_update)' ] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_preview_clock)', 'cfg(exact_leave_reply)', 'cfg(exact_mac_margins)', 'cfg(exact_access_disabled)', 'cfg(exact_access_sets)', 'cfg(exact_access_focus)', 'cfg(exact_access_options)', 'cfg(exact_delivery_check)', 'cfg(exact_event_streams)', 'cfg(exact_socket_streams)', 'cfg(exact_range_frames)', 'cfg(exact_ios_development)', 'cfg(exact_core_development)', 'cfg(exact_names_issuers)', 'cfg(exact_no_system_spacing)', 'cfg(exact_audio_reports)', 'cfg(exact_reveal_results)', 'cfg(exact_motion_results)', 'cfg(exact_motion_transaction)', 'cfg(exact_text_ranges)', 'cfg(exact_text_language)', 'cfg(exact_box_edges)', 'cfg(exact_scroll_clip)', 'cfg(exact_scroll_zoom)', 'cfg(exact_slider_limits)', 'cfg(exact_suggestions)', 'cfg(exact_video_picture)', 'cfg(exact_modal_blur)', 'cfg(exact_share_files)', 'cfg(exact_share_html)', 'cfg(exact_share_preview)', 'cfg(exact_show_picker)', 'cfg(exact_control_focus)', 'cfg(exact_mac_key_groups)', 'cfg(exact_mac_type_select)', 'cfg(exact_field_decorations)', 'cfg(exact_inline_atoms)', 'cfg(exact_atom_press)', 'cfg(exact_localized)', 'cfg(exact_app_http)', 'cfg(exact_bundled_plan)', 'cfg(exact_bundle_version)', 'cfg(exact_wall_clock)', 'cfg(exact_page)', 'cfg(exact_activities)', 'cfg(exact_widget_values)', 'cfg(exact_app_intents)', 'cfg(exact_button_metrics)', 'cfg(exact_checkbox_control)', 'cfg(exact_date_metrics)', 'cfg(exact_button_subtitles)', 'cfg(exact_switch_control)', 'cfg(exact_typography)', 'cfg(exact_grouped_rows)', 'cfg(exact_core_no_std)', 'cfg(exact_frame_counts)', 'cfg(exact_core_product)', 'cfg(exact_push_wakes)', 'cfg(exact_forget)', 'cfg(exact_text_root)', 'cfg(exact_core_dynamic)', 'cfg(exact_canvas_capture)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_canvas_draw)', 'cfg(exact_native)', 'cfg(exact_popovers)', 'cfg(exact_app_calls)', 'cfg(exact_scene_admission)', 'cfg(exact_apple_canvas)', 'cfg(exact_apple_world)', 'cfg(exact_canvas_field_events)', 'cfg(exact_canvas_measure)', 'cfg(exact_canvas_seek)', 'cfg(exact_tier2_text)', 'cfg(exact_no_scene_colours)', 'cfg(exact_host_appkit)', 'cfg(exact_pinch)', 'cfg(exact_mac_text_export)', 'cfg(exact_show_file)', 'cfg(exact_document_commands)', 'cfg(exact_apple_markdown)', 'cfg(exact_key_routes)', 'cfg(exact_mac_store)', 'cfg(exact_live_queries)', 'cfg(exact_mac_table)', 'cfg(exact_mac_save)', 'cfg(exact_wakelock)', 'cfg(exact_sounds)', 'cfg(exact_root_settings)', 'cfg(exact_watch_state)', 'cfg(exact_orientationlock)', 'cfg(exact_hatches)', 'cfg(exact_shortcuts)', 'cfg(exact_advisory)', 'cfg(exact_app_upload)', 'cfg(exact_app_secrets)', 'cfg(exact_update_script)', 'cfg(exact_app_download)', 'cfg(exact_audio_level)', 'cfg(exact_inset_clip)', 'cfg(exact_text_line_ink)', 'cfg(exact_text_size_limit)', 'cfg(exact_restart_session)', 'cfg(exact_url_results)', 'cfg(exact_share_results)', 'cfg(exact_shared_labels)', 'cfg(exact_route_motion)', 'cfg(exact_list_rotors)', 'cfg(exact_keyboard_context)', 'cfg(exact_tile_reorder)', 'cfg(exact_mac_meter)', 'cfg(exact_app_socket)', 'cfg(exact_hover_look)', 'cfg(exact_focus_look)', 'cfg(exact_image_fade)', 'cfg(exact_module_emissions)', 'cfg(exact_app_library)', 'cfg(exact_app_direct)', 'cfg(exact_app_timers)', 'cfg(exact_app_life)', 'cfg(exact_app_library_secrets)', 'cfg(exact_app_files)', 'cfg(exact_app_background)', 'cfg(exact_app_packages)', 'cfg(exact_app_platform)', 'cfg(exact_app_streams)', 'cfg(exact_app_refresh)', 'cfg(exact_app_sockets)', 'cfg(exact_window_requests)', 'cfg(exact_scene_capture)', 'cfg(exact_check_update)' ] }

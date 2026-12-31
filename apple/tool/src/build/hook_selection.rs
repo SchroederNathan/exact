@@ -51,6 +51,7 @@ impl SwiftHooks {
             self.delete_rows =
                 self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan));
             sources.swift(self.delete_rows, "swift/DeleteDismissal");
+            sources.swift(self.sidebar_lists(), "panes/SidebarSelection");
             sources.swift(self.sidebar_lists(), "panes/SidebarList");
             self.sidebar_counts = self.sidebar_lists()
                 && (dynamic || exact_core_plan::presentation::has_grouped_counts(plan));
@@ -83,10 +84,12 @@ impl SwiftHooks {
         let reloadable = self.resident || dynamic_core;
         let sheets = navigation && selection::route_sheets(plan);
         self.window_host = navigation;
-        self.state_only_scene = (!navigation || self.account_view) && plan.has_restoration_state();
+        self.state_only_scene = (self.local_collection && navigation)
+            || (!navigation || self.account_view) && plan.has_restoration_state();
         self.handoff = plan.publishes_handoff();
         self.restoration_lookup = navigation
             && !self.account_view
+            && !self.local_collection
             && exact_core_plan::native_tables::restoration_resources(plan)
                 .next()
                 .is_some();
@@ -131,6 +134,7 @@ impl SwiftHooks {
         self.route_split = !plan.route_splits.is_empty();
         self.modal_sheets = navigation && reloadable || sheets;
         self.page_grounds = navigation && (reloadable || selection::page_fills(plan));
+        self.inspector_widths = selection::inspector_widths(plan);
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         if sheets && !reloadable {
@@ -155,8 +159,11 @@ impl SwiftHooks {
         self.sheet_stops = self.live_routes()
             || sheets && exact_core_plan::native_tables::limits_sheet_stops(plan);
         self.route_sheet_sizes = plan.sheet_sizes().collect();
-        self.window_split_acceptance =
-            navigation && development && self.route_split && !self.account_view;
+        self.window_split_acceptance = navigation
+            && development
+            && self.route_split
+            && !self.account_view
+            && !self.local_collection;
         self.menu_interactions |= dynamic_core;
     }
 
@@ -174,10 +181,27 @@ impl SwiftHooks {
         self.window_host && self.route_split && self.pane_choice
     }
 
+    pub(crate) fn attach_scene_fixture(
+        &self,
+        app: &str,
+        simulator_checks: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        sources.swift(
+            app == "notebook-scenes"
+                && simulator_checks
+                && self.local_collection
+                && self.account_windows
+                && self.test_identifiers,
+            "tool/tests/origin/Scenes",
+        );
+    }
+
     pub(crate) fn attach_window_sources(&self, sources: &mut Vec<PathBuf>) {
         let root = crate::root();
         sources.swift(
-            self.state_only_scene || (self.window_host && !self.account_view),
+            self.state_only_scene
+                || (self.window_host && !self.account_view && !self.local_collection),
             "restoration/SceneRecord",
         );
         sources.swift(
@@ -193,8 +217,16 @@ impl SwiftHooks {
                 "swift",
                 &["Navigation", "BackStack", "ModalPresent", "PageOrigin"],
             );
+            sources.swift(self.local_collection, "origin/OriginLinks");
             sources.swift(self.back_history, "swift/HistoryPop");
-            sources.swift(!self.account_view, "swift/WindowHost");
+            sources.swift(
+                !self.account_view && !self.local_collection,
+                "swift/WindowHost",
+            );
+            sources.swift(
+                self.local_collection && self.account_windows,
+                "origin/OriginScenes",
+            );
             if self.restoration_lookup {
                 sources.group(
                     "restoration",
@@ -274,6 +306,8 @@ impl SwiftHooks {
         config.header_default = self.header_default;
         config.bar_priority = self.bar_priority;
         config.bar_groups = self.bar_groups;
+        config.uikit.bar_customization =
+            chrome && (reloadable || exact_core_plan::customizable_bar(plan));
         config.bar_placement = self.bar_placement;
         config.bar_axis = self.bar_axis;
         config.back_display = self.back_display;
@@ -296,6 +330,7 @@ impl SwiftHooks {
         let rows = menus && contexts && (reloadable || selection::row_menus(plan));
         sources.swift(rows, "swift/RowPreview");
         swift_sources! { out;
+            config.uikit.bar_customization => [include_str!("../../../bar-customization/Customization.swift")];
             self.accessibility_actions && chrome => [include_str!("../../../accessibility/BarActions.swift")];
             rows && !self.appearance => ["extension SessionView { func independentPaint(_ id: UInt32) -> CALayer? { nil } }\n"];
         }
@@ -321,6 +356,8 @@ impl SwiftHooks {
             chrome && !menus => ["@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n@MainActor @inline(__always) func barMenuFlag(_ host: SessionView, _ id: UInt32) -> UInt32 { 0 }\n"];
             menus => ["@MainActor @inline(__always) func menuHitHook(_ view: UIView, _ hit: UIView?) -> UIView? { menuHit(view, hit) }\n"];
             menus && self.scroll_touch => ["extension ControlMenuButton: SceneTapTarget {}\n"];
+            // `ButtonMenu.swift` names UIKit's button also where every button is a box.
+            menus && !self.button => ["final class SceneButton: UIButton { weak var host: SessionView? }\n"];
             menus => [include_str!("../../../scene/MenuLabels.swift")];
             menus && self.images => [include_str!("../../../scene/MenuImage.swift"), include_str!("../../../swift/MenuSymbol.swift")];
             menus && !self.images => ["@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32, render: Bool) -> (key: String?, image: UIImage?, alternative: String) { (nil, nil, \"\") }\n@inline(__always) func preferMenuImage(_ item: UIMenuElement) {}\n"];
@@ -357,6 +394,7 @@ impl SwiftHooks {
         sources.swift(focus, "accessibility/AccessFocus");
         sources.group("", &selection::element_access(plan, reloadable));
         if self.accessibility_acceptance {
+            sources.swift(true, "accessibility/FlatAccessibility");
             sources.group(
                 "tool/tests/accessibility",
                 &["Checks", "Reading", "Reference", "RotorChecks", "Tree"],
@@ -497,6 +535,7 @@ impl SwiftHooks {
                 | "radio-size"
                 | "system-actions"
                 | "list-menu"
+                | "scroll-status"
                 | "page-turn"
                 | "page-turn-manual"
                 | "page-turn-delay"

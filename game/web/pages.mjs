@@ -4,6 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
 import { presentationPath } from '../dev/presentation.mjs';
 import { validName } from './store.mjs';
+import { glbLimits } from './glb.mjs';
 import { DEVICE_PAGE, deviceSeams } from './device-seams.mjs';
 
 export const CEILING = 160 * 1024;
@@ -99,7 +100,7 @@ export async function readPage(dir) {
   assert(start?.type === 'ArrowFunctionExpression' && !start.async && start.params.map(p => p.name).join() === 'options' && start.body.type === 'ObjectExpression', `${file}'s start is not written options => ({ ... }); fix: write it so, an object of the game's arguments over the page's options`);
   const loose = notAlone(start.body, text);
   assert.deepEqual(loose, [], `${file}'s start does not stand alone: ${loose.join(', ')}; fix: write the value inline, or take it from options (the worker evaluates the object by itself, where only ${ALONE.join(' and ')} are in scope)`);
-  return { ...page, presentation: presentationPath(page), dir, own: !!toml.workspace, wasm: page.package.replaceAll('-', '_'), dist: join(dir, page.dist ?? 'web/dist'), ceiling: TIERS[page.tier].ceiling + (page.store ? STORE : 0) + (page.embed ? EMBED : 0) + (page.devices ? DEVICES : 0), startText: text.slice(start.body.start, start.body.end) };
+  return { ...page, presentation: presentationPath(page), glb: glbLimits(page.glb, file), dir, own: !!toml.workspace, wasm: page.package.replaceAll('-', '_'), dist: join(dir, page.dist ?? 'web/dist'), ceiling: TIERS[page.tier].ceiling + (page.store ? STORE : 0) + (page.embed ? EMBED : 0) + (page.devices ? DEVICES : 0), startText: text.slice(start.body.start, start.body.end) };
 }
 /** A page claims no lower tier than its compiler module's links, before optimization merges or inlines their names. */
 export function assertTierLinks(page, rows) {
@@ -124,7 +125,7 @@ export function pageSeams(sources, game) {
   listen(document, 'resume', () => { frozen = false; visibility(); });\n  ` + setup;
   if (game.away) seams.push(['./host.mjs', 'const resting = () => suspended || document.hidden;', 'const resting = () => suspended || document.hidden || frozen;'], ['./host.mjs', "listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: resting() }).catch(failure); });\n  if (document.hidden || workerOptions.hidden) await request('suspend', { value: document.hidden });", "ready = true; await request('suspend', { value: resting() });"]);
   seams.push(...deviceSeams(sources, game), ...(game.seams ?? []));
-  for (const [id, seam, text] of [...['./host.mjs', './worker.mjs'].flatMap(id => [[id, /\bLOOKS\b/g, String(!!game.looks)], [id, /\bFRAME_RATE\b/g, String(!!game.frameRate)], [id, /\bMULTI_TOUCH\b/g, String(!!game.multiTouch)], [id, /\bMODELS\b/g, String(!!game.models)]]), ...seams]) {
+  for (const [id, seam, text] of [...['./host.mjs', './worker.mjs'].flatMap(id => [[id, /\bLOOKS\b/g, String(!!game.looks)], [id, /\bFRAME_RATE\b/g, String(!!game.frameRate)], [id, /\bMULTI_TOUCH\b/g, String(!!game.multiTouch)], [id, /\bMODELS\b/g, String(!!game.models)], [id, /\bGLB\b/g, String(!!game.glb)]]), ...seams]) {
     if (typeof seam === 'string') assert.equal(sources[id].split(seam).length, 2, `${id} holds no single ${seam}; fix: write the seam once`);
     sources[id] = sources[id].replace(seam, () => text);
   }

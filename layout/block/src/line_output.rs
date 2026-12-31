@@ -4,7 +4,7 @@ use super::*;
 use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
 use exact_layout::no_std_collections::HashMap;
-use exact_text::lines::{Line, PlacedInline, PlacedTextRange, Prepared};
+use exact_text::lines::{Line, PlacedInline, PlacedTextRange, PlainLine, Prepared};
 /// Installed by the first inline line. Block flow without inline content
 /// has no line allocator, interner or coordinate translation to link.
 pub(super) trait PendingLines {
@@ -264,11 +264,118 @@ impl Shifts {
 /// The font's content area relative to the placed baseline (CSS Inline 3 §5).
 fn font_extents(style: &TextStyle, shaper: &mut impl Shaper) -> Result<[U; 2], UnitDiagnostic> {
     let primary = shaper.primary(&style.font);
-    let metrics = shaper.metrics(primary);
+    extents(shaper.metrics(primary))
+}
+fn extents(metrics: FontMetrics) -> Result<[U; 2], UnitDiagnostic> {
     Ok([
         U::saturating_from_f64(-f64::from(metrics.ascent), Rounding::Floor)?,
         U::saturating_from_f64(f64::from(metrics.descent), Rounding::Ceil)?,
     ])
+}
+/// Moves the frame's flow past a line whose top is at `top`.
+fn flow_line(f: &mut MeasuredBlockFrame, top: [U; 2], height: U, baseline: U) {
+    f.adjoins = false;
+    f.has_content = true;
+    f.pending = MarginStrut::default();
+    f.cleared_end_margin = false;
+    f.cursor = LayoutSum::ZERO
+        .add_unit(top[0])
+        .add_unit(top[1])
+        .add_unit(height);
+    let baseline = logical::line_offset(f.space.writing.mode, height, baseline);
+    f.baseline(Some(baseline), Some(baseline), top[0] + top[1]);
+}
+
+/// Writes the only line of a paragraph that starts at `start`: `run`, of a text of `end` bytes
+/// in a face with `metrics`.
+pub(super) fn write_plain(
+    f: &mut MeasuredBlockFrame,
+    ctx: &StepContext<'_>,
+    start: LayoutPoint,
+    line: &PlainLine,
+    run: &ShapedRun,
+    end: usize,
+    metrics: FontMetrics,
+) -> Result<(), UnitDiagnostic> {
+    let edges = extents(metrics)?;
+    flow_line(f, [start.y, Z], line.height, line.baseline);
+    f.width = f.width.max(line.origin + line.used);
+    let origin = point(start.x + line.origin, start.y);
+    let inline_extent = [origin.x, origin.x + line.used];
+    let y = start.y + line.baseline;
+    let mut glyphs = Vec::with_capacity(run.glyphs.len());
+    glyphs.extend(
+        line.glyphs(run, end)
+            .map(|(glyph, source, inline)| LineGlyph {
+                glyph: *glyph,
+                face: run.font.0,
+                source,
+                position: point(start.x + inline, y),
+            }),
+    );
+    f.lines
+        .get_or_insert_with(|| Box::<Pending>::default())
+        .push(LineRecord {
+            bytes: 0..end,
+            source: 0..end,
+            origin,
+            height: line.height,
+            baseline: line.baseline,
+            used: line.used,
+            glyphs,
+            inline_extent,
+            ..Default::default()
+        });
+    let block_extent = edges.map(|edge| line.baseline + edge);
+    publish_overflow(f, ctx, start.y, line.height, block_extent, inline_extent);
+    Ok(())
+}
+
+/// CSS Overflow 3 §2.2 and CSS Inline 3 §5: the line box and its inline content area
+/// contribute separately. End padding follows flow.
+fn publish_overflow(
+    f: &mut MeasuredBlockFrame,
+    ctx: &StepContext<'_>,
+    top: U,
+    height: U,
+    block_extent: [U; 2],
+    [left, right]: [U; 2],
+) {
+    let extent = if block_extent[0] <= block_extent[1] {
+        [block_extent[0].min(Z), block_extent[1].max(height)]
+    } else {
+        [Z, height]
+    };
+    let start = top + extent[0];
+    let parent_padding = f.metrics.padding;
+    if let Some(scroll) = f.scroll_content_mut() {
+        let writing = ctx.tree.style(ctx.node).writing;
+        let padding = logical::flow_sides(writing, parent_padding);
+        let end = top + extent[1].max(height + padding.bottom);
+        scroll.include_flow(
+            point(left, start),
+            LayoutSize {
+                width: right - left,
+                height: end - start,
+            },
+            LayoutSides::default(),
+            LayoutSides {
+                bottom: Z,
+                ..padding
+            },
+            logical::flow_reverse(writing),
+        );
+    } else {
+        f.include_overflow(
+            LayoutRect {
+                x: left,
+                y: start,
+                width: right - left,
+                height: top + extent[1] - start,
+            },
+            LayoutPoint::default(),
+        );
+    }
 }
 /// Marks a place an empty inline box stands before on its line.
 const BOXED: u32 = 1 << 8;
@@ -291,28 +398,15 @@ impl LineOutput {
             line.height = Z;
             line.baseline = Z;
         }
-        if !phantom {
-            f.adjoins = false;
-            f.has_content = true;
-            f.pending = MarginStrut::default();
-            f.cleared_end_margin = false;
-        }
         // A phantom line (CSS 2 §9.4.2: only empty inline boxes) is not in
         // the flow: the cursor and the pending margin stay as they were.
         if !phantom {
-            f.cursor = LayoutSum::ZERO
-                .add_unit(offset.y)
-                .add_unit(line.block)
-                .add_unit(line.height);
+            flow_line(f, [offset.y, line.block], line.height, line.baseline);
         }
         if !placeholders {
             f.width = f.width.max(line.origin + line.used + inline_shift);
         }
         offset.x = offset.x + inline_shift;
-        if !phantom {
-            let baseline = logical::line_offset(f.space.writing.mode, line.height, line.baseline);
-            f.baseline(Some(baseline), Some(baseline), offset.y + line.block);
-        }
         f.lines
             .get_or_insert_with(|| Box::<Pending>::default())
             .push(LineRecord {
@@ -359,51 +453,6 @@ impl LineOutput {
             glyph: 0,
             atomic: 0,
             piece: 0,
-        }
-    }
-
-    fn publish_overflow(&self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) {
-        // CSS Overflow 3 §2.2 and CSS Inline 3 §5: the line box and its
-        // inline content area contribute separately. End padding follows flow.
-        let top = self.offset.y + self.line.block;
-        let extent = if self.block_extent[0] <= self.block_extent[1] {
-            [
-                self.block_extent[0].min(Z),
-                self.block_extent[1].max(self.line.height),
-            ]
-        } else {
-            [Z, self.line.height]
-        };
-        let start = top + extent[0];
-        let [left, right] = self.inline_extent;
-        let parent_padding = f.metrics.padding;
-        if let Some(scroll) = f.scroll_content_mut() {
-            let writing = ctx.tree.style(ctx.node).writing;
-            let padding = logical::flow_sides(writing, parent_padding);
-            let end = top + extent[1].max(self.line.height + padding.bottom);
-            scroll.include_flow(
-                point(left, start),
-                LayoutSize {
-                    width: right - left,
-                    height: end - start,
-                },
-                LayoutSides::default(),
-                LayoutSides {
-                    bottom: Z,
-                    ..padding
-                },
-                logical::flow_reverse(writing),
-            );
-        } else {
-            f.include_overflow(
-                LayoutRect {
-                    x: left,
-                    y: start,
-                    width: right - left,
-                    height: top + extent[1] - start,
-                },
-                LayoutPoint::default(),
-            );
         }
     }
 
@@ -604,7 +653,9 @@ impl LineOutput {
             // placed: the justified ranges and each inline box's edges.
             record.inline_extent = self.inline_extent;
             if !self.placeholders {
-                self.publish_overflow(f, ctx);
+                let top = offset.y + line.block;
+                let (height, extent) = (line.height, self.block_extent);
+                publish_overflow(f, ctx, top, height, extent, self.inline_extent);
             }
         }
         if let Some(a) = line.atomics.get(self.atomic) {

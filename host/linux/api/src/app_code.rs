@@ -134,16 +134,24 @@ pub(super) fn validate(app: &App, p: &Plan) -> Result<(), String> {
     let Some(code) = &app.app_code else {
         return Ok(());
     };
+    #[cfg(feature = "account")]
+    if matches!(&app.payload, Some(Payload::Account(_))) {
+        return Ok(());
+    }
+    let is_device = matches!(&app.payload, Some(Payload::Device(_)));
+    #[cfg(feature = "script")]
+    let is_device = is_device || matches!(&app.payload, Some(Payload::DeviceScript(_, _)));
     if app.world.is_some()
         || app.regions.is_some()
         || app.binding.is_some()
         || app.images.remote()
-        || !streams::only(app, p)
+        || (!is_device && !streams::only(app, p))
         || !exact_core_plan::has_app_sources(p)
         || p.sources.iter().any(|s| {
             let name = p.str(s.name);
             exact_plan::host_owned_source(name)
                 && !matches!(name, "exactPage" | "exactGeometry" | exact_plan::FRAMES)
+                && !(is_device && matches!(name, "exactTime" | "exactViewport"))
                 && !(name == "exactSurface" && app.surfaces.is_some())
                 && !p.split_source(s.name)
         })
@@ -184,7 +192,7 @@ pub(super) fn validate(app: &App, p: &Plan) -> Result<(), String> {
         return Ok(());
     }
     #[cfg(feature = "script")]
-    if let Some(Payload::Script(module)) = &app.payload {
+    if let Some(Payload::Script(module) | Payload::DeviceScript(_, module)) = &app.payload {
         return verify_script(p, module, &code.sources);
     }
     if let Some(missing) =

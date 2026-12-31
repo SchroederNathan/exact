@@ -72,7 +72,7 @@ const APART: &str = r#"component App:
       box width=200 height=60 hover=over("around"):
         box width=200 height=60 hover=over("box"):
           text "Box"
-          box position="fixed" left=200 top=0 width=60 height=60:
+          box position="fixed" left=200 top=0 width=60 height=60 hover=over("near"):
             text "Near"
           box position="fixed" left=200 top=200 width=60 height=60:
             text "Far"
@@ -88,17 +88,23 @@ async fn use_hovers() {
     let mut log = String::new();
     for (place, crossed) in [
         ([180., 20.], "around:in; box:in; "),
-        ([210., 25.], ""),
-        ([190., 20.], ""),
+        ([210., 25.], "near:in; "),
+        ([190., 20.], "near:out; "),
         ([350., 300.], "box:out; around:out; "),
         ([230., 230.], "around:in; box:in; "),
-        ([210., 25.], ""),
-        ([350., 300.], "box:out; around:out; "),
+        ([210., 25.], "near:in; "),
+        ([350., 300.], "near:out; box:out; around:out; "),
+        ([210., 25.], "around:in; box:in; near:in; "),
     ] {
         at(&hand, 0., place, &[]).await;
         log += crossed;
         logs(&hand, &log).await;
     }
+    queued_moves(&hand, [190., 20.], [350., 300.]);
+    log += "near:out; box:out; around:out; ";
+    logs(&hand, &log).await;
+    at(&hand, 0., [230., 230.], &[]).await;
+    logs(&hand, &format!("{log}around:in; box:in; ")).await;
     hand.0.close();
 }
 
@@ -128,6 +134,11 @@ async fn use_trail() {
         log += moved;
         logs(&hand, &log).await;
     }
+    for to in [[220., 80.], [150., 80.]] {
+        queued_moves(&hand, [350., 300.], to);
+        log += "0,0; ";
+        logs(&hand, &log).await;
+    }
     hand.0.close();
 }
 
@@ -137,6 +148,58 @@ fn seeded_a_move_to_a_fixed_child_has_its_length_in_a_real_window() {
     let name =
         "contacts::tests::areas::seeded_a_move_to_a_fixed_child_has_its_length_in_a_real_window";
     in_window(name, contract::compile(APART).unwrap(), use_trail());
+}
+
+/// Keep GTK busy until the pointer has moved twice. The key keeps the moves separate.
+fn queued_moves(hand: &Hand, first: [f32; 2], second: [f32; 2]) {
+    let title = hand.0.title().unwrap();
+    let place = |at| on_surface(hand, at).map(|v| (v.round() as i32).to_string());
+    let ([x, y], [to_x, to_y]) = (place(first), place(second));
+    let window = ["search", "--onlyvisible", "--name", &title];
+    let step = ["mousemove", "--window", "%1", &x, &y, "key", "shift"];
+    let finish = ["mousemove", "--window", "%1", &to_x, &to_y];
+    let mut moves = std::process::Command::new("xdotool");
+    let moves = moves.args(window).args(step).args(finish).status();
+    assert!(moves.unwrap().success());
+}
+
+const NESTED: &str = r#"component App:
+  state log = ""
+  action over(on: bool):
+    log = `${log}outer:${on ? "in" : "out"}; `
+  action point(on: bool, e: PointerEvent):
+    log = `${log}inner:${on ? "in" : "out"} ${round(e.clientX)}; `
+  action move(e: PointerEvent):
+    if e.clientX == 150:
+      log = `${log}move; `
+  view:
+    column width=400 height=400:
+      box width=200 height=60 hover=over pointermove=move:
+        box width=100 height=60 hover=point:
+          text "Inside"
+          box position="fixed" left=250 top=0 width=60 height=60
+      text `Log ${log}.`
+"#;
+
+async fn use_nested() {
+    let hand = Hand::opened("Inside").await;
+    at(&hand, 0., [270., 20.], &[]).await;
+    logs(&hand, "outer:in; inner:in 270; ").await;
+    queued_moves(&hand, [150., 20.], [350., 300.]);
+    logs(
+        &hand,
+        "outer:in; inner:in 270; inner:out 150; move; outer:out; ",
+    )
+    .await;
+    hand.0.close();
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn seeded_a_fixed_child_leaves_before_its_ancestor_hears_the_move() {
+    let name =
+        "contacts::tests::areas::seeded_a_fixed_child_leaves_before_its_ancestor_hears_the_move";
+    in_window(name, contract::compile(NESTED).unwrap(), use_nested());
 }
 
 const EMPTY: &str = r#"component App:

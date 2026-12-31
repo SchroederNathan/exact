@@ -447,7 +447,7 @@ fn competing_resident_stamp_is_refused() {
         ),
     };
     assert!(
-        diagnostic.contains("resident output") && diagnostic.contains("owning session"),
+        diagnostic.contains("another build or development session of this app holds"),
         "{diagnostic}"
     );
     assert_eq!(fs::read(&plan).unwrap(), before);
@@ -460,6 +460,6 @@ fn competing_resident_stamp_is_refused() {
         .err()
         .unwrap()
         .to_string()
-        .contains("owning session"));
+        .contains("development session of this app holds"));
     eprintln!("{diagnostic}");
 }

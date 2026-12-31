@@ -261,3 +261,33 @@ fn a_box_laid_out_twice_in_a_turn_has_the_baseline_that_its_host_has() {
         assert_fresh(page(with_text), &edits);
     }
 }
+
+/// A box with an old baseline gets another root, whose first layout takes the layout of the box as it
+/// is. The root settles to one with the new baseline. That is no fault, as nobody reads it.
+#[test]
+fn a_new_root_around_a_box_with_an_old_baseline_settles() {
+    let moves = |top| node(entry(top), vec![text(style(Display::Block), -1)]);
+    let list = node(flex(FlexDirection::Column), vec![block(vec![moves(5.)])]);
+    let page = node(row(AlignItems::Center), vec![list]);
+    let edits = [Edit::Style(3, entry(0.))];
+    let (mut job, all, ..) = job_after(&in_width(320), &page, &edits, Lay::Edited);
+    job.begin_txn();
+    let root = job.txn_insert(None, page.0.clone());
+    job.txn_reparent(all[1], root, 0);
+    job.txn_remove_begin(all[0]);
+    while !job.txn_remove_step() {}
+    let roots = [(root, in_width(320), Solver::Flex)];
+    let slices = LayoutCheckpoints::default();
+    let mut task = job.txn_revalidate_roots(&roots, &slices);
+    let done = slices.run_to_completion(task.as_mut(), &mut Budget::new(u32::MAX));
+    drop(task);
+    done.unwrap();
+    while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+    let baseline = |job: &LayoutSession| {
+        let list = job.accepted_fragment(all[1]).unwrap();
+        job.arena().get(list).baselines.first
+    };
+    let first = baseline(&job);
+    job.settle();
+    assert_ne!(first, baseline(&job));
+}

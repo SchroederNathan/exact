@@ -3,10 +3,10 @@
 
 use crate::{snapshot, BakeError as PlanBakeError, DataSource, Plan};
 use exact_data_seam::{DataError, Value};
-use exact_library_build::{build_host_library, Host};
+use exact_library_build::{build_host_libraries, Host};
 use exact_library_session::{
     bake::{check_clock_reads, BakeError, Evaluator},
-    load_dynamic_entry,
+    load_dynamic_entry_named,
 };
 use std::{
     collections::BTreeMap,
@@ -104,19 +104,26 @@ fn sdk_root() -> PathBuf {
 fn load_app_code(
     app: &Path,
     plan: &Plan,
-) -> Result<(exact_library_session::DynamicEntry, String), String> {
-    let Some((lang, _)) = exact_library_build::detect_for(app, Host::Hostless)? else {
+) -> Result<(Vec<exact_library_session::DynamicEntry>, String), String> {
+    let langs = exact_library_build::detect_all_for(app, Host::Hostless)?;
+    if langs.is_empty() {
         return Err(format!("no compiled app code file in {}", app.display()));
-    };
-    let plans = if lang == exact_library_build::Language::Rust {
+    }
+    let plans = if langs.iter().any(|(l, _)| l.needs_plans()) {
         Some(crate::app_code_plans(app, Some(plan), None)?)
     } else {
         None
     };
     let root = sdk_root();
-    let built = build_host_library(app, &root, plans.as_ref())?;
-    check_clock_reads(built.language.id(), app, &built.files).map_err(|e| e.to_string())?;
-    let entry = load_dynamic_entry(&built.library)?;
+    let built_all = build_host_libraries(app, &root, plans.as_ref())?;
+    let mut entries = Vec::with_capacity(built_all.len());
+    for built in &built_all {
+        check_clock_reads(built.language.id(), app, &built.files).map_err(|e| e.to_string())?;
+        entries.push(load_dynamic_entry_named(
+            &built.library,
+            built.language.entry_symbol(),
+        )?);
+    }
     let app_id = if !plan.app_id.is_empty() {
         plan.app_id.clone()
     } else {
@@ -125,16 +132,16 @@ fn load_app_code(
             .and_then(|m| m.json["app"]["id"].as_str().map(str::to_owned))
             .unwrap_or_default()
     };
-    Ok((entry, app_id))
+    Ok((entries, app_id))
 }
 
-/// Bakes `plan`'s first frame against the native library compiled from `app`'s `app.rs`, `app.c`,
-/// or `app.swift` on the build machine. Refuses sources that send HTTP requests, read the native
-/// clock, or keep state between calls; Contract clock resources (`exactTime()`, `performanceNow()`)
-/// remain unbaked as in [`crate::bake`].
+/// Bakes `plan`'s first frame against the native library compiled from `app`'s compiled app code
+/// on the build machine. Refuses sources that send HTTP requests, read the native clock, or keep
+/// state between calls; Contract clock resources (`exactTime()`, `performanceNow()`) remain
+/// unbaked as in [`crate::bake`].
 pub fn bake_app_code(app: &Path, plan: Plan) -> Result<Plan, String> {
-    let (entry, app_id) = load_app_code(app, &plan)?;
-    let evaluator = Evaluator::new(entry, &plan).map_err(|e| e.to_string())?;
+    let (entries, app_id) = load_app_code(app, &plan)?;
+    let evaluator = Evaluator::new_all(&entries, &plan).map_err(|e| e.to_string())?;
     let mut data = AppCodeDataSource::new(app_id, &plan, evaluator, false);
     let baked = bake_with_ref_source(plan.clone(), &mut data)?;
     data.finish().map_err(|e| e.to_string())?;
@@ -148,7 +155,7 @@ pub fn bake_app_code_with_entries(
     entries: &BTreeMap<String, snapshot::Entry>,
     plan: Plan,
 ) -> Result<Plan, String> {
-    let (entry, app_id) = load_app_code(app, &plan)?;
+    let (dyn_entries, app_id) = load_app_code(app, &plan)?;
     for (kind, widget_entry) in entries {
         if widget_entry.plan.snapshot_refresh.is_none()
             || snapshot::names_value(&plan, widget_entry)
@@ -158,14 +165,14 @@ pub fn bake_app_code_with_entries(
         let mut refresh_data = AppCodeDataSource::new(
             app_id.clone(),
             &widget_entry.plan,
-            Evaluator::new(entry, &widget_entry.plan).map_err(|e| e.to_string())?,
+            Evaluator::new_all(&dyn_entries, &widget_entry.plan).map_err(|e| e.to_string())?,
             true,
         );
         let one = BTreeMap::from([(kind.clone(), widget_entry.clone())]);
         snapshot::check_refreshes(&one, &mut refresh_data)?;
         refresh_data.finish().map_err(|e| e.to_string())?;
     }
-    let evaluator = Evaluator::new(entry, &plan).map_err(|e| e.to_string())?;
+    let evaluator = Evaluator::new_all(&dyn_entries, &plan).map_err(|e| e.to_string())?;
     let mut data = AppCodeDataSource::new(app_id, &plan, evaluator, false);
     let baked = bake_with_ref_source(plan.clone(), &mut data)?;
     data.finish().map_err(|e| e.to_string())?;

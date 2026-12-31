@@ -730,6 +730,7 @@ dependencies = [
  "exact-route",
  "exact-scene",
  "exact-schema",
+ "exact-slab",
  "exact-stdlib",
  "exact-text",
  "exact-vector",
@@ -1313,13 +1314,18 @@ dependencies = [
 name = "exact-library-build"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "contract-syntax",
  "exact-grants",
  "exact-js-api",
+ "exact-plan",
+ "exact-slab",
  "oxc_allocator",
  "oxc_parser",
  "oxc_span",
+ "serde",
  "serde_json",
+ "sha2",
  "syn 2.0.119",
  "toml",
 ]
@@ -1496,6 +1502,9 @@ version = "0.1.0"
 [[package]]
 name = "exact-slab"
 version = "0.1.0"
+dependencies = [
+ "exact-plan",
+]
 
 [[package]]
 name = "exact-sort"

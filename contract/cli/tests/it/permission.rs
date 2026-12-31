@@ -14,6 +14,7 @@ component App:
       button "Shake" press=ask
       text answer ?? page.platform
 "#;
+const NATIVE: [&str; 5] = ["ios", "android", "macos", "linux", "windows"];
 const ASK: &str = r#"requestPermission("accelerometer", "world")"#;
 
 fn sources(plan: &exact_plan::Plan) -> Vec<&str> {
@@ -60,31 +61,6 @@ fn the_other_calls_of_that_name_keep_their_meaning() {
     assert!(!sources(&plan).contains(&exact_plan::PERMISSION_SEND));
 }
 
-#[test]
-fn desktop_hosts_refuse_the_send_where_it_can_run() {
-    let path = Path::new("app.contract");
-    let refused = |source: &str, host: &str| {
-        let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
-        let errors = contract::check_plan_target(&plan, host, Some(&map), path);
-        let mut errors = errors.err().unwrap_or_default();
-        errors.retain(|e| e.id == "permission-target");
-        errors
-    };
-    let send = format!("    send answer = {ASK}");
-    let guarded = format!("    if page.platform == \"web\":\n  {send}");
-    let guarded = APP.replace(&send, &guarded);
-    assert!(refused(APP, "web").is_empty());
-    for host in ["macos", "linux", "windows"] {
-        let errors = refused(APP, host);
-        let [error] = &errors[..] else {
-            panic!("{host}: {errors:?}");
-        };
-        assert_eq!(error.span.line, 6);
-        assert!(error.message.contains(host) && error.message.contains("`platform`"));
-        assert!(refused(&guarded, host).is_empty(), "{host}");
-    }
-}
-
 /// A web guard leaves the send out of every native plan.
 #[test]
 fn a_build_for_another_host_leaves_out_a_guarded_send() {
@@ -119,7 +95,7 @@ fn a_build_for_another_host_leaves_out_a_guarded_send() {
 }
 
 #[test]
-fn mobile_motion_needs_a_game_for_the_named_canvas() {
+fn native_motion_needs_a_game_for_the_named_canvas() {
     let dir = Folder::new();
     let path = dir.join("app.contract");
     std::fs::write(&path, APP).unwrap();
@@ -129,7 +105,7 @@ fn mobile_motion_needs_a_game_for_the_named_canvas() {
             "worlds": {(name): "exact-game-plant-life"}
         });
         dir.write("app.json", &manifest.to_string());
-        for host in ["ios", "android"] {
+        for host in NATIVE {
             let result = contract::compile_path_ported_for_target(&path, host);
             if name == "world" {
                 let contract::PortCompiled::Ordinary(plan, map) = result.unwrap() else {
@@ -154,7 +130,7 @@ fn mobile_motion_needs_a_game_for_the_named_canvas() {
 fn a_saved_plan_needs_a_game_manifest_to_ask_about_motion() {
     let path = Path::new("app.plan");
     let (plan, map) = contract::compile_path_source_mapped(Path::new("app.contract"), APP).unwrap();
-    for host in ["ios", "android"] {
+    for host in NATIVE {
         for source in [None, Some(&map)] {
             let result = contract::check_plan_target(&plan, host, source, path);
             assert!(
@@ -182,7 +158,7 @@ fn motion_checks_the_canvas_argument_even_when_the_key_names_another_canvas() {
             .replace("world()", &format!("{canvas}()"))
             .replace(ASK, &send);
         std::fs::write(&path, app).unwrap();
-        for host in ["ios", "android"] {
+        for host in NATIVE {
             let result = contract::compile_path_ported_for_target(&path, host);
             if canvas == "world" {
                 result.unwrap();

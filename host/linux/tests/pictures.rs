@@ -448,11 +448,22 @@ fn clipped_picture_keeps_its_source_coordinates() {
         "a hidden picture keeps the solid ground"
     );
     actual.picture(&image, Rect::snap(-2., 0., 12., 8.), clip);
-    for (i, colour) in image.pixels.into_iter().enumerate() {
+    for (i, colour) in image.pixels.iter().copied().enumerate() {
         let cell = Rect::snap((i % 4 * 3) as f32 - 2., (i / 4 * 4) as f32, 3., 4.);
         expected.fill(cell, SQUARE, clip, colour);
     }
     assert_eq!(actual, expected);
+
+    // The two visible pixels straddle the middle of a much wider picture.
+    let mut strip = Frame::new(2, 1, 0xffff_ffff);
+    let wide = Rect {
+        x: -999_999_999,
+        y: 0,
+        w: 2_000_000_000,
+        h: 2,
+    };
+    strip.picture(&image, wide, Clip::to(strip.bounds()));
+    assert_eq!(strip.pixels, [0xff80_8080, 0xffff_ffff]);
 }
 
 #[test]

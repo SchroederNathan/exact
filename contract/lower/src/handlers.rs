@@ -164,7 +164,12 @@ impl Lowerer<'_> {
             );
         }
         let codes = if Ty::list_action(action_param_tys) {
-            self.list_event(tag, ai, a.span, scope, locals)?
+            if tag == "list" && event == "press" {
+                // The selection supplies both the keys and the arm at activation.
+                Vec::new()
+            } else {
+                self.list_event(tag, ai, a.span, scope, locals)?
+            }
         } else {
             self.handler_args(args, scope, locals)?
         };

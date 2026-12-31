@@ -12,9 +12,10 @@ pub fn schema() -> ModuleSchema {
         |target| match target {
             Target::Macos => Some(("SMAppService.mainApp", Some("13.0"))),
             Target::Windows => Some(("Current user Run key", None)),
+            Target::Linux => Some(("XDG autostart entry", None)),
             _ => None,
         },
-        "Use @exact/login-item on Windows or macOS 13 or later. Omit the login setting on this host.",
+        "Use @exact/login-item on Linux, Windows or macOS 13 or later. Omit the login setting on this host.",
     );
     let core = &mut schema.slices[0];
     core.link_unit = "exact_pkg_login_item".into();
@@ -36,4 +37,15 @@ pub fn provider(plan: &exact_plan::Plan, id: &str) -> Result<ModuleSchema, Strin
         )],
         include_bytes!("../../../registry/declarations/login-item.json"),
     )
+}
+
+/// No window opens for a change, and a press in the menu of a status item also counts while the
+/// window is hidden.
+pub fn desktop_provider(plan: &exact_plan::Plan, id: &str) -> Result<ModuleSchema, String> {
+    let mut schema = provider(plan, id)?;
+    for op in &mut schema.operations {
+        op.affinity = ExecutionAffinity::Pool;
+        op.requires_foreground = false;
+    }
+    Ok(schema)
 }

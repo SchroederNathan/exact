@@ -261,12 +261,40 @@ fn an_actor_waits_for_the_peers_close_frame() {
         .unwrap()
         .success());
     let run = |path: &'static str| {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("ws://{}/{path}", listener.local_addr().unwrap());
+        let bind = if matches!(path, "echo" | "drop") {
+            "[::1]:0"
+        } else {
+            "127.0.0.1:0"
+        };
+        let listener = TcpListener::bind(bind).unwrap();
+        let address = listener.local_addr().unwrap();
+        let authority = if path == "drop" {
+            address.to_string()
+        } else {
+            format!("prices.test:{}", address.port())
+        };
+        let scheme = if path == "tls" { "wss" } else { "ws" };
+        let resource = format!("/prices%20now?watch=EUR%2FUSD/{path}");
+        let url = format!("{scheme}://{authority}{resource}");
+        let (connected, accepted) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let mut peer = listener.accept().unwrap().0;
+            connected.send(()).unwrap();
+            if path == "tls" {
+                use std::io::Read;
+                // The server name in the first TLS record must still be the granted name.
+                let mut header = [0; 5];
+                peer.read_exact(&mut header).unwrap();
+                assert_eq!(header[0], 22);
+                let mut hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+                peer.read_exact(&mut hello).unwrap();
+                let name = b"prices.test";
+                assert!(hello.windows(name.len()).any(|bytes| bytes == name));
+                return;
+            }
             let request = Request::read(&mut peer).unwrap();
-            assert_eq!(request.path, format!("/{path}"));
+            assert_eq!(request.header("Host"), Some(authority.as_str()));
+            assert_eq!(request.path, resource);
             assert_eq!(
                 request.header("Authorization"),
                 (path == "echo").then_some("Bearer account-test")
@@ -303,11 +331,20 @@ fn an_actor_waits_for_the_peers_close_frame() {
                 }
             }
         });
-        let output = Command::new(&binary).arg(url).output().unwrap();
+        let output = Command::new(&binary)
+            .arg(url)
+            .arg(address.to_string())
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
+        // A failed TLS attempt also finishes the client if it never reached the listener.
+        accepted
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         server.join().unwrap();
         String::from_utf8(output.stdout).unwrap()
     };
+    assert_eq!(run("tls"), "failed\nreleased\n");
     assert_eq!(run("drop"), "open v2\nfailed\nreleased\n");
     assert_eq!(run("echo"), "open v2\nfailed\nreleased\n");
     assert_eq!(

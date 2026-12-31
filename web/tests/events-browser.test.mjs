@@ -414,7 +414,8 @@ component App:
     const tags = page.getByRole('textbox', {name: 'Tags'});
     await tags.focus();
     for (const [text, value, left] of [['keep', 'keep', 'keep'], ['s', 'keeps', '']]) {
-      await page.keyboard.press('End');
+      // A cancelled cut leaves the word selected. Collapse to its end before appending.
+      if (value !== text) await page.keyboard.press('ArrowRight');
       await page.keyboard.type(text);
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.press('ControlOrMeta+x');

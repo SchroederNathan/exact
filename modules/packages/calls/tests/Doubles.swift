@@ -35,6 +35,8 @@ class CXProvider {
   func setDelegate(_ receiver: CallReceiver, queue: DispatchQueue) {}
   var reports = [(UUID, CXCallUpdate, (Error?) -> Void)]()
   var ended = [UUID]()
+  var updates = [(UUID, CXCallUpdate)]()
+  func reportCall(with id: UUID, updated update: CXCallUpdate) { updates.append((id, update)) }
   func reportNewIncomingCall(
     with id: UUID, update: CXCallUpdate, completion: @escaping (Error?) -> Void
   ) {

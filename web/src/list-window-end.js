@@ -22,7 +22,12 @@ function windowStay(state,rows){
     if(state.publish)state.publish(total,true);else rail.style.height=total+'px';
     const end=windowEnd(state);
     // A reader who moves less than a pixel at a time stays where they are until the end moves.
-    if(end!==state.seenEnd||state.edited)port.scrollTo({top:end,behavior:'instant'});
+    if(end!==state.seenEnd||state.edited)/*exact{*/{
+      // The band that calls this has taken in the rows. The list's own `scrollTo` would start another.
+      state.staying=true;
+      /*}else{*//*}exact*/port.scrollTo({top:end,behavior:'instant'});/*exact{*/
+      state.staying=false;
+    }/*}else{*//*}exact*/
   }
   state.edited=0;
   const end=state.seenEnd=windowEnd(state),y=state.seenAt=port.scrollTop,at=y-(state.inset??0);

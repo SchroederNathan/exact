@@ -116,11 +116,7 @@ impl Descriptor {
     }
 
     pub(super) fn admit(&self, p: &Plan) -> Result<(), String> {
-        if self.abi != 1
-            || !p.mutations.is_empty()
-            || !p.timers.is_empty()
-            || !p.sequences.is_empty()
-        {
+        if self.abi != 1 || !p.timers.is_empty() || !p.sequences.is_empty() {
             return Err("the Linux game provider supports direct HUD actions".into());
         }
         let [surface] = &*p.surfaces else {
@@ -185,6 +181,15 @@ impl Descriptor {
         let code = bytecode::instructions(p.code(action.body))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "invalid HUD action")?;
+        let asks = |i: &bytecode::Instruction| {
+            p.str(exact_plan::StrId(i.args[1] as u32)) == exact_plan::PERMISSION_SEND
+        };
+        if code.iter().any(|i| i.op == Opcode::Send && !asks(i)) {
+            return Err(format!(
+                "In {} a Linux game can send only requestPermission(\"accelerometer\", \"world\")",
+                p.str(action.name)
+            ));
+        }
         if !code.iter().any(|i| i.op == Opcode::Command) {
             return Ok(());
         }
@@ -253,6 +258,13 @@ impl Descriptor {
             let (action, bound, uses) = entry;
             let argument =
                 |id: ArgsId| kind == TypeKind::Number || self.sends(p, p.arg(id).expr, &uses);
+            // `then` supplies the answer to a request for motion, which is always this one here.
+            if bound == 0
+                && !self.accepts("unavailable")
+                && p.mutations.iter().any(|m| m.then == Some(action))
+            {
+                return false;
+            }
             // Another event would supply its own value, such as the text of a field.
             for handler in p.handlers.iter().filter(|h| h.action == action) {
                 if handler.event != exact_plan::EventKind::Press

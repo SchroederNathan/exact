@@ -376,12 +376,15 @@ fn a_page_that_is_drawn_elsewhere_leaves_the_box_of_a_control() {
     column width=160 height=80 background-color="#0000ff":
       column width=20 height=20 background-color="#00ff00"
       input value=note input=edit aria-label="Note" width=100 height=40 background-color="#ff0000" border="4px solid #000000"
+      canvas surface=meter() width=100 height=20 background-color="#00ff00" border="4px solid #000000" position="absolute" left=60 top=0
 "##;
     let host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (160, 80)).unwrap();
     let frame = paint_native(&host.view(), Surface::default(), &mut Elsewhere).frame;
     let pixel = |x, y| frame.pixel(x, y).unwrap();
     assert_eq!((pixel(10, 10), pixel(150, 70)), (0, 0));
     assert_eq!((pixel(2, 40), pixel(50, 40)), (0xff00_0000, 0xffff_0000));
+    // So is that of a view of its own.
+    assert_eq!((pixel(62, 10), pixel(80, 10)), (0xff00_0000, 0xff00_ff00));
 }
 
 #[cfg(feature = "glass")]

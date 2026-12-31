@@ -51,7 +51,7 @@ const SYSTEM: [u32; 2] = [0x0088ffff, 0x0091ffff];
 /// AppKit draws a link and a selection in system colours of their own, not in the tint.
 const APPKIT: bool = cfg!(exact_host_appkit);
 fn background(role: u32, pair: [u32; 2]) -> [u32; 2] {
-    if APPKIT && !cfg!(feature = "uniform") {
+    if APPKIT {
         [role << 8, 0]
     } else {
         pair

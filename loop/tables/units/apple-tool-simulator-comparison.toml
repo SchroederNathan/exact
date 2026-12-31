@@ -1,7 +1,8 @@
 check = """cargo test -p exact-apple-tool --test simulator --test orientationlock -- --ignored --exact --test-threads=1 \
     fixtures::applier_fixtures orientationlock_matches_hostless_masks_and_rotates_both_ways"""
 
-exclusive = ["simulator", "target/skelios/simulator-notes-development"]
+builds = "Compile the catalogue and the core links of each app in its product directory."
+exclusive = ["simulator", "build:apple-session", "target/skelios/simulator-notes-development"]
 
 prebuilt = ["cache:apple-simulator"]
 

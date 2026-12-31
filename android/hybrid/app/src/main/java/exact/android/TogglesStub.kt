@@ -16,6 +16,7 @@ internal fun CanvasHitResult.meet(node: SceneNode) {}
 internal fun SceneState.trackToggle(node: SceneNode) {}
 internal fun SceneState.forgetToggle(node: SceneNode) {}
 internal fun SceneState.turnToggles(nowMs: Long, animated: Boolean) = false
+internal inline fun SceneState.forEachTurn(visit: (SceneNode) -> Unit) {}
 internal fun Canvas.drawToggle(scene: SceneState, node: SceneNode, w: Float, h: Float, paint: Paint) {}
 internal fun CanvasHitResult.pressToggle(
     scene: SceneState,

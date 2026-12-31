@@ -57,6 +57,47 @@ fn design_edits_reclaim_the_previous_projection_at_commit() {
     assert_eq!(reclaims, [0, 3, 4, 5, 6, 7]);
 }
 
+#[test]
+fn removing_a_dialog_exposes_the_one_below_it_then_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  state step = 0
+  action open:
+    showModal("first")
+    showModal("second")
+  action advance:
+    step = step + 1
+  view:
+    column:
+      button "Open" press=open testId="open"
+      button "Save" press=advance testId="page"
+      if step < 2:
+        dialog id="first" aria-label="First":
+          button "Next" press=advance testId="next"
+      if step < 1:
+        dialog id="second" aria-label="Second":
+          button "Remove" press=advance testId="remove"
+      else:
+        text "Removed" id="second"
+"#,
+    );
+    let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
+    engine.open("/").unwrap();
+    let mut press = |id| {
+        let node = find(&mut engine, id);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        engine.run()
+    };
+    assert_eq!(press("open"), Verdict::Accepted);
+    assert_eq!(press("remove"), Verdict::Accepted);
+    assert_eq!(press("page"), Verdict::Dropped);
+    assert_eq!(press("next"), Verdict::Accepted);
+    assert_eq!(press("page"), Verdict::Accepted);
+    assert_eq!(engine.state(&["step".into()]).unwrap(), ["3"]);
+}
+
 /// A design edit must leave menu choices available to the hostless runner.
 #[test]
 fn an_authored_menu_survives_a_design_edit() {

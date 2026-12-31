@@ -14,11 +14,12 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 exact-native-cache = { path = "../js/native-cache" }
 exact-trust = { path = "../trust" }
 ring = "0.17"
 exact-android-tool = { path = "../android/tool" }
-exact-linux-api = { path = "../host/linux/api", features = ["picture-cache","local-photos","transfers","account","script","script-app-code","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities","tray","context-menus","collections","reader","surfaces","videos","event-streams","socket-streams","pasted"] }
+exact-linux-api = { path = "../host/linux/api", features = ["picture-cache","local-photos","transfers","account","script","data-actor","script-app-code","providers","query-motion","activity-compiler","signed-updates","signed-live","page-activities","tray","context-menus","collections","reader","surfaces","videos","event-streams","socket-streams","pasted"] }
 same-file = "1"
 tempfile = "3"
 url = "2"
@@ -28,7 +29,7 @@ exact-module-schema = { path = "../modules/schema" }
 exact-pkg-clipboard = { path = "../modules/packages/clipboard" }
 exact-pkg-local-network = { path = "../modules/packages/local-network" }
 exact-pkg-notifications = { path = "../modules/packages/notifications" }
-contract = { path = "../contract/cli", default-features = false }
+contract = { path = "../contract/cli", default-features = false, features = ["exact-delivery"] }
 contract-lower = { path = "../contract/lower" }
 contract-syntax = { path = "../contract/syntax" }
 exact-delivery = { path = "../delivery" }
@@ -81,6 +82,7 @@ signal-hook = "0.4"
 # toml and serde_json: the operation table is TOML, with each output schema
 # as JSON, read once at build.
 [dev-dependencies]
+exact-apple-keychain = { path = "../apple/keychain" }
 exact-static-web = { path = "../web", features = ["worker-counts"] }
 exact-js-ibex-compile = { path = "../js/ibex-compile" }
 exact-studio-api = { path = "../studio/api" }

@@ -963,6 +963,15 @@ fn remote_notification_is_fixed_in_the_signed_app() {
     assert!(sync.check(&wake).unwrap_err().contains(PUSH_MESSAGE));
     assert_ne!(sync.delivery_capabilities(), wake.delivery_capabilities());
     wake.check(&sync).unwrap();
+
+    // The original delegate sent only data. A plan requiring action cannot run there.
+    let mut old = serde_json::to_value(&sync).unwrap();
+    old["push_wakes"] = serde_json::json!(true);
+    let old: Release = serde_json::from_value(old).unwrap();
+    assert!(!wake
+        .delivery_capabilities()
+        .is_subset(&old.delivery_capabilities()));
+    assert!(old.check(&wake).unwrap_err().contains(PUSH_MESSAGE));
 }
 
 #[test]
@@ -1009,35 +1018,44 @@ fn live_watch_pulse_needs_its_own_companion_even_without_grants() {
 }
 
 #[test]
-fn face_tracking_requires_an_ios_camera_purpose() {
+fn face_tracking_requires_camera_access() {
     let app = App::new();
     let id = "local/face-tracking";
     for (path, source) in install::files("face-tracking").unwrap() {
         app.file(&format!("modules/face-tracking/{path}"), &source);
     }
     let mut doc = serde_json::json!({"packages":[id],"grants":[]});
-    let record = || release_for(&app.0, Target::Ios, "avatar", &[id]);
     app.file("app.json", &doc.to_string());
-    let error = record().unwrap_err();
-    assert!(error.contains("Add media.camera to app.json"), "{error}");
+    let record = |target| release_for(&app.0, target, "avatar", &[id]);
+    let apple = [Target::Ios, Target::Macos];
+    for target in apple {
+        let error = record(target).unwrap_err();
+        assert!(error.contains("Add media.camera to app.json"), "{error}");
+    }
+    for target in [Target::Ios, Target::Macos, Target::Android] {
+        let schema = load(&app.0, id, target).unwrap();
+        let start = &schema.operations[0];
+        assert!(start.requires_user_activation && start.requires_foreground);
+    }
     doc["grants"] = serde_json::json!(["media.camera"]);
+    doc["android"] = serde_json::json!({"permissions":["android.permission.CAMERA"]});
     app.file("app.json", &doc.to_string());
-    assert!(record().unwrap_err().contains("NSCameraUsageDescription"));
+    let android = record(Target::Android).unwrap();
+    assert!(android.grants.contains(&GrantSpec::Capability {
+        name: "media.camera".into()
+    }));
+    for target in apple {
+        assert!(record(target)
+            .unwrap_err()
+            .contains("NSCameraUsageDescription"));
+    }
     doc["apple"] =
         serde_json::json!({"permissions":{"NSCameraUsageDescription":"Animate your avatar."}});
     app.file("app.json", &doc.to_string());
-    record().unwrap();
-    let schema = load(&app.0, id, Target::Ios).unwrap();
-    let start = &schema.operations[0];
-    assert!(start.requires_user_activation && start.requires_foreground);
-    for target in [
-        Target::Macos,
-        Target::Android,
-        Target::Web,
-        Target::Linux,
-        Target::Windows,
-        Target::Tvos,
-    ] {
+    for target in apple {
+        record(target).unwrap();
+    }
+    for target in [Target::Web, Target::Linux, Target::Windows, Target::Tvos] {
         let error = load(&app.0, id, target).unwrap_err();
         assert!(error.contains("startFaceTracking"), "{target:?}: {error}");
     }
@@ -1107,5 +1125,36 @@ fn sharing_a_group_keeps_the_app_receipt_and_the_other_grants_private() {
             .map(|_| GrantSpec::Capability { name: group.into() })
             .collect::<BTreeSet<_>>();
         assert_eq!(row.grants, only_group);
+    }
+}
+
+#[test]
+fn process_speech_needs_playback_and_speech_only_on_mac() {
+    let app = App::new();
+    for (path, source) in install::files("process-speech").unwrap() {
+        app.file(&format!("modules/process-speech/{path}"), &source);
+    }
+    let capture = "device.system-audio-recording";
+    let speech = "speech.recognize";
+    let mut doc = serde_json::json!({
+        "packages":["local/process-speech"],
+        "apple":{"permissions":{"NSAudioCaptureUsageDescription":"Hear the call.",
+        "NSSpeechRecognitionUsageDescription":"Caption the call."}}
+    });
+    let release = || release_for(&app.0, Target::Macos, "meeting", &["local/process-speech"]);
+    for (allowed, missing) in [(capture, speech), (speech, capture)] {
+        doc["grants"] = serde_json::json!([allowed]);
+        app.file("app.json", &doc.to_string());
+        assert!(release().unwrap_err().contains(missing));
+    }
+    doc["grants"] = serde_json::json!([speech, capture]);
+    app.file("app.json", &doc.to_string());
+    release().unwrap();
+    for target in Target::ALL.into_iter().filter(|t| *t != Target::Macos) {
+        let error = load(&app.0, "local/process-speech", target).unwrap_err();
+        assert!(
+            error.contains(capture) && error.contains("macOS"),
+            "{error}"
+        );
     }
 }

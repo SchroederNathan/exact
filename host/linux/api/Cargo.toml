@@ -9,7 +9,8 @@ publish = false
 picture-cache = []
 # Reduce a large JPEG while it decodes. Only a program that reads photos links it.
 local-photos = ["dep:jpeg-decoder"]
-commands = []
+commands = ["field-decorations"]
+field-decorations = []
 # With `commands`, admit `openURL` in an app without an `iframe`.
 web-links = ["exact-core-plan/web-links"]
 # With `commands` or `providers`, admit menus in a window that shows a collection.
@@ -33,15 +34,22 @@ drawing-activities = ["activity-queries"]
 bundled-page = []
 page-activities = ["drawing-activities", "bundled-page"]
 activity-compiler = ["activity-queries", "dep:contract"]
-providers = ["dep:exact-module-schema"]
+saved-pictures = []
+providers = ["saved-pictures", "dep:exact-module-schema"]
 facts = []
 signed-updates = ["facts", "dep:exact-delivery"]
 signed-live = ["facts", "exact-core-plan/gtk-live"]
 queries = ["facts"]
 wall-clock = ["facts", "dep:exact-origin-state"]
 query-clock = ["queries", "wall-clock"]
+# Admit transitions, animations, transforms and gestures in a window with Rust queries.
+query-motion = ["query-clock"]
+# Admit the same in every window, because its program is linked for one app.
+uniform = []
 documents = []
 script = ["dep:exact-js-ibex", "documents"]
+# Admit an app.ts whose `dataActor` keeps a client.
+data-actor = ["script"]
 app-code = []
 script-app-code = ["script", "app-code", "exact-js-ibex/direct"]
 account = ["dep:exact-auth-oauth", "dep:url"]
@@ -76,6 +84,6 @@ zune-jpeg = "0.5.15"
 sha2 = "0.10"
 
 [dev-dependencies]
-exact-linux-api = { path = ".", features = ["local-photos", "pasted", "photos", "queries", "videos"] }
+exact-linux-api = { path = ".", features = ["local-photos", "pasted", "photos", "queries", "signed-live", "signed-updates", "videos"] }
 contract = { path = "../../../contract/cli" }
 tempfile = "3"

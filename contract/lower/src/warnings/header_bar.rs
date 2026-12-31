@@ -611,6 +611,40 @@ pub(super) fn group(node: &Node, styles: &[StyleDecl]) -> bool {
     matches!(part(node, styles), Part::Box)
 }
 
+pub(super) fn customizable(nodes: &[Node], styles: &[StyleDecl], back: Option<&Attr>) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    for node in nodes {
+        match part(node, styles) {
+            Part::Hidden | Part::Heading | Part::Search | Part::Text => continue,
+            Part::Pressable => {}
+            _ => return false,
+        }
+        let Node::Element { tag, attrs, .. } = node else {
+            return false;
+        };
+        if tag != "button" || holds_heading(node, styles) {
+            return false;
+        }
+        if matches!(
+            literal(attrs, "toolbarPlacement"),
+            Some("pinned-trailing" | "overflow")
+        ) {
+            continue;
+        }
+        if has(attrs, "toolbarPlacement")
+            || !literal(attrs, "id").is_some_and(|s| !s.trim().is_empty() && ids.insert(s))
+        {
+            return false;
+        }
+    }
+    // On a pushed route UIKit takes the Back control out of the bar's actions.
+    match back.map(|a| &a.value) {
+        None => !ids.is_empty(),
+        Some(Expr::Str(name, _)) => ids.iter().any(|&id| id != name),
+        Some(_) => ids.len() > 1,
+    }
+}
+
 pub(super) fn toolbar_items(nodes: &[Node], styles: &[StyleDecl]) -> bool {
     nodes.iter().all(|node| match part(node, styles) {
         Part::Box => kids(node).is_empty(),

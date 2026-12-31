@@ -135,6 +135,16 @@ pub(crate) enum ObservedEntry {
     Allows(Solver, alloc::rc::Rc<IntrinsicAnswer>),
 }
 
+/// Whether a box of this style in a container of `parent` leaves its answers to the boxes around it,
+/// as the words of an inline box stand in their lines.
+#[inline]
+pub(super) fn has_no_record(parent: Solver, s: &BoxStyle) -> bool {
+    s.display == Display::Contents
+        || (s.display == Display::Inline
+            && !matches!(s.position, Position::Absolute | Position::Fixed)
+            && !matches!(parent, Solver::Flex | Solver::Grid))
+}
+
 /// Whether the widths `now`, or other limits, are within `limits`.
 pub(crate) fn within(now: MinMaxSizes, limits: MinMaxSizes) -> bool {
     now.min_content <= limits.min_content && now.max_content >= limits.max_content
@@ -301,6 +311,7 @@ impl ObservedEntry {
 /// Inline-2 question list: single- and two-question nodes pay zero heap allocations
 /// before spilling to `Vec`.
 #[derive(Clone, Default)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(crate) enum ObservedQuestions {
     #[default]
     Empty,
@@ -425,6 +436,7 @@ impl ObservedQuestions {
 }
 
 #[derive(Clone)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(crate) struct ObservedNode {
     parent_raw: NodeKey,
     pub(crate) parent_epoch: Epoch,
@@ -655,6 +667,24 @@ impl ObservedNode {
             later: run > caller.run || self.missed == Missed::Later,
         }
     }
+    /// The record of a box that has none, by a parent that asked only for this layout of it, in the
+    /// space that the layout names. It holds the layout twice: in its question, and as accepted.
+    pub(crate) fn first(
+        (parent, parent_epoch, parent_run): (NodeKey, Epoch, u64),
+        (solver, run_serial): (Solver, u64),
+        layout: FragmentId,
+    ) -> Self {
+        let asked = ObservedEntry::Box(CacheKind::Layout, solver, Asked::OWN, layout);
+        Self {
+            parent_raw: parent,
+            parent_epoch,
+            parent_run,
+            run_serial,
+            questions: ObservedQuestions::One(asked),
+            accepted_raw: layout,
+            ..Default::default()
+        }
+    }
     fn miss(&mut self, stands: bool) {
         self.missed = match self.missed {
             Missed::Standing => Missed::Standing,
@@ -697,6 +727,23 @@ impl ObservedNode {
     pub(crate) fn layouts(&self) -> impl Iterator<Item = FragmentId> + '_ {
         self.questions.iter().filter_map(ObservedEntry::layout)
     }
+    /// Lets go of the layouts, where a newer record waits and no question stands. The widths can still
+    /// answer. A layout of the parent that is still cached can come back: its run then has no record
+    /// here.
+    pub(super) fn release_layouts(&mut self, arena: &FragmentArena) {
+        debug_assert_eq!(self.standing, 0);
+        self.parent_run = 0;
+        for entry in core::mem::take(&mut self.questions).iter() {
+            match entry {
+                ObservedEntry::Box(..) => entry.release(arena),
+                widths => self.questions.push(widths.clone()),
+            }
+        }
+        if let Some(id) = self.replace_accepted(None) {
+            arena.release(id);
+        }
+    }
+
     pub(crate) fn release_all(&mut self, arena: &FragmentArena) {
         self.clear_questions(arena);
         if let Some(id) = self.replace_accepted(None) {
@@ -816,6 +863,31 @@ impl crate::job::JobState {
                 .any(|e| e.layout().is_some()))
         .then_some(obs.run_serial)
     }
+
+    /// The serial that a new run of `node` shares with the one whose layouts a measure of the box
+    /// around it still holds. A fast run around `node` names its layout by that serial, so what
+    /// `node` asks its children has to as well.
+    pub(crate) fn joins_standing(&self, tree: &dyn LayoutTree, node: NodeKey) -> Option<u64> {
+        if !self.any_standing {
+            return None;
+        }
+        let obs = self.caches.observation(&node).filter(|o| o.standing != 0)?;
+        // The box that asked can have been removed since, and this one moved to another.
+        let parent = obs.parent().filter(|&parent| tree.contains(parent))?;
+        self.joins(
+            node,
+            &Caller {
+                node: parent,
+                solver: tree.style(parent).display.child_solver(),
+                epoch: tree.epoch(parent),
+                // No run has it: the question comes from a new one.
+                run: u64::MAX,
+                joined: false,
+                earlier: false,
+                measuring: false,
+            },
+        )
+    }
 }
 
 impl crate::job::JobState {
@@ -830,6 +902,13 @@ impl crate::job::JobState {
 
     #[inline(never)]
     fn renew_or_forget(&mut self, tree: &dyn LayoutTree, node: NodeKey) -> bool {
+        // A newer record of a forgotten box can wait, and the check in `observation` would stop at that.
+        // The answer is the same below: since the cache was emptied, it has had only new ones.
+        if cfg!(debug_assertions)
+            && (self.caches.last_observation(&node)).is_some_and(|o| o.held == Held::Forgotten)
+        {
+            return false;
+        }
         let renewed = self.renew_within(tree, node, &mut { RENEWED_CHILDREN });
         if !renewed && self.caches.observation(&node).unwrap().held == Held::Below {
             self.save_observed_for_txn(node);
@@ -1052,12 +1131,6 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
         if let FrameAnswer::Layout(id) = answer {
             self.assert_not_forgotten(node, id);
         }
-        let style_ineligible = |ps: Solver, s: &BoxStyle| {
-            s.display == Display::Contents
-                || (s.display == Display::Inline
-                    && !matches!(s.position, Position::Absolute | Position::Fixed)
-                    && !matches!(ps, Solver::Flex | Solver::Grid))
-        };
         // Fast path for unchanged siblings during a parent re-run: match questions in order
         // and advance `(parent_epoch, parent_run)` via `TxnUndo::ObservedHeader` once all
         // match, avoiding `ObservedNode` cloning and arena refcount churn.
@@ -1071,7 +1144,7 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
                 } = caller;
                 if !caller.measuring
                     && parent_solver != Solver::Columns
-                    && !style_ineligible(parent_solver, self.tree.style(node))
+                    && !has_no_record(parent_solver, self.tree.style(node))
                 {
                     let serial_unchanged = match (kind, answer) {
                         (CacheInput::Box(CacheKind::Layout, _, _), FrameAnswer::Layout(frag)) => {
@@ -1149,10 +1222,7 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
                                             if matched > 0 {
                                                 self.state.txn.pending_obs.remove(&node);
                                             }
-                                            if self.state.txn.active
-                                                && !self.state.txn.inserted(node)
-                                                && !self.state.txn.observed_saved.contains(&node)
-                                            {
+                                            if self.state.txn.saves_observed_field(node) {
                                                 self.state.txn.undo.push(TxnUndo::ObservedHeader {
                                                     key: node,
                                                     parent_epoch: old_epoch,
@@ -1313,7 +1383,7 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
                 let style = tree.style(node);
                 if reads == Reads::More
                     || parent_solver == Solver::Columns
-                    || style_ineligible(parent_solver, style)
+                    || has_no_record(parent_solver, style)
                 {
                     obs.miss(false);
                 }

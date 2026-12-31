@@ -12,6 +12,15 @@ pub struct Placed {
 }
 
 impl Snapshot {
+    /// Moves the top edge of a box up, and what is in the box with it, until a revision has it again.
+    #[cfg(target_os = "linux")]
+    pub fn extend_up(&mut self, node: u32, by: f32) {
+        if let Some(item) = self.items.get_mut(&node) {
+            item.node.y -= by;
+            item.node.height += by;
+        }
+    }
+
     /// Shows a node there until a revision has it again. Whether it was elsewhere.
     pub fn place(&mut self, placed: Placed) -> bool {
         let Placed { node, frame, clip, content } = placed;

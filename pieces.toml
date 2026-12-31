@@ -21,6 +21,7 @@ interface = "app-library/abi/include/exact_library.h"
 ceiling = 2800
 grow = [
   [19178, "Write an app's logic in Rust, C, Swift or Kotlin beside app.contract on the web, iPhone and Android, call it from app.ts, give it typed sources and JSON, and send any number of requests at once."],
+  [48777, "Write app logic in C++, Zig, Laser S and Blood too, give Swift and Kotlin typed sources and packages, and give every language HTTP streams, WebSockets, file transfers, timers, secrets, files, background work and tables shared without a copy."],
 ]
 
 [[piece]]
@@ -885,6 +886,7 @@ grow = [
   [1, "Read a baseline far down a long list as known, and repair checks."],
   [3379, "Run a module's Rust provider, keep one TypeScript client per page, load fonts by script, snap strips and pagers, and send ranges of app files."],
   [7134, "Run app.rs beside app.contract, call it from app.ts, share repeated derives, literals and action bodies, and pause a covered page's task."],
+  [8987, "Run compiled app code beside every other feature, decode pictures the browser cannot read, snap lists of mixed widths, and skip repeated reads and list searches."],
 ]
 
 [[piece]]
@@ -1253,6 +1255,7 @@ grow = [
   [2, "Let a resource ask with a JSON POST on Linux and Windows."],
   [874, "Press Android elements by name, publish and notarize signed Mac updates, and run app.rs beside app.contract on macOS."],
   [5101, "Run app.rs in iPhone and Android apps, save to a development iPhone without a relaunch, drive taps in a private Windows window, and build portable Windows executables."],
+  [6172, "Run app.rs and app.c on Linux and Windows, write Convex shapes from the types app.ts uses and explain mismatches, compare screenshots, and type and drag in Windows tests."],
 ]
 
 [[piece]]
@@ -1360,6 +1363,7 @@ grow = [
   [5, "Show a circular goal gauge on iOS and macOS."],
   [260, "Follow a named view with keyframes, and find the elements and frames that a window shows."],
   [288, "Draw and animate a box's transform list, and move a uniform Android page with the keyboard."],
+  [205, "Report the contact, tool and lock keys of a pointer on Android and Windows, and resume a returning tooltip's fade."],
 ]
 
 [[piece]]
@@ -1503,6 +1507,7 @@ grow = [
   [15, "Report companion link availability and iOS handoff results."],
   [101, "Request background push for sync apps, opt routes into Handoff, and skip hatches of other platforms."],
   [459, "Set up Swift previews on the simulator, sign each declared extension with its own profile, and package the alarm countdown."],
+  [265, "Show an iOS bundle's requirements before signing, and package Swift apps with typed sources and tables."],
 ]
 
 [[piece]]
@@ -2946,6 +2951,7 @@ grow = [
   [70, "Hold every live read of an iOS, macOS or Android app over HTTP/2 or 3."],
   [11637, "Run app.rs, timers and WebSockets beside a page, place Contract children in app-owned views, pass typed App Intent arguments, play route keyframes, show video posters, and save a canvas as a PNG."],
   [16144, "Build WidgetKit extensions from Contract, send requests from compiled app code, keep and draw iPad keyboard focus, select vertical paragraphs, and grow a picture from its thumbnail."],
+  [19787, "Give compiled app code HTTP streams, WebSockets, file transfers, timers, secrets and files, let input methods edit Rust canvases, bind incoming calls to the restored login, and follow a live TypeScript resource across token refreshes."],
 ]
 
 [[piece]]
@@ -3127,6 +3133,7 @@ grow = [
   [10, "Use the test time zone for local dates in app.ts."],
   [1378, "Run Contract tests on an iPhone simulator, and test session timers, sockets and restored states."],
   [1865, "Run compiled app code, MIDI steps and a sign-in in Contract tests, and inspect the running iOS and Mac apps."],
+  [3510, "Test network streams, timers, secrets and files of compiled app code, show each value of a module's stream, and compare screenshots."],
 ]
 
 [[piece]]
@@ -4611,6 +4618,7 @@ grow = [
   [18, "Hold every live read of an iOS, macOS or Android app over HTTP/2 or 3."],
   [4613, "Let a Rust source wake its view, move boxes by viewport units, check departing editors, pause covered tasks, and run an action when a motion ends."],
   [7559, "Schedule sequences by one voice table and by MIDI clock, draw transform lists, reach unmounted rows by the VoiceOver rotor, and give toolbars and grids one Tab stop."],
+  [8897, "Share tables with app code without a copy, pick the first version that fits the width, report pane width, project a custom sidebar, and hide drawers and tooltips at the end of their motion."],
 ]
 
 [[piece]]
@@ -4650,6 +4658,7 @@ grow = [
   [22, "Give Apple catalogue publishers and readers the same Xcode selection."],
   [6, "Check iOS landmarks and stop shortcut tests at the first missed key."],
   [9, "Run every ignored test in the hourly tier."],
+  [465, "Land a change with one command, judged by the main of origin."],
 ]
 
 [[piece]]
@@ -4779,6 +4788,7 @@ grow = [
   [17, "Unlock one protected secret operation per iOS prompt."],
   [883, "Send ranges of app files, run timers and WebSockets in session actors, and reuse unchanged module scans."],
   [1203, "Call functions of app.rs directly from app.ts, and keep web resources live from a session actor."],
+  [1540, "Bundle session actors and web pages with Bun, write Convex shapes from app.ts types, and read a module's stream on Linux and Windows."],
 ]
 
 [[piece]]
@@ -4842,6 +4852,7 @@ grow = [
   [34, "Show an app's widgets on the Android home screen."],
   [109, "Let a person choose what an Android widget shows."],
   [13, "Count the bytes that an app saves in Windows reload tests."],
+  [23, "Observe app.rs in watch apps and widgets."],
 ]
 
 [[piece]]
@@ -4860,6 +4871,7 @@ grow = [
   [10, "Report reduced resource usage to iOS views."],
   [12, "Check pointer recording in other Mac apps and floating video windows."],
   [33, "Share granted app files on iOS and macOS."],
+  [23, "Share an app's own files on Android."],
 ]
 
 [[piece]]
@@ -4894,6 +4906,7 @@ ceiling = 1269
 grow = [
   [78, "Take CSS transform lists on a box."],
   [16, "Draw the accent colour of the app on iOS and macOS."],
+  [2, "Read transform and view box numbers that a sign or point separates."],
 ]
 
 [[piece]]
@@ -4904,6 +4917,7 @@ interface = "tools/browser/paths.mjs"
 ceiling = 400
 grow = [
   [9, "Publish signed Mac updates from source."],
+  [51, "Sign static releases for 30 days and fold staged updates on the web."],
 ]
 
 [[piece]]
@@ -4955,6 +4969,7 @@ grow = [
   [7, "Draw transforms and animations in the canonical renderer."],
   [3, "Draw Markdown in the canonical renderer."],
   [2, "Draw Android animations in the canonical renderer."],
+  [950, "Draw page parts over symbols, videos, lists and text fields, and draw material backgrounds, platform colours and coloured text lines."],
 ]
 
 [[piece]]
@@ -4970,6 +4985,7 @@ grow = [
   [1625, "The uniform renderer shows an Android page as whole frames."],
   [2097, "Draw Linux apps, keep and draw less of a Mac page, and copy pictures that come back."],
   [3247, "Draw Windows apps, show hover, focus and press styles, read large pictures where they were made, and rebuild a changed page in less time."],
+  [8579, "Draw shadows, gradients, dashed and uneven borders and animated SVG, turn and scale boxes on Windows, show Android controls and scroll text fields, and lay out unchanged text once."],
 ]
 
 [[piece]]
@@ -4982,6 +4998,8 @@ grow = [
   [115, "Shape and draw the renderer's text in Exact's fonts."],
   [33, "Fill the outline of a letter in less time."],
   [183, "Draw a letter in less than half the time, and keep each bundled Android font once."],
+  [106, "Read most text from a table of pairs of characters instead of shaping it."],
+  [46, "Divide words with hyphens, and cut a run wherever the shaper allows a break."],
 ]
 
 [[piece]]
@@ -5042,6 +5060,7 @@ grow = [
   [194, "Build the shader canvas for Android."],
   [203, "Save a Rust canvas as a PNG, and draw still shader canvases on iOS and macOS."],
   [203, "Name the module when the Rust bake needs another file, and answer plan resource queries with bounded Wasm."],
+  [24, "Build Windows apps on Arm computers, and keep previews at their declared display settings."],
 ]
 
 [[piece]]
@@ -5074,6 +5093,7 @@ grow = [
   [82, "Keep system colours and conditional SVG shapes on Apple hosts."],
   [10, "Resolve system colours in Mac panels and drawings."],
   [9, "Hide and delay a popover on Linux by its own visibility."],
+  [268, "Play SVG transitions, and draw SVG gradients and clip paths on iOS."],
 ]
 
 [[piece]]
@@ -5179,6 +5199,7 @@ grow = [
   [601, "Scan, compact and sort records on the GPU."],
   [870, "Present the uniform renderer on Linux, select half precision in game shaders, and present Windows games with Vulkan."],
   [5109, "Draw game frames with OpenGL ES 3.1, present the uniform renderer on Windows, and render transparent game views into Metal surfaces."],
+  [615, "Drive Android games with OpenGL ES, write Japanese, Chinese and accents into Rust canvases, and hash shaders by Armv8 instructions."],
 ]
 
 [[piece]]
@@ -5381,6 +5402,7 @@ grow = [
   [145, "Test the nearest colliders first for a ray or a sweep."],
   [403, "Select half precision in shaders, take a shake as a control, and save a canvas as a PNG."],
   [1039, "Present desktop games on their own GPU queue, draw Contract controls on the caller's swap chain, and cap draws by window focus."],
+  [307, "Mount the model preview in an Apple world, and load a converted model into a running world from a web app."],
 ]
 
 [[piece]]
@@ -5436,6 +5458,7 @@ grow = [
   [20, "Register immutable R8 textures for game masks."],
   [244, "Bound texture uploads across device generations, and let shaders select half precision and an early depth test."],
   [194, "Bound geometry uploads at first draw and after a lost device."],
+  [143, "Replace indexed meshes and single-level textures during play."],
 ]
 
 [[piece]]
@@ -5462,6 +5485,7 @@ grow = [
   [-2, "Plan solid batches from occupied sort keys and drop the registered material class mask (LLP 1183.007 L6)."],
   [24, "Retry waiting models after a slot is freed and report a waiting socket only once."],
   [1479, "Load a converted model while the game runs, set morph weights, and turn named joints from game state."],
+  [210, "Replace meshes and textures during play, and load a converted model into a running world."],
 ]
 
 [[piece]]
@@ -5499,6 +5523,7 @@ grow = [
   [10, "Admit virtual motion into the tick sum without granting mouse capture (LLP 1183.008 F5)."],
   [9, "Read pending pipeline hints through the live session after a frame commits."],
   [32, "Take a shake of the phone as a game's control."],
+  [123, "Load a converted model into a running world from a web app."],
 ]
 
 [[piece]]
@@ -5532,6 +5557,7 @@ interface = "game/glb/src/lib.rs"
 ceiling = 3850
 grow = [
   [1558, "Read KTX2 pictures in a GLB, in the bake and while a game runs."],
+  [770, "Keep uploaded model textures compressed on the GPU, and convert a person's own GLB in the browser."],
 ]
 
 [[piece]]
@@ -5590,6 +5616,7 @@ grow = [
   [38, "Give a game every finger on Android and the web."],
   [107, "Take a shake of the phone as a game's control on the web."],
   [2, "Ask for motion access from a Contract button."],
+  [256, "Convert a person's own GLB in the browser, and load it into a running world."],
 ]
 
 [[piece]]
@@ -5609,6 +5636,7 @@ grow = [
   [2, "Reuse frame storage between submissions."],
   [3, "Save completed Apple game turns while the world stays active."],
   [30, "Take a shake of the phone as a game's control."],
+  [243, "Load a converted model into a mounted native world, in bounded steps."],
 ]
 
 [[piece]]
@@ -5683,6 +5711,7 @@ grow = [
   [3, "Draw Android surface glyphs with app and system fonts."],
   [22, "Take a shake of the phone as a game's control on Android."],
   [15, "Request low-latency output for sounds."],
+  [178, "Let game APKs fall back to OpenGL ES."],
 ]
 
 [[piece]]
@@ -5956,6 +5985,7 @@ grow = [
   [5, "Check an item in one column of a grid without the sums for several."],
   [846, "Lay out a grid item once when its row height changes nothing, end edits inside growing items, and do less work on first layouts and resizes."],
   [710, "Size grids with automatic repeats and spanning items on the fast path, lay out wide pages once, and end more edits early."],
+  [1672, "Lay out a short text on one line without a paragraph, take the fast path for absolute boxes in static boxes, and lay out one row after an edit in a grid."],
 ]
 
 [[piece]]
@@ -6000,6 +6030,7 @@ grow = [
   [398, "Read Latin glyphs and advances from Core Text tables."],
   [7, "Skip the full bidi algorithm for joined emoji and soft hyphens."],
   [2, "Build a long paragraph without a copy of each character."],
+  [413, "Lay out a short line from its shaped run, measure the least and preferred width without placing glyphs, and draw small capitals."],
 ]
 
 [[piece]]
@@ -6154,6 +6185,7 @@ grow = [
   [8, "Fit iOS button subtitles and respect a link's pressed style."],
   [281, "Set the distance of an underline, and run a screen's timers in the visit that owns its state."],
   [264, "Measure embedded iOS views and UIKit controls before layout, and scale a custom font from an Apple text style."],
+  [467, "Reuse native page rows, say where runs stand on their lines, and let Apple text styles choose their leading."],
 ]
 
 [[piece]]
@@ -6203,6 +6235,7 @@ grow = [
   [6, "Report the missing serving origin when the data host resolves a declared request."],
   [4, "The request record names a byte range of an app file, with its check, beside the whole file."],
   [56, "Let a Rust data source wake its view."],
+  [45, "Send typed Rust replies directly, and filter nested records in less time."],
 ]
 
 [[piece]]
@@ -6415,6 +6448,7 @@ grow = [
   [5, "Map Rust provider replies directly to JSON."],
   [2548, "Read barcodes and text in still pictures, keep ruby through edits, deliver notification clicks and replies, open Mac apps at login, and read crash reports."],
   [5260, "Show live Apple Watch heart rate, install an iOS alarm module, record presses in other Windows apps, confirm Mac menu commands, and keep drafts per session."],
+  [4539, "Caption a Mac call, run granted command-line tools in Windows apps, install @exact/convex, animate an avatar from the camera, record web video, and check a declared age range on iOS."],
 ]
 
 [[piece]]
@@ -6446,6 +6480,7 @@ grow = [
   [7, "Run an action when a motion ends on the web."],
   [11, "Open and verify an app on the platform its test names."],
   [3, "Admit a Contract button that asks for motion access."],
+  [36, "Admit shortcuts bound to a physical key."],
 ]
 
 [[piece]]
@@ -6481,6 +6516,7 @@ grow = [
   [75, "Tell an app on Android and Linux why an update was refused."],
   [18, "Let a person choose what an Android widget shows."],
   [214, "Request low-latency output for sounds, and encode template SVGs from the command line."],
+  [130, "Try a shorter output path for declared sounds, and refresh a widget from a module's job."],
 ]
 
 [[piece]]
@@ -6723,6 +6759,7 @@ grow = [
   [3, "Open web links with undeclared query parameters on iOS and Android."],
   [396, "Run an action when a motion ends, fetch pictures that need a header, and save restored states for the account."],
   [1760, "Run app.rs beside app.contract, send requests from compiled app code, serve kept secrets and app files to it, and animate transform lists."],
+  [4187, "Give compiled app code HTTP streams, WebSockets, file transfers, timers, secrets and files, and keep one TypeScript store between session resets."],
 ]
 
 [[piece]]
@@ -6892,6 +6929,7 @@ grow = [
   [1, "The uniform renderer shows an Android page as whole frames."],
   [107, "Open verified web links in the running Android app."],
   [1519, "Build app.rs, app.c and app.kt into Android apps, receive Wear OS data while the app is closed, and find faces in still pictures."],
+  [1390, "Build app code in C++, Zig, Laser S and Blood, browse audio and messages in Android Auto, and crop upright portraits."],
 ]
 
 [[piece]]
@@ -6937,6 +6975,7 @@ grow = [
   [15, "Refuse an Apple update that renumbers route settings or canvas worlds."],
   [199, "Publish signed Mac updates from source, and explain why an update was refused."],
   [2, "Offer Save when an edited Mac workspace closes."],
+  [346, "Keep bundled updates working when the delivery stream changes, and check Mac styles before signing."],
 ]
 
 [[piece]]
@@ -6953,6 +6992,7 @@ grow = [
   [8, "Sign in to a Linux app with a user name and password."],
   [8, "Serve sign-in endpoints under a configured path."],
   [35, "Match the service's token request during password sign-in."],
+  [21, "Test a live TypeScript resource across token refreshes."],
 ]
 
 [[piece]]
@@ -7003,6 +7043,7 @@ grow = [
   [6, "Show pictures from declared sources on iOS and macOS."],
   [6, "Forget a kept setting, and copy text beside accounts on Linux."],
   [152, "Keep a signed-in TypeScript client and its store on Apple hosts."],
+  [196, "Follow a live TypeScript resource across token refreshes, and bind incoming iOS calls to the restored login."],
 ]
 
 [[piece]]
@@ -7045,6 +7086,7 @@ grow = [
   [83, "Send Android keyboard edits to the focused GPU canvas."],
   [36, "Host the shader canvas on Android."],
   [243, "Deliver a shake of the phone and hardware keys to games."],
+  [65, "Pass pointer tools, buttons and modifiers to canvases."],
 ]
 
 [[piece]]
@@ -7138,6 +7180,7 @@ ceiling = 360
 grow = [
   [3, "Report password field visibility without accessing the value (LLP 1197 D2)."],
   [1, "Preserve range selections and edits that fit in Windows fields."],
+  [11, "Replace selected text from a toolbar."],
 ]
 
 [[piece]]
@@ -7228,6 +7271,7 @@ grow = [
   [142, "Measure and draw bundled fonts."],
   [160, "Preserve range selections and edits that fit in Windows fields."],
   [9, "Keep spaced letters separate on Android and Windows."],
+  [397, "Draw source, coloured and italic ranges, and edit Markdown in textareas."],
 ]
 
 [[piece]]
@@ -7281,6 +7325,7 @@ grow = [
   [3, "Explain how to omit UIKit tab accessory placement on Windows."],
   [220, "Accept copied local pictures, scaled boxes and the file viewer."],
   [194, "Draw resting 2D transforms, reuse account pictures across launches, and save a Rust canvas as a PNG."],
+  [1122, "Play transitions, keyframes, MP4 and HLS feeds and a part of a video, and open a menu from a button."],
 ]
 
 [[piece]]
@@ -7306,6 +7351,7 @@ grow = [
   [9, "Show pictures downloaded by TypeScript on Windows."],
   [114, "Check Rust provider DLLs, forget a kept setting, and keep the last setting that fits."],
   [608, "Build a portable executable, start a tray app hidden at sign-in, and serve secrets and app files to Rust queries."],
+  [346, "Run app.rs and app.c beside app.contract."],
 ]
 
 [[piece]]
@@ -7534,6 +7580,7 @@ grow = [
   [1, "Send a fixed client identifier to loopback services on Linux and Windows."],
   [719, "Show a granted file in the viewer, draw scaled boxes, and copy local pictures."],
   [3051, "Offer the uniform renderer, save a Rust canvas as a PNG, paste a copied picture, and blur the page beneath a dialog."],
+  [8554, "Let input methods write into Rust canvases, open the file dialog from a file input, play MP4 and HLS feeds, paste text and formatted notes, and show the app badge."],
 ]
 
 [[piece]]
@@ -7988,6 +8035,7 @@ grow = [
   [101, "Open an app's window from another Rust program on Linux."],
   [3758, "Offer the uniform renderer, deliver keydown to focused views, run an action when a motion ends, and show reminders beside accounts."],
   [8229, "Give toolbars and grids one Tab stop, play video, send the pointer to the element a browser would, report the screen's rotation, draw text decorations, and paste pictures."],
+  [22645, "Give compiled app code HTTP streams, WebSockets and file transfers on Linux and Windows, run app.rs and app.c there, keep one TypeScript client per window, take dropped files, and move uniform boxes with gestures and transitions."],
 ]
 
 [[piece]]
@@ -8160,6 +8208,7 @@ grow = [
   [49, "Let a resource ask with a JSON POST on Linux and Windows."],
   [369, "Admit copying beside accounts, turned PNGs, pictures that need a header, and keydown on views."],
   [692, "Admit pasted and account pictures, video and its parts, and live Rust queries beside native modules."],
+  [1821, "Run app.rs and app.c on Linux and Windows, show photos in the colours their files describe, and start a stream at its last quality."],
 ]
 
 [[piece]]
@@ -8934,6 +8983,7 @@ grow = [
   [10, "Hold every live read of an iOS, macOS or Android app over HTTP/2 or 3."],
   [3422, "Save toolbar commands, sign releases with a profile, point popovers at a rectangle, follow the selected file in Quick Look, and match text to layout."],
   [7275, "Show live sidebar destinations, offer Save on close, keep search filters apart from the query, select across paragraphs, restore each window, and build widgets and App Store packages."],
+  [3442, "Project a custom sidebar, review close and quit in Contract, draw text shadows, size windows for Zoom, and run compiled app code beside every other feature."],
 ]
 
 [[piece]]
@@ -8955,6 +9005,7 @@ grow = [
   [1, "Skip a node with a negative tab index when moving keyboard focus."],
   [177, "Bind dialogs in terminal apps and wrap plain text at hyphens."],
   [101, "Keep typing from pressing a control that replaced the field."],
+  [22, "Keep the rows of an inline region that grows."],
 ]
 
 [[piece]]
@@ -9019,6 +9070,7 @@ grow = [
   [1, "Report every pointer, hover, the direction and the visual viewport."],
   [6, "Let several windows share one saved or account collection."],
   [22, "Report the selected clock format in formatLocale."],
+  [3, "Deliver incoming iOS calls before the first layout."],
 ]
 
 [[piece]]
@@ -9056,6 +9108,7 @@ grow = [
   [76, "Build only the items near the screen of a horizontal list on the web."],
   [23, "Locate visible items of horizontal lists in standalone iOS apps."],
   [3, "Find the next scroll anchor while rows are filtered."],
+  [165, "Index the rows of tables shared with app code without a copy."],
 ]
 
 [[piece]]
@@ -9071,3 +9124,27 @@ check = "cargo test -p exact-service-authority -p exact-service-http"
 seeded = "cargo test -p exact-service-authority -p exact-service-http seeded_"
 interface = "services/authority/src/lib.rs"
 ceiling = 1937
+grow = [
+  [1744, "Stream HTTP, transfer files and open WebSockets from compiled app code."],
+]
+
+[[piece]]
+path = "services/timers"
+check = "cargo test -p exact-service-timers"
+seeded = "cargo test -p exact-service-timers seeded_"
+interface = "services/timers/src/lib.rs"
+ceiling = 1000
+
+[[piece]]
+path = "services/secrets"
+check = "cargo test -p exact-service-secrets --all-features"
+seeded = "cargo test -p exact-service-secrets seeded_"
+interface = "services/secrets/src/lib.rs"
+ceiling = 1750
+
+[[piece]]
+path = "services/files"
+check = "cargo test -p exact-service-files"
+seeded = "cargo test -p exact-service-files seeded_"
+interface = "services/files/src/lib.rs"
+ceiling = 600

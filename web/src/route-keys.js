@@ -6,6 +6,6 @@ function routeKey(e){
   if(hosts.length!==1)return;
   const n=hosts[0];
   n._events?.[e.type+':Capture']?.(e);
-  if(!e.cancelBubble&&n.isConnected)n._events?.[e.type+':Listener']?.(e);
+  if(!e.cancelBubble&&n.isConnected)n._events?.[e.type]?.(e);
 }
 if(r===document.body)for(const type of ['keydown','keyup'])r.addEventListener(type,routeKey);

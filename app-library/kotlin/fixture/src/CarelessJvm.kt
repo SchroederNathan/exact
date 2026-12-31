@@ -4,13 +4,15 @@ package exact.notes
 import exact.app.ExactError
 import exact.app.Http
 import exact.app.Kept
-import exact.app.Table
+import exact.app.Platform
+import exact.app.PlatformKind
+import exact.app.RawTable
 import exact.app.Value
-import exact.app.async
 import exact.app.byteLength
+import exact.app.fork
 import exact.app.getByte
 import exact.app.thread
-import exact.app.yield
+import exact.app.yieldTurn
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
@@ -42,7 +44,7 @@ internal suspend fun carelessPlatformCall(
     state: CarelessPlatformState,
     source: String,
     args: List<Value>,
-    tables: List<Table>,
+    tables: List<RawTable>,
 ): Value {
     return when (source) {
         "bg kept thread" -> {
@@ -122,12 +124,33 @@ internal suspend fun carelessPlatformCall(
             Value.Unit
         }
 
+        "platform main" -> {
+            val caller = Thread.currentThread()
+            val (onUi, isAndroid, hasLoader, hasAct) = Platform.mainThread { handles ->
+                val isOther = Thread.currentThread() !== caller
+                arrayOf(
+                    isOther,
+                    handles.kind == PlatformKind.ANDROID,
+                    handles.classLoader != null,
+                    handles.rawActivity != null,
+                )
+            }
+            Value.Record(
+                listOf(
+                    Value.Bool(onUi),
+                    Value.Bool(isAndroid),
+                    Value.Bool(hasLoader),
+                    Value.Bool(hasAct),
+                )
+            )
+        }
+
         "thread checks" -> {
             val entryThread = Thread.currentThread()
             val helperThread = suspendHelper()
-            yield()
+            yieldTurn()
             val afterYieldThread = Thread.currentThread()
-            val childThread = async { Thread.currentThread() }.await()
+            val childThread = fork { Thread.currentThread() }.await()
             Http.get("https://notes.test/").send()
             val afterHttpThread = Thread.currentThread()
             val workerThread = thread { Thread.currentThread() }

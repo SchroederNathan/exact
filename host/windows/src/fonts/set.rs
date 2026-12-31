@@ -212,6 +212,11 @@ impl Set {
         if italic && !face.italic && !has_italic && !tilted {
             font.slant = DWRITE_FONT_STYLE_OBLIQUE;
         }
+        let stretch = unsafe { font.font.GetStretch() };
+        font.font = unsafe {
+            let family = font.collection.GetFontFamily(0)?;
+            family.GetFirstMatchingFont(font.weight, stretch, font.slant)?
+        };
         Ok(font)
     }
 

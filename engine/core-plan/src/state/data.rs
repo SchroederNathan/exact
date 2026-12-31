@@ -412,27 +412,61 @@ pub(super) struct Staging<'a> {
     pub candidate: Candidate<Value>,
     pub affected: BTreeSet<usize>,
     pub questions: BTreeMap<usize, Question>,
+    /// The resources whose answers from before this turn no longer count.
+    pub restarted: BTreeSet<usize>,
     /// See [`visits::Edits::opened`].
     #[cfg(exact_list_selection)]
     pub opened: Vec<Context<Value>>,
 }
 
 impl Staging<'_> {
-    #[cfg(any(exact_data_actor, not(exact_core_product)))]
-    pub fn reset_actor_reads(
+    /// A `reset` can end a person's use of the app, so every resource restarts. A `fenced` window
+    /// restarts most of them after it has read the saved settings (`end_kept`). With `guards`, the
+    /// resources of the route guards show their first value until `ask_guards` has asked for them.
+    pub fn reset<const SELECT: u32>(
         &mut self,
         turn: &mut Turn<'_>,
         demands: &mut BTreeMap<usize, Demand>,
+        fenced: bool,
+        guards: bool,
     ) -> Result<(), CoreFault> {
-        if let Some(data) = &self.state.data {
-            for resource in data.resources().actor_reads() {
-                self.affected.insert(data.binding(resource));
-                if data.resources().is_family(resource) {
-                    demands.insert(resource, Demand::Restart);
-                    continue;
-                }
-                demands.entry(resource).or_insert(Demand::Refresh);
-                // A reset can change accounts even when the gate closes in this turn.
+        let Some(data) = &self.state.data else {
+            return Ok(());
+        };
+        for resource in 0..self.plan.resources.len() {
+            let source = self.plan.str(self.plan.resources[resource].source);
+            if exact_plan::host_owned_source(source) {
+                continue;
+            }
+            let guard = self.state.guards_read(resource);
+            // The actor of an open iterator ends with the reset.
+            if data.resources().is_actor_read(resource)
+                || !guard && !fenced
+                || guard && guards && demands.contains_key(&resource)
+            {
+                demands.insert(resource, Demand::Restart);
+            } else if guard && guards {
+                let first = data.stand_in(resource).clone();
+                self.question::<SELECT>(turn, resource, Question::Unmount(first))?;
+                self.flags(turn, resource, true, false, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Show the first value of each resource that restarts. A keyed or paged one clears itself.
+    pub fn restart(
+        &mut self,
+        turn: &mut Turn<'_>,
+        demands: &BTreeMap<usize, Demand>,
+    ) -> Result<(), CoreFault> {
+        let restarted = demands.iter().filter(|(_, d)| **d == Demand::Restart);
+        let Some(data) = &self.state.data else {
+            return Ok(());
+        };
+        for (&resource, _) in restarted {
+            self.affected.insert(data.binding(resource));
+            if self.restarted.insert(resource) && !data.resources().is_list(resource) {
                 self.value(turn, resource, data.stand_in(resource).clone())?;
             }
         }
@@ -540,7 +574,9 @@ impl Staging<'_> {
         question: Question,
     ) -> Result<(), CoreFault> {
         let data = self.state.data.as_ref().ok_or(CoreFault::InvalidPlan)?;
-        let current = data.question_current(resource, &question);
+        let restarted = self.restarted.contains(&resource) && !data.resources().is_list(resource);
+        let current = data.question_current(resource, &question)
+            && !(restarted && matches!(question, Question::Ask { .. } | Question::Rejected { .. }));
         self.flags(
             turn,
             resource,
@@ -564,7 +600,7 @@ impl Staging<'_> {
             }
             #[cfg(exact_shared_answers)]
             Question::Ask { taken: Some(t), .. } => Some(t.value.clone()),
-            Question::Ask { args, .. } if !data.is_current(resource) => self
+            Question::Ask { args, .. } if !restarted && !data.is_current(resource) => self
                 .state
                 .kept_seed
                 .as_deref()
@@ -765,14 +801,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             seed.remove_resource(&self.plan, index);
         }
     }
-    /// A sibling fence resets guard dependencies and live actor reads in the router turn.
-    /// Identify the other resources before that turn replaces the iterator tickets.
+    /// The resources that a window which hears of a `reset` restarts once it has read the saved
+    /// settings, since the requests carry them. The turn of a fence has restarted the actor's
+    /// reads, and a guard asks for its own.
     pub fn resources_to_restart(&self, _fenced: bool) -> Vec<usize> {
-        let guards = self.state.as_ref().map_or(&[][..], |s| &s.route_guards[..]);
+        let Some(state) = self.state.as_ref() else {
+            return Vec::new();
+        };
         let mut rows: Vec<_> = (0..self.plan.resources.len()).collect();
         rows.retain(|&i| {
             !exact_plan::host_owned_source(self.plan.str(self.plan.resources[i].source))
-                && !guards.iter().any(|g| g.resources.contains(&i))
+                && !state.guards_read(i)
         });
         #[cfg(any(exact_data_actor, not(exact_core_product)))]
         if let (true, Some(data)) = (_fenced, self.data()) {
@@ -782,9 +821,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         rows
     }
 
-    /// Another window called `reset`. Clear and ask again for every resource that
-    /// the fence did not already reset. Sign-out may still be in flight, so do not
-    /// keep answers to these requests.
+    /// Another window called `reset`. Restart every resource that the fence did not. Sign-out may
+    /// still be in flight, so do not keep answers to these requests.
     pub fn end_kept(&mut self, remaining: Option<Vec<usize>>) -> Result<Vec<SlotsId>, ActionError> {
         let rows = remaining.unwrap_or_else(|| {
             if let Some(state) = self.state.as_mut() {
@@ -797,10 +835,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if !DATA || rows.is_empty() {
             return Ok(Vec::new());
         }
-        let mut close = super::turns::refresh_rows(&rows);
-        close.demands.values_mut().for_each(|d| *d = Demand::Close);
-        let mut changed = self.settle_intents(close)?;
-        changed.extend(self.settle_intents(super::turns::refresh_rows(&rows))?);
+        let changed = self.settle_intents(ActionIntents {
+            demands: exact_core::small_map(rows.into_iter().map(|i| (i, Demand::Restart))),
+            ..Default::default()
+        })?;
         let next = self.data().map_or(0, |data| data.next_ticket());
         if let Some(state) = self.state.as_mut() {
             state.kept_from = next;
@@ -825,6 +863,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Whether the answer to `cap` may be kept: no `reset` came after its request.
     pub fn keeps(&self, cap: Capability) -> bool {
         (self.state.as_ref()).is_some_and(|state| cap.ticket() >= state.kept_from)
+    }
+    /// Whether `cap` was issued by the turn of the last `reset` or after it.
+    #[cfg(any(exact_data_actor, not(exact_core_product)))]
+    pub fn follows_reset(&self, cap: Capability) -> bool {
+        (self.state.as_ref()).is_some_and(|state| cap.ticket() >= state.reset_at)
     }
     pub fn work_state(&self, cap: Capability) -> TicketState {
         self.data().map_or(TicketState::Unknown, |d| d.state(cap))
@@ -976,35 +1019,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             #[cfg(feature = "app-modules")]
             &mut core::iter::empty(),
         )
-    }
-
-    #[cfg(feature = "app-modules")]
-    pub fn retry_actor_read(&mut self, index: usize) -> bool {
-        self.settle_intents(super::turns::refresh_rows(&[index]))
-            .is_ok()
-    }
-
-    #[cfg(feature = "app-modules")]
-    pub fn open_actor_read(&mut self, cap: Capability) -> bool {
-        self.data_mut().is_some_and(|d| d.open_actor_read(cap))
-    }
-
-    /// A nonempty iterator already committed its last value and its settled flags.
-    #[cfg(feature = "app-modules")]
-    pub fn finish_actor_read(&mut self, cap: Capability) -> Result<(), ActionError> {
-        use exact_core::door::{CapabilityClass, Completion};
-        if self.next_sample(cap).is_none_or(|n| n <= 1) {
-            return Err(ActionError::MissingRouter);
-        }
-        let completion = Completion {
-            class: CapabilityClass::Resource,
-            seq: None,
-        };
-        self.core
-            .deliver(cap.record(), completion, |_| Ok(()))
-            .map_err(ActionError::Core)?;
-        self.data_mut().unwrap().spent(cap, None, Ok(()));
-        Ok(())
     }
 
     /// The number of the next value for the resource or the member that `cap` belongs to.

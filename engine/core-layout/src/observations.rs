@@ -24,7 +24,16 @@ pub(super) enum Margins {
     Sides([i32; 2]),
 }
 
-#[derive(Clone, Default)]
+/// After this many passes, a page that started with insets starts again from none, so that what it
+/// showed before does not count. After as many again, a box takes what its steps lead to.
+pub(super) const MEASURED_PASSES: usize = 8;
+/// From this pass on, a length that still grows takes all that it can have, which no layout
+/// changes. So each does it once at most, and a turn ends.
+pub(super) const LAST_STEPS: usize = 12;
+/// A page in which one length after another does it shows what it has after this many passes.
+pub(super) const MOST_PASSES: usize = 32;
+
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Depths {
     pub insets: [i32; 5],
     /// What the insets and margins of the box read: for an absolute box, the overlap of its
@@ -32,6 +41,67 @@ pub(super) struct Depths {
     pub place: [i32; 5],
     pub regions: Option<Rc<[[i32; 4]; 5]>>,
     pub margins: Margins,
+    /// Where these are more than the box measures with them. Only a change of this starts the
+    /// evaluation again.
+    seen: Option<Rc<Seen>>,
+}
+
+#[derive(PartialEq)]
+struct Seen {
+    measured: Depths,
+    /// All that the box can have. Without it and the place, a box that its inset keeps out of
+    /// the band would not notice that the band is gone, or that something else moved it.
+    whole: Depths,
+    place: [i64; 4],
+}
+
+impl Depths {
+    /// What a box that reads the same has before anything is measured.
+    fn unmeasured(&self) -> Self {
+        Self {
+            regions: self.regions.is_some().then(Default::default),
+            margins: match self.margins {
+                Margins::Unread => Margins::Unread,
+                _ => Margins::Absent,
+            },
+            ..Self::default()
+        }
+    }
+
+    fn lengths(&mut self) -> impl Iterator<Item = &mut i32> {
+        let regions = self.regions.as_mut().map(|r| Rc::make_mut(r));
+        let sides = match &mut self.margins {
+            Margins::Sides(sides) => &mut sides[..],
+            _ => &mut [],
+        };
+        let insets = self.insets.iter_mut().chain(&mut self.place);
+        insets
+            .chain(regions.into_iter().flatten().flatten())
+            .chain(sides)
+    }
+
+    /// What the box takes after `pass`, in which it had `used` and measured these: at first what
+    /// its steps lead to. After that no length gets smaller, so that the layout settles.
+    fn settle(&mut self, pass: usize, [mut before, mut used, mut whole]: [Self; 3]) {
+        let known = before.lengths().zip(used.lengths()).zip(whole.lengths());
+        for (length, ((before, used), whole)) in self.lengths().zip(known) {
+            let [last, step] = [*used - *before, *length - *used].map(i64::from);
+            *length = if pass > MEASURED_PASSES || last * step < 0 {
+                let all = step > 0 && pass >= LAST_STEPS;
+                (*used).max(*length).max(if all { *whole } else { 0 })
+            } else if step.abs() < last.abs() {
+                let end = i64::from(*used) + step * last / (last - step);
+                end.clamp(0, i64::from(*whole)) as i32
+            } else if last == 0 || step.abs() < 16 {
+                // One step, or steps too small and rounded to tell more.
+                *length
+            } else if step > 0 {
+                *whole
+            } else {
+                0
+            };
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +119,8 @@ pub(super) struct Observations {
     pub(super) owners: BTreeMap<SlotId, OwnerBlock>,
     pub(super) readers: BTreeMap<SlotId, Depths>,
     pub(super) views: BTreeMap<SlotId, ViewRegions>,
+    #[cfg(exact_view_that_fits)]
+    pub(super) versions: crate::versions::Versions,
 }
 
 // An ancestor scroll port stops the walk. A path to the document keeps
@@ -62,6 +134,10 @@ struct AllocationCache<'a> {
 
 impl Observations {
     pub(crate) fn affects(&self, id: SlotId) -> bool {
+        #[cfg(exact_view_that_fits)]
+        if self.versions.affects(id) {
+            return true;
+        }
         self.expansions.contains_key(&id)
             || self.queries.contains_key(&id)
             || self.readers.contains_key(&id)
@@ -375,8 +451,8 @@ impl CoreLayoutDriver {
             .filter(|m| m.kind.is_top_layer())
         {
             if let Some(viewport) = meta.viewport() {
-                let style = self.dialog_viewport(id, meta.root_space().unwrap_or_default());
-                self.job.txn_set_shared_style(viewport, style);
+                let size = self.dialog_size(id, meta.root_space().unwrap_or_default());
+                self.resize_viewport(viewport, size);
             }
             self.releafed.push(id);
         } else if changed_space {
@@ -455,8 +531,9 @@ impl CoreLayoutDriver {
     /// What reaches this box of the side margins of its controller. A
     /// vertical scroll moves neither side. In a horizontal one a page as wide
     /// as the scroll view shows between the view's own sides. Any other box
-    /// there has no fixed place and gets nothing.
-    fn container_margins(&self, state: &Observations, slot: SlotId) -> Margins {
+    /// there has no fixed place and gets nothing. With `full`, what a box between the sides of
+    /// the controller gets.
+    fn container_margins(&self, state: &Observations, slot: SlotId, full: bool) -> Margins {
         let mut id = slot;
         let mut gaps = Some([0, 0]);
         // Each box since the last horizontal scroll view: its width, and the
@@ -501,6 +578,9 @@ impl CoreLayoutDriver {
             let x = i64::from(self.placed_box_offset(id, meta).x.raw());
             let rest = i64::from(whole) - x - width;
             gaps = gaps.map(|[left, right]| [left + x, right + rest]);
+            if full {
+                gaps = Some([0; 2]);
+            }
             #[cfg(exact_mac_margins)]
             if parent.is_none() {
                 if let Some([left, right]) = self.env.as_ref().and_then(|env| env.mac_margins) {
@@ -560,6 +640,8 @@ impl CoreLayoutDriver {
         state.padding.remove(&slot);
         state.readers.remove(&slot);
         state.views.remove(&slot);
+        #[cfg(exact_view_that_fits)]
+        state.versions.forget(slot);
     }
 
     fn changed_depth(
@@ -568,8 +650,10 @@ impl CoreLayoutDriver {
         slot: SlotId,
         alloc: Option<(OwnerBlock, i64, i64)>,
         local_box: Option<(OwnerBlock, i64, i64)>,
-        last_pass: bool,
-    ) -> Option<Depths> {
+        most: [i32; 4],
+        pass: usize,
+        before: &mut BTreeMap<SlotId, Depths>,
+    ) -> Option<(Depths, Option<Depths>)> {
         let old = state.readers.get(&slot)?;
         let node = self.nodes.find(&slot_key(slot))?;
         if !node.participates {
@@ -588,14 +672,15 @@ impl CoreLayoutDriver {
             .env
             .as_ref()
             .map_or(0., |env| (env.keyboard_height - env.keyboard_gap).max(0.));
+        let keyboard = alloc.map_or(0, |(owner, ..)| {
+            let document = (f64::from(keyboard) * 64. + 0.5) as i32;
+            owner.keyboard.unwrap_or(document)
+        });
         let depths = |[left, top, w, h]: [i64; 4]| {
             let mut depths = [0; 5];
             if let Some((owner, _, y)) = alloc {
                 let gap = (i64::from(owner.size.height) - y - top - h).max(0);
-                let units = owner
-                    .keyboard
-                    .unwrap_or_else(|| (f64::from(keyboard) * 64. + 0.5) as i32);
-                depths[4] = (i64::from(units) - gap).max(0) as i32;
+                depths[4] = (i64::from(keyboard) - gap).max(0) as i32;
             }
             if let Some((owner, x, y)) = local_box {
                 depths[..4].copy_from_slice(&owner.overlap(x + left, y + top, w, h));
@@ -603,14 +688,17 @@ impl CoreLayoutDriver {
             depths
         };
         let local = depths([0, 0, w, h]);
-        let absolute = POSITION[usize::from(node.style.position)] == Position::Absolute;
+        let position = POSITION[usize::from(node.style.position)];
+        let floats = matches!(position, Position::Absolute | Position::Fixed);
         let (parent, at) = self.placement_past_tables(node);
+        // Without a positioned ancestor, it is the viewport, which has no slot.
         let around = parent
-            .filter(|_| absolute && !state.owners.contains_key(&slot))
-            .and_then(|key| self.nodes.find(&slot_key(*self.key_to_slot.find(&key)?)));
-        let place = around.map_or(local, |around| {
-            let size = [around.size.width, around.size.height];
-            let [left, top, w, h] = [at.x, at.y, size[0], size[1]].map(|v| i64::from(v.raw()));
+            .filter(|_| floats && !state.owners.contains_key(&slot))
+            .and_then(|key| self.job.accepted_fragment(key))
+            .map(|around| self.job.arena().with(around, |f| f.size));
+        let place = around.map_or(local, |size| {
+            let [left, top, w, h] =
+                [at.x, at.y, size.width, size.height].map(|v| i64::from(v.raw()));
             depths([-left, -top, w, h])
         });
         // A scroll view consumes its owner's overlap. Its children still have
@@ -629,15 +717,12 @@ impl CoreLayoutDriver {
             .regions
             .as_deref()
             .is_some_and(|previous| *previous != regions);
-        // A centered box moves its own sides as its padding grows. Where that
-        // takes too many passes, the box keeps the margins it has.
-        let margins = match old.margins {
-            kept if last_pass || kept == Margins::Unread => kept,
-            _ => self.container_margins(state, slot),
+        let margins = |full| match old.margins {
+            Margins::Unread => Margins::Unread,
+            _ => self.container_margins(state, slot, full),
         };
-        let moved = old.insets != local || old.place != place;
-        (changed || moved || old.margins != margins).then(|| Depths {
-            margins,
+        let measured = Depths {
+            margins: margins(false),
             insets: local,
             place,
             regions: if changed {
@@ -645,7 +730,47 @@ impl CoreLayoutDriver {
             } else {
                 old.regions.clone()
             },
-        })
+            seen: None,
+        };
+        if old.seen.is_none() && *old == measured {
+            return None;
+        }
+        let [top, right, bottom, left] = most;
+        let band = [top, right, bottom, left, keyboard];
+        let whole = Depths {
+            margins: margins(true),
+            insets: band,
+            place: band,
+            regions: (old.regions.is_some()).then(|| {
+                let owner = alloc.map(|(owner, ..)| owner.regions.unwrap_or([owner.band; 5]));
+                Rc::new(owner.unwrap_or_default())
+            }),
+            seen: None,
+        };
+        let place = local_box.map_or([0, 0, w, h], |(_, x, y)| [x, y, w, h]);
+        let seen = Seen {
+            measured,
+            whole,
+            place,
+        };
+        if old.seen.as_deref() == Some(&seen) {
+            return None;
+        }
+        let measured = seen.measured.clone();
+        if pass + 1 == MEASURED_PASSES {
+            before.insert(slot, old.clone());
+        }
+        if pass < MEASURED_PASSES {
+            return Some((measured, None));
+        }
+        let mut next = measured.clone();
+        let before = before.get(&slot).unwrap_or(old).clone();
+        next.settle(pass, [before, old.clone(), seen.whole.clone()]);
+        if pass == MEASURED_PASSES {
+            return Some((measured, Some(next)));
+        }
+        next.seen = (next != measured).then(|| Rc::new(seen));
+        Some((next, None))
     }
 
     pub(super) fn placed_box_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
@@ -762,7 +887,8 @@ impl CoreLayoutDriver {
         slices: &LayoutCheckpoints,
         dirty_emit: &mut Vec<SlotId>,
         released: &mut BTreeMap<SlotId, u8>,
-        last_pass: bool,
+        before: &mut BTreeMap<SlotId, Depths>,
+        pass: usize,
     ) -> Result<bool, CoreFault> {
         let Some(state) = self.observations.as_ref().filter(|s| {
             !s.expansions.is_empty()
@@ -779,8 +905,12 @@ impl CoreLayoutDriver {
         for (&id, &old) in &state.expansions {
             slices.charge().await;
             let (alloc, path) = self.allocation(state, id, &mut cache, slices).await;
+            let most = path.most(alloc);
             let local = path.resolve(alloc);
-            let mut new = self.expansion_at(state, id, old, local)?;
+            let mut new = old;
+            if pass < LAST_STEPS {
+                new = self.expansion_at(state, id, old, local)?;
+            }
             // If crediting padding moves the edge clear and releasing it
             // restores contact, keep that padding in flow. The retry belongs
             // to this flush only. Preserve the decision while contact lasts.
@@ -795,7 +925,7 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            let depth = self.changed_depth(state, id, alloc, local, last_pass);
+            let depth = self.changed_depth(state, id, alloc, local, most, pass, before);
             if old != new || depth.is_some() {
                 changed.push((id, Some(new), depth));
             }
@@ -804,8 +934,9 @@ impl CoreLayoutDriver {
             slices.charge().await;
             if !state.expansions.contains_key(&id) {
                 let (alloc, path) = self.allocation(state, id, &mut cache, slices).await;
-                if let Some(depth) =
-                    self.changed_depth(state, id, alloc, path.resolve(alloc), last_pass)
+                let most = path.most(alloc);
+                let local = path.resolve(alloc);
+                if let Some(depth) = self.changed_depth(state, id, alloc, local, most, pass, before)
                 {
                     changed.push((id, None, Some(depth)));
                 }
@@ -827,7 +958,7 @@ impl CoreLayoutDriver {
                     next = [credit(x, left), credit(end, right)];
                 }
             }
-            if old != next {
+            if old != next && pass < LAST_STEPS {
                 margins.push((port, next));
             }
         }
@@ -842,7 +973,7 @@ impl CoreLayoutDriver {
                 self.settled_padding(list).map(|p| p.0).unwrap_or_default(),
             );
             let next = [(l - left).max(0), (r - right).max(0)];
-            if old != next {
+            if old != next && pass < LAST_STEPS {
                 readable.push((list, next));
             }
         }
@@ -868,31 +999,72 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            // Only report an edge the reader actually consumed. Wrapping can
-            // change its right overlap even when only the top drove its width.
-            let _depths = depth.and_then(|new| {
-                let after = new.insets;
-                let old = state.readers.insert(id, new)?;
-                last_pass.then_some((old.insets, after))
-            });
-            exact_core::layout_diagnostics! { self.inset_changes.reads = 0; }
+            let (now, next) = depth.unzip();
+            if let Some(now) = now {
+                state.readers.insert(id, now);
+            }
             if self.restyle_slot(id)? {
                 dirty = true;
-                exact_core::layout_diagnostics! {
-                    if let Some((before, after)) = _depths {
-                        for edge in 0..before.len() {
-                            let read = self.inset_changes.reads & (1 << edge) != 0;
-                            if read && before[edge] != after[edge] {
-                                self.inset_changes.changes.push(
-                                    (id, edge, before[edge], after[edge])
-                                );
-                            }
-                        }
-                    }
+                // The box has not settled with what it measures.
+                if let Some(next) = next.flatten() {
+                    let state = Rc::make_mut(self.observations.as_mut().unwrap());
+                    state.readers.insert(id, next);
+                    self.restyle_slot(id)?;
                 }
             }
         }
         Ok(dirty)
+    }
+
+    /// Whether a box starts the turn with insets or margins from the one before.
+    pub(super) fn starts_measured(&self) -> bool {
+        let mut readers = self.observations.iter().flat_map(|s| s.readers.values());
+        readers.any(|r| *r != r.unmeasured())
+    }
+
+    /// Takes back all that the boxes measured, as on a page that opens.
+    pub(super) fn start_again(&mut self) -> Result<(), CoreFault> {
+        let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
+        for reader in state.readers.values_mut() {
+            *reader = reader.unmeasured();
+        }
+        for expansion in state.expansions.values_mut() {
+            *expansion = Expansion {
+                policy: expansion.policy,
+                ..Default::default()
+            };
+        }
+        let slots = state.readers.keys().chain(state.expansions.keys());
+        for slot in slots.copied().collect::<Vec<_>>() {
+            self.restyle_slot(slot)?;
+        }
+        Ok(())
+    }
+
+    exact_core::layout_diagnostics! {
+        /// Records the insets that a box reads and that are more than it measures with them, by a
+        /// pixel or more. Its other edges can differ too.
+        pub(super) fn note_unsettled(&mut self) -> Result<(), CoreFault> {
+            let readers = self.observations.iter().flat_map(|state| &state.readers);
+            let held = readers.filter_map(|(&id, r)| {
+                let measured = &r.seen.as_deref()?.measured;
+                Some((id, [(r.insets, measured.insets), (r.place, measured.place)]))
+            });
+            for (id, held) in held.collect::<Vec<_>>() {
+                self.inset_changes.reads = 0;
+                self.restyle_slot(id)?;
+                for edge in 0..5 {
+                    let more = held.iter().find(|(has, measures)| has[edge] - measures[edge] >= 64);
+                    if let Some((has, measures)) = more
+                        .filter(|_| self.inset_changes.reads & (1 << edge) != 0)
+                    {
+                        let change = (id, edge, has[edge], measures[edge]);
+                        self.inset_changes.changes.push(change);
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 

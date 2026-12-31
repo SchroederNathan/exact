@@ -418,6 +418,9 @@ fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     let (dir, plan) = compile_ios_plan(anchored);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     assert!(!crate::selection::appearance(&plan));
+    let custom = anchored.replace("popovertarget=", "appearance=\"none\" popovertarget=");
+    let (dir, plan) = compile_ios_plan(&custom);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
     for role in ["status", "alert"] {
         let panel = anchored.replace("popover=", &format!("role=\"{role}\" popover="));
         let (dir, plan) = compile_ios_plan(&panel);
@@ -1456,4 +1459,28 @@ fn keyboard_context_needs_an_app_owned_text_editor() {
             "{view}"
         );
     }
+}
+
+#[test]
+fn ios_explains_visibility_keyframe_conflicts() {
+    let (dir, plan) = compile_ios_plan(
+        r#"keyframes fadeAway:
+  from visibility="visible"
+  to visibility="hidden"
+component App:
+  view:
+    column:
+      text "x" visibility="visible" animation="fadeAway 600ms both"
+"#,
+    );
+    let refused = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.key.as_deref() == Some("value.style.animation")
+                && r.guidance
+                    .as_deref()
+                    .is_some_and(|g| g.contains("Remove") && g.contains("visibility"))),
+        "{refused:?}"
+    );
 }

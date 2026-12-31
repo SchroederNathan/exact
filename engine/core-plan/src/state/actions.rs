@@ -81,7 +81,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         #[cfg(exact_list_selection)]
         if const { SELECT & crate::WINDOWS != 0 }
             && kind == EventKind::Press
-            && self.row_selection(target).is_some_and(|row| row.editing())
+            && self
+                .row_selection(target)
+                .is_some_and(|row| row.handles_press())
         {
             return true;
         }
@@ -104,12 +106,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         target: SlotId,
         mouse: impl FnOnce() -> Option<Value>,
     ) -> Result<(ActionsId, Vec<Value>, Context<Value>), ActionError> {
-        #[cfg(exact_list_selection)]
-        if const { SELECT & crate::WINDOWS != 0 } {
-            if let Some(row) = self.row_selection(target).filter(|row| row.editing()) {
-                return Ok(self.press_row(&row, mouse()));
-            }
-        }
         let (action, mut args, context) = self.invocation(target, EventKind::Press, None)?;
         let params = self.plan.action(action).params;
         if args.len() < params.len as usize {
@@ -134,7 +130,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn keyboard_press(&self, target: SlotId) -> Value {
         let record = mouse_record(0, 0., 0., 0., [0.; 2]);
         if crate::EVENT_FACTS {
-            with_facts(record, self.press_facts(target, None))
+            with_facts(record, self.press_facts(|| Some(target), None))
         } else {
             record
         }
@@ -155,12 +151,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn dispatch_terminal_key(
         &mut self,
         target: SlotId,
+        event: EventKind,
         chord: &str,
         record: impl FnOnce() -> Value,
     ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(None, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, EventKind::Key, None)?;
+            let (action, mut args, context) = s.invocation(target, event, None)?;
             args.push(Value::str(chord));
             if args.len() < s.plan.action(action).params.len as usize {
                 args.push(record());

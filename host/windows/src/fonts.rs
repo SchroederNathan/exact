@@ -5,6 +5,8 @@ mod set;
 
 use exact_plan::Plan;
 use std::collections::BTreeMap;
+#[cfg(all(windows, feature = "uniform"))]
+use windows::Win32::Graphics::DirectWrite::IDWriteFont;
 
 /// What the declared faces and the plan's `font-family` lists draw with.
 pub struct Fonts {
@@ -42,6 +44,28 @@ impl Fonts {
         size: f32,
     ) -> windows::core::Result<exact_windows_editor::tsf::FontList> {
         self.set.list(stack, weight, italic, size)
+    }
+}
+
+/// The uniform renderer draws the page's text in the same fonts (LLP 1172.023.007 D4).
+#[cfg(all(windows, feature = "uniform"))]
+impl exact_uniform_windows::Packed for Fonts {
+    fn lead(
+        &self,
+        (stack, weight, italic, size): exact_uniform_windows::Asked,
+    ) -> windows::core::Result<IDWriteFont> {
+        let list = self.list(stack, weight, italic, size)?;
+        Ok(list.lead().font.clone())
+    }
+
+    fn parts(
+        &self,
+        (stack, weight, italic, size): exact_uniform_windows::Asked,
+        text: &str,
+    ) -> windows::core::Result<Vec<exact_uniform_windows::TextPart>> {
+        let list = self.list(stack, weight, italic, size)?;
+        let parts = list.parts(text).into_iter();
+        Ok(parts.map(|(part, font)| (part, font.cloned())).collect())
     }
 }
 
@@ -95,5 +119,87 @@ mod tests {
         assert_eq!(pick(650, false), Some(0));
         assert_eq!(pick(400, true), Some(1));
         assert_eq!(nearest([].into_iter(), 400, false), None);
+    }
+
+    /// The width of a text in the app's font at 64 pixels, how many fonts it has, and the edges of what
+    /// the renderer draws of its first letter.
+    #[cfg(all(windows, feature = "uniform"))]
+    fn drawn(weights: &str, weight: u16, text: &str) -> (f32, usize, [f32; 2]) {
+        use exact_layout::{FontId, FontStyle, Lang, ShapeRequest, Shaper};
+        use exact_uniform_windows::{letter, shaper, Drawn, LetterKey};
+        let folder = tempfile::tempdir().unwrap();
+        let [page, font] = ["app.contract", "assets/a.ttf"].map(|name| folder.path().join(name));
+        std::fs::create_dir(folder.path().join("assets")).unwrap();
+        let inter = "../../web/tests/fixtures/InterVariable.ttf";
+        std::fs::copy(inter, &font).unwrap();
+        let body = "    text \"a\" font-family=\"Inter, monospace\"\n";
+        let source = format!("font \"Inter\"{weights}\n\ncomponent App:\n  view:\n{body}");
+        std::fs::write(&page, source).unwrap();
+        let plan = contract::compile_path(&page).unwrap();
+        let files = [("assets/a.ttf".to_owned(), std::fs::read(font).unwrap())];
+        let fonts = super::Fonts::read(&plan, files.into()).unwrap();
+        let mut shaper = shaper(Some(std::sync::Arc::new(fonts)));
+        let style = FontStyle {
+            font: FontId::custom_stack(8, false).at_size(64.),
+            size: 64.,
+            weight,
+            ..Default::default()
+        };
+        let (mut wide, mut edges) = (0., [f32::MAX, f32::MIN]);
+        let parts = shaper.fallback(text, &style, Lang(0));
+        for (target, font) in parts.iter().rev().cloned() {
+            let run = shaper.shape(&ShapeRequest {
+                paragraph: text,
+                shared: None,
+                context: 0..text.len(),
+                target,
+                font,
+                features: Default::default(),
+                level: Default::default(),
+                script: Default::default(),
+                lang: Lang(0),
+            });
+            assert!(run.glyphs.iter().all(|glyph| glyph.id != 0), "{text}");
+            wide += run.glyphs.iter().map(|glyph| glyph.advance).sum::<f32>();
+            let key = LetterKey {
+                face: run.font.0,
+                size: 64f32.to_bits(),
+                glyph: run.glyphs[0].id as u16,
+            };
+            let Some(Drawn::Form(form)) = letter(key) else {
+                panic!("{text} is not drawn");
+            };
+            edges = form
+                .iter()
+                .fold([f32::MAX, f32::MIN], |[left, right], part| {
+                    use exact_vector::record::Seg;
+                    match *part {
+                        Seg::Move(x, _) | Seg::Line(x, _) | Seg::Cubic(.., x, _) => {
+                            [left.min(x), right.max(x)]
+                        }
+                        Seg::Close => [left, right],
+                    }
+                });
+        }
+        (wide, parts.len(), edges)
+    }
+
+    #[cfg(all(windows, feature = "uniform"))]
+    #[test]
+    fn seeded_the_uniform_renderer_measures_and_draws_in_the_apps_font() {
+        let whole = " = \"assets/a.ttf\"";
+        // Core Text gives this text 201.6 and 216.1 in the same file, at an optical size of 32.
+        for (weight, wide) in [(400, 201.6), (700, 216.1)] {
+            let (measured, parts, _) = drawn(whole, weight, "1:22:00");
+            assert!((measured - wide).abs() < 0.5, "{weight}: {measured}");
+            assert_eq!(parts, 1);
+        }
+        // The next family has what the first lacks, and the system has the rest.
+        assert_eq!(drawn(whole, 400, "a\u{256c}字").1, 3);
+        // A file with one weight stands for the heavier ones too, which are drawn a 32nd of the size wider.
+        let (light, _, [left, right]) = drawn(":\n  400 = \"assets/a.ttf\"", 400, "I");
+        let (bold, _, [from, to]) = drawn(":\n  400 = \"assets/a.ttf\"", 700, "I");
+        assert_eq!(light, bold);
+        assert!((to - from - (right - left) - 2.).abs() < 0.01);
     }
 }

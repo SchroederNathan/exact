@@ -130,6 +130,17 @@ fn admission_refusal_maps_back_to_source_location_and_hints_dynamic_indexing() {
 }
 
 #[test]
+fn a_line_has_the_place_of_its_first_word() {
+    let bundle = "function run() {\n\u{a0} x();\n}\n";
+    // The second line starts with a mapping to line 1, and its first word has one to line 2.
+    let map = r#"{"version":3,"sources":["app.ts"],"mappings":"AAAA;AAAA,EACE,CAAC"}"#;
+    let lines: Vec<_> = bundle.split_inclusive('\n').collect();
+    let (_, places) = super::decode_line_origins(map, &lines, &["app.ts"]).unwrap();
+    let second = places[1].as_ref().unwrap();
+    assert_eq!((second.line, second.col), (2, 3));
+}
+
+#[test]
 fn local_browser_names_are_not_host_access() {
     let map = r#"{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}"#;
     let admit =

@@ -60,15 +60,14 @@ extension ExactMacAppDelegate {
       let element = NSAccessibility.unignoredDescendant(of: row) as? NSAccessibilityProtocol
       return element?.accessibilityCustomActions()?.map(\.name) ?? []
     }
-    check(
-      offered("B") == ["Archive", "Copy Cards", "Cut Cards", "Flag"], "row B offers \(offered("B"))"
-    )
+    let shared = ["File", "Copy Cards", "Cut Cards"]
+    check(offered("B") == shared, "row B offers \(offered("B"))")
     window.becomeKey()
     let menus = host.menuHostStorage as! MacMenuHost
     let edit = NSApp.mainMenu!.items.compactMap(\.submenu).first {
-      $0.item(withTitle: "Archive") != nil
+      $0.item(withTitle: "File") != nil
     }!
-    let archive = edit.item(withTitle: "Archive")!
+    let archive = edit.item(withTitle: "File")!
     let remove = edit.item(withTitle: "Remove")!
     func open() { edit.delegate!.menuWillOpen!(edit) }
     func close() { edit.delegate!.menuDidClose!(edit) }
@@ -164,12 +163,16 @@ extension ExactMacAppDelegate {
     expect(" remove Y", "the second list's item")
     shortcut()
     expect(" remove Y", "the second list's shortcut")
+    edit.update()
+    check(!archive.isEnabled, "AppKit dimmed the first list’s command")
     click("B", "B/Y/")
     shortcut()
     expect(" archive B", "the first list's shortcut")
 
     // The menu bar can show a list's menu as a submenu.
     let more = NSApp.mainMenu!.items.compactMap { $0.submenu?.item(withTitle: "More") }[0].submenu!
+    let sort = NSApp.mainMenu!.items.compactMap { $0.submenu?.item(withTitle: "Sort By") }.first
+    check(sort?.submenu?.items.map(\.title) == ["Date"], "another component’s menu")
     let below = more.item(withTitle: "Remove")!
     more.delegate!.menuWillOpen!(more)
     check(!below.isEnabled, "a submenu without its list")
@@ -202,18 +205,43 @@ extension ExactMacAppDelegate {
     expect(" ArrowDown archive C", "a shortcut behind a key")
 
     // A context click beside the rows takes the selection.
-    func contextMenu() -> NSMenu {
-      check(host.triggerContextMenu(for: find("cards")!, at: .zero), "no context menu")
+    func contextMenu(_ target: String = "cards") -> NSMenu {
+      check(host.triggerContextMenu(for: find(target)!, at: .zero), "no context menu")
       until("the context menu") { menus.activeContextMenu != nil }
       return menus.activeContextMenu!
     }
+    for name in ["Right", "Left"] {
+      let file = contextMenu(name)
+      check(file.items.first?.title == "File row", "menu of \(name)")
+      file.performActionForItem(at: 0)
+      until("file in \(name)") { text("saved-\(name)") == "\(name) saved A" }
+    }
     var menu = contextMenu()
     check(
-      menu.items.map(\.title) == ["Archive", "Copy Cards", "Cut Cards", "Flag"],
+      menu.items.map(\.title) == ["Archive", "File", "Copy Cards", "Cut Cards", "Rename", "Flag"],
       "\(menu.items.map(\.title))")
     check(menu.items.allSatisfy(\.isEnabled), "a context menu with a selection")
-    menu.performActionForItem(at: 3)
+    menu.performActionForItem(at: 5)
     expect(" archive C", "the context menu of the list")
+    click("A", "A/Y/")
+    click("B", "A,B/Y/", .command)
+    click("C", "A,B,C/Y/", .command)
+    menu = contextMenu("D")
+    check(menu.items.first?.title == "Archive" && menu.item(withTitle: "Rename") != nil, "D alone")
+    check(menu.item(withTitle: "Flag")?.isEnabled == true, "Flag D")
+    check(offered("B") == shared, "D’s Rename cannot become an action on B")
+    menus.menuDidClose(menu)
+    check(text("selected") == "A,B,C/Y/", "dismissing preserves the selection")
+    menu = contextMenu("B")
+    check(menu.items.first?.title == "Archive 3 Items", "the opening count")
+    check(menu.item(withTitle: "Rename") == nil, "no group rename")
+    check(menu.item(withTitle: "Flag")?.isEnabled == false, "no group flag")
+    check(offered("D") == shared, "D cannot inherit the selection’s title")
+    menu.performActionForItem(at: 0)
+    expect(" archive A+B+C", "the keys shown in the menu")
+    menu = contextMenu("D")
+    menu.performActionForItem(at: 0)
+    expect(" archive D", "the unselected row")
     check(host.performAccessiblePress(find("clear")!), "clear")
     until("no selection") { text("selected") == "/Y/" }
     menu = contextMenu()

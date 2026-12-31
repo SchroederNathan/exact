@@ -218,6 +218,10 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
             "dynamicRange" => Value::str("standard"),
             "displayMode" => Value::str(display),
             "fullscreen" => Value::Bool(fullscreen),
+            #[cfg(any(not(exact_core_product), exact_mac_sidebar_list))]
+            "@sidebarSmall" => Value::Bool(prefs & (1 << 27) != 0),
+            #[cfg(any(not(exact_core_product), exact_mac_sidebar_list))]
+            "@sidebarLarge" => Value::Bool(prefs & (1 << 29) != 0),
             #[cfg(any(
                 not(exact_core_product),
                 exact_glass_availability,

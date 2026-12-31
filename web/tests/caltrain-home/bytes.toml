@@ -49,11 +49,11 @@ raw = 608671
 brotli = 40940
 
 [release-scripts]
-# The station picker checks its text and settles composition against the bound value.
-# Every document links the search field's control writer; the one that mounts the field also links adoption.
-"404.html" = [201, 24479]
-"index.html" = [201, 24479]
-"stations/index.html" = [201, 24841]
+# The first script restores the scheme. The second keeps the page background in sync with the sky.
+# Only the picker mounts the search field, so only its activation adopts early edits.
+"404.html" = [201, 157, 21078]
+"index.html" = [201, 157, 21078]
+"stations/index.html" = [201, 157, 21317]
 
 [drawer]
 brotli = 2048

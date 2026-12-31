@@ -1,6 +1,7 @@
 //! One standalone Mac refresh with the app's kept secrets and HTTPS grants (LLP 1126.001 WP16).
-use exact_js_ibex::{capsec_secrets::SecretStore, IbexAppCarrier, JsHttpTransport};
+use exact_js_ibex::{IbexAppCarrier, JsHttpTransport};
 use exact_plan::Value;
+use exact_service_secrets::SecretStore;
 use std::sync::Arc;
 
 #[path = "widget_grants.rs"]

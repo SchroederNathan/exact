@@ -1,4 +1,4 @@
-//! Runs the command-line tools that `process.run` in app.json names. Each has a process group of
+//! Runs the command-line tools that `process.run` in app.json names. Each has a job or process group of
 //! its own, which ends with the call, the stream, the session or the app.
 use super::api::{
     CloseInputArgs, Context, Operations, ProcessLine, ProcessResult, RunArgs, Sender, StartArgs,
@@ -7,38 +7,70 @@ use super::api::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
-    ffi::{OsStr, OsString},
-    fs::File,
-    io::{ErrorKind, Read, Write},
-    os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream, process::*},
-    },
-    path::{Path, PathBuf},
+    ffi::OsString,
+    io::{Read, Write},
+    path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::ErrorKind,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream, process::*},
+    },
+    path::Path,
+};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::*;
+
+fn deadline(ms: Option<f64>) -> Result<Option<Instant>, String> {
+    ms.map(|ms| {
+        if ms.fract() != 0. || !(1.0..=u32::MAX as f64).contains(&ms) {
+            return Err("Give timeoutMs a whole number from 1 to 4294967295".into());
+        }
+        Ok(Instant::now() + Duration::from_millis(ms as u64))
+    })
+    .transpose()
+}
+
+fn wait_time(end: Option<Instant>) -> Duration {
+    end.map_or(TICK, |at| {
+        TICK.min(at.saturating_duration_since(Instant::now()))
+    })
+}
+
 /// The most that `run` answers of each output.
 const OUTPUT: usize = 1 << 20;
 /// A longer line reaches the page in parts.
 const LINE: usize = 64 << 10;
+#[cfg(unix)]
 /// Between the request to end and the end by force.
 const GRACE: Duration = Duration::from_secs(2);
+#[cfg(unix)]
 const LOGIN: Duration = Duration::from_secs(5);
 /// How soon a call notices that it was cancelled.
 const TICK: Duration = Duration::from_millis(100);
+#[cfg(unix)]
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 type Variables = BTreeMap<OsString, OsString>;
 
 #[derive(Default)]
 pub struct Provider {
+    #[cfg(unix)]
     guard: Option<Arc<Guard>>,
     /// The commands that read what the page writes, by the name that `start` gave.
     inputs: BTreeMap<String, Reader>,
+    #[cfg(unix)]
     /// The variables of the login shell once it was asked, or none if it did not give them.
     login: Option<Option<Variables>>,
 }
@@ -47,16 +79,24 @@ impl Operations for Provider {
     fn run(&mut self, context: &Context, args: RunArgs) -> Result<ProcessResult, String> {
         let cancelled = || context.cancelled();
         let (variables, env) = self.variables(args.env.as_deref(), &cancelled)?;
+        let end = deadline(args.timeout_ms)?;
         let mut command = command(&args.command, &args.args, args.cwd.as_deref(), variables)?;
-        let mut group = Group::spawn(&mut command, self.guard()?, Stdio::null())?;
+        let mut group = Group::spawn(
+            &mut command,
+            #[cfg(unix)]
+            self.guard()?,
+            Stdio::null(),
+        )?;
         context.later(move |cancelled| {
             let mut texts = [Vec::new(), Vec::new()];
-            let code = group.follow(cancelled, None, |output, bytes| {
+            let over = || cancelled() || end.is_some_and(|at| Instant::now() >= at);
+            let code = group.follow(&over, None, end, |output, bytes| {
                 texts[output].extend_from_slice(bytes);
                 texts[output].len() <= OUTPUT
             })?;
             let code = code.ok_or_else(|| match cancelled() {
                 true => CANCELLED.into(),
+                false if over() => "Timeout: the command exceeded timeoutMs".into(),
                 false => format!(
                     "TooLarge: `{}` wrote more than 1 MiB. Read its lines with `start`",
                     args.command
@@ -95,15 +135,26 @@ impl Operations for Provider {
     ) -> Result<(), String> {
         let asked = args.env.as_deref();
         let (variables, env) = self.variables(asked, &|| context.cancelled())?;
+        let end = deadline(args.timeout_ms)?;
         let mut command = command(&args.command, &args.args, args.cwd.as_deref(), variables)?;
         self.inputs.retain(|_, reader| reader.input.open());
         let name = args.input.as_ref();
         if let Some(name) = name.filter(|name| self.inputs.contains_key(*name)) {
             return Err(format!("another command that runs has the input {name:?}"));
         }
+        #[cfg(windows)]
+        let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(windows)]
+        let wake = woken.clone();
+        #[cfg(unix)]
         let (mut wake, woken) = UnixStream::pair().map_err(|e| e.to_string())?;
         let stdin = name.map_or_else(Stdio::null, |_| Stdio::piped());
-        let mut group = Group::spawn(&mut command, self.guard()?, stdin)?;
+        let mut group = Group::spawn(
+            &mut command,
+            #[cfg(unix)]
+            self.guard()?,
+            stdin,
+        )?;
         let pipe = group.child.as_mut().and_then(|child| child.stdin.take());
         let input = Arc::new(Input::new(pipe));
         if let Some(name) = args.input {
@@ -117,41 +168,84 @@ impl Operations for Provider {
         sender.on_close(move || {
             // The next command can take the name at once.
             closed.end();
+            #[cfg(windows)]
+            wake.store(true, std::sync::atomic::Ordering::Release);
+            #[cfg(unix)]
             let _ = wake.write_all(b"x");
         });
         let mut number = 0.;
-        let mut send = move |stream: &str, text: String| {
+        let mut deliver = delivery(sender, end);
+        let mut send = move |stream: &str, text: String, running: bool| {
             number += 1.;
-            let stream = stream.into();
-            sender
-                .send(ProcessLine {
+            deliver(
+                ProcessLine {
                     number,
-                    stream,
+                    stream: stream.into(),
                     text,
-                })
-                .is_ok()
+                },
+                running,
+            )
         };
         let fell_back = asked.is_some_and(|asked| asked != env);
         thread::spawn(move || {
-            if fell_back && !send("env", env.into()) {
+            if fell_back && !send("env", env.into(), false) {
                 return input.end();
             }
             let mut lines = [Vec::new(), Vec::new()];
-            let code = group.follow(&|| false, Some(&woken), |output, bytes| {
+            let expired = || end.is_some_and(|at| Instant::now() >= at);
+            let code = group.follow(&expired, Some(&woken), end, |output, bytes| {
                 lines[output].extend_from_slice(bytes);
-                give(&mut lines[output], |text| send(OUTPUTS[output], text))
+                give(&mut lines[output], |text| send(OUTPUTS[output], text, true))
             });
             input.end();
-            let Ok(Some(code)) = code else { return };
+            drop(group);
+            let Ok(Some(code)) = code else {
+                if expired() {
+                    send("timeout", "Timeout".into(), false);
+                }
+                return;
+            };
             for (line, output) in lines.iter().zip(OUTPUTS) {
-                if !line.is_empty() && !send(output, text(line)) {
+                if !line.is_empty() && !send(output, text(line), false) {
                     return;
                 }
             }
-            send("exit", code.to_string());
+            send("exit", code.to_string(), false);
         });
         Ok(())
     }
+}
+
+// A full lossless stream can block send indefinitely. For a timed command let
+// one delivery wait for the page while the reader remains free to end the job.
+fn delivery(
+    sender: Sender<ProcessLine>,
+    end: Option<Instant>,
+) -> Box<dyn FnMut(ProcessLine, bool) -> bool + Send> {
+    let Some(end) = end else {
+        return Box::new(move |line, _| sender.send(line).is_ok());
+    };
+    let (give, lines) = std::sync::mpsc::sync_channel(0);
+    let (sent, answer) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in lines {
+            if sender.send(line).is_err() || sent.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    Box::new(move |line, running| {
+        if give.send(line).is_err() {
+            return false;
+        }
+        if running {
+            answer
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .is_ok()
+        } else {
+            answer.recv().is_ok()
+        }
+    })
 }
 
 const OUTPUTS: [&str; 2] = ["stdout", "stderr"];
@@ -190,6 +284,7 @@ fn give(waiting: &mut Vec<u8>, mut send: impl FnMut(String) -> bool) -> bool {
     open
 }
 
+#[cfg(unix)]
 /// The least `PIPE_BUF` of POSIX. When `poll` says that a pipe can be written to, it takes this
 /// much without a wait.
 const PIECE: usize = 512;
@@ -260,6 +355,7 @@ impl Turn {
         }
     }
 
+    #[cfg(unix)]
     /// Write no more than the pipe has room for, so that a command that does not read leaves the
     /// call free to end.
     fn write(&self, mut text: &[u8], cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
@@ -309,6 +405,7 @@ impl Provider {
         Ok(Turn { input, number })
     }
 
+    #[cfg(unix)]
     fn guard(&mut self) -> Result<Arc<Guard>, String> {
         if let Some(guard) = &self.guard {
             return Ok(guard.clone());
@@ -318,6 +415,7 @@ impl Provider {
         Ok(guard)
     }
 
+    #[cfg(unix)]
     /// The variables of a command, and the name of the environment that they are.
     fn variables(
         &mut self,
@@ -344,6 +442,7 @@ impl Provider {
     }
 }
 
+#[cfg(unix)]
 fn minimal() -> Variables {
     let names = ["HOME", "USER", "LANG", "TMPDIR"];
     let kept = names.map(|name| (name.into(), env::var_os(name)));
@@ -353,6 +452,7 @@ fn minimal() -> Variables {
     kept.chain([("PATH".into(), PATH.into())]).collect()
 }
 
+#[cfg(unix)]
 /// Ask the person's shell for its environment. A shell can print anything before and after it.
 fn login(guard: Arc<Guard>, cancelled: &dyn Fn() -> bool) -> Option<Variables> {
     let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_nanos();
@@ -379,7 +479,7 @@ fn login(guard: Arc<Guard>, cancelled: &dyn Fn() -> bool) -> Option<Variables> {
     let over = || cancelled() || Instant::now() >= end;
     let mark = mark.as_bytes();
     let mut found = None;
-    let _ = group.follow(&over, None, |output, bytes| {
+    let _ = group.follow(&over, None, Some(end), |output, bytes| {
         if output == 0 {
             said.extend_from_slice(bytes);
             let places = said.windows(mark.len()).enumerate();
@@ -409,12 +509,14 @@ fn login(guard: Arc<Guard>, cancelled: &dyn Fn() -> bool) -> Option<Variables> {
         .then_some(variables)
 }
 
+#[cfg(unix)]
 fn home() -> PathBuf {
     let home = env::var_os("HOME").map(PathBuf::from);
     home.filter(|home| home.is_dir())
         .unwrap_or_else(|| "/".into())
 }
 
+#[cfg(unix)]
 /// A command without a shell. Its name is looked up in the `PATH` that the command gets.
 fn command(
     name: &str,
@@ -457,18 +559,21 @@ fn command(
     Ok(command)
 }
 
+#[cfg(unix)]
 /// A small shell that outlives the app. Each line that it reads names the process groups that run.
 /// When the app is gone, in whatever way, the line ends and the shell ends the groups.
 struct Guard {
     running: Mutex<(Vec<u32>, ChildStdin)>,
 }
 
+#[cfg(unix)]
 const GUARD: &str = r#"while read -r line; do groups=$line; done
 [ -n "$groups" ] || exit 0
 for group in $groups; do kill -TERM "-$group"; done
 sleep 2
 for group in $groups; do kill -KILL "-$group"; done"#;
 
+#[cfg(unix)]
 impl Guard {
     fn open() -> Result<Self, String> {
         let mut command = Command::new("/bin/sh");
@@ -498,12 +603,14 @@ impl Guard {
     }
 }
 
+#[cfg(unix)]
 /// A command that runs, with what it starts. Dropping it ends them all.
 struct Group {
     child: Option<Child>,
     guard: Arc<Guard>,
 }
 
+#[cfg(unix)]
 impl Group {
     fn spawn(command: &mut Command, guard: Arc<Guard>, input: Stdio) -> Result<Self, String> {
         command
@@ -529,6 +636,7 @@ impl Group {
         &mut self,
         over: &dyn Fn() -> bool,
         woken: Option<&UnixStream>,
+        end: Option<Instant>,
         mut take: impl FnMut(usize, &[u8]) -> bool,
     ) -> Result<Option<f64>, String> {
         let child = self.child.as_mut().ok_or("the command has ended")?;
@@ -559,8 +667,8 @@ impl Group {
                 Wait::on(Some(&ended).filter(|_| !last), POLLIN),
                 Wait::on(woken, POLLIN),
             ];
-            let limit = if last { Duration::ZERO } else { TICK };
-            let limit = if woken.is_some() && !last {
+            let limit = if last { Duration::ZERO } else { wait_time(end) };
+            let limit = if woken.is_some() && !last && end.is_none() {
                 -1
             } else {
                 limit.as_millis() as i32
@@ -609,6 +717,7 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
         let Some(child) = &self.child else { return };
@@ -628,12 +737,17 @@ impl Drop for Group {
     }
 }
 
+#[cfg(unix)]
 const SIGTERM: i32 = 15;
+#[cfg(unix)]
 const SIGKILL: i32 = 9;
 
+#[cfg(unix)]
 const POLLIN: i16 = 1;
+#[cfg(unix)]
 const POLLOUT: i16 = 4;
 
+#[cfg(unix)]
 /// `struct pollfd` of POSIX.
 #[repr(C)]
 struct Wait {
@@ -642,6 +756,7 @@ struct Wait {
     ready: i16,
 }
 
+#[cfg(unix)]
 impl Wait {
     /// A negative number makes `poll` leave the entry out.
     fn on(file: Option<&impl AsRawFd>, asked: i16) -> Self {
@@ -654,18 +769,22 @@ impl Wait {
     }
 }
 
+#[cfg(unix)]
 /// Whether a signal ended the system call that gave `result`, before anything else happened.
 fn interrupted(result: i32) -> bool {
     result < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted
 }
 
+#[cfg(unix)]
 /// The type of a count of files.
 #[cfg(target_os = "macos")]
 type Count = u32;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 type Count = std::ffi::c_ulong;
 
+#[cfg(unix)]
 const WEXITED: i32 = 4;
+#[cfg(unix)]
 /// Leave the ended process to `Child::wait`.
 const WNOWAIT: i32 = if cfg!(target_os = "macos") {
     0x20
@@ -673,9 +792,42 @@ const WNOWAIT: i32 = if cfg!(target_os = "macos") {
     0x0100_0000
 };
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn kill(process: i32, signal: i32) -> i32;
     fn poll(files: *mut Wait, count: Count, limit: i32) -> i32;
     fn waitid(kind: i32, process: u32, about: *mut std::ffi::c_void, options: i32) -> i32;
     fn setsid() -> i32;
+}
+
+#[cfg(any(windows, test))]
+fn executable(name: &str) -> Result<PathBuf, String> {
+    let mut file = PathBuf::from(name);
+    if name.is_empty() || (!file.is_absolute() && name.contains(['/', '\\', ':'])) {
+        return Err(format!(
+            "Give command a name or an absolute path instead of {name:?}"
+        ));
+    }
+    match file.extension() {
+        None => {
+            file.as_mut_os_string().push(".exe");
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("exe") => {}
+        _ => return Err("On Windows give command an .exe program".into()),
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+#[test]
+fn windows_names_and_output() {
+    assert_eq!(
+        executable("node").unwrap(),
+        std::path::Path::new("node.exe")
+    );
+    for name in ["start.CmD", "script.bat", "dir\\run", "D:run", "./run"] {
+        assert!(executable(name).is_err());
+    }
+    let mut bytes = b"a\xff\r\n".to_vec();
+    assert!(give(&mut bytes, |line| line == "a�"));
 }

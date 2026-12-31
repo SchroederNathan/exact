@@ -1,6 +1,6 @@
 //! The Beta Apple adapters on the iOS Simulator (LLP 1172.008 E3, E7, E9).
 //!
-//! Every Swift slice of the thirteen Beta packages typechecks alone with
+//! Every Swift slice of the packages below typechecks alone with
 //! `-swift-version 6 -warnings-as-errors` against the `iphonesimulator` SDK, from the sources
 //! the slice declares and the protocol `generate_swift6` emits; each package with several slices
 //! typechecks them in one module from `generate_swift6_package`. A behavioural probe per
@@ -29,7 +29,19 @@ pub struct Slice {
     pub swift: &'static [&'static str],
 }
 
+const fn age_range(slice: &'static str) -> Slice {
+    Slice {
+        dir: "age-range",
+        slice,
+        schema: exact_module_schema::local::age_range::schema,
+        swift: &[],
+    }
+}
+
 pub const SLICES: &[Slice] = &[
+    age_range("eligibility"),
+    age_range("requirements"),
+    age_range("request"),
     Slice {
         dir: "auth-session",
         slice: "core",
@@ -281,9 +293,9 @@ fn every_swift_slice_typechecks_alone_and_with_its_package() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    // Eighteen slices, the recording control and four combined packages.
-    assert_eq!(passed, 23);
-    assert_eq!(packages().len(), 13);
+    // Twenty-one slices, the recording control and five combined packages.
+    assert_eq!(passed, 27);
+    assert_eq!(packages().len(), 14);
     println!("Swift 6 typecheck against iphonesimulator: {passed} modules");
 }
 
@@ -718,6 +730,33 @@ fn seeded_adapter_guards_fail_their_probes() {
 
 #[test]
 #[ignore = "needs the iOS Simulator"]
+fn age_range_retires_the_request_with_its_presenter() {
+    let probe = Probe {
+        name: "age-range",
+        dir: "age-range",
+        slices: &["eligibility", "requirements", "request"],
+        swift: "AgeRangeProbe.swift",
+        support: &[],
+        rust_core: None,
+        checks: 14,
+    };
+    let device = Device::create();
+    let run = |tag: &str, seed: bool| {
+        run_probe(&device, &probe, tag, &|_, _, source| {
+            let mut source = source.replace("context.present(call)", "context.simulate(call)");
+            if seed {
+                source = source.replace("task.cancel()", "_ = task");
+            }
+            source
+        })
+    };
+    assert_eq!(run("age-range", false).unwrap(), probe.checks);
+    let error = run("age-range-retired", true).unwrap_err();
+    assert!(error.contains("retired task"), "{error}");
+}
+
+#[test]
+#[ignore = "needs the iOS Simulator"]
 fn photo_provider() {
     let slice = SLICES.iter().find(|s| s.dir == "photos").unwrap();
     typecheck(&[slice], "photos-provider", &|_, s| s).unwrap();
@@ -793,7 +832,7 @@ fn photo_provider() {
 #[test]
 #[ignore = "needs the iOS Simulator"]
 fn photo_library() {
-    let device = Device::create();
+    let device = Device::create_on(harness::PHOTO_RUNTIME);
     for (tag, answer, checks, edits, failure) in [
         ("pass", "grant", 28, ("\0", ""), ""),
         ("limited", "grant", 3, ("\0", ""), ""),

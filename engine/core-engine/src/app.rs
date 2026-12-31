@@ -723,12 +723,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Compute canonical `targetContentIdentifier` for the currently committed URL
     /// (`LLP 1212.000` D3).
     pub fn target_content_identifier(&self) -> Option<String> {
+        self.window_target_id(None)
+    }
+
+    /// Match a live destination under the same reuse override as the opening request.
+    pub fn window_target_id(&self, reuse: Option<bool>) -> Option<String> {
         if !ROUTES || self.url.is_empty() {
             return None;
         }
         let (routes, _) = self.session.as_ref()?.route()?;
         routes
-            .entity_key(&self.url, None, self.window.webpage_origin.as_deref())
+            .entity_key(&self.url, reuse, self.window.webpage_origin.as_deref())
             .ok()
             .flatten()
     }

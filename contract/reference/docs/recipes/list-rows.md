@@ -93,7 +93,7 @@ test "search, open a note, swipe to delete":
 One menu serves every row. The row notes which one was pressed (`aim`), and each item
 acts on `aimed` and hides the menu.
 
-**Targets** Web, Android, macOS
+**Targets** Web, iOS, Android, macOS, Linux
 
 ```contract
 type Note = {

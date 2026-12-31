@@ -137,7 +137,7 @@ component App:
   state cart = emptyCart()
   state alertText = ""
 
-  derive collectionHandle = nav.tabs.filter(t => t.name == "home").map(t => t.stack).flat().find(e => e.name == "collection")?.params?.handle ?? ""
+  derive collectionHandle = nav.tabs.filter(t => t.name == "home").map(t => t.stack.slice(0, 2)).flat().find(e => e.name == "collection")?.params?.handle ?? ""
   derive sortKey = sort == "best-selling" ? "BEST_SELLING" : sort == "featured" ? "COLLECTION_DEFAULT" : "PRICE"
 
   resource homeRaw = shopApi.home("Home", homeDocument(), NoVariables()) else empty() keep
@@ -161,6 +161,8 @@ component App:
     when submitted != ""
 
   mutation itemCode as shape string then applyItemCode
+    on failed(e):
+      explain("The item code could not be read.")
   mutation created as shape CartData queue then afterCreate
     on failed(e):
       explain("The cart could not be created.")
@@ -171,7 +173,7 @@ component App:
     on failed(e):
       explain("The quantity could not be updated.")
 
-  derive home = homeView(homeRaw, homeRaw.collections.nodes.length > 0)
+  derive home = homeView(homeRaw, current(homeRaw) || homeRaw.collections.nodes.length > 0 || homeRaw.products.nodes.length > 0)
   derive collectionItems = collectionPages.map(page => collectionCards(page)).flat()
   derive searchItems = searchPages.map(page => page.search.nodes).flat()
   derive coll = collectionView(first(collectionPages), collectionHandle, hasMore(collectionPages), collectionItems)
@@ -179,14 +181,15 @@ component App:
   derive collReady = coll.loaded
   derive searchReady = found.loaded
   derive cartBusy = pending(created) || pending(added) || pending(updated)
-  derive homeFailed = (homeRaw is Failed) && homeRaw.collections.nodes.length == 0
+  derive homeFailed = failed(homeRaw)
   derive collBusy = pendingMore(collectionPages)
   derive collSameRowCount = match collectionPages.at(-1) {
     case some(page) => collectionRowCount(collectionItems.length - collectionCards(page).length) == coll.rows.length,
     case none => false,
   }
   derive collTailFailed = failedMore(collectionPages)
-  derive collFailed = failed(collectionPages)
+  derive missingCollection = collectionPages.length > 0 && !collReady
+  derive collFailed = failed(collectionPages) || missingCollection
   derive searchBusy = pendingMore(searchPages)
   derive searchEmptyPage = match searchPages.at(-1) {
     case some(page) => page.search.nodes.length == 0,
@@ -228,7 +231,7 @@ component App:
     setQuantity
     shop
 
-  task debounce when query != submitted key=query:
+  task debounce when query.trim() != submitted key=query:
     after(300, commitQuery)
 
   action pick(name: string):
@@ -251,7 +254,10 @@ component App:
     more collectionPages
 
   action retryCollection:
-    retry collectionPages
+    if missingCollection:
+      refresh collectionPages
+    else:
+      retry collectionPages
 
   action enterCode(value: string):
     send itemCode = normalizeItemCode(value=value)
@@ -261,7 +267,7 @@ component App:
       some(code):
         query = code
       none:
-        alertText = "The item code could not be read."
+        explain("The item code could not be read.")
 
   action typed(v: string):
     query = v
@@ -293,37 +299,35 @@ component App:
   action replaceCart(reply: CartData):
     match first(reply.userErrors):
       some(error):
-        alertText = error.message
-        showModal("cart-alert")
+        explain(error.message)
       none:
         match reply.cart:
           some(c):
             cart = cartView(c)
             nav = select(nav, "cart")
           none:
-            alertText = "The cart response contains no cart."
-            showModal("cart-alert")
+            explain("The cart response contains no cart.")
 
   action afterCreate:
     match created:
       some(reply):
         replaceCart(reply)
       none:
-        alertText = "The cart could not be created."
+        explain("The cart could not be created.")
 
   action afterAdd:
     match added:
       some(reply):
         replaceCart(reply)
       none:
-        alertText = "The item could not be added."
+        explain("The item could not be added.")
 
   action afterUpdate:
     match updated:
       some(reply):
         replaceCart(reply)
       none:
-        alertText = "The quantity could not be updated."
+        explain("The quantity could not be updated.")
 
   action shop:
     nav = open(nav, path("home"))
@@ -332,49 +336,52 @@ component App:
     main(
       viewport-fit="cover", navigationKey=`${top(nav).id}`, navigationBack="back", navigate=follow,
       testId="app", width="100%", height="100%", display="flex", flex-direction="column",
-      background-color="#FFFFFF", color="#1C1B19"
+      background-color="paper", color="ink"
     ):
       column(flex=1, min-height=0, position="relative"):
         outlet
       row(
         role="tablist", appearance="none", testId="tabs", position="absolute", left=0, right=0,
-        bottom=0, padding-bottom="env(safe-area-inset-bottom)", background-color="#FFFFFF",
-        border-top-width=1, border-top-style="solid", border-top-color="#E6E1D9"
+        bottom=0, padding-bottom="env(safe-area-inset-bottom)", background-color="paper",
+        border-top-width=1, border-top-style="solid", border-top-color="divider"
       ):
         button(
           role="tab", aria-controls="panel-home", aria-selected=(nav.tab == "home"),
           press=pick("home"), testId="tab-home", aria-label="Home", appearance="none", flex=1,
           height=49, display="flex", flex-direction="column", align-items="center",
-          justify-content="center", gap=2, color=(nav.tab == "home" ? "#1C1B19" : "#6E6A63")
+          justify-content="center", gap=2, color=(nav.tab == "home" ? "ink" : "muted")
         ):
           Icon(name="home", size=24, stroke=1.75)
-          text("Home", font-size=11, font-weight=(nav.tab == "home" ? 600 : 500))
+          if failed(homeRaw):
+            text("Home offline", role="status", testId="home-offline", font-size="0.6875rem")
+          else:
+            text("Home", font-size="0.6875rem", font-weight=(nav.tab == "home" ? 600 : 500))
         button(
           role="tab", aria-controls="panel-search", aria-selected=(nav.tab == "search"),
           press=pick("search"), testId="tab-search", aria-label="Search", appearance="none", flex=1,
           height=49, display="flex", flex-direction="column", align-items="center",
-          justify-content="center", gap=2, color=(nav.tab == "search" ? "#1C1B19" : "#6E6A63")
+          justify-content="center", gap=2, color=(nav.tab == "search" ? "ink" : "muted")
         ):
           Icon(name="search", size=24, stroke=1.75)
-          text("Search", font-size=11, font-weight=(nav.tab == "search" ? 600 : 500))
+          text("Search", font-size="0.6875rem", font-weight=(nav.tab == "search" ? 600 : 500))
         button(
           role="tab", aria-controls="panel-cart", aria-selected=(nav.tab == "cart"),
           press=pick("cart"), testId="tab-cart", aria-label="Cart", appearance="none", flex=1,
           height=49, display="flex", flex-direction="column", align-items="center",
           justify-content="center", gap=2, position="relative",
-          color=(nav.tab == "cart" ? "#1C1B19" : "#6E6A63")
+          color=(nav.tab == "cart" ? "ink" : "muted")
         ):
           Icon(name="cart", size=24, stroke=1.75)
-          text("Cart", font-size=11, font-weight=(nav.tab == "cart" ? 600 : 500))
+          text("Cart", font-size="0.6875rem", font-weight=(nav.tab == "cart" ? 600 : 500))
           if cart.totalQuantity > 0:
             view(
               position="absolute", top=4, left="calc(50% + 6px)", min-width=18, height=18,
               padding-left=5, padding-right=5, box-sizing="border-box", border-radius=999,
-              background-color="#B4361E", display="flex", align-items="center",
+              background-color="sale", display="flex", align-items="center",
               justify-content="center", testId="cart-badge", aria-label=`${cart.totalQuantity}`
             ):
-              text(`${cart.totalQuantity}`, font-size=11, font-weight=700, color="#FFFFFF")
-      dialog(id="cart-alert", role="alertdialog", aria-label="Couldn’t update cart"):
+              text(`${cart.totalQuantity}`, font-size="0.6875rem", font-weight=700, color="paper")
+      dialog(id="cart-alert", role="alertdialog", aria-label=alertText):
         text(alertText)
         button(commandfor="cart-alert", command="close"):
           text("OK")
@@ -396,77 +403,81 @@ component HomeRoute(visitId: string):
   view:
     column(
       navigationKey=visitId, position="absolute", inset=0, display="flex", flex-direction="column",
-      background-color="#FFFFFF", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
+      background-color="paper", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
     ):
       if home.loaded:
         scroll(testId="home-scroll", flex=1, min-height=0):
           column(padding-top="env(safe-area-inset-top)", padding-bottom=24):
             row(height=44, padding-left=16, padding-right=16, align-items="center"):
-              text("Alder & Spindle", font-size=22, font-weight=700, letter-spacing=-0.4)
-            scroll(overflow-x="auto", overflow-y="hidden"):
-              row(gap=8, padding-top=8, padding-bottom=12, padding-left=16, padding-right=16):
-                for c, i in home.collections key=c.id:
-                  button(
-                    press=openCollection(c.handle), testId=`collection-chip-${i}`,
-                    aria-label=c.title, appearance="none", flex-shrink=0, height=36,
-                    padding-left=14, padding-right=14, border-radius=999,
-                    background-color="#F4F1EC", display="flex", align-items="center"
-                  ):
-                    text(
-                      c.title, font-size=14, font-weight=500, white-space="nowrap", color="#1C1B19"
-                    )
-            for c in home.collections.slice(0, 1) key=c.id:
-              button(
-                press=openCollection(c.handle), testId="featured-collection", aria-label=c.title,
-                appearance="none", margin-top=4, margin-left=16, margin-right=16, height=240,
-                border-radius=12, overflow="hidden", position="relative",
-                background-color="#F4F1EC", display="block", text-align="start"
-              ):
-                image(
-                  c.banner, width="100%", height="100%", object-fit="cover",
-                  loading="eager", fetchpriority="high", alt=""
-                )
-                column(
-                  position="absolute", left=0, right=0, bottom=0, padding=16, gap=2,
-                  background-color="rgba(28, 27, 25, 0.72)"
+              text("Alder & Spindle", font-size="1.375rem", font-weight=700, letter-spacing=-0.4)
+            if home.collections.length > 0:
+              scroll(overflow-x="auto", overflow-y="hidden"):
+                row(gap=8, padding-top=8, padding-bottom=12, padding-left=16, padding-right=16):
+                  for c, i in home.collections key=c.id:
+                    button(
+                      press=openCollection(c.handle), testId=`collection-chip-${i}`,
+                      aria-label=c.title, appearance="none", flex-shrink=0, height=36,
+                      padding-left=14, padding-right=14, border-radius=999,
+                      background-color="surface", display="flex", align-items="center"
+                    ):
+                      text(
+                        c.title, font-size="0.875rem", font-weight=500, white-space="nowrap", color="ink"
+                      )
+              for c in home.collections.slice(0, 1) key=c.id:
+                button(
+                  press=openCollection(c.handle), testId="featured-collection", aria-label=c.title,
+                  appearance="none", margin-top=4, margin-left=16, margin-right=16, height=240,
+                  border-radius=12, overflow="hidden", position="relative",
+                  background-color="surface", display="block", text-align="start"
                 ):
-                  text(
-                    "FEATURED COLLECTION", font-size=12, font-weight=600, letter-spacing=0.6,
-                    color="#FFFFFF"
+                  image(
+                    c.banner, width="100%", height="100%", object-fit="cover",
+                    loading="eager", fetchpriority="high", alt=""
                   )
-                  text(
-                    c.title, font-size=20, font-weight=700, text-wrap="balance", color="#FFFFFF"
-                  )
-                  text("Shop now", font-size=14, color="#FFFFFF")
-            row(padding-top=28, padding-bottom=12, padding-left=16, padding-right=16):
-              text("Collections", role="heading", aria-level=2, font-size=17, font-weight=700)
-            scroll(overflow-x="auto", overflow-y="hidden"):
-              row(gap=12, padding-left=16, padding-right=16, align-items="flex-start"):
-                for c, i in home.collections key=c.id:
-                  button(
-                    press=openCollection(c.handle), testId=`collection-card-${i}`,
-                    aria-label=c.title, appearance="none", flex-shrink=0, width=140, display="flex",
-                    flex-direction="column", gap=8, text-align="start"
+                  column(
+                    position="absolute", left=0, right=0, bottom=0, padding=16, gap=2,
+                    background-color="photo.scrim"
                   ):
-                    image(
-                      c.image, width=140, height=175, object-fit="cover", border-radius=8,
-                      background-color="#F4F1EC", alt=""
+                    text(
+                      "FEATURED COLLECTION", font-size="0.75rem", font-weight=600, letter-spacing=0.6,
+                      color="photo.label"
                     )
                     text(
-                      c.title, font-size=14, font-weight=600, line-height="18px", color="#1C1B19"
+                      c.title, font-size="1.25rem", font-weight=700, text-wrap="balance", color="photo.label"
                     )
-            row(padding-top=28, padding-bottom=12, padding-left=16, padding-right=16):
-              text("Best sellers", role="heading", aria-level=2, font-size=17, font-weight=700)
-            view(
-              display="grid", grid-template-columns="minmax(0, 1fr) minmax(0, 1fr)", column-gap=12,
-              row-gap=20, padding-left=16, padding-right=16
-            ):
-              for p in home.best key=p.id:
-                ProductCard(card=p, testId=`best-seller-${p.index}`, open=openProduct)
+                    text("Shop now", font-size="0.875rem", color="photo.label")
+              row(padding-top=28, padding-bottom=12, padding-left=16, padding-right=16):
+                text("Collections", role="heading", aria-level=2, font-size="1.0625rem", font-weight=700)
+              scroll(overflow-x="auto", overflow-y="hidden"):
+                row(gap=12, padding-left=16, padding-right=16, align-items="flex-start"):
+                  for c, i in home.collections key=c.id:
+                    button(
+                      press=openCollection(c.handle), testId=`collection-card-${i}`,
+                      aria-label=c.title, appearance="none", flex-shrink=0, width="8.75rem", display="flex",
+                      flex-direction="column", gap=8, text-align="start"
+                    ):
+                      image(
+                        c.image, width="8.75rem", height="10.9375rem", object-fit="cover", border-radius=8,
+                        background-color="surface", alt=""
+                      )
+                      text(
+                        c.title, font-size="0.875rem", font-weight=600, line-height="1.125rem", color="ink"
+                      )
+            if home.best.length > 0:
+              row(padding-top=28, padding-bottom=12, padding-left=16, padding-right=16):
+                text("Best sellers", role="heading", aria-level=2, font-size="1.0625rem", font-weight=700)
+              view(
+                display="grid", grid-template-columns="minmax(0, 1fr) minmax(0, 1fr)", column-gap=12,
+                row-gap=20, padding-left=16, padding-right=16
+              ):
+                for p in home.best key=p.id:
+                  ProductCard(card=p, testId=`best-seller-${p.index}`, open=openProduct)
+            elif home.collections.length == 0:
+              EmptyProducts()
       elif homeFailed:
         column(flex=1, min-height=0, padding-top="env(safe-area-inset-top)"):
           row(height=44, padding-left=16, padding-right=16, align-items="center"):
-            text("Alder & Spindle", font-size=22, font-weight=700, letter-spacing=-0.4)
+            text("Alder & Spindle", font-size="1.375rem", font-weight=700, letter-spacing=-0.4)
           ErrorState(retry=retryHome)
       else:
         column(
@@ -474,7 +485,7 @@ component HomeRoute(visitId: string):
           testId="home-loading"
         ):
           row(height=44, padding-left=16, padding-right=16, align-items="center"):
-            text("Alder & Spindle", font-size=22, font-weight=700, letter-spacing=-0.4)
+            text("Alder & Spindle", font-size="1.375rem", font-weight=700, letter-spacing=-0.4)
           row(gap=8, padding-top=8, padding-bottom=12, padding-left=16, padding-right=16):
             Skeleton(width=52, height=36, radius=999)
             Skeleton(width=110, height=36, radius=999)
@@ -482,7 +493,7 @@ component HomeRoute(visitId: string):
             Skeleton(width=80, height=36, radius=999)
           view(
             margin-top=4, margin-left=16, margin-right=16, height=240, border-radius=12,
-            background-color="#EDE9E3"
+            background-color="skeleton"
           )
           row(padding-top=28, padding-bottom=12, padding-left=16):
             Skeleton(width=120, height=18, radius=4)
@@ -495,7 +506,7 @@ component EmptyProducts:
   view:
     text(
       "No products to show.", testId="products-empty", padding-top=48, text-align="center",
-      font-size=15, line-height="22px", color="#6E6A63"
+      font-size="0.9375rem", line-height="1.375rem", color="muted"
     )
 
 component LoadMore(load: action()):
@@ -504,9 +515,9 @@ component LoadMore(load: action()):
       button(
         press=load, testId="load-more", appearance="none", height=44, padding-left=20,
         padding-right=20, border-radius=12, border-width=1, border-style="solid",
-        border-color="#1C1B19", background-color="#FFFFFF"
+        border-color="ink", background-color="paper"
       ):
-        text("Load more", font-size=15, font-weight=600, color="#1C1B19")
+        text("Load more", font-size="0.9375rem", font-weight=600, color="ink")
 
 component CollectionRoute(handle: string, visitId: string):
   inject:
@@ -536,26 +547,26 @@ component CollectionRoute(handle: string, visitId: string):
   view:
     column(
       navigationKey=visitId, position="absolute", inset=0, display="flex", flex-direction="column",
-      background-color="#FFFFFF", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
+      background-color="paper", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
     ):
       column(flex=1, min-height=0, padding-top="env(safe-area-inset-top)"):
         row(height=44, padding-left=8, padding-right=8, align-items="center"):
           button(
             id="back", press=goBack, testId="back", aria-label="Back", appearance="none", width=44,
             height=44, display="flex", align-items="center", justify-content="center",
-            color="#1C1B19"
+            color="ink"
           ):
             BackIcon(size=24)
           text(
             collReady ? coll.title : collectionTitle(home.collections, handle), role="heading",
-            aria-level=1, flex=1, min-width=0, text-align="center", font-size=17, font-weight=600,
+            aria-level=1, flex=1, min-width=0, text-align="center", font-size="1.0625rem", font-weight=600,
             white-space="nowrap", overflow="hidden", text-overflow="ellipsis"
           )
           view(width=44, height=44)
         if collReady && coll.description != "":
           text(
-            coll.description, padding-top=4, padding-left=16, padding-right=16, font-size=14,
-            line-height="20px", color="#6E6A63"
+            coll.description, padding-top=4, padding-left=16, padding-right=16, font-size="0.875rem",
+            line-height="1.25rem", color="muted"
           )
         scroll(overflow-x="auto", overflow-y="hidden", flex-shrink=0):
           row(
@@ -568,13 +579,13 @@ component CollectionRoute(handle: string, visitId: string):
                 role="radio", aria-checked=selected, press=pickSort(s.id), testId=`sort-${s.id}`,
                 appearance="none", flex-shrink=0, height=32, padding-left=12, padding-right=12,
                 border-radius=999, border-width=1, border-style="solid",
-                border-color=(selected ? "#1C1B19" : "#E6E1D9"),
-                background-color=(selected ? "#1C1B19" : "#FFFFFF"), display="flex",
+                border-color=(selected ? "ink" : "divider"),
+                background-color=(selected ? "ink" : "paper"), display="flex",
                 align-items="center"
               ):
                 text(
-                  s.label, font-size=13, font-weight=(selected ? 600 : 500), white-space="nowrap",
-                  color=(selected ? "#FFFFFF" : "#1C1B19")
+                  s.label, font-size="0.8125rem", font-weight=(selected ? 600 : 500), white-space="nowrap",
+                  color=(selected ? "paper" : "ink")
                 )
         if collReady && !coll.hasNext && coll.rows.length == 0:
           EmptyProducts()
@@ -598,14 +609,14 @@ component CollectionRoute(handle: string, visitId: string):
                 else:
                   column(align-items="center", gap=8, padding=16):
                     text(
-                      "Couldn’t load products", font-size=15, font-weight=600, text-wrap="balance"
+                      "Couldn’t load products", font-size="0.9375rem", font-weight=600, text-wrap="balance"
                     )
                     button(
                       press=retryCollection, testId="error-retry", appearance="none", height=40,
                       padding-left=20, padding-right=20, border-radius=12, border-width=1,
-                      border-style="solid", border-color="#1C1B19", background-color="#FFFFFF"
+                      border-style="solid", border-color="ink", background-color="paper"
                     ):
-                      text("Retry", font-size=15, font-weight=600, color="#1C1B19")
+                      text("Retry", font-size="0.9375rem", font-weight=600, color="ink")
           if collBusy:
             row(justify-content="center", padding=16):
               Spinner()
@@ -620,10 +631,10 @@ component CollectionRoute(handle: string, visitId: string):
             for i in [0, 1, 2] key=i:
               row(gap=12):
                 column(flex=1, min-width=0, gap=8):
-                  view(aspect-ratio="3 / 4", border-radius=8, background-color="#EDE9E3")
+                  view(aspect-ratio="3 / 4", border-radius=8, background-color="skeleton")
                   Skeleton(width=120, height=14, radius=4)
                 column(flex=1, min-width=0, gap=8):
-                  view(aspect-ratio="3 / 4", border-radius=8, background-color="#EDE9E3")
+                  view(aspect-ratio="3 / 4", border-radius=8, background-color="skeleton")
                   Skeleton(width=120, height=14, radius=4)
 
 component ProductRoute(handle: string, visitId: string):
@@ -651,7 +662,7 @@ component ProductRoute(handle: string, visitId: string):
   view:
     column(
       navigationKey=visitId, position="absolute", inset=0, display="flex", flex-direction="column",
-      background-color="#FFFFFF", padding-bottom="0px"
+      background-color="paper", padding-bottom="0px"
     ):
       match productRaw:
         Ok(_):
@@ -663,7 +674,7 @@ component ProductRoute(handle: string, visitId: string):
                 button(
                   id="back", press=goBack, testId="back", aria-label="Back", appearance="none",
                   width=44, height=44, display="flex", align-items="center",
-                  justify-content="center", color="#1C1B19"
+                  justify-content="center", color="ink"
                 ):
                   BackIcon(size=24)
               ErrorState(retry=retryProduct)
@@ -673,21 +684,21 @@ component ProductRoute(handle: string, visitId: string):
               button(
                 id="back", press=goBack, testId="back", aria-label="Back", appearance="none",
                 width=44, height=44, display="flex", align-items="center", justify-content="center",
-                color="#1C1B19"
+                color="ink"
               ):
                 BackIcon(size=24)
             ErrorState(retry=retryProduct)
         Pending:
           column(flex=1, min-height=0, overflow="hidden"):
-            view(width="100%", aspect-ratio="3 / 4", background-color="#EDE9E3")
+            view(width="100%", aspect-ratio="3 / 4", background-color="skeleton")
             column(padding=16, gap=10):
               Skeleton(width=240, height=24, radius=4)
               Skeleton(width=90, height=20, radius=4)
             button(
               id="back", press=goBack, testId="back", aria-label="Back", appearance="none",
               position="absolute", top="env(safe-area-inset-top)", left=12, width=40, height=40,
-              border-radius=999, background-color="#FFFFFF", display="flex", align-items="center",
-              justify-content="center", color="#1C1B19"
+              border-radius=999, background-color="paper", display="flex", align-items="center",
+              justify-content="center", color="ink"
             ):
               BackIcon(size=22)
 
@@ -716,35 +727,35 @@ component SearchRoute(visitId: string):
   view:
     column(
       navigationKey=visitId, position="absolute", inset=0, display="flex", flex-direction="column",
-      background-color="#FFFFFF", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
+      background-color="paper", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
     ):
       column(flex=1, min-height=0, padding-top="env(safe-area-inset-top)"):
         view(padding-top=4, padding-left=16, padding-right=16, padding-bottom=12):
           row(
-            height=44, border-radius="0.75rem", background-color="#F4F1EC", align-items="center",
+            height=44, border-radius="0.75rem", background-color="surface", align-items="center",
             gap=8,
-            padding-left=12, padding-right=12, color="#6E6A63"
+            padding-left=12, padding-right=12, color="muted"
           ):
             Icon(name="search", size=20, stroke=1.75)
             input(
               type="search", value=query, input=typed, placeholder="Search products",
               aria-label="Search products", testId="search-input", enterkeyhint="search",
               autocapitalize="none", autocomplete="off", appearance="none", flex=1, min-width=0,
-              border="none", background-color="transparent", font-size=16, color="#1C1B19"
+              border="none", background-color="transparent", font-size="1rem", color="ink"
             )
         if query.trim() == "":
           view(padding-left=16, padding-right=16):
             item-entry(prompt="Enter item code", entered=enterCode, width="100%", height=44)
           text(
             "Search products by name.", padding-top=48, padding-bottom=48, padding-left=32,
-            padding-right=32, text-align="center", font-size=15, line-height="22px", color="#6E6A63"
+            padding-right=32, text-align="center", font-size="0.9375rem", line-height="1.375rem", color="muted"
           )
         elif searchEmptyAtLimit:
           EmptyProducts()
         elif searchReady:
           text(
             `${found.total} ${found.total == 1 ? "result" : "results"}`, padding-top=4,
-            padding-bottom=8, padding-left=16, padding-right=16, font-size=13, color="#6E6A63",
+            padding-bottom=8, padding-left=16, padding-right=16, font-size="0.8125rem", color="muted",
             testId="search-count"
           )
           list(
@@ -762,31 +773,31 @@ component SearchRoute(visitId: string):
                   ):
                     image(
                       r.card.image, width=64, height=85, object-fit="cover", border-radius=8,
-                      background-color="#F4F1EC", flex-shrink=0, alt=""
+                      background-color="surface", flex-shrink=0, alt=""
                     )
                     column(flex=1, min-width=0, gap=4):
-                      text(r.card.title, font-size=15, line-height="20px", color="#1C1B19")
+                      text(r.card.title, font-size="0.9375rem", line-height="1.25rem", color="ink")
                       row(gap=6, align-items="baseline"):
                         text(
-                          r.card.price, font-size=15, font-weight=700,
-                          color=(r.card.compare != "" ? "#B4361E" : "#1C1B19")
+                          r.card.price, font-size="0.9375rem", font-weight=700,
+                          color=(r.card.compare != "" ? "sale" : "ink")
                         )
                         if r.card.compare != "":
                           text(
-                            r.card.compare, font-size=13, color="#6E6A63",
+                            r.card.compare, font-size="0.8125rem", color="muted",
                             text-decoration-line="line-through"
                           )
                 else:
                   column(align-items="center", gap=8, padding=16):
                     text(
-                      "Couldn’t load products", font-size=15, font-weight=600, text-wrap="balance"
+                      "Couldn’t load products", font-size="0.9375rem", font-weight=600, text-wrap="balance"
                     )
                     button(
                       press=retrySearch, testId="error-retry", appearance="none", height=40,
                       padding-left=20, padding-right=20, border-radius=12, border-width=1,
-                      border-style="solid", border-color="#1C1B19", background-color="#FFFFFF"
+                      border-style="solid", border-color="ink", background-color="paper"
                     ):
-                      text("Retry", font-size=15, font-weight=600, color="#1C1B19")
+                      text("Retry", font-size="0.9375rem", font-weight=600, color="ink")
           if searchBusy:
             row(justify-content="center", padding=16):
               Spinner()
@@ -801,6 +812,7 @@ component SearchRoute(visitId: string):
 component CartRoute(visitId: string):
   inject:
     cart: Cart
+    cartBusy: bool
     setQuantity: action(string, number)
     shop: action()
 
@@ -811,80 +823,82 @@ component CartRoute(visitId: string):
   view:
     column(
       navigationKey=visitId, position="absolute", inset=0, display="flex", flex-direction="column",
-      background-color="#FFFFFF", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
+      background-color="paper", padding-bottom="calc(49px + env(safe-area-inset-bottom))"
     ):
       column(flex=1, min-height=0, padding-top="env(safe-area-inset-top)"):
         row(height=44, padding-left=16, padding-right=16, align-items="center"):
-          text("Cart", role="heading", aria-level=1, font-size=22, font-weight=700)
+          text("Cart", role="heading", aria-level=1, font-size="1.375rem", font-weight=700)
         if cart.lines.length == 0:
           column(
             flex=1, align-items="center", justify-content="center", gap=12, padding-left=32,
             padding-right=32, text-align="center", testId="cart-empty"
           ):
-            view(color="#6E6A63"):
+            view(color="muted"):
               Icon(name="cart", size=48, stroke=1.25)
-            text("Your cart is empty", font-size=17, font-weight=700, text-wrap="balance")
+            text("Your cart is empty", font-size="1.0625rem", font-weight=700, text-wrap="balance")
             text(
-              "Items you add will appear here.", font-size=15, line-height="22px", color="#6E6A63"
+              "Items you add will appear here.", font-size="0.9375rem", line-height="1.375rem", color="muted"
             )
             button(
               press=shop, testId="start-shopping", appearance="none", margin-top=8, height=48,
-              padding-left=24, padding-right=24, border-radius=12, background-color="#1C1B19",
+              padding-left=24, padding-right=24, border-radius=12, background-color="ink",
               display="flex", align-items="center"
             ):
-              text("Start shopping", font-size=16, font-weight=600, color="#FFFFFF")
+              text("Start shopping", font-size="1rem", font-weight=600, color="paper")
         else:
           scroll(flex=1, min-height=0):
             column(padding-left=16, padding-right=16):
               for l in cart.lines key=l.id:
                 row(
                   testId=`cart-line-${l.index}`, gap=12, padding-top=16, padding-bottom=16,
-                  border-bottom-width=1, border-bottom-style="solid", border-bottom-color="#E6E1D9"
+                  border-bottom-width=1, border-bottom-style="solid", border-bottom-color="divider"
                 ):
                   image(
                     l.image, width=80, height=107, object-fit="cover", border-radius=8,
-                    background-color="#F4F1EC", flex-shrink=0, alt=""
+                    background-color="surface", flex-shrink=0, alt=""
                   )
                   column(flex=1, min-width=0, gap=4):
-                    text(l.title, font-size=15, line-height="20px", font-weight=600)
+                    text(l.title, font-size="0.9375rem", line-height="1.25rem", font-weight=600)
                     if l.variant != "":
-                      text(l.variant, font-size=13, color="#6E6A63")
+                      text(l.variant, font-size="0.8125rem", color="muted")
                     row(margin-top="auto", align-items="center", justify-content="space-between"):
                       row(
                         align-items="center", border-width=1, border-style="solid",
-                        border-color="#E6E1D9", border-radius=12, height=36, box-sizing="border-box"
+                        border-color="divider", border-radius=12, height=36, box-sizing="border-box"
                       ):
                         button(
-                          press=setQuantity(l.id, l.quantity - 1), testId=`qty-dec-${l.index}`,
+                          press=setQuantity(l.id, l.quantity - 1), disabled=cartBusy,
+                          testId=`qty-dec-${l.index}`,
                           aria-label="Decrease quantity", appearance="none", width=36, height=34,
                           display="flex", align-items="center", justify-content="center",
-                          color="#1C1B19"
+                          color="ink"
                         ):
                           Icon(name="minus", size=16, stroke=2)
                         text(
-                          `${l.quantity}`, min-width=24, text-align="center", font-size=15,
+                          `${l.quantity}`, min-width=24, text-align="center", font-size="0.9375rem",
                           font-weight=600, font-variant-numeric="tabular-nums",
                           testId=`qty-${l.index}`
                         )
                         button(
-                          press=setQuantity(l.id, l.quantity + 1), testId=`qty-inc-${l.index}`,
+                          press=setQuantity(l.id, l.quantity + 1), disabled=cartBusy,
+                          testId=`qty-inc-${l.index}`,
                           aria-label="Increase quantity", appearance="none", width=36, height=34,
                           display="flex", align-items="center", justify-content="center",
-                          color="#1C1B19"
+                          color="ink"
                         ):
                           Icon(name="plus", size=16, stroke=2)
-                      text(l.total, font-size=15, font-weight=700, testId=`line-total-${l.index}`)
+                      text(l.total, font-size="0.9375rem", font-weight=700, testId=`line-total-${l.index}`)
           column(
             padding=16, gap=12, border-top-width=1, border-top-style="solid",
-            border-top-color="#E6E1D9", background-color="#FFFFFF"
+            border-top-color="divider", background-color="paper"
           ):
             row(justify-content="space-between", align-items="baseline"):
-              text("Subtotal", font-size=15)
-              text(cart.subtotal, font-size=17, font-weight=700, testId="cart-subtotal")
-            text("Taxes and shipping are calculated at checkout.", font-size=13, color="#6E6A63")
+              text("Subtotal", font-size="0.9375rem")
+              text(cart.subtotal, font-size="1.0625rem", font-weight=700, testId="cart-subtotal")
+            text("Taxes and shipping are calculated at checkout.", font-size="0.8125rem", color="muted")
             link(
               href=cart.checkoutUrl, testId="checkout", appearance="none", height=52,
-              border-radius=12, background-color="#1C1B19", display="flex", align-items="center",
+              border-radius=12, background-color="ink", display="flex", align-items="center",
               justify-content="center"
             ):
-              text("Check out", font-size=16, font-weight=600, color="#FFFFFF")
+              text("Check out", font-size="1rem", font-weight=600, color="paper")

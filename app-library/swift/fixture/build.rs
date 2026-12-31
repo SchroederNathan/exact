@@ -136,13 +136,13 @@ fn apple_target() -> (&'static str, String) {
             if sim {
                 (
                     "iphonesimulator",
-                    format!("{swift_arch}-apple-ios18.0-simulator"),
+                    format!("{swift_arch}-apple-ios16.0-simulator"),
                 )
             } else {
-                ("iphoneos", format!("{swift_arch}-apple-ios18.0"))
+                ("iphoneos", format!("{swift_arch}-apple-ios16.0"))
             }
         }
-        _ => ("macosx", format!("{swift_arch}-apple-macos15.0")),
+        _ => ("macosx", format!("{swift_arch}-apple-macos14.0")),
     }
 }
 
@@ -198,12 +198,19 @@ fn swiftc_base(
     sanitizer: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new("xcrun");
-    cmd.args(["swiftc", "-swift-version", "6", "-warnings-as-errors"])
-        .arg("-sdk")
-        .arg(sdk)
-        .args(["-target", target])
-        .arg("-module-cache-path")
-        .arg(module_cache);
+    cmd.args([
+        "swiftc",
+        "-swift-version",
+        "6",
+        "-enable-upcoming-feature",
+        "NonisolatedNonsendingByDefault",
+        "-warnings-as-errors",
+    ])
+    .arg("-sdk")
+    .arg(sdk)
+    .args(["-target", target])
+    .arg("-module-cache-path")
+    .arg(module_cache);
     if release {
         cmd.args(["-O", "-whole-module-optimization"]);
     } else {

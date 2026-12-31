@@ -25,6 +25,7 @@ impl<C: Calls, H: Http> Host<C, H> {
     }
 
     pub fn file_picker(&self, node: u32) -> Option<Picker> {
+        // `showPicker` opens an input with `display: none` too.
         self.live_picker(node, Kind::File)
     }
 
@@ -33,13 +34,13 @@ impl<C: Calls, H: Http> Host<C, H> {
     pub fn take_colour(&mut self) -> Option<(u32, String)> {
         let node = self.opened.filter(|&n| self.kind(n) == Some(Kind::Color))?;
         self.opened = None;
-        self.live_picker(node, Kind::Color)?;
+        self.colour_picker(node)?;
         Some((node, self.field_text(node).to_owned()))
     }
 
     /// Deliver a chosen colour. One that equals the control's text runs no action.
     pub fn pick_colour(&mut self, node: u32, value: String) -> Result<(), String> {
-        if self.live_picker(node, Kind::Color).is_some() && self.field_text(node) != value {
+        if self.colour_picker(node).is_some() && self.field_text(node) != value {
             // An action that keeps the old colour publishes nothing that would remove a draft.
             if self.companion.node(node).is_none_or(|m| m.value.is_none()) {
                 self.show_draft(node, &value);
@@ -50,17 +51,18 @@ impl<C: Calls, H: Http> Host<C, H> {
         self.settle_from(true)
     }
 
-    fn live_picker(&self, node: u32, kind: Kind) -> Option<Picker> {
-        let picker = self.engine.picker(node)?;
-        (picker.kind == kind
-            && !picker.read_only
-            && self.enabled(node)
-            && !self.inert(node)
-            && self.displayed(node))
-        .then_some(picker)
+    fn colour_picker(&self, node: u32) -> Option<Picker> {
+        self.live_picker(node, Kind::Color)
+            .filter(|_| self.displayed(node))
     }
 
-    #[cfg(feature = "app-http")]
+    fn live_picker(&self, node: u32, kind: Kind) -> Option<Picker> {
+        let picker = self.engine.picker(node)?;
+        (picker.kind == kind && !picker.read_only && self.enabled(node) && !self.picker_inert(node))
+            .then_some(picker)
+    }
+
+    #[cfg(any(feature = "app-http", feature = "provider-images"))]
     pub fn register_file(
         &self,
         name: &str,
@@ -70,10 +72,21 @@ impl<C: Calls, H: Http> Host<C, H> {
         self.calls.picked(name, file, bytes);
     }
 
+    /// Deliver a result without a press, or None for Cancel.
     pub fn pick_files(&mut self, node: u32, value: Option<&str>) -> Result<bool, String> {
+        self.pick_files_from(node, value, false)
+    }
+
+    /// A dialog failure and an expired choice can still report a result without a press.
+    pub fn pick_files_from(
+        &mut self,
+        node: u32,
+        value: Option<&str>,
+        press: bool,
+    ) -> Result<bool, String> {
         let heard = self.engine.pick_files(node, value)?;
         if heard {
-            self.settle()?;
+            self.settle_from(press && value.is_some())?;
         }
         Ok(heard)
     }

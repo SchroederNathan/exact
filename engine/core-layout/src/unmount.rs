@@ -146,6 +146,7 @@ impl CoreLayoutDriver {
         let covered = self.covered.remove(&id);
         self.forget_aside(id);
         let captions = old.captions.clone();
+        let parent = old.parent;
         if self.txn_active {
             if intrinsic.is_some() {
                 self.undo.push(DriverUndo::Intrinsic(id, intrinsic));
@@ -167,6 +168,9 @@ impl CoreLayoutDriver {
             for &caption in children.iter() {
                 self.uncaption(caption, None)?;
             }
+        }
+        if let Some(parent) = parent {
+            self.refit_canvas(parent)?;
         }
         Ok(true)
     }

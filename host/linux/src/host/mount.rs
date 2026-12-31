@@ -23,6 +23,21 @@ impl Host {
     }
 }
 
+/// A fixed accent is already a pair of sRGB literals. A dial publishes its
+/// current pair on the root and each auto scope, so it needs no default here.
+#[cfg(not(feature = "contrast"))]
+fn design_accent(plan: &Plan) -> Option<[u32; 2]> {
+    let row = plan
+        .theme
+        .iter()
+        .find(|r| plan.str(r.role).eq_ignore_ascii_case("AccentColor"))?;
+    let value = plan.str(row.value);
+    Some([
+        exact_core_plan::scheme_colour(value, false)?,
+        exact_core_plan::scheme_colour(value, true)?,
+    ])
+}
+
 pub(super) fn inputs(size: (u32, u32), platform: Box<dyn StyledPlatform>) -> HostInputs {
     HostInputs {
         viewport: viewport(size),
@@ -94,6 +109,8 @@ impl<
         Ok(Self {
             #[cfg(all(target_os = "linux", feature = "desktop"))]
             media: media_for(engine.plan()),
+            #[cfg(feature = "reminder-clicks")]
+            start: url.into(),
             ..Self::mounted(engine, backends, size)
         })
     }
@@ -103,16 +120,33 @@ impl<
         (calls, http): (C, H),
         size: (u32, u32),
     ) -> Self {
+        let mailbox = Arc::default();
+        #[cfg(feature = "reminders")]
+        let calls = {
+            let mut calls = calls;
+            calls.begin(
+                #[cfg(feature = "reminder-clicks")]
+                crate::providers::reminders::Opener::to(&mailbox),
+            );
+            calls
+        };
         let clicks = engine.plan().reads_mouse_record().then(Box::default);
         Self {
             #[cfg(feature = "status-item")]
             placed: status::uses(engine.plan()).then(Default::default),
+            #[cfg(feature = "text-cuts")]
+            cuts: exact_core_engine::Cuts::of(engine.plan()),
+            #[cfg(feature = "contrast")]
+            desktop: stage::WindowColours {
+                design: exact_core_link::app_accent(engine.plan()),
+                ..Default::default()
+            },
+            #[cfg(not(feature = "contrast"))]
+            design: design_accent(engine.plan()).map(Box::new),
             engine,
             #[cfg(all(target_os = "linux", feature = "signed-live"))]
             delivery: None,
             windowed: false,
-            #[cfg(feature = "contrast")]
-            contrast: None,
             #[cfg(feature = "clear-ground")]
             clear: false,
             #[cfg(feature = "toggles")]
@@ -139,7 +173,7 @@ impl<
             export: None,
             #[cfg(feature = "desktop-audio")]
             seek: None,
-            mailbox: Arc::default(),
+            mailbox,
             #[cfg(feature = "paired-arrows")]
             defer_replies: false,
             asked: HashMap::new(),
@@ -200,6 +234,8 @@ impl<
             unselected: false,
             #[cfg(feature = "kept-window")]
             asked_window: None,
+            #[cfg(feature = "reminder-clicks")]
+            start: "/".into(),
             #[cfg(feature = "full-screen")]
             asked_screen: None,
             stale: true,

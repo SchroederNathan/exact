@@ -484,14 +484,12 @@ fn measure(bytes: &[u8]) -> Result<Measured<'_>> {
     Ok((sizes, library, shaders))
 }
 
-/// A game's bundle is its shader key table (`EXGSKEY1`, its rows), then the Vulkan manifest
-/// (`EXVKMNF1`, the shader ABI, a count of entries and the entries) the executor registers.
-/// The entries' seals are the host's to decode (`verify_bundles`).
+/// Check framing before the baker verifies the keys and sealed entries.
 pub(crate) fn shader_bundle(name: &str, bytes: &[u8]) -> Result<()> {
     fn wide(at: &mut &[u8]) -> Option<usize> {
         usize::try_from(u64::from_le_bytes(at.split_off(..8)?.try_into().ok()?)).ok()
     }
-    fn framed(mut at: &[u8]) -> Option<()> {
+    fn framed(mut at: &[u8], magic: &[u8]) -> Option<()> {
         at = at.strip_prefix(b"EXGSKEY1")?;
         let rows = take_word(&mut at)? as usize;
         for _ in 0..rows {
@@ -500,14 +498,19 @@ pub(crate) fn shader_bundle(name: &str, bytes: &[u8]) -> Result<()> {
             let words = take_word(&mut at)? as usize;
             at.split_off(..words.checked_mul(4)?.checked_add(40)?)?;
         }
-        at = at.strip_prefix(b"EXVKMNF1")?;
+        at = at.strip_prefix(magic)?;
         let abi = wide(&mut at)?;
         at.split_off(..abi)?;
         let entries = wide(&mut at)?;
         (rows > 0 && abi > 0 && entries > 0 && !at.is_empty()).then_some(())
     }
-    framed(bytes).ok_or_else(|| format!(
-        "{name} is not a baked Vulkan bundle (a shader key table, then a Vulkan manifest); rebake it"
+    let (target, magic) = if name.ends_with(".gles.shaders") {
+        ("OpenGL ES", b"EXPLMNF1")
+    } else {
+        ("Vulkan", b"EXVKMNF1")
+    };
+    framed(bytes, magic).ok_or_else(|| format!(
+        "{name} is not a baked {target} bundle (a shader key table, then a {target} manifest); rebake it"
     ))
 }
 

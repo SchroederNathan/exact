@@ -729,7 +729,7 @@ impl<'a> Checker<'a> {
                 self.at(
                     &t.name,
                     "forma-name-reserved",
-                    format!("`{key}` is a CSS word; name the token otherwise"),
+                    format!("`{key}` is a CSS word, and a style that names it gets the CSS value; name the token otherwise, such as `app-{key}`"),
                 );
                 continue;
             }

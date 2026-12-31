@@ -72,6 +72,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   }
 
   func resetForRecycle(keeping wire: String? = nil) {
+    removeMacTextShadow(self)
     bindMacNumber(self, 0)
     setBoxPaint(nil)
     textMark = MacGlyphMark()
@@ -231,6 +232,11 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   // Over the uniform renderer's drawing, only what covers its glyphs is drawn, with new ones.
   private var draws: Bool { !macosIsUniform || selectedRange != nil || textMark.range != nil }
 
+  /// The `CTFont` of a face and the bits of a size in the lines.
+  func font(_ face: UInt32, _ size: UInt32) -> UnsafeRawPointer? {
+    drawnMacFont(host, face, size) ?? host?.session.flatMap { macTier2FontRef($0, face, size) }
+  }
+
   private func glyphInk(_ drawing: NSAppearance) -> CGColor {
     guard let ink else { return macLabelInk(drawing) }
     return macSelectionColour(self, ink.0, ink.1)
@@ -238,7 +244,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   }
 
   private func renderGlyphs(in ctx: CGContext, drawing: NSAppearance) {
-    guard draws, !decodedLines.isEmpty, let session = host?.session else { return }
+    guard draws, !decodedLines.isEmpty, host?.session != nil else { return }
     let dark = macAppearanceIsDark(drawing)
     if selectedRange != nil || textMark.range != nil {
       ctx.saveGState()
@@ -261,9 +267,13 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
     ctx.saveGState()
     defer { ctx.restoreGState() }
     ctx.setShouldSmoothFonts(false)
+    if macosIsUniform {
+      let covered = [selectedRange, textMark.range].compactMap { $0 }
+      ctx.clip(to: covered.flatMap { document.selectionRects(for: $0) })
+    }
     ExglWire.draw(
       decodedLines, in: ctx, origin: .zero, height: bounds.height,
-      font: { macTier2FontRef(session, $0, $1) }, ink: inkCG, inks: inks, dark: dark,
+      font: { font($0, $1) }, ink: inkCG, inks: inks, dark: dark,
       color: packedCGColor)
   }
 
@@ -281,7 +291,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
     var right: CGFloat = 0
     for line in decodedLines {
       for run in line.runs where !run.glyphs.isEmpty {
-        guard run.decorations == 0, let ref = macTier2FontRef(session, run.faceIndex, run.sizeBits)
+        guard run.decorations == 0, let ref = font(run.faceIndex, run.sizeBits)
         else { return full }
         // A glyph can overhang its advance. Bound the ink at the rightmost origin in each run.
         let face = Unmanaged<CTFont>.fromOpaque(ref).takeUnretainedValue()
@@ -305,12 +315,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
       applySurfacePaint(boxPaint.row, dark: macAppearanceIsDark(drawing), clampRadius: true)
     }
     guard !decodedLines.isEmpty, let session = host?.session else { return clearDisplay() }
-    if presentMacGlyphNumber(
-      self, session,
-      glyphInk(drawing))
-    {
-      return clearDisplay()
-    }
+    if presentMacGlyphNumber(self, glyphInk(drawing)) { return clearDisplay() }
     paintBitmap(drawing) { scale, space in
       if allowDefer, deferMacScrollText(self) { return nil }
       return autoreleasepool {
@@ -402,6 +407,11 @@ extension MacGlyphTextView: MacReadingText {
   }
 }
 
-@inline(__always) private func presentMacGlyphNumber<T>(
-  _: T, _: UnsafeMutableRawPointer, _: @autoclosure () -> CGColor
-) -> Bool { false }
+@inline(__always) private func presentMacGlyphNumber<T>(_: T, _: @autoclosure () -> CGColor)
+  -> Bool
+{ false }
+
+// A text that the uniform renderer draws links the concrete overload.
+@inline(__always) private func drawnMacFont<T>(_: T, _: UInt32, _: UInt32) -> UnsafeRawPointer? {
+  nil
+}

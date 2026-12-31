@@ -200,6 +200,17 @@ fn recycled_transforms() {
 }
 
 #[test]
+#[ignore = "drags a card in an AppKit window"]
+fn tilt_card() {
+    exercise_list_fixture(
+        false,
+        "Tilt",
+        include_str!("tilt.contract"),
+        include_str!("TiltWindow.swift"),
+    );
+}
+
+#[test]
 #[ignore = "unfolds a row in the list of an AppKit window"]
 fn unfolded_row() {
     for worker in [false, true] {
@@ -351,4 +362,66 @@ fn list_rotor_seeks_unmounted_rows() {
     for worker in [false, true] {
         exercise_list_fixture(worker, "FarRotor", &source, include_str!("FarRotor.swift"));
     }
+}
+
+#[test]
+#[ignore = "asks a running AppKit window to close and its app to quit"]
+fn beforeunload_reviews_close_and_quit() {
+    exercise_list_fixture(
+        false,
+        "Unload",
+        include_str!("unload.contract"),
+        include_str!("UnloadWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "asks a kept AppKit window to close and its app to quit"]
+fn beforeunload_kept_window() {
+    exercise_list_fixture(
+        false,
+        "UnloadKept",
+        &include_str!("unload.contract").replace("    cancelClose()\n", ""),
+        include_str!("UnloadWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "saves over HTTP while AppKit waits for a quit reply"]
+fn beforeunload_kept_http() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(&stream).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "POST /edited HTTP/1.1");
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/json\r\n\r\ntrue").unwrap();
+    });
+    let contract = include_str!("unload.contract")
+        .replace(
+            "component App:",
+            &format!(
+                r#"source write(value: string) -> bool:
+  url "http://{address}/{{value}}"
+  method "POST"
+
+component App:
+  mutation saved as shape bool then stay
+  action upload:
+    send saved = write(draft)"#
+            ),
+        )
+        .replace(
+            "      if leaving:",
+            "      if leaving:\n        button \"Upload\" testId=\"upload\" press=upload",
+        );
+    exercise_list_fixture(
+        false,
+        "UnloadHTTP",
+        &contract,
+        include_str!("UnloadWindow.swift"),
+    );
+    server.join().unwrap();
 }

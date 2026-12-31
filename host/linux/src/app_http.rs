@@ -65,7 +65,7 @@ impl Read for Body {
     }
 }
 
-fn resolve_ips(host: &str) -> Result<Vec<IpAddr>, String> {
+pub(crate) fn resolve_ips(host: &str) -> Result<Vec<IpAddr>, String> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let found = (host, 0).to_socket_addrs().map_err(|e| e.to_string())?;
     Ok(found.map(|address| address.ip()).collect())

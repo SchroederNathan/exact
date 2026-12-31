@@ -83,6 +83,16 @@ impl App for Probe {
                     panic!("lost between write and reply");
                 }
                 ("fromRust", []) => Ok(Answer::Value(Value::Text("rust-side".into()))),
+                ("latestStream", []) => {
+                    let out = exact_app::Stream::<f64>::open_for_current_call();
+                    std::thread::spawn(move || {
+                        let _ = out.try_send(42.0);
+                        std::thread::sleep(Duration::from_millis(250));
+                        let _ = out.try_send(99.0);
+                        out.close();
+                    });
+                    Ok(Answer::StreamDone)
+                }
                 _ => Err(Error::code("E_ARGUMENTS", source)),
             }
         })
@@ -101,6 +111,7 @@ unsafe extern "C" fn probe_entry(_: *const abi::Platform) -> *const abi::Library
                 "burst",
                 "crashAfterWrite",
                 "fromRust",
+                "latestStream",
             ]),
             &[],
         )
@@ -303,9 +314,22 @@ export { fromTs };"#;
 #[cfg(exact_app_http)]
 mod network {
     use super::*;
-    use exact_service_http::{AsyncHttpClient, HopReply, HopRequest, OnHopDone};
+    use exact_service_http::{AsyncHttpClient, HopBody, HopEvent, HopRequest, OnHopEvent};
     use std::collections::BTreeMap;
     use std::sync::{Condvar, Mutex};
+
+    fn emit_reply(
+        on_event: &OnHopEvent,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) {
+        on_event(HopEvent::Head { status, headers });
+        on_event(HopEvent::Chunk {
+            bytes: body,
+            done: true,
+        });
+    }
 
     fn boot_http(
         source: &str,
@@ -352,12 +376,14 @@ mod network {
         }
     }
 
-    struct FnClient<F: Fn(u64, HopRequest, OnHopDone) + Send + Sync>(F);
+    struct FnClient<F: Fn(u64, HopRequest, OnHopEvent) + Send + Sync>(F);
 
-    impl<F: Fn(u64, HopRequest, OnHopDone) + Send + Sync> AsyncHttpClient for FnClient<F> {
-        fn start(&self, id: u64, req: HopRequest, done: OnHopDone) {
-            (self.0)(id, req, done);
+    impl<F: Fn(u64, HopRequest, OnHopEvent) + Send + Sync> AsyncHttpClient for FnClient<F> {
+        fn start(&self, id: u64, req: HopRequest, on_event: OnHopEvent) {
+            (self.0)(id, req, on_event);
         }
+        fn read_next(&self, _: u64) {}
+        fn push_body(&self, _: u64, _: Vec<u8>, _: bool) {}
         fn cancel(&self, _: u64) {}
     }
 
@@ -378,14 +404,12 @@ mod network {
             "net.fetch http://127.0.0.1:4799",
             move || {
                 let sink = sink.clone();
-                Ok(Arc::new(FnClient(move |_, req, done| {
+                Ok(Arc::new(FnClient(move |_, req, on_event| {
                     assert!(req.writes);
-                    sink.lock().unwrap().extend_from_slice(&req.body);
-                    done(Ok(HopReply {
-                        status: 201,
-                        headers: Vec::new(),
-                        body: b"saved".to_vec(),
-                    }));
+                    if let HopBody::Bytes(b) = &req.body {
+                        sink.lock().unwrap().extend_from_slice(b);
+                    }
+                    emit_reply(&on_event, 201, Vec::new(), b"saved".to_vec());
                 })))
             },
         );
@@ -400,7 +424,7 @@ mod network {
         struct Pool {
             created: AtomicUsize,
             dropped: AtomicUsize,
-            in_flight: Mutex<BTreeMap<u64, OnHopDone>>,
+            in_flight: Mutex<BTreeMap<u64, OnHopEvent>>,
         }
         struct Client(Arc<Pool>);
         impl Drop for Client {
@@ -409,9 +433,11 @@ mod network {
             }
         }
         impl AsyncHttpClient for Client {
-            fn start(&self, id: u64, _: HopRequest, done: OnHopDone) {
-                self.0.in_flight.lock().unwrap().insert(id, done);
+            fn start(&self, id: u64, _: HopRequest, on_event: OnHopEvent) {
+                self.0.in_flight.lock().unwrap().insert(id, on_event);
             }
+            fn read_next(&self, _: u64) {}
+            fn push_body(&self, _: u64, _: Vec<u8>, _: bool) {}
             fn cancel(&self, id: u64) {
                 self.0.in_flight.lock().unwrap().remove(&id);
             }
@@ -442,12 +468,8 @@ mod network {
         }
         assert_eq!(pool.created.load(Ordering::SeqCst), 1);
         let pending = std::mem::take(&mut *pool.in_flight.lock().unwrap());
-        for (_, done) in pending {
-            done(Ok(HopReply {
-                status: 200,
-                headers: Vec::new(),
-                body: b"ok".to_vec(),
-            }));
+        for (_, on_event) in pending {
+            emit_reply(&on_event, 200, Vec::new(), b"ok".to_vec());
         }
         window.wait_text("ok=200");
         drop(window);
@@ -472,9 +494,9 @@ mod network {
             "net.fetch https://example.com",
             move || {
                 let seen = seen.clone();
-                Ok(Arc::new(FnClient(move |_, _, done| {
+                Ok(Arc::new(FnClient(move |_, _, on_event| {
                     seen.fetch_add(1, Ordering::SeqCst);
-                    done(Err("unexpected".into()));
+                    on_event(HopEvent::Failed("unexpected".into()));
                 })))
             },
         );
@@ -496,13 +518,15 @@ mod network {
                 !waited.unwrap().1.timed_out()
             }
         }
-        struct Hanging(Arc<Server>, Mutex<BTreeMap<u64, OnHopDone>>);
+        struct Hanging(Arc<Server>, Mutex<BTreeMap<u64, OnHopEvent>>);
         impl AsyncHttpClient for Hanging {
-            fn start(&self, id: u64, _: HopRequest, done: OnHopDone) {
-                self.1.lock().unwrap().insert(id, done);
+            fn start(&self, id: u64, _: HopRequest, on_event: OnHopEvent) {
+                self.1.lock().unwrap().insert(id, on_event);
                 self.0.seen.lock().unwrap().0 += 1;
                 self.0.changed.notify_all();
             }
+            fn read_next(&self, _: u64) {}
+            fn push_body(&self, _: u64, _: Vec<u8>, _: bool) {}
             fn cancel(&self, id: u64) {
                 if self.1.lock().unwrap().remove(&id).is_some() {
                     self.0.seen.lock().unwrap().1 += 1;
@@ -552,13 +576,15 @@ mod network {
                 !waited.unwrap().1.timed_out()
             }
         }
-        struct Hanging(Arc<Server>, Mutex<BTreeMap<u64, OnHopDone>>);
+        struct Hanging(Arc<Server>, Mutex<BTreeMap<u64, OnHopEvent>>);
         impl AsyncHttpClient for Hanging {
-            fn start(&self, id: u64, _: HopRequest, done: OnHopDone) {
-                self.1.lock().unwrap().insert(id, done);
+            fn start(&self, id: u64, _: HopRequest, on_event: OnHopEvent) {
+                self.1.lock().unwrap().insert(id, on_event);
                 self.0.seen.lock().unwrap().0 += 1;
                 self.0.changed.notify_all();
             }
+            fn read_next(&self, _: u64) {}
+            fn push_body(&self, _: u64, _: Vec<u8>, _: bool) {}
             fn cancel(&self, id: u64) {
                 if self.1.lock().unwrap().remove(&id).is_some() {
                     self.0.seen.lock().unwrap().1 += 1;
@@ -731,13 +757,9 @@ component Login
             "net.fetch http://127.0.0.1:4799",
             move || {
                 let w = w.clone();
-                Ok(Arc::new(FnClient(move |_, _, done| {
+                Ok(Arc::new(FnClient(move |_, _, on_event| {
                     w.fetch_add(1, Ordering::SeqCst);
-                    done(Ok(HopReply {
-                        status: 201,
-                        headers: Vec::new(),
-                        body: b"ok".to_vec(),
-                    }));
+                    emit_reply(&on_event, 201, Vec::new(), b"ok".to_vec());
                 })))
             },
         );
@@ -778,9 +800,14 @@ component Login
             static LIBRARY: OnceLock<abi::Library> = OnceLock::new();
             LIBRARY.get_or_init(|| {
                 let digest = scale_spec().digest();
-                exact_app::library::<Probe>(
-                    exact_app::exports_with_functions(&[], &[("scale", digest.as_str())]),
-                    &[exact_app::Function(scale_fn as *const std::ffi::c_void)],
+                exact_app::__private::library::<Probe>(
+                    exact_app::__private::exports_with_functions(
+                        &[],
+                        &[("scale", digest.as_str())],
+                    ),
+                    &[exact_app::__private::Function(
+                        scale_fn as *const std::ffi::c_void,
+                    )],
                 )
             })
         }
@@ -881,5 +908,115 @@ export { save };"#;
             texts.iter().any(|t| t == "201:21"),
             "expected exact:http + exact:app direct reply 201:21, got {texts:?}"
         );
+    }
+}
+
+#[cfg(exact_app_streams)]
+#[test]
+fn android_ordinary_wake_holds_latest_stream_until_frame_flush() {
+    let app = r#"component App:
+  resource live = latestStream() as shape number else empty()
+  view:
+    text `${live}`
+"#;
+    let mut win = Window::open(app);
+    let _ = win.wakes.recv_timeout(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = win.session.wake_app_libraries(1);
+    if let Some(delta) = win.session.take_and_acknowledge_delta() {
+        win.mirror.apply(&delta);
+    }
+    let texts = win.mirror.texts_under(win.mirror.roots[0]);
+    assert!(
+        !texts.iter().any(|t| t == "42"),
+        "ordinary wake_app_libraries must NOT flush latest-value samples before a Choreographer frame (got {texts:?})"
+    );
+    assert!(win.session.has_pending_latest_streams());
+    assert!(win.session.wake_app_libraries_frame(2));
+    if let Some(delta) = win.session.take_and_acknowledge_delta() {
+        win.mirror.apply(&delta);
+    }
+    let texts = win.mirror.texts_under(win.mirror.roots[0]);
+    assert!(
+        texts.iter().any(|t| t == "42"),
+        "wake_app_libraries_frame must flush the coalesced latest-value sample (got {texts:?})"
+    );
+    assert!(!win.session.has_pending_latest_streams());
+}
+
+#[cfg(exact_rust_sources)]
+#[test]
+fn app_library_combines_with_linked_rust_queries_in_one_session() {
+    use exact_android::BootInputs;
+    let plan = contract::compile(
+        r#"component App:
+  resource a = fromRust() as shape string
+  resource b = fromModule() as shape string
+  view:
+    column:
+      text a
+      text b
+"#,
+    )
+    .unwrap()
+    .encode();
+    let (tx, wakes) = mpsc::channel::<()>();
+    let tx = std::sync::Mutex::new(tx);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    });
+    let provider: exact_android::SourceRegistration = (&["fromModule"], |wake| {
+        Box::new(exact_android::query_worker(wake, |_| {
+            move |name: &str, _args: &[u8], _waits: &dyn Fn() -> bool| {
+                assert_eq!(name, "fromModule");
+                exact_engine_api::Reply::Called(Ok(
+                    exact_plan::Value::from("module-side").to_bytes()
+                ))
+            }
+        }))
+    });
+    let mut session = Session::boot_with_inputs(
+        &plan,
+        1,
+        Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        },
+        SafeAreaInsets::default(),
+        FixedMeasure,
+        BootInputs::default().with_linked_sources(provider, wake.clone()),
+    )
+    .unwrap();
+    let entries: &'static [abi::Entry] = &[probe_entry as abi::Entry];
+    let app = AppLibraries::linked(entries, "");
+    // SAFETY: `entries` and `Platform::NONE` live for `'static`.
+    unsafe {
+        session
+            .install_app_libraries(&app, &abi::Platform::NONE, wake, 0)
+            .unwrap();
+    }
+    let mut mirror = Mirror::default();
+    let deadline = std::time::Instant::now() + LIMIT;
+    loop {
+        if let Some(delta) = session.take_and_acknowledge_delta() {
+            mirror.apply(&delta);
+        }
+        let texts = mirror
+            .roots
+            .first()
+            .map(|&root| mirror.texts_under(root))
+            .unwrap_or_default();
+        if texts.iter().any(|t| t == "rust-side") && texts.iter().any(|t| t == "module-side") {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for both replies: {texts:?}"
+        );
+        wakes.recv_timeout(remaining).unwrap();
+        let _ = session.wake_app_libraries(2);
+        let _ = session.owner_wake(2);
     }
 }

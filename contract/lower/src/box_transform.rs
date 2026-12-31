@@ -1,4 +1,4 @@
-//! `transform` on a box: CSS's list of 2D functions (LLP 1055.000 D5).
+//! `transform` on a box: an affine list or a Y turn (LLP 1077 D8).
 //!
 //! CSS applies the individual `translate`, `rotate` and `scale` properties in
 //! that order, before `transform` (CSS Transforms 2 §6.1). A `transform` that
@@ -15,7 +15,7 @@
 
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Attr, Expr, Span};
-use exact_kernel_style::style::offset::Offset;
+use exact_kernel_style::style::{offset::Offset, space::Transform};
 use exact_kernel_style::svg::TransformList;
 use exact_motion::{TransitionProperty, Transitions};
 use std::fmt::Write as _;
@@ -41,6 +41,18 @@ pub(crate) fn lower(
 ) -> Result<Option<Vec<Attr>>, LowerError> {
     // The elements `check_svg` counts as SVG.
     if crate::svg::is_element(tag) || tag == "svg" || (tag == "text" && in_svg) {
+        for attr in attrs.iter().filter(|a| a.name == "transform") {
+            crate::svg::each_literal(&attr.value, &mut |text, span| {
+                if Transform::tilt(text).is_some() {
+                    return err(
+                        "lower-attr-tag",
+                        "SVG takes affine transforms. Put the tilt on a surrounding box.",
+                        span,
+                    );
+                }
+                Ok(())
+            })?;
+        }
         return Ok(None);
     }
     let Some(index) = attrs
@@ -51,19 +63,27 @@ pub(crate) fn lower(
     };
     let transform = &attrs[index];
     let mut out = attrs.to_vec();
-    let whole = animated
-        || attrs.iter().any(|a| ROWS.contains(&a.name.as_str()))
-        || transitions(attrs, TransitionProperty::Transform);
+    let transition = transitions(attrs, TransitionProperty::Transform);
+    let whole = animated || attrs.iter().any(|a| ROWS.contains(&a.name.as_str())) || transition;
     let Some(rows) = (!whole).then(|| split(&transform.value).ok()).flatten() else {
-        let mut lists = Vec::new();
-        out[index].value = list(&transform.value, &mut lists).map_err(|clause| LowerError {
+        let mut lists = Choices::default();
+        out[index].value = list(
+            &transform.value,
+            &mut lists,
+            matches!(tag, "row" | "column" | "box"),
+        )
+        .map_err(|clause| LowerError {
             id: "lower-attr-tag",
             message: format!("{}; here {clause}", crate::vocab::BOX_TRANSFORM_REFUSAL),
             span: transform.span,
         })?;
         let moves = transitions(attrs, TransitionProperty::All);
-        lists.retain(|l| !l.0.is_empty());
-        if moves && lists.iter().any(|l| !l.matches(&lists[0])) {
+        let Choices { tilt, mut affine } = lists;
+        affine.retain(|list| !list.0.is_empty());
+        if tilt && (animated || transition || moves || !affine.is_empty()) {
+            return err("lower-attr-value", "Choose between literal Y turns and `none`. Keep other functions, transitions and keyframes off this transform.", transform.span);
+        }
+        if moves && affine.iter().any(|l| !l.matches(&affine[0])) {
             return err(
                 "lower-attr-value",
                 format!("this `transition` moves between `transform`s that name different functions. {SAME}"),
@@ -106,14 +126,41 @@ fn transitions(attrs: &[Attr], property: TransitionProperty) -> bool {
 
 impl Lowerer<'_> {
     /// Record a box's checked `transform`.
-    pub(crate) fn note_transform(&mut self, value: &Expr, span: Span) {
+    pub(crate) fn note_transform(&mut self, value: &Expr, span: Span, node: Span) {
         let mut lists = Vec::new();
         crate::svg::each_literal(value, &mut |text, _| {
             lists.push((text.to_owned(), span));
             Ok(())
         })
         .expect("the visit refuses nothing");
-        self.note_lists(&lists, false);
+        // A turn has its own host refusal, including when another arm is none.
+        if lists
+            .iter()
+            .any(|(text, _)| Transform::tilt(text).is_some())
+        {
+            use crate::anatomy::slot;
+            if let Some(why) = lists
+                .iter()
+                .find_map(|(text, _)| slot::denied("transform", text))
+            {
+                if slot::on_library_chain(self.file, node)
+                    && !self
+                        .errors
+                        .iter()
+                        .any(|e| e.id == "lower-anatomy-slot" && e.span == span)
+                {
+                    self.push(LowerError {
+                        id: "lower-anatomy-slot",
+                        message: format!(
+                            "{why} and hides the slot fill. Choose a turn away from edge-on."
+                        ),
+                        span,
+                    });
+                }
+            }
+        } else {
+            self.note_lists(&lists, false);
+        }
     }
 
     /// Prefer a list with a function the diagnostic can name.
@@ -139,14 +186,30 @@ impl Lowerer<'_> {
     }
 }
 
+#[derive(Default)]
+struct Choices {
+    tilt: bool,
+    affine: Vec<TransformList>,
+}
+
 /// The value with each literal in CSS's grammar, and those literals' lists in
 /// `lists`; a string the compiler cannot read is the refusal's clause.
-fn list(value: &Expr, lists: &mut Vec<TransformList>) -> Result<Expr, String> {
-    let mut arm = |e: &Expr| list(e, lists).map(Box::new);
+fn list(value: &Expr, lists: &mut Choices, allow_tilt: bool) -> Result<Expr, String> {
+    let mut arm = |e: &Expr| list(e, lists, allow_tilt).map(Box::new);
     Ok(match crate::values::style_input(value) {
         Expr::Str(text, span) => {
+            if let Some(tilt) = Transform::tilt(text) {
+                if !allow_tilt {
+                    return Err("put the Y turn on a `row`, `column` or `box`".into());
+                }
+                let css = tilt.css();
+                lists.tilt = true;
+                return Ok(Expr::Str(css, *span));
+            }
             let css = css(text)?;
-            lists.push(TransformList::parse(&css).expect("a checked list"));
+            lists
+                .affine
+                .push(TransformList::parse(&css).expect("a checked list"));
             Expr::Str(css, *span)
         }
         Expr::None(span) => Expr::None(*span),

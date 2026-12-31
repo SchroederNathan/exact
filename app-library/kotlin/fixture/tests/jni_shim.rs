@@ -30,6 +30,10 @@ impl Services for Offline {
     fn send(&mut self, _: Token, _: Request) {}
     fn stop(&mut self, _: Token) {}
     fn close_opening(&mut self, _: u64) {}
+    fn clock(&mut self) -> Option<exact_library_carrier::ClockSample> {
+        None
+    }
+    fn service(&mut self, _: exact_library_carrier::ServiceOp) {}
 }
 
 fn orders(rows: u32) -> (Table, Best) {

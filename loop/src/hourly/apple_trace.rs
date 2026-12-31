@@ -79,6 +79,11 @@ pub(super) fn stale(id: &str) -> String {
     format!("{id}: Apple trace is stale or missing; run {}", refresh_command(id))
 }
 
+/// Differs from `stale`, so that a landing that removes a stale trace answers for it.
+fn removed_trace(id: &str) -> String {
+    format!("{id}: Apple trace was removed; restore its line, or run {}", refresh_command(id))
+}
+
 fn macos_hourly_units(units: &Units) -> impl Iterator<Item = &Unit> {
     units.units.iter().filter(|unit| !unit.gate() && unit.hourly_host() == Platform::Macos)
 }
@@ -159,7 +164,7 @@ pub(crate) fn refusals(
                     if !commands.contains_key(row.id.as_str()) {
                         removed.push(row);
                     } else if !present.contains(row.id.as_str()) {
-                        failures.insert(stale(&row.id));
+                        failures.insert(removed_trace(&row.id));
                     }
                 }
             }

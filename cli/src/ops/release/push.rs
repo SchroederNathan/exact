@@ -97,7 +97,7 @@ pub fn push(request: &Request) -> Outcome {
         .iter()
         .any(|arg| request.arg(arg).is_some());
     let configured = request.args.values().all(Option::is_none)
-        && request.cwd.join("delivery.json").is_file()
+        && contract::delivery_file(&request.cwd).is_file()
         && contract::Manifest::read(&request.cwd)
             .is_ok_and(|app| app.json["host"]["macos"].is_object());
     if source

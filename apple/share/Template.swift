@@ -44,7 +44,9 @@ func templateScale(_ snapshot: Snapshot, _ id: UInt32) -> CGFloat? {
     }
     let format = UIGraphicsImageRendererFormat.preferred()
     format.scale = scale
+    let drawn = host.drawnPicture(id, view.bounds.size, scale, whole: true)
     return UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { output in
+      drawn?.draw(at: view.bounds.origin)
       traits.performAsCurrent {
         view.layoutIfNeeded()
         var restore: [() -> Void] = []

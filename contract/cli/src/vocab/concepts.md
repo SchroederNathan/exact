@@ -82,8 +82,8 @@ component App
   In standalone iOS apps and on macOS, `scroll-padding-bottom=80` keeps the end of an
   `iframe` document clear of a bar over it. Use `sandbox=""` on iOS. macOS also supports
   `sandbox="allow-scripts"`.
-- `scroll-snap-stop="always"` stops a flick at the next element on the web, iOS, macOS and Android.
-  `exact check` refuses it for Linux and Windows, which take the other two.
+- `scroll-snap-stop="always"` stops a flick at the next element on the web, iOS, macOS, Android, Linux
+  and Windows.
 - `scrollsnapchange=settled` tells an action which element the scroll came to rest on:
   `action settled(e: SnapEvent)` reads `e.snapTargetInline?.id`. Web, standalone iOS apps, macOS and Android.
 
@@ -338,6 +338,10 @@ component App
 - The chevron is the row's last child with no colour or size of yours: UIKit's grey
   disclosure. A row that wraps (`flex-wrap`) at large text sizes wraps its parts in a `row
   flex=1 min-width=0 flex-wrap="wrap"` and leaves the chevron after it, at the trailing edge.
+- Which item a screen shows goes in its path, never in a root `state` set beside the `push`.
+  iOS and Android bring the stack back after the system ended the app, and the web after a
+  reload, but an ordinary `state` starts from its declared value, so the screen would wait for
+  its item for good. A test that starts with `at "/recipe/Ramen"` checks the return.
 - Each route keeps its own scroll: a pushed screen opens at its top, and Back returns to the
   list where it was left. What an `if` swaps inside one route's scroll keeps that scroll's
   place, as a web page's does, so the stages a person moves through (a quiz's start, its
@@ -683,6 +687,7 @@ component Home
 
 - A guard also covers the routes indented under its route.
 - `reset` ends every visit, so the browser's Back opens none of the last person's screens.
+- A mutation of the root can answer after the sign-out. Set it to `none` in `signOut`.
 
 More: docs/site/pages/sign-in.md
 
@@ -1019,7 +1024,7 @@ names: record, struct, interface, typedef, model
 `type Item = { field: type, ... }` declares a record; a type is `number`, `string`, `bool`,
 `T?`, `T[]` or another shape. Build a record with named arguments, `Item(id="1", ...)`,
 and update it with postfix `item with { done: true }`. A resource's `as shape T` and a data
-source's answer are this type.
+source's answer are this type. A field can start with `$`: `item.$type`.
 
 ```contract
 type Item = {
@@ -1322,6 +1327,9 @@ component App
   includes the alternative in the accessible name unless the button has its own label.
   From version 27 both systems also get a request to keep that symbol visible. Omit `alt`
   or write `alt=""` for decoration to leave visibility to the system.
+- On the web and Android, a menu and its rows without styles of their own get the look of a
+  menu: below its button, padded rows, a check mark on a checked row. A `position-area` or an
+  inset moves it. A `class` or any other style drops the look of that element.
 - An `hr` between rows starts a section; `destructive=true` paints a row red.
 - A titled section is a `column role="group" aria-label="Your presets"` holding its rows, as
   WAI-ARIA groups a menu's items: iOS shows the title over the section
@@ -1840,14 +1848,17 @@ component App
   its text or selection changed first. The offsets of a refusal are -1.
 - On the web, an action cannot name itself with `then=`.
 
-## ::placeholder: a text field's placeholder colour
+## ::placeholder: a text field's hint
 names: placeholder, placeholder-color, -exact-placeholder-color, placeholderTextColor, ::before, ::after
 
-CSS's `::placeholder { color }` is a block: `::placeholder` on its own line under an `input` or a
-`textarea` (before its children; there a value may compute) or in a `style`, then `color=…`
-indented beneath it. It admits `color` alone, with its own alpha; the field's own block wins over its
-class's; without one each platform keeps its own placeholder colour (UIKit's, AppKit's, the
-browser's).
+Write `::placeholder` under a text `input` or `textarea`, or in a shared `style`.
+Indent `color` beneath it to set the hint colour and alpha. On the field, the colour
+can follow state. The field's own block takes precedence over its shared style.
+Without a colour, the platform chooses one.
+
+On the web, size the hint independently with `font-size=16`, a length token
+with one value across modes and platforms, or a choice such as `font-size=(compact ? 14 : 16)`.
+Omit the size on other hosts to use the field's font.
 
 ```contract
 style Field
@@ -1864,8 +1875,7 @@ component App
           color=(dark ? "#9ca3af" : "#6b7280")
 ```
 
-- Another property in the block (`font-style`, `opacity`) is refused; so is the block on any other
-  element, which has no placeholder.
+- For `font-style` or `opacity`, style the field itself.
 - `::before` and `::after` are refused: Contract has no generated box. Write what they would show as
   a child (a `text`, an `image`).
 
@@ -2117,11 +2127,13 @@ audio and video. The limit on iOS and Windows is 16 MiB.
 names: share-sheet, sharesheet, UIActivityViewController, NSSharingServicePicker, navigator.share, Share.share, Sharing.shareAsync, shareAsync, share-card, share-image, share-png
 
 `share(title=, text=, html=, url=, files=, preview=)` opens the system share sheet. Pass
-`text=` for a message or `url=` for a link. On iOS, macOS and Android, each
+`text=` for a message or `url=` for a link. A browser can lack a share sheet, and
+then nothing opens. Share where `page.canShare` is true and call `copyText`
+elsewhere, where `page` is an `exactPage()` resource. On iOS, macOS and Android, each
 `"#id"` in `files=` shares a picture of that element as it appears on
 screen. iOS and macOS can also draw a column that only arranges its
 children. The web rejects a picture outside
-`if page.canSharePictures`, where `page` is an `exactPage()` resource.
+`if page.canSharePictures`.
 On the web, `files=` takes the `app:/` paths of files that the app holds:
 enable `app-sources` in `app.json` and export `shareFiles(paths)` from
 `app.ts`, which returns a `File` for each path. Its `name` is what the
@@ -2185,11 +2197,11 @@ On iOS 17 and later the report inherits the app’s appearance and text
 size. On iOS 16, use explicit colours and font sizes if they must match
 the screen.
 
-On macOS the report uses the window’s appearance. Use the default AppKit
-renderer. Build from source without a collection. On iOS, also leave out
-Canvas and world. To introduce a template in an update, first ship a
-binary that includes one. In a view shared with other platforms, guard
-the template and its share action with
+On macOS the report uses the window’s appearance. Build from source
+without a collection. On iOS, also leave out Canvas and world. To
+introduce a template in an update, first ship a binary that includes one.
+In a view shared with other platforms, guard the template and its share
+action with
 `if page.platform == "ios" || page.platform == "macos":`. On Android,
 share a visible element instead.
 
@@ -2198,17 +2210,29 @@ learn how the share ended. iOS and macOS give `"completed"` or `"cancelled"`.
 The web gives `"handoff"` or `"cancelled"`. A refusal or error sets `failed(outcome)`.
 Omit `preview=` when using `send`. Android, Linux and Windows refuse this form.
 
-A browser can lack a share sheet. Show the button where the `canShare` field
-of `exactPage()` is true, and a `copyText` button elsewhere. When a host
-refuses a share, nothing opens and its log says why. Closing the sheet is
+To share or copy with one button, add `"clipboard.write"` to `grants` in `app.json`:
+
+```contract
+type Page = { canShare: bool }
+component App:
+  resource page = exactPage() as shape Page
+  action send:
+    if page.canShare:
+      share(text="12 reviewed")
+    else:
+      copyText("12 reviewed")
+  view:
+    button (page.canShare ? "Share" : "Copy") press=send
+```
+
+When a host refuses a share, nothing opens and its log says why. Closing the sheet is
 not an error.
 
-In standalone iOS and macOS apps, `share(files=["app:/data/words.csv"])` sends a copy named
-`words.csv`. Grant `fs.read app:/data/words.csv` in app.json and write the file
+In an Android app and in standalone iOS and macOS apps,
+`share(files=["app:/data/words.csv"])` sends a copy named `words.csv`. Grant `fs.read app:/data/words.csv` in app.json and write the file
 before sharing. You can share up to 20 regular files under `app:/data/`,
 `app:/cache/` or `app:/tmp/`, up to 16 MiB in all. A missing or ungranted file
-keeps the sheet closed. Android shares pictures only in `files=`. Use
-`if page.canShareFiles` to offer text elsewhere.
+keeps the sheet closed. Use `if page.canShareFiles` to offer text elsewhere.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split, by platform, platform-specific file
@@ -2299,12 +2323,11 @@ Contract has no camera tag. A camera is a view of a package.
   `packages` and write `use Viewfinder as camera-view, takePhoto from "@exact/media"`.
   Set `facingMode="user"` for the front camera. `startVideoRecording` and
   `stopVideoRecording` record a video with sound from the same view.
-- To read a QR code or barcode from the live picture on iOS, Android and the web, list
-  `@exact/barcode-scanner` in `packages` and import its view `barcode-scanner`. `facing="user"`
-  scans with the front camera.
-- To read one on macOS and Linux too, copy `modules/camera` from
-  `apps/stocktake`. It works on iOS, macOS, Android, the web and Linux, and also needs the
-  libraries that the README there names.
+- To read a QR code or barcode from the live picture on iOS, macOS, Android and the web, list
+  `@exact/barcode-scanner` in `packages` and import its view `barcode-scanner`, as below.
+  `facing="user"` scans with the front camera.
+- To read one on Linux, copy `modules/camera` from `apps/stocktake`, with the libraries that the
+  README there names. Its camera runs until the view is removed, also while another tab shows.
 - To read codes from the bytes of a picture on iOS and macOS, run
   `exact module install scanner` and call `readBarcodes(image=)`.
 - To show a QR code, copy `modules/labels` from `apps/stocktake`.
@@ -2313,30 +2336,34 @@ List the grant `media.camera` in `app.json`, and a sentence for `NSCameraUsageDe
 under `apple.permissions`. On Android, also list `android.permission.CAMERA`.
 
 ```text
-use { requestCamera, camera-box } from "local/camera"
+use barcode-scanner, DetectedBarcode, ScannerRefusal from "@exact/barcode-scanner"
 
 component App
   state live = false
   state code = ""
-  mutation allowed as shape bool then opened
+  state problem = ""
   action scan
-    send allowed = requestCamera()
-  action opened
-    live = allowed ?? false
-  action scanned(value: string)
-    code = value
+    live = true
+    problem = ""
+  action found(seen: DetectedBarcode)
+    code = seen.rawValue
     live = false
-  action unavailable(reason: string)
+  action refused(refusal: ScannerRefusal)
+    problem = refusal.message
     live = false
   view
     column
       button "Scan" press=scan
       if live
-        camera-box width="100%" height=300 scanned=scanned unavailable=unavailable presentationFailed=unavailable
+        barcode-scanner width="100%" height=300 detect=found unavailable=refused
       text code
+      text problem role="status"
 ```
 
-More: docs/examples/stocktake, modules/AUTHORING.md (Install a device module)
+These views turn the camera off while another tab or page hides them. A view of your own has to
+do that itself.
+
+More: modules/PACKAGES.md (`@exact/barcode-scanner`), modules/AUTHORING.md (Stop the camera while the view is hidden)
 
 ## svg: a vector drawing (an icon, a chart, a QR code)
 names: Svg, vector, SvgXml, Path, Circle, Rect, drawing
@@ -2404,10 +2431,12 @@ names: env(), safe-area-inset, safe-area-inset-top, safe-area-inset-bottom, safe
 Inside a route, leave it unsaid: the host keeps the route's content clear of the status bar
 and its bars (UIKit's inset on the route's scroller, else the route's padding), and a
 scroller's end clear of the home indicator, as a hand-built screen is. `env()` is CSS's, in
-any length (`padding-bottom="calc(env(safe-area-inset-bottom) + 16px)"`). On a native host
-under the default `viewport-fit="auto"` it is 0, so `env()` padding inside a route adds
-nothing; under the root's `viewport-fit="cover"` it is the device's insets, and a route's
-content goes under the bar unless its column pads `var(--exact-safe-area-inset-top)`, as
+any length (`padding-bottom="calc(env(safe-area-inset-bottom) + 16px)"`). Under the default
+`viewport-fit="auto"` it is 0 on Android. On iOS it can still be the window's inset, as in an
+app with tabs, and as padding inside a route it then doubles the gap: read
+`var(--exact-safe-area-inset-top)`, which is 0 where the route is already clear. Under the
+root's `viewport-fit="cover"` it is the device's insets, and a route's content goes under
+the bar unless its column pads `var(--exact-safe-area-inset-top)`, as
 `env()` leaves out the navigation bar. On the web it is the browser's. `env(-exact-layout-margins-inset-left)` is UIKit's layout margin.
 
 `var(--exact-safe-area-inset-top)` (and `-right`, `-bottom`, `-left`) is the safe area where
@@ -2688,7 +2717,7 @@ component App:
 
 - The value is one or more literal ids, separated by spaces. Each belongs to a `button` with `press` in the same component and, in a `for`, in the same row.
 - Use it on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role.
-- VoiceOver on iOS and macOS and TalkBack on Android offer the press under the button's name, except while the button is disabled or not shown. The web writes the attribute for browsers that support it. Linux and Windows refuse it.
+- VoiceOver on iOS and macOS and TalkBack on Android offer the press under the button's name, except while the button is disabled or not shown. The web writes the attribute for browsers that support it, and an app on Windows 11 names the buttons in the same UI Automation property as Chromium browsers. Linux offers the press too, but refuses the attribute on a `summary` and on an element that has its own `press` or `href`.
 
 ## aria-details: more to hear on demand
 names: accessibilityCustomContent

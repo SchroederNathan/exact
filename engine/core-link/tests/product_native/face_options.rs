@@ -185,3 +185,30 @@ fn scaled_fonts_link_the_reader_only_where_a_size_can_use_it() {
         }
     }
 }
+
+#[test]
+fn symbol_modes_are_apple_image_styles() {
+    for (property, values) in [
+        ("symbol-variable-value-mode", &["color", "draw"][..]),
+        (
+            "symbol-color-rendering-mode",
+            &["flat", "gradient", "preferred"][..],
+        ),
+    ] {
+        let field = property.replace('-', "_");
+        for (index, value) in values.iter().enumerate() {
+            let plan = contract::compile(&format!(
+                "component App:\n  view:\n    image \"symbol:star\" -exact-{property}=\"{value}\"\n"
+            ))
+            .unwrap();
+            for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+                let linked = emit(&plan, true, true, true, true).unwrap();
+                assert!(linked.contains(&format!("{field}({})", index + 1)));
+            }
+            for emit in [exact_core_link::emit_android, exact_core_link::emit] {
+                let error = emit(&plan).unwrap_err().to_string();
+                assert!(error.contains(&format!("style.{field}")), "{error}");
+            }
+        }
+    }
+}

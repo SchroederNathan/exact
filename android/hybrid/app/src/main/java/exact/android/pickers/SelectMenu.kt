@@ -3,7 +3,10 @@ package exact.android
 import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.text.SpannableString
 import android.text.Spanned
@@ -101,6 +104,22 @@ private inline fun SceneState.choose(menu: OpenMenu, choices: Choices, index: In
 private inline fun SceneState.closed(menu: OpenMenu, canvas: ExactCanvasView, anchor: View) {
     canvas.removeView(anchor)
     if (openMenu === menu) openMenu = null
+}
+
+/** The arrow of a closed select, in a box of 24 dp at its end (fonts.google.com/icons?selected=arrow_drop_down). */
+internal fun Canvas.drawArrow(node: SceneNode, w: Float, h: Float, dp: Float, paint: Paint) {
+    val x = if (node.flags and FLAG_LAYOUT_RTL != 0) 12f * dp else w - 12f * dp
+    val arrow = Path()
+    arrow.moveTo(x - 5f * dp, h / 2f - 2.5f * dp)
+    arrow.rLineTo(10f * dp, 0f)
+    arrow.rLineTo(-5f * dp, 5f * dp)
+    drawPath(arrow, paint)
+}
+
+/** Places the title at the start, 8 dp from the edge, as a button's face does. */
+internal fun besideArrow(node: SceneNode): FieldHints {
+    val rtl = node.flags and FLAG_LAYOUT_RTL != 0
+    return FieldHints((1 shl 10) or (10 shl 3), 0, 0f, if (rtl) 8f else 20f, 0f, if (rtl) 20f else 8f)
 }
 
 /**

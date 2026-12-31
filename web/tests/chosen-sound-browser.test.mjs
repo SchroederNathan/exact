@@ -79,7 +79,23 @@ for (const engine of ['chromium', ...(process.platform === 'darwin' ? ['webkit',
     await page.goto(`http://127.0.0.1:${server.port}/`);
     const chosen = page.getByTestId('chosen'), heard = () => page.getByTestId('heard').textContent();
     const press = name => page.getByRole('button', {name}).click();
-    const plays = () => chosen.evaluate(n => n.readyState > 2 && !n.paused);
+    // Keep the audio clock still through both loads, including the rate reset on load().
+    const plain = await chosen.evaluateHandle(n => {
+      const player = new Audio();
+      player.muted = player.loop = true;
+      for (const audio of [n, player]) audio.defaultPlaybackRate = audio.playbackRate = 0;
+      return player;
+    });
+    const choose = async description => {
+      await press('Choose');
+      await plain.evaluate((player, url) => {
+        player.src = url;
+        return player.play();
+      }, await chosen.evaluate(n => n.src));
+      await until(() => chosen.evaluate(n => n.readyState > 2 && !n.paused), description);
+      const state = n => [n.currentSrc, n.readyState > 2, n.paused, n.error?.code];
+      expect(await chosen.evaluate(state)).toEqual(await plain.evaluate(state));
+    };
     const empty = () => chosen.evaluate(n => !n.hasAttribute('src') && !n.networkState && n.paused && !n.error);
     // Clearing an empty player changes nothing. Any report of the opening page came before the press.
     await press('Clear');
@@ -87,15 +103,17 @@ for (const engine of ['chromium', ...(process.platform === 'darwin' ? ['webkit',
     await until(empty, 'no file');
     expect(await page.getByTestId('none').evaluate(n => n.hasAttribute('src'))).toBe(false);
 
-    await press('Choose');
-    await until(plays, 'the chosen file');
+    await choose('the chosen file');
     await until(async () => await heard() !== '', 'play');
     expect(await heard()).toBe('play;');
 
     await press('Clear');
     await until(empty, 'no file again');
-    await press('Choose');
-    await until(plays, 'the file again');
+    await plain.evaluate(player => {
+      player.removeAttribute('src');
+      player.load();
+    });
+    await choose('the file again');
     await until(async () => (await heard()).endsWith('play;play;'), 'second play');
     expect(await heard()).toBe('play;play;');
 

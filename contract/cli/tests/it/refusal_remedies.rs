@@ -397,6 +397,52 @@ fn an_action_held_outside_a_prop_is_refused_where_it_is_written() {
 }
 
 #[test]
+fn an_optional_module_argument_refuses_an_action_where_it_is_written() {
+    let app = crate::modules::bell_app_with_sound();
+    let refused = |value: &str| {
+        let source = format!(
+            r#"use ring from "@fixture/bell"
+component App:
+  state on = true
+  state tone: string? = none
+  action bump:
+    on = false
+  action notify:
+    ring(tag="door", apple.sound=({value}))
+  view:
+    button "Ring" press=notify
+"#
+        );
+        contract::compile_path(&app.write("app.contract", &source)).unwrap_err()
+    };
+    for value in [
+        "bump",
+        "on ? bump : none",
+        r#"on ? "chime" : bump"#,
+        "tone ?? bump",
+    ] {
+        let e = refused(value);
+        let column =
+            r#"    ring(tag="door", apple.sound=("#.len() + value.find("bump").unwrap() + 1;
+        assert_eq!(e.id, "type-action-held", "{value}: {e}");
+        assert_eq!(
+            (e.span.line, e.span.col),
+            (8, column as u32),
+            "{value}: {e}"
+        );
+        assert!(
+            e.message
+                .starts_with("`bump` is an action, which an optional value cannot hold: "),
+            "{e}"
+        );
+        assert!(e.message.contains("`press=open(item.id)`"), "{e}");
+    }
+    let e = refused(r#"on ? some("chime") : 1"#);
+    assert_eq!(e.id, "type-branches", "{e}");
+    assert!(e.message.contains("`option<string>` and `number`"), "{e}");
+}
+
+#[test]
 fn a_typed_states_initializer_is_refused_as_the_states() {
     let remedy = ": start it from a value of the declared type, or declare the type it holds";
     let shapes = "type Item = {\n  id: string,\n}\n";
@@ -839,5 +885,120 @@ fn a_list_keeps_its_last_items_within_its_maximum() {
         let e = compiled(slice).expect_err(slice);
         assert_eq!(e.id, "type-assign", "{e}");
         assert!(e.message.contains("`.slice(-8)` for the last"), "{e}");
+    }
+}
+
+#[test]
+fn a_constant_is_told_to_be_data_or_a_function() {
+    let app =
+        "component App:\n  view:\n    column:\n      for c in cities key=c:\n        text c\n";
+    for word in ["const", "let", "var"] {
+        let above = format!("{word} cities: string[] = [\"Rome\"]\n{app}");
+        let inside = app.replace("  view:", &format!("  {word} cities = [\"Rome\"]\n  view:"));
+        for (source, id) in [
+            (above, "syntax-expected-declaration"),
+            (inside, "syntax-unknown-section"),
+        ] {
+            let e = refused(&source);
+            assert_eq!(e.id, id, "{e}");
+            assert!(
+                e.message.contains(&format!(
+                    "`{word}`: write a value that never changes as `data cities: string[] = ["
+                )),
+                "{e}"
+            );
+            assert!(e.message.contains("`fn limit() -> number = 3 * 7`"), "{e}");
+        }
+    }
+    let data = "data cities: string[] = [\"Rome\", \"Oslo\"]\n";
+    contract::compile(&format!("{data}fn limit() -> number = 3 * 7\n{app}")).unwrap();
+    let e = refused(&app.replace("  view:", &format!("  {data}  view:")));
+    assert_eq!(e.id, "syntax-unknown-section", "{e}");
+    assert!(e.message.contains("goes above the components"), "{e}");
+}
+
+#[test]
+fn a_match_on_a_number_is_told_the_comparison_to_write() {
+    let word = |body: &str| {
+        format!("fn word(n: number) -> string = {body}\ncomponent App:\n  state n = 1\n  action go:\n    if n == -1:\n      n = 2\n  view:\n    button (word(n)) press=go\n")
+    };
+    for case in ["-1", "1", "true"] {
+        let e = refused(&word(&format!(
+            "match n {{ case {case} => \"a\", case _ => \"b\" }}"
+        )));
+        assert_eq!(e.id, "syntax-expected", "{e}");
+        assert!(
+            e.message.contains(
+                "`if n == -1:` in an action or a view, `n == -1 ? a : b` in an expression"
+            ),
+            "{e}"
+        );
+    }
+    contract::compile(&word("n == -1 ? \"a\" : \"b\"")).unwrap();
+}
+
+/// An app whose guard asks the server who the person is.
+const GUARDED: &str = r#"type Me = { name: string }
+source who(token: string) -> Me:
+  url "https://notes.example/me"
+  header "Authorization" "Bearer {token}"
+routes nav:
+  home "/" Home:
+    when GUARD else redirect login
+  login "/login" Login
+component App:
+  state token = "" persist
+  resource me = who(token) when token != ""
+  derive known = me.name != ""
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Home:
+  view:
+    text "Home"
+component Login:
+  view:
+    text "Login"
+"#;
+
+#[test]
+fn a_guard_on_an_answer_that_takes_a_token_is_told_every_line_to_write() {
+    for (guard, ready) in [("known", "known"), ("me.name != \"\"", "ready")] {
+        let e = refused(&GUARDED.replace("GUARD", guard));
+        assert_eq!(e.id, "route-guard-resource-shape", "{e}");
+        let named = e.message.contains("`derive ready = …`");
+        assert_eq!(named, ready == "ready", "{e}");
+        // The lines of the message, written as it says.
+        let task = format!("task arrived when {ready} && !entered:");
+        for line in [
+            "when entered else redirect login",
+            "state entered = false persist",
+            &task,
+            "after(1, enter)",
+            "action enter:",
+            "entered = true",
+            "entered = false",
+        ] {
+            assert!(e.message.contains(&format!("`{line}`")), "{line}: {e}");
+        }
+        let lines = format!("  derive ready = me.name != \"\"\n  state entered = false persist\n  {task}\n    after(1, enter)\n  action enter:\n    entered = true\n  view:\n    main");
+        let fixed = GUARDED
+            .replace("GUARD", "entered")
+            .replace("  view:\n    main", &lines);
+        contract::compile(&fixed).unwrap_or_else(|e| panic!("{e}\n{fixed}"));
+    }
+}
+
+#[test]
+fn an_app_behind_a_condition_is_told_of_guards() {
+    let source = "routes nav:\n  home \"/\" Home\ncomponent App:\n  state ready = false persist\n  action enter:\n    ready = true\n  action close:\n    nav = back(nav)\n  view:\n    column:\n      if ready:\n        main navigationKey=`${top(nav).id}` navigationBack=\"back\":\n          outlet\n          button#back \"Back\" press=close\n      else:\n        button \"Enter\" press=enter\ncomponent Home:\n  view:\n    text \"Home\"\n";
+    let e = refused(source);
+    assert_eq!(e.id, "lower-route-place", "{e}");
+    for says in [
+        "`when signedIn else redirect login`",
+        "`contract vocab guard`",
+        "docs/site/pages/sign-in.md",
+    ] {
+        assert!(e.message.contains(says), "{says}: {e}");
     }
 }

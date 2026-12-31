@@ -128,9 +128,23 @@ pub(super) fn needs_node_check<const SELECT: u32>(
         #[cfg(any(not(exact_core_product), exact_vector_gradients))]
         Some(Fill | Stroke | Cx | Cy | R | StopColor | StopOpacity) => rule.is_some() && !computed,
         Some(
-            ControlSize | ClipRule | ScrollBehavior | FieldSizing | Resize | BackgroundImage
-            | TransformOrigin | SymbolRendering | SymbolPalette | SymbolEffect | SymbolScale
-            | SymbolValue | Rotate | RotateAxis | LayoutTransition,
+            ControlSize
+            | ClipRule
+            | ScrollBehavior
+            | FieldSizing
+            | Resize
+            | BackgroundImage
+            | TransformOrigin
+            | SymbolRendering
+            | SymbolPalette
+            | SymbolEffect
+            | SymbolScale
+            | SymbolColorRenderingMode
+            | SymbolVariableValueMode
+            | SymbolValue
+            | Rotate
+            | RotateAxis
+            | LayoutTransition,
         ) => true,
         #[cfg(not(exact_core_product))]
         Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft) => true,

@@ -132,6 +132,61 @@ fn live_queries_open_a_window_with_commands_for_what_needs_one() {
     }
 }
 
+/// The build finds a presenter by the parts that the app needs.
+#[test]
+fn live_queries_name_the_parts_for_their_requests_and_motion() {
+    let root = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(root.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.team","name":"Team"}}"#,
+    );
+    let worker = root.path().join(live::FILE);
+    std::fs::write(&worker, b"worker").unwrap();
+    let load = |method: &str, call: &str| {
+        let load = format!("source load() -> string:\n  url \"https://team.example/a\"\n{method}");
+        load + &SOURCE.replace("  view:", &format!("{call}  view:"))
+    };
+    let read = "  resource names = load() as shape string\n";
+    let send = "  mutation names as shape string\n  action save:\n    send names = load()\n";
+    let text = |to: &str| SOURCE.replace("text result.toString()", to);
+    let fade = r#"text result.toString() opacity=(n == 1 ? 1 : 0) transition="opacity 1s linear""#;
+    let swipe = SOURCE.replace(
+        "      button",
+        "      column gesture=\"swipe(left)\" swipeleft=increment:\n        text \"Swipe\"\n      button",
+    );
+    let picture = r#"image "https://team.example/ada.png" width=32 height=32 alt="Ada""#;
+    let turn = SOURCE.to_owned() + "      box width=20 height=20 rotate=\"45deg\"\n";
+    let both = load("", read).replace("text result.toString()", fade);
+    for (source, parts) in [
+        (load("", read), &[live::READS][..]),
+        (load("  method POST\n", send), &[live::SENDS]),
+        (text(picture), &[live::READS]),
+        (text(fade), &[live::MOTION]),
+        (swipe, &[live::MOTION]),
+        (turn, &[live::MOTION]),
+        (both, &[live::READS, live::MOTION]),
+        (SOURCE.to_owned(), &[]),
+        (SOURCE.replace("n = n + 1", "removeAllRanges()"), &[]),
+    ] {
+        write("app.contract", &source);
+        let plan = contract::compile_path(&root.path().join("app.contract"))
+            .unwrap_or_else(|e| panic!("{e:?}\n{source}"));
+        let mut app = live::describe(root.path(), &plan, false, "sample")
+            .unwrap_or_else(|e| panic!("{e}\n{source}"));
+        live::seal(&mut app, &plan, &worker).unwrap();
+        let bytes = encode(&app, &plan).unwrap();
+        let (app, plan) = live::decode(&bytes, &worker, app.provider(&plan)).unwrap();
+        let named = live::window_parts(&app, &plan);
+        let named: Vec<_> = named.into_iter().map(|(part, _)| part).collect();
+        assert_eq!(named, parts, "{source}");
+    }
+    // The rules for an address stay those of an app without Rust queries.
+    write("app.contract", &load("", read).replace("https:", "http:"));
+    let plan = contract::compile_path(&root.path().join("app.contract")).unwrap();
+    assert!(live::describe(root.path(), &plan, false, "sample").is_err());
+}
+
 #[test]
 fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
     let root = tempfile::tempdir().unwrap();
@@ -535,6 +590,14 @@ fn seeded_live_queries_require_every_drawer_and_refuse_other_services() {
         "input aria-label=\"Search\" keydown=hear",
     ));
     live::drawing_services(&field, &drawer).unwrap();
+    for event in ["keyup", "keycapture"] {
+        let field = compile(&listener.replace(
+            "button \"Add\" press=increment",
+            &format!("input aria-label=\"Search\" {event}=hear"),
+        ));
+        let why = live::drawing_services(&field, &drawer).unwrap_err();
+        assert!(why.contains(&format!("`{event}`")), "{why}");
+    }
     let turned = source
         .replace("component App:\n", "type Turn = { orientationAngle: number }\ncomponent App:\n  resource at = exactViewport() as shape Turn\n")
         .replace("    column:\n", "    column:\n      text `${at.orientationAngle}`\n");

@@ -1,0 +1,18 @@
+routes nav:
+  first "/"
+  second "/second"
+component App:
+  state late = false
+  task turn when !late:
+    after(1500, turnRed)
+  task leave when late:
+    after(1500, startOver)
+  action turnRed:
+    late = true
+  action startOver:
+    restartSession(path("second"))
+  view:
+    column padding-top=100 gap=20 align-items="flex-start":
+      column width=200 height=40 background-color=(late ? "#ff0000" : top(nav).name == "second" ? "#ffff00" : "#0000ff")
+      text "「今日は、ABCを読む。」" lang="ja" height=130 writing-mode="vertical-rl" background-color="#ff00ff" color="#000000"
+      canvas surface=meter(level=0.5) width=300 height=80 aria-label="Meter"

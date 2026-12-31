@@ -131,6 +131,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::RevealEnd
             | NativeEvent::RangeCommit
             | NativeEvent::ShareEnd
+            | NativeEvent::Beforeunload
             | NativeEvent::UrlResult
             | NativeEvent::Submit
             | NativeEvent::Paste

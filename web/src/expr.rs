@@ -21,7 +21,7 @@ mod finite_eval;
 #[path = "expr_fns.rs"]
 pub(crate) mod fns;
 use finite_eval::StyleType;
-pub(crate) use finite_eval::{StyleFacts, Swatch};
+pub(crate) use finite_eval::{finite_lower as finite_style, StyleChoice, StyleFacts, Swatch};
 #[path = "expr_lower.rs"]
 mod lowered;
 pub(crate) use lowered::{collect, collect_with_sites, expr, finite, lower, CollectedError};
@@ -69,8 +69,17 @@ pub(crate) use helpers::{call_form, checked_concat, concat_fits, Helper, Helpers
 /// LoadBound count frames from the innermost).
 type Frame = (Option<String>, Option<String>, bool, Option<u32>);
 
-// Cloned lexical scopes in a fixed row contribute to one set of lazy reads.
+// Cloned lexical scopes in a row contribute to one set of lazy reads.
 pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>;
+
+// Only a taken read fills a local. Each walk starts with fresh values.
+pub(crate) fn range_locals(reads: &RangeReads) -> String {
+    let mut setup = String::new();
+    for read in reads.borrow().iter() {
+        setup.push_str(&format!("let $d{read};"));
+    }
+    setup
+}
 
 impl Scope {
     pub(crate) fn initializer() -> Self {
@@ -80,6 +89,9 @@ impl Scope {
         }
     }
 }
+
+// Quoted strings escape control characters. NUL already marks shared literals.
+pub(crate) const REPLY_READ: char = '\x02';
 
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
@@ -92,6 +104,7 @@ pub(crate) struct Scope {
     pub turns: bool,
     proofs: Option<std::rc::Rc<analysis::ProofCache>>,
     proof_kind: Option<analysis::ProofKind>,
+    inline: Option<std::rc::Rc<printer::Inline>>,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
     /// Compiler-owned callee capture used during single-pass derive lowering.
     pub(crate) derive_callees: Option<crate::derive::CalleeMap>,
@@ -108,7 +121,7 @@ pub(crate) struct Scope {
     pub(crate) numeric_style: Option<exact_kernel_style::StyleId>,
     pub(crate) block_gutter: bool,
     pub(crate) flat: bool,
-    named_frames: bool,
+    pub(crate) named_frames: bool,
     pub(crate) direct_rows: bool,
     pub(crate) shared_press: bool,
     pub(crate) root_text: bool,
@@ -117,6 +130,8 @@ pub(crate) struct Scope {
     pub(crate) instances: bool,
     /// The visit whose own state a request reads, by name.
     pub(crate) visit: Option<&'static str>,
+    /// Mark reads of this mutation's result until its handler has a caller.
+    pub(crate) reply_slot: Option<u32>,
     pub(crate) qualified_keys: bool,
     pub alternatives: bool,
     pub(crate) lazy_conditions: bool,
@@ -154,7 +169,7 @@ pub(crate) struct Scope {
     shift: u32,
 }
 
-/// A printed value: its script, whether it is a number, string or bool,
+/// A printed value: its script, whether it is a number, string, bool or null,
 /// whether it is an option, a failure record, and its value when the build
 /// knows it.
 #[derive(Clone, Default)]
@@ -196,6 +211,8 @@ struct Entry {
     scalar_text: bool,
     bool_val: bool,
     lazy_derive: Option<(u32, Option<exact_plan::ArmsId>)>,
+    // A root list already held for the lifetime of a callback's enclosing derive.
+    callback_list: Option<(char, u32)>,
 }
 
 #[derive(Clone, Default)]
@@ -259,6 +276,33 @@ fn entry(js: String, scalar: bool) -> Entry {
         js,
         scalar,
         ..Entry::default()
+    }
+}
+
+/// A store or the second of two literal suffixes can consume a checked join
+/// directly. Keep a computed pair available to share across choice arms.
+fn consumes_concat(
+    next: &[exact_plan::bytecode::Instruction],
+    args: &[Entry],
+    scope: &Scope,
+    call: Option<usize>,
+    join: Option<usize>,
+    callback: Option<usize>,
+) -> bool {
+    match next {
+        [store, ..] if store.op == Opcode::StoreSlot => true,
+        [suffix, outer, ..] if suffix.op == Opcode::Str && outer.op == Opcode::Concat => {
+            !scope.page
+                && scope.budget.is_none()
+                && !scope.string_choices
+                && args[1].const_literal
+                && !args[0].js.starts_with("$concat(")
+                && [call, join, callback]
+                    .into_iter()
+                    .flatten()
+                    .all(|end| outer.pc < end)
+        }
+        _ => false,
     }
 }
 

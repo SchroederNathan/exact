@@ -42,6 +42,29 @@ pub fn run_checked(cmd: &mut Command, label: &str) -> String {
     stdout
 }
 
+/// An app without settings is packaged without the class of `SettingsStub.kt`, so R8 refuses a
+/// class that names it. A method reference names it even where nothing calls the reference.
+/// `test` is the Kotlin test that stands in for the file.
+pub fn names_no_settings_stub(classes: &Path, test: &str) {
+    let mut files = Vec::new();
+    collect_files(classes, "class", None, &mut files);
+    let stub = format!("exact/android/{test}Kt");
+    // A CONSTANT_Class names a complete CONSTANT_Utf8 entry (JVMS §4.4.1, §4.4.7).
+    // Kotlin also embeds the name in a longer source map when it inlines the stub.
+    let mut entry = vec![1];
+    entry.extend(u16::try_from(stub.len()).unwrap().to_be_bytes());
+    entry.extend(stub.as_bytes());
+    let stub_class = classes.join(format!("{stub}.class"));
+    assert!(stub_class.is_file(), "missing fixture {stub_class:?}");
+    files.retain(|file| file != &stub_class);
+    assert!(!files.is_empty(), "no client classes in {classes:?}");
+    for file in files {
+        let bytes = fs::read(&file).unwrap();
+        let names_stub = bytes.windows(entry.len()).any(|part| part == entry);
+        assert!(!names_stub, "{file:?} names the class of SettingsStub.kt");
+    }
+}
+
 pub struct TempDir(pub PathBuf);
 impl Drop for TempDir {
     fn drop(&mut self) {

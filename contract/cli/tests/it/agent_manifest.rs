@@ -73,6 +73,44 @@ fn compile_with_faces(source: &str, faces: serde_json::Value) -> exact_plan::Pla
 }
 
 #[test]
+fn calling_an_action_preserves_the_tool_signature_and_parameter_settings() {
+    let app = crate::diagnostics::App::new();
+    let mut settings = json!({
+        "app": {"id": "com.example.notes", "name": "Notes"},
+        "intents": {"tools": {"addNote": {"title": "Add Note", "parameters": {
+            "title": {"title": "Note title", "prompt": "What title?"}
+        }}}}
+    });
+    app.write("app.json", &settings.to_string());
+    let compile = |source: &str| {
+        let main = app.write("app.contract", source);
+        let plan = contract::compile_path(&main).unwrap();
+        agent_manifest(&plan).unwrap()
+    };
+    let direct = compile(APP_SOURCE);
+    let source = APP_SOURCE.replace(
+        "    count = count + 1",
+        "    increment()\n  action increment:\n    count = count + 1",
+    );
+    let composed = compile(&source);
+    let tool = composed.tools.iter().find(|t| t.name == "addNote").unwrap();
+    assert_eq!(tool.input_schema["required"], json!(["title"]));
+    let title = &tool.input_schema["properties"]["title"];
+    assert_eq!(title["title"], "Note title");
+    assert_eq!(title["prompt"], "What title?");
+    assert_eq!(direct, composed);
+
+    settings["intents"]["tools"]["addNote"]["parameters"]["title"]["type"] = json!("integer");
+    app.write("app.json", &settings.to_string());
+    let error = contract::compile_path(&app.write("app.contract", &source)).unwrap_err();
+    assert_eq!(error.id, "intents-face-type");
+    assert!(
+        error.message.contains("parameter `title` (string)"),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn seeded_agent_manifest_excludes_undeclared_actions_and_pins_digest() {
     let faces = json!({
         "listCount": { "title": "Count Notes", "doors": ["apple", "android", "web"] },

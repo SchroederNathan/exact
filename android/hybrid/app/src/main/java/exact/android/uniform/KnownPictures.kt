@@ -15,6 +15,9 @@ internal class KnownPictures(private val forget: (String) -> Unit) {
 
     fun has(url: String, width: Int) = (widths[url] ?: 0) >= width
 
+    /** Whether the renderer has a picture of it, or what it made of one. */
+    fun shows(url: String) = url in widths
+
     fun add(url: String, width: Int) {
         widths[url] = width
     }

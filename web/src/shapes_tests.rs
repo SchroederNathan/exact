@@ -38,13 +38,14 @@ fn live_choices_share_their_colours_across_different_conditions() {
     let mut source = String::from(
         r#"component App:
   state query = ""
+  derive wide = query != ""
   action edit(next: string):
     query = next
   view:
     column:
       input type="text" value=query input=edit aria-label="Filter"
       for i in range(1) key=i:
-        text query
+        text query width=(wide ? 88 : 70) height=(wide ? 36 : 28)
 "#,
     );
     for i in 0..48 {
@@ -54,6 +55,8 @@ fn live_choices_share_their_colours_across_different_conditions() {
     }
     let page = document(&app(&source), false);
     let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert!(js.contains(r#""width:88px;"+"height:36px;""#));
+    assert!(js.contains(r#""width:70px;"+"height:28px;""#));
     assert_eq!(js.matches("color:#113355").count(), 1);
     assert_eq!(js.matches("color:#bbccdd").count(), 1);
     assert!(js.contains("\"k47\""));
@@ -186,7 +189,8 @@ function check(read,first,last){
 for(const retained of [8,64]){
   bindingCache.clear();
   leafClear();
-  for(let i=0;i<retained;i++)kept('retained'+i,key,[i],compute,site);
+  for(let i=0;i<retained;i++)kept(i,key,[i],compute,site);
+  if(routeSeen.children?.has('0|fixed'))throw Error('value binding owns a scope');
   check(frame=>kept('row',key,[slot,frame],(items,k)=>({value:[items?.[0],k]})),['Before',key],['After',key]);
   slot=1;
   calls=comparisons=0;
@@ -242,6 +246,10 @@ for(const retained of [8,64]){
             assert!(!result.status.success() && error.contains(why), "{error}");
         };
         refused(seed, "shared environment did not repaint");
+        if scoped {
+            let seed = bindings.replace("typeof id==='number'", "false");
+            refused(run(&seed, &scopes, &leaf), "value binding owns a scope");
+        }
         let excess = crate::active::events::replace_once(
             &bindings,
             "measuredEqual(a[i],b[i])",
@@ -268,6 +276,22 @@ for(const retained of [8,64]){
             refused(run(&bindings, &scopes, &seed), why);
         }
     }
+}
+
+#[test]
+fn repeated_rows_share_only_the_same_list_comparison() {
+    let bindings = form(crate::bindings::RUNTIME, &["shaped"]);
+    let lists = form(include_str!("cache-lists.js"), &["lists"]);
+    let checks = r#"
+let reads=0;
+const list=end=>Array.from({length:512},(_,i)=>i===511?end:NaN);
+const a=new Proxy(list(0),{get(t,k){if(k==='0')reads++;return t[k]}});
+const b=list(0),c=list(-0);
+for(let i=0;i<16;i++)if(!cacheEqual(a,b))throw Error('equal lists');
+for(let i=0;i<16;i++)if(cacheEqual(a,c))throw Error('changed last element');
+if(reads!==2||!cacheEqual(b,a)||cacheEqual(c,b))throw Error('comparison partners');
+"#;
+    crate::tests::run_js(&format!("{lists}{bindings}{checks}"));
 }
 
 #[test]
@@ -390,6 +414,98 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
 }
 
 #[test]
+fn listeners_share_the_event_name_and_attachment() {
+    let mut source = String::from(
+        r#"component App:
+  state picked = ""
+  action pick(name: string):
+    picked = name
+  view:
+    main:
+      for i in range(1) key=i:
+        text picked
+"#,
+    );
+    for i in 0..48 {
+        source.push_str(&format!(
+            "      button \"Row {i}\" press=pick(\"p{i}\") focus=pick(\"f{i}\")\n"
+        ));
+    }
+    let page = document(&app(&source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    for kind in ["click", "focus"] {
+        assert_eq!(js.matches(&format!(r#"["{kind}"]"#)).count(), 1);
+    }
+    assert!(js.contains("\"p47\"") && js.contains("\"f47\""));
+    assert!(!page.contains('\0'));
+}
+
+#[test]
+fn repeated_converters_keep_each_argument_and_its_own_result() {
+    let body = format!(
+        r#"const read=()=>[calls++,label];
+           send(0,"first",[(v=>({{"id":v[0],"title":v[1]}}))(read())]);
+           send(1,"next",[(v=>({{"id":v[0],"title":v[1]}}))(read()),
+                          (v=>({{"id":v[0],"title":label}}))(read()),
+                          (v=>({{"id":v[0],"title":label}}))(read())]);
+           /*{}*/"#,
+        "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
+    );
+    let mut functions = ViewFunctions::default();
+    let (params, args, run) =
+        crate::chunk_api::action_call(&body, &["label"], true, Some(&mut functions)).unwrap();
+    let action = functions.declare(&params, &run);
+    functions.share_literals(&mut String::new());
+    let script = functions.take();
+    assert_eq!(script.matches(r#""title":v[1]"#).count(), 1);
+    crate::tests::run_js(&format!(
+        r#"
+        let calls=0,result=[];
+        function send(id,source,records){{
+            if(id===0) records[0].title='changed';
+            result.push(...records);
+        }}
+        {script}
+        for(const label of ['A','B']){action}({args});
+        const titles=['changed','A','A','A','changed','B','B','B'];
+        if(calls!==8 || result.length!==8 || result.some((v,i)=>v.id!==i || v.title!==titles[i]))
+            throw Error(JSON.stringify(result));
+    "#
+    ));
+}
+
+#[test]
+fn a_release_page_writes_the_converter_of_its_records_once() {
+    let mut source = String::from(
+        r#"type Reading = { channel: number, label: string }
+component App:
+  state tick = 0
+  mutation result as shape number
+  action update:
+    if tick == 0:
+      send result = submit(Reading(channel=0, label="Start"))
+"#,
+    );
+    for i in 1..60 {
+        source.push_str(&format!(
+            "    elif tick == {i}:\n      send result = submit(Reading(channel={i}, label=\"Room {i}\"))\n"
+        ));
+    }
+    // Only a page with at least 48 rows or elements shares its literals.
+    source.push_str(
+        "  view:\n    column:\n      button \"Send\" press=update\n      \
+         for i in range(48) key=i:\n        text i.toString()\n",
+    );
+    let app = app(&source);
+    let submit = "type Reading = { channel: number, label: string };\n\
+        export function submit(r: Reading): number { return r.channel; }\n";
+    std::fs::write(app.path().join("app.ts"), submit).unwrap();
+    let page = document(&app, false);
+    assert_eq!(page.matches(r#""label":v[1]"#).count(), 1);
+    assert!(page.contains("Room 59") && !page.contains('\0'));
+}
+
+#[test]
 fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
     let body = format!(
         r#"var $0=routeLocal(7,k).value+1;
@@ -397,7 +513,8 @@ fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
            /*{}*/"#,
         "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
     );
-    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"], true).unwrap();
+    let (params, args, run) =
+        crate::chunk_api::action_call(&body, &["k", "$$0"], true, None).unwrap();
     crate::tests::run_js(&format!(
         r#"const k='item',$$0=3,writes=[];
 const routeLocal=slot=>({{value:slot}}),finite=(v,label)=>label==='count#1'?v:0;
@@ -427,7 +544,22 @@ component App:
       if top(nav).name == "home":
         First()
         Second()
-{counters}"#,
+{flags}{counters}"#,
+            flags = (0..FLAG_USES)
+                .map(|i| format!("        Flag{i}()\n"))
+                .collect::<String>()
+                + &(0..FLAG_USES)
+                    .map(|i| format!(
+                        r#"component Flag{i}:
+  state hot = false
+  action highlight(value: bool):
+    hot = value
+  view:
+    button "Flag" hover=highlight focus=highlight(true) blur=highlight(false)
+    text (hot ? "Active" : "Idle")
+"#
+                    ))
+                    .collect::<String>(),
             counters = ["First", "Second"]
                 .map(|name| format!(
                     r#"component {name}:
@@ -445,7 +577,12 @@ component App:
         false,
     );
     assert_eq!(page.matches("routeWrite(42,k,").count(), 1);
-    assert!(page.contains(r#"(k,1,"count#1",0);"#) && page.contains(r#"(k,3,"count#2",2);"#));
+    assert_eq!(page.matches("routeWrite($slot,k,p0);").count(), 3);
+    for slot in 4..4 + FLAG_USES {
+        assert_eq!(page.matches(&format!("(k,{slot}),event:")).count(), 3);
+    }
+    // Both slots are read before the first write checks its number.
+    assert!(page.contains(r#"(k,1,0,"count#1");"#) && page.contains(r#"(k,3,2,"count#2");"#));
 }
 
 #[test]
@@ -563,4 +700,166 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         if (key(p,3,'c')!==JSON.stringify([[1,'a"b'],[3,'c']])) throw Error("nested key");
         "#
     ));
+}
+
+#[test]
+fn view_parts_share_functions_and_keep_their_arguments() {
+    let mut census = Census::default();
+    let mut local = ViewFunctions::default();
+    local.begin_part();
+    let name = local.declare("v", "return v");
+    let next = local.declare("v,k", &format!("return {name}(v)"));
+    let arm = exact_plan::ArmsId(0);
+    census.preemitted_arms.insert(arm, local.finish_part(next));
+    let shared = census.view_functions.declare("v", "return v");
+    assert_eq!(census.view_functions.declare("v", "return v"), shared);
+    assert_eq!(census.take_view_part(arm).as_deref(), Some("j1"));
+    assert_eq!(
+        census.view_functions.take(),
+        "function j0(v){return v}function j1(v,k){return j0(v)}"
+    );
+}
+
+#[test]
+fn repeated_symbols_share_their_fixed_fields_but_keep_their_labels() {
+    let source = r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button "Change" press=flip
+      if on:
+        image "symbol:add" alt="First"
+        image "symbol:add" alt="Second"
+"#;
+    let page = document(&app(source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("'data-symbol':").count(), 1);
+    assert!(js.contains("First") && js.contains("Second"));
+    assert!(!page.contains('\0'));
+}
+
+#[test]
+fn a_standalone_row_can_leave_its_siblings_out_of_the_frame() {
+    let source = r#"type Screen = { width: number }
+type Shelf = { id: number, rows: number[] }
+component App:
+  resource screen = exactViewport() as shape Screen
+  state count = 3
+  action set(value: number):
+    count = value
+  view:
+    column:
+      text screen.width.toString()
+      for shelf in [Shelf(id=count, rows=range(count))] key=0:
+        for item in shelf.rows key=item:
+          button item.toString() press=set(item)
+"#;
+    let emit = |s: &str| crate::expr_tests::build(s).unwrap();
+    assert!(emit(source).contains("[k,undefined]"));
+    for read in ["shelf.rows.length", "shelf.id"] {
+        let js = emit(&source.replace("set(item)", &format!("set({read})")));
+        assert!(js.contains("[k,v]"), "{read}");
+    }
+    let alias = source
+        .replace("for item in", "let id = shelf.id\n        for item in")
+        .replace("set(item)", "set(id)");
+    assert!(emit(&alias).contains("[k,v]"));
+    let by_key = source.replace("key=item", "key=(item + shelf.id)");
+    assert!(emit(&by_key).contains("[k,v]"));
+    let indexed = source
+        .replace("for shelf in", "for shelf, bin in")
+        .replace("set(item)", "set(item + bin)");
+    assert!(emit(&indexed).contains("[k,[undefined,x]]"));
+}
+
+#[test]
+fn a_symbol_used_once_keeps_its_fields_in_its_own_record() {
+    let source = r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button "Change" press=flip
+      if on:
+        image "symbol:add" alt="Only"
+"#;
+    let page = document(&app(source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("'data-symbol':").count(), 1);
+    assert!(js.contains("attrs:{viewBox:"), "{js}");
+}
+
+#[test]
+fn shared_readers_keep_their_own_calls_and_skip_inactive_ones() {
+    let mut view = ViewFunctions::default();
+    let label = "shade ".repeat(88);
+    for (first, second) in [(2, 8), (3, 9)] {
+        let body = format!("return ($0=>d{first}(k)?d{second}($0):'d2() {label}')(k)");
+        view.declare("_,k", &body);
+    }
+    view.share_reads();
+    let js = view.take();
+    assert_eq!(js.matches(&label).count(), 1);
+    crate::tests::run_js(&format!(
+        r#"
+const d2 = k => k === 0, d8 = k => k + 1;
+const d3 = k => k === 1, d9 = k => {{if (k !== 1) throw Error("inactive"); return k + 2;}};
+{js}
+const assert = require("node:assert/strict");
+assert.equal(j0(null,0),1);
+assert.equal(j1(null,1),3);
+assert.equal(j1(null,0),"d2() {label}");
+"#
+    ));
+}
+
+#[test]
+fn a_published_page_shares_labels_that_call_different_derives() {
+    let mut source = String::from(
+        r#"component App:
+  state x = 0
+  derive first = x % 24
+  derive second = (x + 1) % 24
+  action step:
+    x = x + 1
+  view:
+    column:
+      button "Next" press=step
+      for i in range(1) key=i:
+        text `Value ${x + i}`
+"#,
+    );
+    // A page this large takes the single-session release path.
+    source.push_str(&"      text \"Row\"\n".repeat(48));
+    for name in ["first", "second"] {
+        let shades: String = (0..23)
+            .map(|i| format!("{name} == {i} ? \"Shade {i}\" : "))
+            .collect();
+        source.push_str(&format!("      text ({shades}\"Shade 23\")\n"));
+    }
+    let page = document(&app(&source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("Shade 22").count(), 1);
+}
+
+#[test]
+fn a_flag_handler_with_few_uses_keeps_its_slots_inline() {
+    for (count, shared) in [(1, false), (15, false), (16, true)] {
+        let mut view = ViewFunctions::default();
+        let mut presses: String = (0..count)
+            .map(|slot| view.flag_handler(Some(slot), "e=>routeWrite($slot,k,true)".into()))
+            .collect();
+        view.share_literals(&mut presses);
+        let expected: String = (0..count)
+            .map(|slot| match shared {
+                true => format!("j0(k,{slot})"),
+                false => format!("e=>routeWrite({slot},k,true)"),
+            })
+            .collect();
+        assert_eq!(presses, expected);
+        assert_eq!(view.take().is_empty(), !shared);
+    }
 }

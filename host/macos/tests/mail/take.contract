@@ -1,0 +1,44 @@
+keyframes pass:
+  from translate="200px 0px"
+  to translate="-200px 0px"
+keyframes grow:
+  from scale=1 opacity=0
+  to scale=2 opacity=1
+keyframes stretch:
+  from transform="skewX(2deg) scaleY(1)"
+  to transform="skewX(2deg) scaleY(2)"
+component Take:
+  state start: number? = some(59000)
+  state paused = true
+  state wide = false
+  state count = 0
+  action resume:
+    paused = false
+  action change:
+    start = some(59001)
+  action clear:
+    start = none
+  action watch:
+    start = some(performanceNow())
+    motion("note", then=done)
+  action resize:
+    wide = true
+    start = none
+  action done:
+    count = count + 1
+  view:
+    column:
+      box id="note" testId="note" width=(wide ? 20 : 10) height=10 animation="pass 2s linear both" -exact-animation-start-time=start
+      box testId="finished" width=10 height=10 animation="grow 2s linear reverse both" -exact-animation-start-time=-30000
+      box testId="late" width=10 height=10 animation="grow 120s linear both" -exact-animation-start-time=-30000
+      box testId="hold" width=10 height=10 animation=(paused ? "grow 120s linear -90s paused" : "grow 120s linear -90s") -exact-animation-start-time=60000
+      box testId="instant" width=10 height=10 animation="grow 0s linear -90s both paused" -exact-animation-start-time=60000
+      box testId="list" width=10 height=10 animation="stretch 120s linear -90s paused" -exact-animation-start-time=60000
+      box testId="step" width=10 height=10 animation="grow 2s steps(2, start) both" -exact-animation-start-time=60000
+      box testId="jump" width=10 height=10 animation="stretch 2s steps(2, start) both" -exact-animation-start-time=60000
+      button "Resume" testId="resume" press=resume
+      button "Change" testId="change" press=change
+      button "Clear" testId="clear" press=clear
+      button "Watch" testId="watch" press=watch
+      button "Resize" testId="resize" press=resize
+      text count testId="count"

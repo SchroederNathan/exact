@@ -5,10 +5,10 @@ use super::{code, fold, resource_steps, rust_plan::known_at_entry};
 use crate::{active, diagnostic, plan as web_plan, provenance};
 use exact_data_seam::{request::Answer, DataError, DataSource, Store, Target};
 use exact_diag::Diagnostic;
-use exact_library_build::{build_host_library, Host, Language};
+use exact_library_build::{build_host_libraries, Language};
 use exact_library_session::{
     bake::{check_clock_reads, BakeError, Evaluator},
-    load_dynamic_entry,
+    load_dynamic_entry_named,
 };
 use exact_plan::{builder::PlanBuilder, Opcode, Plan, RenderPolicy, Value};
 use std::{
@@ -180,13 +180,12 @@ enum EvalOutcome {
 fn evaluate_and_fold(
     compiled: &Plan,
     app: &Path,
-    lang: Language,
+    langs: &[Language],
     reads: &[exact_plan::bytecode::Instruction],
     mut selected: Vec<bool>,
-    strip_app_sources: bool,
     resolve: &mut crate::ResolveInput,
 ) -> EvalOutcome {
-    let plans = if lang == Language::Rust {
+    let plans = if langs.iter().any(|l| l.needs_plans()) {
         match contract::app_code_plans(app, Some(compiled), None) {
             Ok(plans) => {
                 for file in &plans.contract_files {
@@ -200,21 +199,24 @@ fn evaluate_and_fold(
         None
     };
     let root = code::exact_root();
-    let built = match build_host_library(app, &root, plans.as_ref()) {
+    let built_all = match build_host_libraries(app, &root, plans.as_ref()) {
         Ok(built) => built,
         Err(why) => return EvalOutcome::Error(why, None),
     };
-    for file in &built.files {
-        let _ = resolve(file);
+    let mut entries = Vec::with_capacity(built_all.len());
+    for built in &built_all {
+        for file in &built.files {
+            let _ = resolve(file);
+        }
+        if let Err(err) = check_clock_reads(built.language.id(), app, &built.files) {
+            return EvalOutcome::Impure(err);
+        }
+        match load_dynamic_entry_named(&built.library, built.language.entry_symbol()) {
+            Ok(entry) => entries.push(entry),
+            Err(why) => return EvalOutcome::Error(why, None),
+        }
     }
-    if let Err(err) = check_clock_reads(built.language.id(), app, &built.files) {
-        return EvalOutcome::Impure(err);
-    }
-    let entry = match load_dynamic_entry(&built.library) {
-        Ok(entry) => entry,
-        Err(why) => return EvalOutcome::Error(why, None),
-    };
-    let evaluator = match Evaluator::new(entry, compiled) {
+    let evaluator = match Evaluator::new_all(&entries, compiled) {
         Ok(eval) => eval,
         Err(err) => return EvalOutcome::Error(err.to_string(), err.source().map(str::to_owned)),
     };
@@ -272,43 +274,44 @@ fn evaluate_and_fold(
     if !selected.iter().any(|&f| f) {
         return EvalOutcome::Folded(compiled.clone());
     }
-    let mut folded = match fold(PlanBuilder::from_plan(baked), reads, &selected) {
+    let folded = match fold(PlanBuilder::from_plan(baked), reads, &selected) {
         Ok(plan) => plan,
         Err(why) => return EvalOutcome::Error(why, None),
     };
-    if strip_app_sources {
-        let app_owned = |name| !exact_plan::host_owned_source(compiled.str(name));
-        if folded.resources.iter().any(|r| app_owned(r.source)) {
-            return EvalOutcome::Error(
-                "A compiled app source still needs a runtime provider".into(),
-                None,
-            );
-        }
-        folded.sources.retain(|s| !app_owned(s.name));
-        if let Err(why) = folded.validate() {
-            return EvalOutcome::Error(why.to_string(), None);
-        }
-    }
     EvalOutcome::Folded(folded)
 }
 
 /// Evaluates and folds build-time compiled app code answers on the build host for static web
-/// (`render=build` routes, `web.url_states` snapshots, and closed pure apps such as `duo-lab`).
+/// (`render=build` routes, `web.url_states` snapshots).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn specialize_build_time(
     compiled: &mut Plan,
     map: &contract::SourceMap,
     app: &Path,
     manifest: &serde_json::Value,
-    lang: Language,
-    rust_sources: &[String],
+    langs: &[Language],
+    source_owners: &BTreeMap<String, Language>,
     ts_sources: &[String],
     ts_uses_direct: bool,
     has_direct: bool,
     grants: &code::FetchGrants,
     resolve: &mut crate::ResolveInput,
 ) -> Result<(), Box<Diagnostic>> {
-    let file = lang.file_name();
+    let files_label = if langs.is_empty() {
+        "app.rs".to_owned()
+    } else {
+        langs
+            .iter()
+            .map(|l| l.file_name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let owner_of = |source: &str| {
+        source_owners
+            .get(source)
+            .map_or(files_label.as_str(), |l| l.file_name())
+    };
+    let has_kotlin = langs.contains(&Language::Kotlin);
     let refuse = |source: Option<&str>, message: String, fix: &str| {
         let mut d = diagnostic::refusal(diagnostic::STATIC, message, fix);
         if let Some(src) = source {
@@ -324,21 +327,23 @@ pub(super) fn specialize_build_time(
 
     // Keep the refusal for app.ts sources importing `exact:app` on build-time routes/snapshots.
     if ts_uses_direct && !ts_sources.is_empty() {
-        code::check_build_time_rendering(compiled, manifest, ts_sources, file).map_err(|why| {
-            refuse(
-                None,
-                why,
-                "Use client rendering for pages that call direct app.ts functions",
-            )
-        })?;
+        code::check_build_time_rendering(compiled, manifest, ts_sources, &files_label).map_err(
+            |why| {
+                refuse(
+                    None,
+                    why,
+                    "Use client rendering for pages that call direct app.ts functions",
+                )
+            },
+        )?;
     }
-    if rust_sources.is_empty() {
+    if source_owners.is_empty() {
         return Ok(());
     }
 
     let reads =
         resource_steps(compiled).map_err(|why| refuse(None, why, "Check resource declarations"))?;
-    let rust_set: BTreeSet<&str> = rust_sources.iter().map(String::as_str).collect();
+    let rust_set: BTreeSet<&str> = source_owners.keys().map(String::as_str).collect();
     let fixable = fixable_resources(compiled, &reads, &rust_set);
     let view = web_plan::Plan::new(compiled);
 
@@ -355,7 +360,7 @@ pub(super) fn specialize_build_time(
             return Err(refuse(
                 None,
                 format!(
-                    "Route `{pattern}` renders at build time with dynamic pages and cannot run {file}; render the route on the client or use static pages."
+                    "Route `{pattern}` renders at build time with dynamic pages and cannot run {files_label}; render the route on the client or use static pages."
                 ),
                 "Render the route on the client or use static pages",
             ));
@@ -369,10 +374,11 @@ pub(super) fn specialize_build_time(
                 let source = compiled.str(compiled.resources[res_idx as usize].source);
                 if rust_set.contains(source) {
                     if !fixable[res_idx as usize] {
+                        let owner = owner_of(source);
                         return Err(refuse(
                             Some(source),
                             format!(
-                                "Route `{pattern}` renders at build time and its guard reads `{source}` from {file} with runtime inputs or clock; render the route on the client or remove `{source}` from build-time route guards."
+                                "Route `{pattern}` renders at build time and its guard reads `{source}` from {owner} with runtime inputs or clock; render the route on the client or remove `{source}` from build-time route guards."
                             ),
                             "Use fixed inputs for build-time route guards or render the route on the client",
                         ));
@@ -411,10 +417,11 @@ pub(super) fn specialize_build_time(
                 let source = compiled.str(compiled.resources[res_idx as usize].source);
                 if rust_set.contains(source) {
                     if !fixable[res_idx as usize] {
+                        let owner = owner_of(source);
                         return Err(refuse(
                             Some(source),
                             format!(
-                                "Snapshot route `{url}` renders at build time and reads `{source}` from {file}, whose arguments, refresh, or clock are not fixed at build time; remove `{url}` from web.url_states or give `{source}` fixed build-time arguments."
+                                "Snapshot route `{url}` renders at build time and reads `{source}` from {owner}, whose arguments, refresh, or clock are not fixed at build time; remove `{url}` from web.url_states or give `{source}` fixed build-time arguments."
                             ),
                             "Use fixed build-time arguments without clock reads or remove the URL from web.url_states",
                         ));
@@ -440,14 +447,14 @@ pub(super) fn specialize_build_time(
         && !has_direct
         && grants.rules.is_empty()
         && compiled.mutations.is_empty()
-        && lang != Language::Kotlin
+        && !has_kotlin
         && all_rust_fixable
         && fixable.iter().any(|&f| f);
 
     if !strict && !closed_pure {
         return Ok(());
     }
-    if strict && lang == Language::Kotlin {
+    if strict && has_kotlin {
         return Err(refuse(
             None,
             "Build-time rendering cannot run app.kt natively on the build host yet; render the route on the client or use app.rs or app.c.".into(),
@@ -455,7 +462,18 @@ pub(super) fn specialize_build_time(
         ));
     }
 
-    match evaluate_and_fold(compiled, app, lang, &reads, fixable, false, resolve) {
+    let selected = if strict {
+        (0..compiled.resources.len())
+            .map(|i| {
+                fixable[i]
+                    && (build_route_ids.contains(&(i as u32)) || snapshot_ids.contains(&(i as u32)))
+            })
+            .collect()
+    } else {
+        fixable
+    };
+
+    match evaluate_and_fold(compiled, app, langs, &reads, selected, resolve) {
         EvalOutcome::Folded(folded) => {
             *compiled = folded;
             Ok(())
@@ -484,61 +502,6 @@ pub(super) fn specialize_build_time(
             },
             "Fix the error in compiled app code",
         ))),
-    }
-}
-
-/// Folds every app source in `plan` into constant derives when `app` has compiled app code
-/// (`app.rs`, `app.c`, `app.swift`) with pure, fixed build-time answers and no mutations, HTTP
-/// grants, or `app.ts` (used by iOS and Linux admission for static-data fixtures like `duo-lab`).
-/// Returns `Ok(None)` when the app has no compiled app code or needs a runtime carrier.
-pub fn fold_app_code(app: &Path, plan: &Plan) -> Result<Option<Plan>, String> {
-    if app.join("app.ts").is_file() || app.join("app.ibc").is_file() {
-        return Ok(None);
-    }
-    let Some((lang, _)) = exact_library_build::detect_for(app, Host::Hostless)
-        .ok()
-        .flatten()
-    else {
-        return Ok(None);
-    };
-    if lang == Language::Swift && !cfg!(target_os = "macos") {
-        return Ok(None);
-    }
-    let names = super::source_names(plan);
-    if names.is_empty()
-        || !plan.fetches.is_empty()
-        || !plan.modules.is_empty()
-        || !plan.mutations.is_empty()
-        || !plan.tools.is_empty()
-    {
-        return Ok(None);
-    }
-    if app.join("app.json").is_file() {
-        let manifest = contract::Manifest::read(app)?;
-        if exact_library_build::sends(&manifest.json) {
-            return Ok(None);
-        }
-    }
-    let offered = exact_library_build::check_sources(app, lang, &names)?;
-    if !names.iter().all(|name| offered.iter().any(|s| s == name)) {
-        return Ok(None);
-    }
-    let reads = resource_steps(plan)?;
-    let set: BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    let fixable = fixable_resources(plan, &reads, &set);
-    let all_fixable = plan
-        .resources
-        .iter()
-        .enumerate()
-        .all(|(i, row)| !set.contains(plan.str(row.source)) || fixable[i]);
-    if !all_fixable || !fixable.iter().any(|&f| f) {
-        return Ok(None);
-    }
-    let mut noop = |p: &Path| Ok(p.to_path_buf());
-    match evaluate_and_fold(plan, app, lang, &reads, fixable, true, &mut noop) {
-        EvalOutcome::Folded(folded) => Ok(Some(folded)),
-        EvalOutcome::Impure(_) => Ok(None),
-        EvalOutcome::Error(why, _) => Err(why),
     }
 }
 

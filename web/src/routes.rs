@@ -3,13 +3,14 @@ pub(crate) use crate::control_emission::select_template;
 use crate::control_emission::{choose, pick, select};
 use crate::events::Template;
 use crate::resource::sources;
-use crate::route_scroll::{client, private_paths, scalar_session, scroll_kinds, scroll_session};
+use crate::route_scroll::{client, private_paths, scalar_session, scroll_session};
 use crate::{
     active::{events::replace_once, reached, single_visit, visit_row},
     census::Census,
     diagnostic::unsupported,
     plan::{has_prop, Plan},
     projection::{nodes, props, Page},
+    resource_heading,
 };
 use exact_kernel_style::PropId;
 use exact_plan::{Opcode, Plan as RawPlan, RenderPolicy, RoutesRow, TypeKind};
@@ -246,6 +247,11 @@ pub(crate) fn external_return(plan: &Plan) -> Option<String> {
         .map(|test| format!(r"if(typeof r==='string'&&!/\p{{Cc}}/u.test(r)&&{test}(r))return r;"))
 }
 
+// An embedded app can navigate to an earlier page without an authored Back.
+fn native_pop(plan: &Plan) -> bool {
+    operations(plan).shorten || plan.facts.development || one_document(plan)
+}
+
 fn navigation_helpers(
     plan: &Plan,
     scroll: bool,
@@ -257,6 +263,7 @@ fn navigation_helpers(
     let authored = has_navigate_handler(plan);
     let options = &plan.facts.route_options;
     let prepares = deferred && crate::regions::redirects(plan);
+    let links = has_href(plan) || options.embedded;
     let returns = authored && options.client_shell && plan.route_guards.is_empty();
     let choices = [
         ("page-fade", options.page_fade),
@@ -281,6 +288,8 @@ fn navigation_helpers(
         ("literal-region", literal_regions),
         ("tx-split", plan.facts.tx_split),
         ("deferred", deferred),
+        // The link's handler runs after the new entry releases a pending Back.
+        ("back-link", links && native_pop(plan)),
     ];
     let mut js = crate::bindings::hooks(
         select(include_str!("route-links.js"), &choices).trim_end(),
@@ -303,7 +312,7 @@ fn navigation_helpers(
     js.push_script(&select(include_str!("route-intercept.js"), &choices));
     js.push_str(choose(
         deferred,
-        "\nreturn true;};\nregionListen(navigation,'navigate',event=>{if(!regionLink(event))routeCapture();});\n",
+        "\nreturn true;};\nregionListen(navigation,'navigate',event=>{if(!regionLink(event))routeCapture(event);});\n",
         "\n});\n",
     ));
     Ok(js)
@@ -1009,12 +1018,11 @@ pub(crate) fn tab_contexts(plan: &Plan) -> bool {
 }
 
 pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
-    let (root, _) = plan
-        .nodes_at(None, None)
-        .next()
-        .ok_or("route landing needs a root node")?;
+    let first = plan.nodes_at(None, None).next();
+    let (root, _) = first.ok_or("route landing needs a root node")?;
     let root = format!("r.querySelector('[data-k=n{root}]')");
     let adaptive = !plan.route_splits.is_empty();
+    let split = plan.facts.split_navigation;
     let frames = plan
         .nodes
         .iter()
@@ -1025,7 +1033,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let query = |selector: &str| format!("r.querySelector(`{selector}`)||{root}");
     let key = r#"[data-k$=',"${visit[0]}:0"]]']"#;
     let pane = match frames.as_slice() {
-        _ if adaptive => query(r#"[data-exact-visit="${visit[0]}"]"#),
+        _ if split && adaptive => query(r#"[data-exact-visit="${visit[0]}"]"#),
         [] => root,
         [frame] => query(&format!("{key}{frame}")),
         _ => query(&format!("{key}:is({})", frames.join(","))),
@@ -1046,24 +1054,17 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let fallback = plan.routes.iter().any(|r| r.notfound);
     let redo = plan.routes.len() > 1 || fallback || parameterized || !plan.query_params.is_empty();
     let ops = operations(plan);
-    let kinds = scroll_kinds(plan);
+    let native = native_pop(plan);
     let routed_input = input(plan);
-    let place_scroll_in_task = redo || routed_input || ops.store;
-    let mut source = scroll_session(
-        plan,
-        &kinds,
-        crate::route_scroll::enabled(plan),
-        place_scroll_in_task,
-        routed_input || ops.store && ops.shorten,
-        private_paths(plan),
-        options.kept_windows,
-    )?;
-    source = select_template(&source, "overlay-scroll", overlay);
+    let task = redo || routed_input || ops.store;
+    let carry = routed_input || ops.store && ops.shorten;
+    let mut source = scroll_session(plan, task, carry, native, options.kept_windows)?;
     let framed = plan.nodes.iter().any(|node| entry_frame(plan, &node));
     // A list beside its detail is not on top.
-    let hidden = pick(split::selected(plan), ":not([data-route-top=false] *)");
+    let hidden = pick(split, ":not([data-route-top=false] *)");
     let headings = format!("' :is(h1,h2,h3,h4,h5,h6,[role=heading]){hidden}'");
     source = source.replace("/*headings*/", &headings);
+    source = select_template(&source, "arrival-header", split || !adaptive);
     let pane_frames = pane_frames(plan);
     let frame = choose(pane_frames, "data-route-pane", "data-route-frame");
     source = source.replace("/*frame*/", frame);
@@ -1085,8 +1086,6 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let after_history = defers_until_stamp(plan, options.data_module);
     let timed = after_history && !plan.timers.is_empty();
     let source = select_template(&source, "timed-commit", timed);
-    // `navigate(url)` of an embedded app can return to a page below without any action.
-    let native = ops.shorten || plan.facts.development || one_document(plan);
     let source = select_template(&source, "retry-receipt", native && after_history);
     let source = select_template(&source, "retry-stamp", after_history);
     let editor = split::editor(plan);
@@ -1095,8 +1094,10 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "split-editor", editor);
     let source = select_template(&source, "split-ime", split::composition(plan));
     let source = select_template(&source, "editor-only", !shell);
+    let source = select_template(&source, "late-field", resource_heading::late_field(plan));
     let source = select_template(&source, "arrival-autofocus", autofocus);
     let source = select_template(&source, "field-blur", !blur.is_empty());
+    let source = select_template(&source, "blur-handler", embed || !blur.is_empty());
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let source = select_template(&source, "cold-continuation", crate::regions::eligible(plan));
     let source = select_template(&source, "continuation", options.has_continuation);
@@ -1106,7 +1107,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let sweep = !options.deferred_local && crate::mutation::order_route_gates(plan, &mut source)?;
     let esm = crate::app_data::esm::enabled(plan);
     let esm_sweep = esm && crate::mutation::repeat_page_gates(plan);
-    let source = select_template(&source, "client", plan.facts.app_module.client.is_some());
+    let client = plan.facts.app_module.client.is_some();
+    let source = select_template(&source, "client", client);
     let source = select_template(&source, "esm-sweep", esm_sweep);
     let source = select_template(&source, "esm-batch", esm && !esm_sweep);
     let source = select_template(&source, "gate-sweep", sweep);
@@ -1125,7 +1127,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "fallback", fallback);
     let has_id_queries = plan.route_params.iter().any(|p| p.is_query && p.identity);
     let source = select_template(&source, "id-queries", has_id_queries);
-    let source = select_template(&source, "answers", sources::drops_answers(plan));
+    let source = sources::mark_reset(plan, &source)?;
     let source = select_template(&source, "router-store", ops.store);
     let source = select_template(&source, "project-router", ops.capture_on_write);
     let source = select_template(&source, "guard-reset", refusable_tabs(plan));
@@ -1138,9 +1140,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "asks", asks);
     let drop = plan.facts.route_options.restored.as_deref();
     let restored = drop.is_some();
-    let source = select_template(&source, "stays", asks || restored);
-    let asked = options.data_module && plan.facts.route_options.client_shell;
-    let source = select_template(&source, "asked", asked);
+    let source = select_template(&source, "stays", asks || restored || client);
+    let source = select_template(&source, "asked", options.data_module && shell);
     let fresh = plan.facts.route_options.fresh.is_some();
     let source = select_template(&source, "fresh", fresh);
     let source = select_template(&source, "restored", restored);
@@ -1149,6 +1150,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "local-fence", (guarded || fresh) && ops.reset);
     let source = select_template(&source, "auth-fence", guarded || fresh);
     let source = select_template(&source, "modal", split::has_presentation(plan));
+    let source = select_template(&source, "stacked", split::stacked_sheets(plan));
     let source = select_template(&source, "sheets", split::declared_sheets(plan));
     let source = select_template(&source, "tab-contexts", tab_contexts(plan));
     let source = select_template(&source, "reset", crate::app_data::client::resets(plan));
@@ -1174,7 +1176,28 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && ops.saved);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
+    let mut index = Default::default();
+    let mounts = exact_core_plan::Mounts::<{ u32::MAX }>::new(plan, &mut index);
+    let dialogs = framed
+        && plan.nodes.iter().enumerate().any(|(site, node)| {
+            props::dialog(plan, &node)
+                && mounts.can_mount_through(exact_plan::NodesId(site as u32), |id| {
+                    !entry_frame(plan, &plan.node(id))
+                })
+        });
+    // With blur handlers the old panes are still mounted. Otherwise the list can already be
+    // the top pane when Back decides whether to leave its control focused.
+    let source = select_template(&source, "split-return", native && split);
+    let source = select_template(&source, "page-dialog", dialogs);
+    // A pending request has no state for the next Back. Look up its new destination only
+    // if it is still on screen at the end of the task.
     let source = select_template(&source, "native-pop", native);
+    // Keep the same restore function in a data module and its whole-page equivalent.
+    let direct = !plan.facts.tx_split && !crate::route_scroll::places(plan);
+    let module = options.data_module || options.has_continuation;
+    let plain = direct && !module && !plan.facts.route_options.slide;
+    let shared = plain && !plan.facts.development && crate::regions::data_blockers(plan).is_empty();
+    let source = select_template(&source, "inline-focus", plain && !shared);
     // Boot opens an empty stack. Later live writes on a single stack preserve its root.
     let source = select_template(&source, "empty-stack", expanded || native);
     let source = select_template(&source, "development", plan.facts.development);
@@ -1182,15 +1205,25 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let visits = crate::active::visit_loop(plan);
     let source = crate::tx_opt::tab_index(plan, source);
     let pages = plan.nodes.iter().filter(|node| entry_frame(plan, node));
-    let mut rows = pages
+    let rows = pages
         .filter_map(|node| plan.repeat_regions(node.arm).next())
-        .chain(visits);
-    let text = rows.any(|row| !crate::route_scroll::item_key(plan, plan.region(row).key));
+        .chain(visits)
+        .collect::<std::collections::BTreeSet<_>>();
+    // When every frame belongs to one loop, its index is known before publication.
+    let owner = rows.first().copied().filter(|_| rows.len() == 1);
+    // With no scroll record or deferred capture, only the focused node needs its frame.
+    let source = select_template(&source, "inline-owner", direct && framed && owner.is_some());
+    let source = select_template(&source, "one-frame", owner.is_some());
+    let frame_of = format!("node.closest('[{frame}]')?/*visit-loop*/:null");
+    let source = source.replace("/*frame-of*/", &frame_of);
+    let text = rows
+        .into_iter()
+        .any(|row| !crate::route_scroll::item_key(plan, plan.region(row).key));
     let source = select_template(&source, "text-visit", text);
-    let visits = visits.map(|row| row.0.to_string());
+    let visits = owner.or(visits).map(|row| row.0.to_string());
     let source = source.replace("/*visit-loop*/", visits.as_deref().unwrap_or("null"));
     let source = select_template(&source, "frame-walk", framed);
-    let source = select_template(&source, "headings", crate::resource_heading::possible(plan));
+    let source = select_template(&source, "headings", resource_heading::possible(plan));
     let framed = framed || visits.is_some();
     let source = select_template(&source, "frame-record", plan.facts.development || framed);
     let source = select_template(&source, "visit-frame", framed);
@@ -1204,7 +1237,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let width = pick(split::bound(plan), ":not([data-route-width])");
     let exclude = choose(adaptive, ":not([data-route-list])", width);
     let covered = format!("[data-route-top=false]{exclude}");
-    let cover = pick(split::selected(plan), format!(",{covered},{covered} *"));
+    let cover = pick(split, format!(",{covered},{covered} *"));
     crate::bindings::hooks(
         &source,
         &[

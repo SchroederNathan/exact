@@ -4,9 +4,77 @@ use exact_core_engine::TerminalCompanion;
 use exact_scene::{fixed::Fixed, PaintOrder, Snapshot};
 use std::collections::BTreeSet;
 
-#[derive(Default)]
+/// Whether `path` is a page of the app.
+#[cfg(any(feature = "desktop", feature = "reminders"))]
+pub(crate) fn check_path(plan: &exact_plan::Plan, path: &str) -> Result<(), String> {
+    if plan.router.is_none() {
+        return if path == "/" {
+            Ok(())
+        } else {
+            Err("Use / for an application without routes.".into())
+        };
+    }
+    let (routes, _) = (exact_core_plan::ROUTES.launch)(plan, path)?;
+    // The launch table records some refusals alongside a fallback root.
+    if routes.launch_refusal().is_some() || routes.canonical_url(path).is_err() {
+        return Err("Use a path and query declared by this application.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "motion"))]
+type Hidden = BTreeSet<u32>;
+
+/// A sampled hide lasts one frame. A route or pane can keep the same node
+/// hidden after the sample changes.
+#[cfg(feature = "motion")]
+#[derive(Clone, Default)]
+pub(crate) struct Hidden(std::collections::BTreeMap<u32, bool>);
+
+#[cfg(feature = "motion")]
+impl Hidden {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains(&self, node: &u32) -> bool {
+        self.0.contains_key(node)
+    }
+
+    pub fn insert(&mut self, node: u32) {
+        self.0.insert(node, false);
+    }
+
+    pub fn extend(&mut self, nodes: impl IntoIterator<Item = u32>) {
+        self.0.extend(nodes.into_iter().map(|id| (id, false)));
+    }
+
+    #[cfg(test)]
+    pub fn remove(&mut self, node: &u32) {
+        self.0.remove(node);
+    }
+
+    /// A raised box can stop covering its siblings between layout revisions.
+    pub fn sample(&mut self, scene: &Snapshot, nodes: &BTreeSet<u32>) -> Option<Self> {
+        let mut recheck = false;
+        self.0.retain(|id, sampled| {
+            let keep = !*sampled || nodes.contains(id);
+            recheck |= !keep && scene.row::<PaintOrder>(*id).is_some();
+            keep
+        });
+        for &node in nodes {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.0.entry(node) {
+                entry.insert(true);
+                recheck |= scene.row::<PaintOrder>(node).is_some();
+            }
+        }
+        recheck.then(|| Self(nodes.iter().map(|&id| (id, true)).collect()))
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Navigation {
-    pub hidden: BTreeSet<u32>,
+    pub hidden: Hidden,
     transparent: BTreeSet<u32>,
     pub expand: Vec<(u32, i32)>,
     pub visit: u64,
@@ -18,7 +86,17 @@ pub(crate) struct Navigation {
 
 impl Navigation {
     pub fn read(scene: &Snapshot, companion: &TerminalCompanion, palette: Palette) -> Self {
+        Self::read_with_hidden(scene, companion, palette, Hidden::default())
+    }
+
+    pub(crate) fn read_with_hidden(
+        scene: &Snapshot,
+        companion: &TerminalCompanion,
+        palette: Palette,
+        hidden: Hidden,
+    ) -> Self {
         let mut result = Self {
+            hidden,
             fixed: scene.fixed(),
             ..Self::default()
         };
@@ -102,6 +180,10 @@ impl Navigation {
             if order.rank <= 0 || order.rank % 2 != 0 || order.pinned() {
                 continue;
             }
+            #[cfg(feature = "motion")]
+            if result.hidden.0.get(&node) == Some(&true) {
+                continue;
+            }
             let Some(parent) = scene.parent(node).and_then(|id| scene.item(id)) else {
                 continue;
             };
@@ -176,6 +258,11 @@ impl Navigation {
             })
     }
 
+    #[cfg(feature = "uniform")]
+    pub fn has_transparent(&self) -> bool {
+        !self.transparent.is_empty()
+    }
+
     pub fn transparent(&self, node: u32) -> bool {
         self.transparent.contains(&node)
     }
@@ -184,5 +271,16 @@ impl Navigation {
         !self.hidden.is_empty()
             && std::iter::successors(Some(node), |&id| scene.parent(id))
                 .any(|id| self.hidden.contains(&id))
+    }
+
+    /// As `covered`, but not by a `visibility`.
+    #[cfg(any(feature = "commands", feature = "toggles"))]
+    pub fn buried(&self, scene: &Snapshot, node: u32) -> bool {
+        #[cfg(feature = "motion")]
+        return !self.hidden.is_empty()
+            && std::iter::successors(Some(node), |&id| scene.parent(id))
+                .any(|id| self.hidden.0.get(&id) == Some(&false));
+        #[cfg(not(feature = "motion"))]
+        self.covered(scene, node)
     }
 }

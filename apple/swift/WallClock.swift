@@ -18,15 +18,15 @@ extension ScreenController {
 }
 
 @MainActor
-func refreshWallClock(_ screen: ScreenController) {
+func refreshWallClock(_ screen: ScreenController, clockChanged: Bool = true) {
   NSTimeZone.resetSystemTimeZone()
   tzset()
   for view in screen.sessions {
     guard let session = view.session else { continue }
-    guard refreshSessionWallClock(session) else {
-      view.refuse(view.sessionError())
-      continue
+    switch refreshSessionWallClock(session, clockChanged) {
+    case 1: view.take()
+    case 0: break
+    default: view.refuse(view.sessionError())
     }
-    view.take()
   }
 }

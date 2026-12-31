@@ -156,6 +156,7 @@ fn a_provider_in_rust_and_its_library_are_packaged_together() {
         min_sdk: 29,
         allow_cleartext: false,
     };
+    let options = std::cell::RefCell::new(HybridVerifyOptions::default());
     // The last exports of the built library, and the library that it needs.
     let tools = |exports: &str, needed: &str| {
         let mut tools = MockTools::plain(&expected.package, false);
@@ -201,7 +202,7 @@ fn a_provider_in_rust_and_its_library_are_packaged_together() {
         );
         entries.extend(keep.map(|keep| ("assets/ExactKeep.json", keep, 0)));
         let apk = zip(&entries, true, None);
-        verify_hybrid_with(&apk, &HybridVerifyOptions::default(), &expected, &tools)
+        verify_hybrid_with(&apk, &options.borrow(), &expected, &tools)
     };
     let verify = |tools, class: &str, libraries: &[_]| package(tools, class, libraries, None);
 
@@ -292,6 +293,23 @@ fn a_provider_in_rust_and_its_library_are_packaged_together() {
         );
         assert!(refusal.contains(expected), "{refusal}");
     }
+
+    // The app's files change after the build has read them.
+    options.borrow_mut().app_dir = Some(root.clone());
+    let now = || verify(tools("free", "liblog.so"), class, &[library]);
+    now().unwrap();
+    let source = root.join("modules/my-notes/rust/lib.rs");
+    let was = fs::read_to_string(&source).unwrap();
+    let changed = "changed while the app was built. Build again";
+    fs::write(&source, format!("{was}// Another line\n")).unwrap();
+    let refusal = now().unwrap_err();
+    let module = format!("local/my-notes {changed}");
+    assert!(refusal.contains(&module), "{refusal}");
+    fs::write(&source, was).unwrap();
+    let declaration = "module:\n  read count() -> string\n";
+    fs::write(root.join("modules/my-notes/module.contract"), declaration).unwrap();
+    let refusal = now().unwrap_err();
+    assert!(refusal.contains(changed), "{refusal}");
 }
 
 #[test]

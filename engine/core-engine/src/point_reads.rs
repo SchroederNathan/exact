@@ -166,6 +166,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }));
         }
         let opened = id.and_then(|id| open.iter().position(|name| name == id));
+        // A dialog with a popover has a backdrop only when opened as a modal.
+        let modal = dialog && (!popover || opened.is_some());
         // A test opens a popover without a host.
         #[cfg(exact_engine_development)]
         let opened = opened.or_else(|| Some(open.len() + self.opened_in_test(row)?));
@@ -179,7 +181,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let sheets = self.view.measured.as_ref().map_or(0, |m| m.layers.len());
         Some(Some(Layer {
             opened: sheets + opened?,
-            modal: dialog && !popover,
+            modal,
         }))
     }
 }

@@ -713,6 +713,43 @@ fn a_delivery_a_solver_refuses_keeps_the_refusals_name() {
     );
 }
 
+/// The layout is accepted, and the warning names the box whose own inset moves it, once. A column
+/// that its insets widen until they are the whole band has settled.
+#[test]
+fn a_box_that_its_inset_moves_is_named_in_a_warning() {
+    let plan = contract::compile(
+        r#"component App:
+  state narrow = false
+  action squeeze:
+    narrow = !narrow
+  view:
+    main width="100%" height="100%" viewport-fit="cover" position="relative":
+      row position="absolute" top=0 left=0 right=0 height=232 flex-wrap="wrap" align-items="flex-start":
+        column width=(narrow ? "50%" : "0%") height=220
+        column testId="wrapping-chip" width="calc(40% + var(--exact-safe-area-inset-top) * 200)" max-width="100%" height=12
+      column width=300 padding-top="var(--exact-safe-area-inset-top)" padding-right="var(--exact-safe-area-inset-right)":
+        button "Squeeze" press=squeeze
+"#,
+    )
+    .unwrap();
+    let mut engine = failure_tests::grid_engine(&plan, 7, 640.);
+    let mut sample = engine.viewport_sample();
+    (sample.safe_area.top, sample.safe_area.right) = (62., 21.);
+    engine.resize_with_sample(sample);
+    engine.open("/").unwrap();
+    assert_eq!(engine.next_limit(), None);
+    // Beside a column of half the width the chip fits on the first line only without its inset, and
+    // the second line has none.
+    engine.act_by_name("squeeze", &[]).unwrap();
+    assert_eq!(
+        engine.next_limit().as_deref(),
+        Some("layout.unstable-insets: Layout did not settle. If a local inset moves the box that reads it, use the inset as padding on a stationary parent. Reader `wrapping-chip` top 62 → 0 pt.")
+    );
+    assert_eq!(engine.next_limit(), None);
+    engine.act_by_name("squeeze", &[]).unwrap();
+    assert_eq!(engine.next_limit(), None);
+}
+
 /// A pressed action that grows the same grid past 4,096 rows is refused, and its turn keeps
 /// the solver's name, as a delivery's does.
 #[test]
@@ -1243,6 +1280,137 @@ component App:
             bindings < 32 && keys < 32,
             "{bindings} bindings, {keys} key comparisons"
         );
+    }
+}
+
+/// A page of a route with a list of `ROWS` rows under `PAGE`, and a `next` action that adds
+/// one to `ticks`.
+#[cfg(debug_assertions)]
+const PAGE: &str = r#"routes nav:
+  home "/"
+  notfound
+
+type Row = { id: number, label: string }
+component App:
+  state ticks = 0
+  state marked = 0
+  state items: Row[] = range(ROWS).map(i => Row(id=i, label=`Item ${i}`))
+  action next:
+    ticks = ticks + 1
+  action edit:
+    items = items.map(i => i.id == 3 ? Row(id=3, label="Edit 1") : i)
+  action mark(id: number):
+    marked = marked + id
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0:
+          button press=next testId="next":
+            text "Next"
+          button press=edit testId="edit":
+            text "Edit"
+"#;
+
+/// The panels of two tabs, where a page goes. The second stays unopened.
+#[cfg(debug_assertions)]
+const TABS: &str = r#"    main position="relative" width=320 height=480:
+      row role="tablist":
+        button height=24 role="tab" aria-controls="panel-home" aria-selected=true aria-label="Home"
+        button height=24 role="tab" aria-controls="panel-away" aria-label="Away"
+      for t in nav.tabs key=t.name:
+        column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+"#;
+
+/// The clock and the grouped list, whose rows no turn of the clock changes.
+#[cfg(debug_assertions)]
+const GROUPED: &str = r#"          text `Tick ${ticks}`
+          list flex=1 min-height=0 listStyle="inset-grouped":
+            for g in range(ROWS / 6) key=g:
+              section:
+                header:
+                  text `${8 + g * 3}:00 AM`
+                for r in [0, 1, 2, 3, 4, 5] key=r:
+                  row min-height=60:
+                    button press=mark(r) aria-label="Mark" width=44 min-height=44:
+                      column width=24 height=24
+                    column flex=1:
+                      text `Item ${r}`
+                      text "202 kcal"
+"#;
+
+#[cfg(debug_assertions)]
+#[test]
+fn one_change_on_a_page_costs_the_same_beside_a_list_of_any_length() {
+    let flat = |list: &str, row: &str| {
+        format!("          list height=600{list}:\n            for i in items key=i.id:\n              column:\n                text i.label\n{row}")
+    };
+    let placeholder = r#"                if i.label == `Item ${i.id}`:
+                  box height=20
+                else:
+                  text "Loaded"
+"#;
+    let windowed = " virtualized=true estimated-item-height=40";
+    let leaf = GROUPED.replace("Item ${r}", "Item ${g == 1 && r == 2 ? ticks : 0}");
+    let tick: &[&str] = &["Tick 1"];
+    let views = [
+        (
+            "a clock above a grouped list",
+            "next",
+            GROUPED.to_owned(),
+            tick,
+        ),
+        ("one leaf of a section", "next", leaf, &["Tick 1", "Item 1"]),
+        ("one row's item", "edit", flat("", ""), &["Edit 1"]),
+        (
+            "one row's placeholder",
+            "edit",
+            flat("", placeholder),
+            &["Edit 1", "Loaded"],
+        ),
+        (
+            "a clock beside a window",
+            "next",
+            format!("{GROUPED}{}", flat(windowed, "")),
+            tick,
+        ),
+    ];
+    for (name, press, view, expected) in views {
+        for tabs in [false, true] {
+            let mut source = format!("{PAGE}{view}");
+            if tabs {
+                let (head, page) = source.split_once("    main:\n").unwrap();
+                let head = head.replace("home \"/\"", "tab home \"/\"\n  tab away \"/away\"");
+                let page = page
+                    .replace("stack(nav)", "t.stack")
+                    .replace('\n', "\n    ");
+                source = format!("{head}{TABS}    {}\n", page.trim_end());
+            }
+            let [short, long] = [24, 240].map(|rows| {
+                let plan = contract::compile(&source.replace("ROWS", &rows.to_string()));
+                let mut host = booted(&plan.unwrap_or_else(|e| panic!("{name}: {e:?}\n{source}")));
+                let before = host.engine.table_work().unwrap().bindings_run;
+                assert_eq!(
+                    host.apply(&Op::Press(press)),
+                    "(Queued, Accepted)",
+                    "{name}"
+                );
+                let after = host.engine.table_work().unwrap().bindings_run;
+                settle(&mut host).unwrap();
+                let scene = host.scene.tables();
+                for &shown in expected {
+                    assert!(
+                        scene.sides.texts.values().any(|(_, text)| text == shown),
+                        "{name}, tabs {tabs}, {rows} rows: missing {shown}"
+                    );
+                }
+                after - before
+            });
+            // A long list keeps its rows, which can spare a turn their list.
+            assert!(
+                long <= short && short < 200,
+                "{name}, tabs {tabs}: {short} bindings at 24 rows and {long} at 240"
+            );
+        }
     }
 }
 

@@ -154,3 +154,35 @@ pub(super) fn manifest(
         }
     }
 }
+
+/// Refuse a permission that the module's Kotlin asks for by its literal name and nothing declares.
+/// The call cannot succeed, and the app would learn only that it failed.
+pub(super) fn check_prompts(
+    module: &Path,
+    schema: &ModuleSchema,
+    declared: &[String],
+) -> Result<()> {
+    let id = &schema.package_id;
+    for path in schema.slices[0]
+        .adapter_sources(exact_module_schema::Target::Android)
+        .unwrap_or_default()
+        .iter()
+        .filter(|path| path.ends_with(".kt"))
+    {
+        let text =
+            std::fs::read_to_string(module.join(path)).map_err(|e| format!("{id}/{path}: {e}"))?;
+        for (row, line) in (1..).zip(text.lines()) {
+            let code = line.split("//").next().unwrap_or_default();
+            for call in code.split(".requestPermission(").skip(1) {
+                let name = call.split(')').next().unwrap_or_default().trim();
+                let name = match name.rsplit_once("Manifest.permission.") {
+                    Some((_, constant)) => format!("android.permission.{constant}"),
+                    None if name.starts_with("\"android.permission.") => name.replace('"', ""),
+                    None => continue,
+                };
+                reject_if!(!declared.contains(&name) => "{id}/{path}:{row}: requestPermission asks for {name}, which the module does not declare. Add <uses-permission android:name=\"{name}\"/> to modules/{}/android/AndroidManifest.xml and approve it in app.json android.permissions.", local::slug(id)?);
+            }
+        }
+    }
+    Ok(())
+}

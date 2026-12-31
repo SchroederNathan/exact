@@ -19,6 +19,7 @@ pub(super) fn source() -> String {
          text firstGraphemes(word, (shown - 1) / (shown - 1) * -1) testId=\"none\"\n      \
          text word.normalize() testId=\"nfc\"\n      \
          text word.normalize(\"NFKD\") testId=\"nfkd\"\n      \
+         text foldLatinAccents(word) testId=\"latin\"\n      \
          text foldAccents(word) testId=\"fold\"\n      \
          text graphemes(word).map(g => `${g.index}:${g.segment.length}:${isIdeographic(g.segment)}`).join(\" \") testId=\"parts\"\n      button",
     )
@@ -27,7 +28,10 @@ pub(super) fn source() -> String {
 /// The engine's texts after each edit, for the page to show after the same edit.
 pub(super) fn cases() -> Value {
     use exact_engine_api::{Event, Verdict};
-    let ids = ["hint", "fraction", "none", "nfc", "nfkd", "fold", "parts"].map(String::from);
+    let ids = [
+        "hint", "fraction", "none", "nfc", "nfkd", "fold", "latin", "parts",
+    ]
+    .map(String::from);
     let source = source();
     let mut engine = open_engine(&source);
     let [input, more] = ["word", "more"].map(|id| {
@@ -38,6 +42,7 @@ pub(super) fn cases() -> Value {
         node
     });
     let words = [
+        "Café か\u{3099} パ",
         "がく",
         "か\u{3099}く",
         "👩‍💻A",

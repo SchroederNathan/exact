@@ -45,7 +45,10 @@ function build(source, mode, data, liveMarkdown = false) {
   mkdirSync(app);
   writeFileSync(join(app, 'app.contract'), source);
   writeFileSync(join(app, 'app.json'), manifest);
-  if (data) {
+  let env = process.env;
+  if (data?.appRs !== undefined) {
+    writeFileSync(join(app, 'app.rs'), data.appRs);
+  } else if (data) {
     const appJson = JSON.parse(manifest);
     if (liveMarkdown) appJson.web_live_markdown = true;
     appJson.rust = {module: {package: 'row-reader-data'}};
@@ -63,12 +66,13 @@ exact-data-seam = {path = ${JSON.stringify(join(root, 'data/seam'))}}
 [workspace]
 `);
     writeFileSync(join(app, 'rust/src/lib.rs'), data);
+    baker ??= process.env.EXACT_WEB_BAKE ?? tool(root, 'exact-web-bake');
+    env = {...env, EXACT_WEB_BAKE: baker};
   }
   const out = join(app, 'site');
-  if (data) baker ??= process.env.EXACT_WEB_BAKE ?? tool(root, 'exact-web-bake');
   const result = Bun.spawnSync([cli, '--static-web', 'build', app, '--out', out, '--json',
     ...(mode === 'development' ? ['--dev'] : [])], {
-    cwd: root, env: data ? {...process.env, EXACT_WEB_BAKE: baker} : process.env,
+    cwd: root, env,
   });
   return {out, result};
 }
@@ -518,19 +522,24 @@ test('ordinary release emits the constant reader document with zero requests or 
 
 test('Duo Lab’s own document and its constant equivalent publish the same reader', async () => {
   const app = join(root, 'apps/duo-lab');
-  const data = readFileSync(join(app, 'rust/src/lib.rs'), 'utf8');
+  const data = {appRs: readFileSync(join(app, 'app.rs'), 'utf8')};
   const authored = readFileSync(join(app, 'app.contract'), 'utf8');
   const row = exactlyOne(authored.split('\n').filter(line =>
     line.trimStart().startsWith('text block.text markup="markdown"')), 'Duo Lab document row').trimStart();
   const read = '      for block in doc.blocks key=block.id:\n        ' + row + ' testId="block"\n';
-  const declarations = 'type Window = { width: number }\ntype Block = { id: number, text: string }\ntype Document = { blocks: Block[] }\n';
+  // app.rs exports all five answers together. Give it the shapes and calls from the app.
+  const shapes = authored.match(/^type (?:Item|ImageRow|Block|Document|FeedRow|KeyboardRow) = \{[^}]+\}/gm);
+  const calls = authored.match(/^  resource \w+ = (?:items|imageRows|document|feed|keyboardRows)\(\) as shape .+$/gm);
+  assert.equal(shapes?.length, 6);
+  assert.equal(calls?.length, 5);
+  const declarations = 'type Window = { width: number }\n' + shapes.join('\n') + '\n';
   const beforeView = 'routes nav:\n  home "/" render=build\n  detail "/detail" render=request\n'
     + declarations + 'component Reader:\n'
     + '  resource viewport = exactViewport() as shape Window\n';
   const view = '  action goTo(url: string):\n    nav = go(nav, url)\n'
     + '  view:\n    main navigationKey=`${top(nav).id}` navigate=goTo:\n'
     + '      text `${viewport.width}`\n';
-  const reader = beforeView + declaration + view;
+  const reader = beforeView + calls.join('\n') + '\n' + view;
   const plain = publish(reader + once(read, ' markup="markdown"', ''), 'release', data);
   const rows = await open(plain, false, page => page.getByTestId('block').allTextContents());
   assert.equal(rows.length, 155);

@@ -52,6 +52,14 @@ fn open(source: &str, folder: &Path, size: (u32, u32)) -> Page {
 }
 
 fn linked(source: &str, folder: &Path) -> (exact_plan::Plan, exact_windows_app::Standard) {
+    with_art(source, folder, Art::default())
+}
+
+fn with_art(
+    source: &str,
+    folder: &Path,
+    art: Art,
+) -> (exact_plan::Plan, exact_windows_app::Standard) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meter");
     let plan = contract::compile(source).unwrap();
     let app = App {
@@ -59,7 +67,7 @@ fn linked(source: &str, folder: &Path) -> (exact_plan::Plan, exact_windows_app::
         ..describe(&root, false).unwrap()
     };
     let runner = admit(&plan, &app).unwrap();
-    let bytes = encode(&app, &plan, &Art::default()).unwrap();
+    let bytes = encode(&app, &plan, &art).unwrap();
     let linked = link(BUILT, || Ok(Vec::new()), |_| Some(folder.into()));
     let (_, plan, page) = check_linked(&bytes, runner, linked).unwrap();
     (plan, page)
@@ -593,6 +601,8 @@ component App:
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
         let decoder = art.decoders.as_mut().unwrap().0.get_mut("photo").unwrap();
+        // A picture can need the library before the page calls the module.
+        assert!(decoder(photo, (80, 60)).is_some_and(|picture| picture.is_ok()));
         let original = decoder.clone();
         *decoder = Arc::new(move |file, size| {
             log.lock().unwrap().push(size);
@@ -714,4 +724,229 @@ fn saved_decoder_reports_a_missing_file_after_remount() {
     .unwrap();
     click(&mut page.display, "turn");
     page.says("1 loaded, 1 failed");
+}
+
+#[cfg(feature = "provider-images")]
+#[test]
+fn decoder_draws_packaged_web_and_chosen_files() {
+    use exact_windows::files::Files;
+    let folder = tempfile::tempdir().unwrap();
+    let url = serve(b"web".to_vec());
+    let source = r#"component App:
+  state shot = ""
+  state loads = 0
+  state failures = 0
+  action picked(files: Picked[]):
+    shot = files.at(1)?.path ?? ""
+  action loaded:
+    loads = loads + 1
+  action failed(reason: string):
+    failures = failures + 1
+  view:
+    column align-items="start":
+      image "URL" width=40 height=30 alt="Web" load=loaded error=failed
+      image "assets/photo.heic" width=40 height=30 alt="Package" load=loaded error=failed
+      if shot != "":
+        image shot width=40 height=30 alt="Selection" load=loaded error=failed
+      input type="file" multiple change=picked aria-label="Open" testId="pick"
+      text `${loads + failures} finished` testId="told"
+"#
+    .replace("URL", &url);
+    let photo = include_bytes!("../../tests/files/red.heic");
+    let mut package = Art::default();
+    package
+        .pictures
+        .insert("assets/photo.heic".into(), photo.to_vec());
+    let (plan, mut calls) = with_art(&source, folder.path(), package);
+    let art = Arc::make_mut(calls.artwork.as_mut().unwrap());
+    art.codec = Codec(Arc::new(Mutex::new(red)));
+    let window = std::thread::current().id();
+    let (send, received) = std::sync::mpsc::channel();
+    let decoders = art.decoders.get_or_insert_with(Default::default);
+    decoders.0.insert(
+        "photo".into(),
+        Arc::new(move |file, size| {
+            let file = if file == photo {
+                b"package".as_slice()
+            } else {
+                file
+            };
+            send.send((file.to_vec(), size, std::thread::current().id() == window))
+                .unwrap();
+            let rgba = match file {
+                b"web" => [255, 0, 0, 255],
+                b"package" => [0, 255, 0, 255],
+                b"chosen" => [0, 0, 255, 255],
+                _ => return None,
+            };
+            Some(Ok((
+                Raster {
+                    width: 4,
+                    height: 3,
+                    rgba: rgba.repeat(12),
+                },
+                (4, 3),
+            )))
+        }),
+    );
+    let mut page = Page::open(|wake| Display::with_calls(plan, calls, SIZE, 192, wake).unwrap());
+    page.says("2 finished");
+    let mut files = Files::default();
+    let host = &mut page.display.host;
+    host.press(host.find("pick").unwrap()).unwrap();
+    let dialog = files.take(host).unwrap().unwrap();
+    let paths = ["skip", "chosen"].map(|name| {
+        let path = folder.path().join(name);
+        fs::write(&path, name).unwrap();
+        path
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    dialog.show(|_, _, _| Ok(paths.into()), move || tx.send(()).unwrap());
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    files.finish(host).unwrap();
+    page.says("3 finished");
+    let mut calls: Vec<_> = received.try_iter().collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        ["chosen", "package", "web"].map(|name| (name.as_bytes().to_vec(), (80, 60), false))
+    );
+    assert_eq!(
+        [1, 31, 61].map(|y| pixel(&page.display, 1, y)),
+        [0xff0000, 0xff00, 0xff]
+    );
+}
+
+#[cfg(feature = "provider-images")]
+#[test]
+fn packaged_heic_is_checked_before_decoding() {
+    let folder = tempfile::tempdir().unwrap();
+    let name = "assets/photo.heic";
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    image "assets/photo.heic" alt="Photo"
+"#,
+    )
+    .unwrap();
+    let photo = include_bytes!("../../tests/files/red.heic");
+    write(folder.path(), name, photo);
+    assert_eq!(
+        Art::collect_with(
+            folder.path(),
+            &plan,
+            exact_linux_api::providers::Saved::accepts
+        )
+        .unwrap()
+        .pictures[name],
+        photo.as_slice()
+    );
+    write(folder.path(), name, &photo[..32]);
+    assert!(Art::collect_with(
+        folder.path(),
+        &plan,
+        exact_linux_api::providers::Saved::accepts
+    )
+    .is_err());
+}
+
+#[cfg(feature = "provider-images")]
+#[test]
+fn decoder_refusals_leave_a_web_photo_to_windows() {
+    let folder = tempfile::tempdir().unwrap();
+    let url = serve(include_bytes!("../../tests/files/red.heic").to_vec());
+    let source = page(&url).replace("image shot", "image shot width=40 height=20");
+    let (plan, mut calls) = linked(&source, folder.path());
+    let art = Arc::make_mut(calls.artwork.as_mut().unwrap());
+    art.codec = Codec(Arc::new(Mutex::new(red)));
+    let (send, received) = std::sync::mpsc::channel();
+    for name in ["second", "first"] {
+        let send = send.clone();
+        art.decoders.get_or_insert_with(Default::default).0.insert(
+            name.into(),
+            Arc::new(move |_, _| {
+                send.send(name).unwrap();
+                None
+            }),
+        );
+    }
+    let mut page = Page::open(|wake| Display::with_calls(plan, calls, SIZE, 96, wake).unwrap());
+    page.says("1 loaded, 0 failed");
+    assert_eq!(received.try_iter().collect::<Vec<_>>(), ["first", "second"]);
+    assert_eq!(pixel(&page.display, 1, 1), 0xff00ff);
+}
+
+#[cfg(feature = "provider-images")]
+#[test]
+fn decoder_reads_what_a_source_answers() {
+    let folder = tempfile::tempdir().unwrap();
+    let heic = include_bytes!("../../tests/files/red.heic");
+    let open = |body: &[u8]| {
+        let source = r#"source photo(id: string, token: string) -> Image:
+  url "ORIGIN/{id}"
+  header "Authorization" "Bearer {token}"
+
+component App:
+  state there = true
+  state loads = 0
+  resource shot = photo("a", "demo")
+  action loaded:
+    loads = loads + 1
+  action turn:
+    there = !there
+  view:
+    column align-items="start":
+      if there && shot.src != "":
+        image shot.src width=40 height=30 alt="Lake" testId="shot" load=loaded
+      button "Turn" press=turn testId="turn"
+      if failed(shot):
+        text "failed" testId="told"
+      else:
+        text `${shot.width} by ${shot.height}, ${loads} loaded` testId="told"
+"#
+        .replace("ORIGIN", &serve(body.to_vec()));
+        let (plan, mut calls) = linked(&source, folder.path());
+        let art = Arc::make_mut(calls.artwork.as_mut().unwrap());
+        // A HEIC that no module takes is red.
+        art.codec = Codec(Arc::new(Mutex::new(red)));
+        let (send, asked) = std::sync::mpsc::channel();
+        art.decoders.get_or_insert_with(Default::default).0.insert(
+            "photo".into(),
+            Arc::new(move |file, (width, height)| {
+                send.send((width, height)).unwrap();
+                match file {
+                    b"torn" => return Some(Err("torn rows".into())),
+                    b"other" => return None,
+                    _ => (),
+                }
+                let raster = Raster {
+                    width,
+                    height,
+                    rgba: [0, 0, 0xff, 0xff].repeat((width * height) as usize),
+                };
+                Some(Ok((raster, (4000, 3000))))
+            }),
+        );
+        let page = Page::open(|wake| Display::with_calls(plan, calls, SIZE, 192, wake).unwrap());
+        (page, asked)
+    };
+    for file in [b"DOT".as_slice(), heic] {
+        let (mut page, asked) = open(file);
+        page.says("4000 by 3000, 1 loaded");
+        wait_for_color(&mut page, 0xff);
+        // The resource needs only the size of the original, and the image the pixels of its box.
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [(1, 1), (80, 60)]);
+        for _ in 0..2 {
+            let (x, y) = middle(&page.display, "turn");
+            press(&mut page.display, x * 2, y * 2);
+        }
+        page.says("4000 by 3000, 2 loaded");
+        wait_for_color(&mut page, 0xff);
+        assert_eq!(asked.try_iter().count(), 0, "the page still has the pixels");
+    }
+    for file in [b"torn".as_slice(), b"other"] {
+        let (mut page, asked) = open(file);
+        page.says("failed");
+        assert_eq!(asked.try_iter().count(), 1);
+    }
 }

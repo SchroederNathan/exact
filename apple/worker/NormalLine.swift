@@ -4,8 +4,7 @@ import Foundation
 /// The height that every line of `text` has. Where its lines can differ, `text` takes its strut and
 /// `workerLineBox` gives the height of each. A single-line input keeps the height of its font.
 func workerNormalLine(
-  _: WorkerCoreTextMeasurer, _ text: inout CFAttributedString, _ strut: CTFont, field: Bool,
-  editorWidth: Float? = nil
+  _: WorkerCoreTextMeasurer, _ text: inout CFAttributedString, _ strut: CTFont, field: Bool
 ) -> CGFloat? {
   let content = text as NSAttributedString
   if field {
@@ -13,11 +12,7 @@ func workerNormalLine(
     return normalBox(strut).map { $0.above + $0.below }
   }
   if let line = normalLineHeight(content, strut) { return line }
-  if let editorWidth {
-    text = strutted(content, strut, editorWidth: editorWidth)
-  } else {
-    text = strutted(content, strut)
-  }
+  text = strutted(content, strut)
   return nil
 }
 func workerHasStrut(_: WorkerCoreTextMeasurer, _ text: CFAttributedString) -> Bool {

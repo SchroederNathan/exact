@@ -11,6 +11,7 @@ paths = [
     "android/hybrid/compile/compile-only.txt",
     "android/hybrid/build.sh",
     "android/hybrid/abis.sh",
+    "android/hybrid/bake-world.sh",
     "android/hybrid/host-sources.sh",
     "android/hybrid/kotlin.sh",
     "android/hybrid/host-products.sh",
@@ -22,6 +23,7 @@ paths = [
     "android/hybrid/tests/build_script/abis.rs",
     "android/hybrid/tests/build_script/host_products.rs",
     "android/hybrid/tests/build_script/host_sources.rs",
+    "android/hybrid/tests/build_script/signing.rs",
 ]
 
 reason = "Runs the build script's shell functions with stand-in tools and files: linking, tool checks, flags and product selection."

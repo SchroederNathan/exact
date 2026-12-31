@@ -18,6 +18,7 @@ const FETCH_LINKS: &str = ";for(const href of[$hrefs])document.head.append(Objec
 /// One module as a script spells its import, and the addresses that the import fetches.
 struct Module {
     import: String,
+    mapped: Option<String>,
     addresses: Vec<String>,
     fetches: Vec<String>,
 }
@@ -25,6 +26,7 @@ struct Module {
 fn fixed(address: String) -> Module {
     Module {
         import: format!("import({})", quote(&address)),
+        mapped: None,
         addresses: vec![address],
         fetches: Vec::new(),
     }
@@ -33,10 +35,16 @@ fn fixed(address: String) -> Module {
 /// `app.ts` / `app.rs` with the files that it imports, unless the app's own module holds its sources.
 fn app_module(plan: &Plan, files: &Files) -> Option<Module> {
     let module = &plan.facts.app_module;
-    if module.asset_path.is_empty() || module.has_owned_sources() {
+    if !module.has_standalone_asset() {
         return None;
     }
     let mut entry = fixed(format!("/{}", module.asset_path));
+    if module.typescript {
+        entry.mapped = Some(format!(
+            "import({})",
+            quote(regions::data_split::APP_IMPORT)
+        ));
+    }
     if let Some(directory) = module.asset_path.strip_suffix("m0.mjs") {
         let imported = files.keys().filter(|name| name.starts_with(directory));
         let imported = imported.filter(|name| **name != module.asset_path);
@@ -50,8 +58,11 @@ fn app_module(plan: &Plan, files: &Files) -> Option<Module> {
             entry.addresses.push(address);
         }
     }
-    if let Some(wasm) = &module.wasm_path {
-        entry.fetches.push(format!("/{wasm}"));
+    for wasm in &module.wasm_paths {
+        let fetch = format!("/{wasm}");
+        if !entry.fetches.contains(&fetch) {
+            entry.fetches.push(fetch);
+        }
     }
     Some(entry)
 }
@@ -86,6 +97,7 @@ pub(crate) fn request(plan: &Plan, documents: &[(String, String)], files: &mut F
         starts.extend(
             crate::motion::addresses(plan).map(|(address, engine)| Module {
                 import: format!("import('{address}')"),
+                mapped: None,
                 addresses: vec![address],
                 fetches: vec![engine],
             }),
@@ -96,14 +108,26 @@ pub(crate) fn request(plan: &Plan, documents: &[(String, String)], files: &mut F
         return;
     }
     let mut changed = Files::new();
+    let mut previous = std::collections::BTreeSet::new();
+    let mut scripts = Vec::new();
+    let mut imported = vec![None; starts.len() + app.is_some() as usize];
     for (url, file) in documents {
         let Some(html) = files.get(file).and_then(|b| std::str::from_utf8(b).ok()) else {
             continue;
         };
-        let scripts: Vec<_> = route_loading::startup_files(html)
-            .into_iter()
-            .filter_map(|path| std::str::from_utf8(files.get(path)?).ok())
-            .collect();
+        // External scripts stay fixed until all documents have been read. Inline
+        // imports and the decision to load the app still belong to each page.
+        let paths = route_loading::startup_files(html);
+        if previous != paths {
+            previous = paths;
+            scripts.clear();
+            scripts.extend(
+                previous
+                    .iter()
+                    .filter_map(|&path| std::str::from_utf8(files.get(path)?).ok()),
+            );
+            imported.fill(None);
+        }
         let app = app
             .as_ref()
             .filter(|_| match plan.facts.route_options.client_shell {
@@ -113,14 +137,22 @@ pub(crate) fn request(plan: &Plan, documents: &[(String, String)], files: &mut F
             });
         let mut addresses: Vec<&String> = Vec::new();
         let mut fetches: Vec<&String> = Vec::new();
-        for module in starts.iter().chain(app) {
+        for (module, found) in starts.iter().chain(app).zip(&mut imported) {
             if html.contains(&module.import) {
                 // An inline script names the entry, but the entry can still need a carrier and Wasm.
                 if module.fetches.is_empty() {
                     continue;
                 }
                 addresses.extend(module.addresses.iter().skip(1));
-            } else if scripts.iter().any(|script| script.contains(&module.import)) {
+            } else if *found.get_or_insert_with(|| {
+                scripts.iter().any(|script| {
+                    script.contains(&module.import)
+                        || module
+                            .mapped
+                            .as_ref()
+                            .is_some_and(|alias| script.contains(alias))
+                })
+            }) {
                 addresses.extend(&module.addresses);
             } else {
                 continue;

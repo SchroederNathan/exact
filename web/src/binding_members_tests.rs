@@ -7,6 +7,7 @@ fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     ))
     .unwrap();
     let runtime = scope_runtime(&Plan::new(&compiled), "", None);
+    assert!(!runtime.contains("deriveCache"));
     let checks = r#"
 const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
 const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,'d|2|'+nested]),
@@ -55,8 +56,8 @@ const empty=scopeCapture('empty',()=>0).scope;
 scopeKeep('again',empty);
 check(0,1);
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
-  scopeUse('b','row');
-  scopeUse('b','row');
+  scopeUse('b|row');
+  scopeUse('b|row');
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
 });
@@ -193,6 +194,7 @@ component App:
   state visible = true
   state limit = 1
   state note: string? = none
+  state query = ""
   derive current = labels
   derive selected = current.names.length > 0 && visible
   derive threshold = range(limit).length > 0
@@ -202,6 +204,8 @@ component App:
         text "Label"
       if visible:
         text "Title"
+      if query.trim().startsWith("a") && query.endsWith("z"):
+        text "Match"
       match note:
         some(_value):
           text "Note"
@@ -261,30 +265,48 @@ fn covered_rows_extend_the_encoded_owner_path() {
 #[test]
 fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
     let compiled = contract::compile(
-        r#"component App:
+        r#"type Facts = { arrangementAvailable: bool, width: number }
+component App:
+  resource viewport = exactViewport() as shape Facts
   state open = true
   view:
     column:
       for title, i in ["a", "b"] key=title:
-        if open:
-          for name, j in ["x", "y"] key=`${i}:${name}:${j}`:
-            text name
+        if viewport.arrangementAvailable:
+          for label in ["unused"] key=label:
+            text label
+        else:
+          if true:
+            if open:
+              for name, j in ["x", "y"] key=`${i}:${name}:${j}`:
+                text name
+        if false:
+          text "Unused"
 "#,
     )
     .unwrap();
-    let plan = Plan::new(&compiled);
+    let settled = crate::known_values::settle(compiled, &Default::default()).unwrap();
+    let plan = Plan::new(&settled.plan);
     plan.facts.joined.set(true).unwrap();
     let mut membership = members::Membership::default();
     let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
     let code = rows.join(",");
     assert!(!code.contains("((items)=>"), "{code}");
+    // Width changes must not invalidate the list through a fixed viewport choice.
+    assert_eq!(membership.codes.len(), 5, "{code}");
+    assert!(!code.contains("false") && !code.contains("true"), "{code}");
     crate::tests::run_js(&format!(
-        "const items=[],k='[]',s0=true,keys=[];
+        "let s0=true;
+         const items=[],k='[]',keys=[];
          function each(rows,key,emit){{return rows.flatMap(row=>{{
             const id=key(row);keys.push(id);return emit(row,id)
          }})}}
-         [{code}];
-         if(keys.join()!=='a,0:x:0,0:y:1,b,1:x:0,1:y:1')throw Error(keys);"
+         const read=()=>[{code}],rows=read();
+         if(rows.length!==6||!rows[2].includes('0:y:1')||!rows[3].includes('b'))throw Error(rows);
+         if(keys.join()!=='a,0:x:0,0:y:1,b,1:x:0,1:y:1')throw Error(keys);
+         s0=false;
+         keys.length=0;
+         if(read().length!==2||keys.join()!=='a,b')throw Error(keys);"
     ));
 }
 
@@ -317,4 +339,114 @@ buttons(root)[1].onclick(ev());
 assert.deepEqual(walk(root), ['Pick', 'Off', 'Off', 'Pick', 'On']);
 "#,
     );
+}
+
+#[test]
+fn covered_rows_take_the_key_and_position_from_the_traversal() {
+    let compiled = contract::compile(
+        r#"type Group = { id: number, values: number[] }
+routes nav:
+  tab home "/"
+  tab away "/away"
+  notfound
+component App:
+  state groups = [Group(id=5, values=[9, 9])]
+  view:
+    column:
+      for group, outer in groups key=group.id:
+        for value, inner in group.values key=inner:
+          text (value + outer).toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut membership = members::Membership::default();
+    let rows = members::tree(&plan, None, None, &scope, &mut membership).unwrap();
+    let code = rows.join(",");
+    assert!(
+        code.contains("v=>v[0]") && !code.contains(".map("),
+        "{code}"
+    );
+    crate::tests::run_js(&format!(
+        r#"const k="",items=[],s0=[[5,[9,9]]];
+function each(rows,key,emit){{return rows.flatMap((v,i)=>emit(v,key(v,null,i)+':0',null,i))}}
+const paths=[{code}].map(s=>JSON.parse(s.slice(2)).map(pair=>pair[1]).join('/'));
+if(paths.join()!=="5:0,5:0/0:0,5:0/1:0")throw Error(paths);"#
+    ));
+}
+
+#[test]
+fn a_local_write_reuses_the_other_keyed_rows() {
+    use crate::component_factories::component_dom;
+
+    let page = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for n in range(3) key=n:
+        Counter(start=n)
+
+component Counter(start: number):
+  state count = start
+  action add:
+    count = count + 1
+  view:
+    button press=add:
+      text count.toString()
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [a,b,c] = buttons(root);
+const first=a._row, last=c._row;
+assert.ok(first && last);
+b.onclick(ev());
+assert.deepEqual(walk(root), ['0','2','2']);
+const after = buttons(root);
+assert.equal(after[0]._row, first);
+assert.equal(after[2]._row, last);
+"#,
+    );
+}
+
+#[test]
+fn covered_rows_share_only_taken_page_reads_within_one_walk() {
+    let source = include_str!("../tests/fixtures/turn-covered.contract")
+        .replace(
+            "  action remove:",
+            "  derive enabled = !shown\n  action remove:",
+        )
+        .replace(
+            "                Editor(id=id)",
+            "                if id == 3 || enabled:\n                  Editor(id=id)",
+        );
+    let html = crate::expr_tests::build(&source).unwrap();
+    let reader = html
+        .split("function ")
+        .find(|s| s.contains("'p|'+k"))
+        .unwrap();
+    let checks = r#"
+let input=[];
+const s0=true,each=(_,key,emit)=>input.flatMap(v=>emit(v,key(v)));
+let reads=0;
+const d0=()=>++reads>1;
+function check(page, expected, calls) {
+  const members=walk([[0,page]],'[[2,0]]');
+  if(reads!==calls||members.length!==expected)throw Error([page,reads,...members]);
+}
+check('home',0,0);
+input=[3];
+check('home',2,0);
+input=[0,1];
+check('other',0,0);
+check('home',2,1);
+check('home',4,2);
+"#;
+    crate::tests::run_js(&format!("const walk=function {reader};{checks}"));
 }

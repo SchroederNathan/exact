@@ -469,22 +469,35 @@ fn timing_paths_retain_base_lines_across_moves() {
 
 #[test]
 fn timing_paths_audit_configured_replay_on_unrelated_edits() {
-    for configured in [false, true] {
+    for (configured, on_main) in [(false, true), (true, true), (true, false)] {
         let (repo, options, _) = timing_branch(0);
         let root = repo.directory.path();
-        fs::remove_file(root.join(TIMING_PATHS[0])).unwrap();
+        let remove = |path: &str| fs::remove_file(root.join(path)).unwrap();
         if !configured {
-            fs::remove_file(root.join(CEILING_PATHS[0])).unwrap();
+            remove(CEILING_PATHS[0]);
         }
-        repo.commit();
+        if on_main {
+            remove(TIMING_PATHS[0]);
+            repo.commit();
+        }
         repo.command(&["git", "update-ref", "refs/heads/main", "HEAD"]);
         repo.write("leaf/readme.md", "A documentation edit.\n");
+        if !on_main {
+            remove(TIMING_PATHS[0]);
+        }
         let result = timing_preview(&repo, &options);
-        assert_eq!(result.passed, !configured, "{result:?}");
-        let failures = result.gate.unwrap().verdict.failures;
-        if configured {
-            assert_eq!(failures.len(), 1, "{failures:?}");
-            let reason = &failures[0].reason;
+        assert_eq!(result.passed, on_main, "{result:?}");
+        let verdict = result.gate.unwrap().verdict;
+        let checks = verdict.checks.unwrap();
+        let (found, other) = if on_main {
+            (checks.left_to_main, checks.findings)
+        } else {
+            (checks.findings, checks.left_to_main)
+        };
+        assert!(other.is_empty(), "{other:?}");
+        assert_eq!(found.len(), usize::from(configured), "{found:?}");
+        for finding in found {
+            let reason = finding.fix.unwrap();
             assert!(TIMING_PATHS.iter().all(|path| reason.contains(path)), "{reason}");
             assert!(reason.contains("neither exists"), "{reason}");
         }
@@ -529,7 +542,9 @@ fn timing_paths_apply_the_same_ceiling_in_both_places() {
             move_timings(&repo, from, to);
         }
         repo.write(CEILING_PATHS[to], &CEILINGS.replace("1000", "0"));
-        let result = timing_preview(&repo, &options);
+        let landing = timing_preview(&repo, &options);
+        assert!(landing.passed, "{from} -> {to}: {landing:?}");
+        let result = check(&options, false);
         let failures = result.gate.unwrap().verdict.failures;
         assert!(!result.passed && !failures.is_empty(), "{from} -> {to}: {failures:?}");
         let reasons: Vec<_> = failures

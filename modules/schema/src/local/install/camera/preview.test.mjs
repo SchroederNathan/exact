@@ -25,15 +25,55 @@ function page() {
       };
     },
   };
-  const element = {ownerDocument: document, append(child) { this.child = child; }};
+  let covered = false, look, change;
+  globalThis.IntersectionObserver = class {
+    constructor(report) { look = isIntersecting => report([{isIntersecting}]); }
+    observe() {}
+    disconnect() { look = () => {}; }
+  };
+  globalThis.MutationObserver = class {
+    constructor(report) { change = report; }
+    observe() {}
+    disconnect() { change = () => {}; }
+  };
+  const element = {ownerDocument: document, append(child) { this.child = child; }, closest: () => covered};
   const events = {emit: (name, value) => log.push([name, value])};
   const view = new roster["camera-preview"].view({element, events, props: {}});
   const hide = hidden => {
     document.hidden = hidden;
     for (const listener of listeners) listener();
   };
-  return {view, opened, log, element, hide};
+  const cover = on => {
+    covered = on;
+    change();
+  };
+  const scroll = away => look(!away);
+  assert.equal(opened.length, 0);
+  scroll(false);
+  return {view, opened, log, element, hide, cover, scroll};
 }
+
+test("the camera runs only while a person can see the view", async () => {
+  const {view, opened, log, hide, cover, scroll} = page();
+  let count = 0;
+  for (const leave of [hide, cover, scroll]) {
+    opened[count].grant();
+    await view.ready;
+    leave(true);
+    assert.equal(opened[count].track.stopped, true);
+    view.setProps({front: count % 2 === 0});
+    assert.equal(opened.length, ++count);
+    leave(false);
+    assert.equal(opened.length, count + 1);
+  }
+  // The tab changes while the browser still asks for the camera.
+  cover(true);
+  opened[count].grant();
+  await view.ready;
+  assert.equal(opened[count].track.stopped, true);
+  assert.equal(log.some(([name]) => name === "unavailable"), false);
+  view.destroy();
+});
 
 test("review holds the selected frame with the camera off until retake", async () => {
   const {view, opened, log, element, hide} = page();

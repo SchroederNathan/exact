@@ -17,7 +17,6 @@ import kotlin.concurrent.thread
 
 internal const val SHOW_FILES = true
 
-private const val LIMIT = 16L shl 20
 private const val DAY_MS = 86_400_000L
 private const val NAME_BYTES = 255
 
@@ -33,12 +32,12 @@ internal fun shownName(title: String, file: String): String {
 }
 
 /** Copies a whole file of the app. A file that another writer changes meanwhile is refused. */
-internal fun copyWhole(source: Path, to: WritableByteChannel) {
+internal fun copyWhole(source: Path, to: WritableByteChannel, limit: Long = LENT_BYTES) {
     FileChannel.open(source, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { from ->
         val changed = { Files.getLastModifiedTime(source, LinkOption.NOFOLLOW_LINKS) }
         val before = changed()
         val size = from.size()
-        check(size <= LIMIT)
+        check(size <= limit)
         var copied = 0L
         while (copied < size) {
             val count = from.transferTo(copied, size - copied, to)
@@ -49,19 +48,19 @@ internal fun copyWhole(source: Path, to: WritableByteChannel) {
     }
 }
 
-/** Use a private folder outside the three app:/ roots. No viewer can write to the app's own file. */
-private fun ExactActivity.copyToShow(path: String, title: String): File {
+/** Use a private folder outside the three app:/ roots. No other app can write to the app's own file. */
+internal fun ExactActivity.copyToLend(path: String, title: String, limit: Long): File {
     check(showFileGrants.any { path == it || path.startsWith("$it/") })
     val source = checkNotNull(AppFiles.forApp(filesDir, cacheDir).path(path))
     val root = File(cacheDir, "exact-show")
-    // Android does not say when a viewer closes, so an earlier copy stays for a day.
+    // Android does not say when the other app has finished, so an earlier copy stays for a day.
     val expired = System.currentTimeMillis() - DAY_MS
     root.listFiles()?.forEach { if (it.lastModified() < expired) it.deleteRecursively() }
     val folder = File(root, UUID.randomUUID().toString())
     check(folder.mkdirs())
     try {
         val copy = File(folder, shownName(title, source.fileName.toString()))
-        copy.outputStream().use { copyWhole(source, it.channel) }
+        copy.outputStream().use { copyWhole(source, it.channel, limit) }
         return copy
     } catch (failure: Throwable) {
         folder.deleteRecursively()
@@ -69,9 +68,11 @@ private fun ExactActivity.copyToShow(path: String, title: String): File {
     }
 }
 
+internal fun ExactActivity.lentAddress(file: File): Uri =
+    Uri.parse("content://$packageName.exact-show/${file.parentFile!!.name}/${Uri.encode(file.name)}")
+
 private fun ExactActivity.openViewer(file: File) {
-    val address = "content://$packageName.exact-show/${file.parentFile!!.name}/${Uri.encode(file.name)}"
-    val uri = Uri.parse(address)
+    val uri = lentAddress(file)
     val view = Intent(Intent.ACTION_VIEW)
         .setDataAndType(uri, contentResolver.getType(uri))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -88,7 +89,7 @@ internal fun ExactActivity.showFile(entry: String, current: () -> Boolean) {
     val (path, title) = entry.substring(1).split('\u0000', limit = 2)
     preparing = true
     thread(name = "ExactShowFile") {
-        val copied = runCatching { copyToShow(path, title) }
+        val copied = runCatching { copyToLend(path, title, LENT_BYTES) }
         postOwnerResult {
             val file = copied.getOrNull()
             var opened = false

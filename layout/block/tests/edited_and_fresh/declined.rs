@@ -669,3 +669,31 @@ fn a_box_with_a_ratio_and_both_sizes_has_one_content_width() {
         }
     }
 }
+
+/// A resize measures a growing block, then lays it out, and leaves the row in it to the general
+/// solver, for the width that a ratio gives. The first edit in that row ends there, as the next
+/// one does.
+#[test]
+fn an_edit_ends_in_a_declined_box_that_a_resize_measured() {
+    let words = |n| text(style(Display::Block), n);
+    let growing = BoxStyle {
+        flex_grow: 1.,
+        ..style(Display::Block)
+    };
+    let row = || flex(FlexDirection::Row);
+    let (holds_ratio, ..) = declined_boxes().swap_remove(1);
+    let mut edited = words(3);
+    for around in [style(Display::Block), row(), row()] {
+        edited = node(around, vec![edited]);
+    }
+    for around in [row(), column()] {
+        let item = node(row(), vec![holds_ratio.clone(), edited.clone()]);
+        let item = node(growing.clone(), vec![item]);
+        let list = (0..20).map(|_| words(2)).collect();
+        let items = vec![node(around.clone(), vec![item]), node(around, list)];
+        let edit = |n| Edit::Text(12, n);
+        let edits = [Edit::Style(0, wide_column(290.)), edit(4), edit(3)];
+        let [work, _] = assert_fresh(node(wide_column(300.), items), &edits);
+        assert_eq!(work[2], work[3], "{work:?}");
+    }
+}

@@ -26,7 +26,7 @@ class AvatarVideo(context: Context, receive: (Double, FloatArray?) -> Unit) : Au
     fun accept(bitmap: Bitmap, timestampMs: Long) {
         try {
             if (closed) return
-            frames.accept(timestampMs) {
+            frames.accept(timestampMs, bitmap.width.toFloat() / bitmap.height) {
                 BitmapImageBuilder(bitmap).build().use { tracker.detectForVideo(it, timestampMs) }
             }
         } finally {

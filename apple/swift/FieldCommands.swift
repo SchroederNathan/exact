@@ -14,6 +14,7 @@ extension SessionView {
   @inline(__always) private func seekAudio<T>(_ batch: T) {}
   @inline(__always) private func seekVideo<T>(_ batch: T) {}
   @inline(__always) private func floatVideo<T>(_: T?) {}
+  @inline(__always) private func openEditorFind<T>(_: T) -> Bool { false }
   @inline(__always) private func documentCommand<T>(_: UInt32, _: T) {}
 
   @inline(__always) private func takeFinalBlur<T>(_: inout T) -> UInt32? { nil }
@@ -93,6 +94,7 @@ extension SessionView {
       case 109: showPicker(batch)
       case 98: commitRange(batch)
       case 84, 85: floatVideo(kind == 84 ? argument : nil)
+      case 103 where openEditorFind(argument): explicit = true
       case 89, 103: documentCommand(kind, argument)
       case 82:
         seekAudio(batch)

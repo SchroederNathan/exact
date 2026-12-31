@@ -15,6 +15,25 @@ fn read(root: &std::path::Path) -> Vec<TestDecl> {
 }
 
 #[test]
+fn a_step_for_another_platform_is_not_checked_against_the_app() {
+    let dir = crate::replay::Dir(crate::replay::fresh().unwrap());
+    let app = "component App:\n  view:\n    text \"Hello\" testId=\"title\"\n";
+    std::fs::write(dir.0.join("app.contract"), app).unwrap();
+    let suite = "test \"greets\"\n  on macos\n    answer call \"saveWord\" with true\n  \
+        expect text \"title\" == \"Hello\"\n";
+    std::fs::write(dir.0.join("app.test.contract"), suite).unwrap();
+    let (plan, _) = contract::compile_path_for_verification(&dir.0.join("app.contract")).unwrap();
+    for platform in [None, Some("web")] {
+        let tests = super::read(&dir.0, platform, &plan).unwrap();
+        assert!(matches!(&tests[0].steps[..], [Step::ExpectText { .. }]), "{platform:?}");
+    }
+    let Err(crate::Refusal::NoApp(why)) = super::read(&dir.0, Some("macos"), &plan) else {
+        panic!("the Mac app has no such call");
+    };
+    assert!(why.contains("saveWord"), "{why}");
+}
+
+#[test]
 fn a_timer_requesting_a_native_edit_cannot_earn_a_held_claim() {
     let dir = crate::replay::Dir(crate::replay::fresh().unwrap());
     std::fs::write(

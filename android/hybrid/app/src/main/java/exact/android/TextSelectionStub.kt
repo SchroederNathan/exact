@@ -20,6 +20,8 @@ internal fun SceneState.leaveSelection(canvas: ExactCanvasView, x: Float, y: Flo
 internal fun SceneState.keepSelection(canvas: ExactCanvasView) {}
 internal fun SceneState.endSelection(canvas: ExactCanvasView) = false
 internal fun SceneState.drawHighlight(canvas: ExactCanvasView, target: Canvas, node: SceneNode, shaped: Boolean) {}
+internal fun SceneState.highlightBox(canvas: ExactCanvasView, target: Canvas, node: SceneNode) {}
+internal fun SceneState.forEachSelected(canvas: ExactCanvasView, visit: (SceneNode) -> Unit) {}
 internal fun SceneState.highlights(canvas: ExactCanvasView, node: SceneNode) = false
 internal fun SceneState.drawHandles(canvas: ExactCanvasView, target: Canvas) {}
 internal fun SceneState.describeSelection(info: AccessibilityNodeInfo, node: SceneNode) {}

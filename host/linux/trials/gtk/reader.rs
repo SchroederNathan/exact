@@ -43,6 +43,8 @@ fn main() -> Result<(), String> {
         images: Default::default(),
         vectors: Default::default(),
         hint_delays: Default::default(),
+        uniform: false,
+        updated_ranges: false,
     };
     present(app, plan, false, move |_| Ok(docs))
 }

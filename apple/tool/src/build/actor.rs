@@ -28,12 +28,12 @@ pub fn link_interactive(app: &Path, out: &Path) -> super::Result<Product> {
     if !out.exists() {
         crate::first_build();
     }
-    let action = BuildAction::LinkPath {
-        core: true,
-        out: Some(out),
-    };
+    let action = BuildAction::LinkInteractive(out);
     Options::development(true).link_standalone("actor", &app.join("app.contract"), action)
 }
+
+/// A fresh token accompanies each executable linked for Simulator saves.
+pub const EDIT_LINK: &str = "ExactEditLink";
 
 pub fn has_widget_bundle(manifest: &contract::Manifest) -> bool {
     [
@@ -71,6 +71,8 @@ pub fn link(
     let (sdk, mut outcome) =
         exact_apple_stamp::classify::standalone_plan(request).map_err(Failure::check)?;
     return_if!(request.flag("plan") => Ok(outcome));
+    let profile = request.string("profile").unwrap_or("direct");
+    let wants_package = matches!(profile, "app-drop" | "app-store");
     let simulator = sdk == SdkTarget::Simulator;
     let signing = request.string("sign-identity").is_some();
     let out = crate::sign::ios_output(request, sdk);
@@ -82,10 +84,20 @@ pub fn link(
     let source = request.cwd.join("app.contract");
     let signer =
         |app: &Entitlements, extensions| prepare(&out, app, extensions).map_err(signing_error);
+    let raw_dsym = out.join("App.app.dSYM");
+    if wants_package && raw_dsym.exists() {
+        let _ = std::fs::remove_dir_all(&raw_dsym);
+    }
     let action = if signing {
         BuildAction::SignPath {
             out: &out,
+            dsym: wants_package,
             prepare: &signer,
+        }
+    } else if wants_package {
+        BuildAction::LinkPathWithDsym {
+            out: &out,
+            dsym: &raw_dsym,
         }
     } else {
         BuildAction::LinkPath {
@@ -98,10 +110,129 @@ pub fn link(
         publication::signing_artifacts(&mut outcome, &product)?;
     }
     let bundle = product.bundle;
+    if wants_package {
+        let app_name = bundle
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("missing bundle name")?
+            .to_owned();
+        let named_dsym = out.join(format!("{app_name}.dSYM"));
+        let dsym = if named_dsym.is_dir() {
+            named_dsym
+        } else if raw_dsym.is_dir() {
+            if raw_dsym != named_dsym {
+                let _ = std::fs::remove_dir_all(&named_dsym);
+                std::fs::rename(&raw_dsym, &named_dsym)?;
+            }
+            named_dsym
+        } else {
+            return Err("device packaging produced no dSYM symbol bundle".into());
+        };
+        let symbols_zip = out.join("symbols.zip");
+        if symbols_zip.exists() {
+            let _ = std::fs::remove_file(&symbols_zip);
+        }
+        if profile == "app-drop" {
+            exact_apple_stamp::ipa::write_dir(&dsym, &symbols_zip)
+                .map_err(|e| Failure::check(e.message))?;
+            let stem = bundle.file_stem().and_then(|n| n.to_str()).unwrap_or("App");
+            let ipa = out.join(format!("{stem}.ipa"));
+            if ipa.exists() {
+                let _ = std::fs::remove_file(&ipa);
+            }
+            exact_apple_stamp::ipa::write(&bundle, &ipa).map_err(|e| Failure::check(e.message))?;
+            outcome.result["bundle"] = json!(bundle);
+            outcome.result["ipa"] = json!(ipa);
+            outcome.result["dsym"] = json!(dsym);
+            outcome.result["symbol_archive"] = json!(symbols_zip);
+            outcome.result["signed"] = json!(signing);
+            outcome.text = format!("Linked {}", ipa.display());
+            return Ok(outcome);
+        }
+        let (archive, archive_app, archive_dsym) = write_xcarchive(&out, &bundle, &dsym)?;
+        exact_apple_stamp::ipa::write_dir(&archive_dsym, &symbols_zip)
+            .map_err(|e| Failure::check(e.message))?;
+        outcome.result["archive"] = json!(archive);
+        outcome.result["bundle"] = json!(archive_app);
+        outcome.result["dsym"] = json!(archive_dsym);
+        outcome.result["symbol_archive"] = json!(symbols_zip);
+        outcome.result["signed"] = json!(signing);
+        outcome.text = format!("Archived {}", archive.display());
+        return Ok(outcome);
+    }
     outcome.result["bundle"] = json!(bundle);
     outcome.result["signed"] = json!(simulator || signing);
     outcome.text = format!("Linked {}", bundle.display());
     Ok(outcome)
+}
+
+fn write_xcarchive(
+    out: &Path,
+    bundle: &Path,
+    dsym: &Path,
+) -> super::Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+    let app_name = bundle
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("missing bundle name")?;
+    let info = plist::Value::from_file(bundle.join("Info.plist"))
+        .map_err(|e| format!("read Info.plist: {e}"))?;
+    let dict = info
+        .as_dictionary()
+        .ok_or("Info.plist must be a dictionary")?;
+    let str_key = |k: &str, fallback: &str| {
+        dict.get(k)
+            .and_then(plist::Value::as_string)
+            .unwrap_or(fallback)
+            .to_owned()
+    };
+    let bundle_id = str_key("CFBundleIdentifier", "org.exact.app");
+    let short_version = str_key("CFBundleShortVersionString", "1.0");
+    let bundle_version = str_key("CFBundleVersion", "1");
+    let display_name = str_key(
+        "CFBundleName",
+        bundle.file_stem().and_then(|s| s.to_str()).unwrap_or("App"),
+    );
+
+    let archive = out.join("App.xcarchive");
+    if archive.exists() {
+        std::fs::remove_dir_all(&archive)?;
+    }
+    let apps_dir = archive.join("Products/Applications");
+    let dsyms_dir = archive.join("dSYMs");
+    std::fs::create_dir_all(&apps_dir)?;
+    std::fs::create_dir_all(&dsyms_dir)?;
+    let archive_app = apps_dir.join(app_name);
+    let archive_dsym = dsyms_dir.join(format!("{app_name}.dSYM"));
+    std::fs::rename(bundle, &archive_app)?;
+    std::fs::rename(dsym, &archive_dsym)?;
+
+    let mut props = plist::Dictionary::new();
+    props.insert(
+        "ApplicationPath".into(),
+        plist::Value::String(format!("Applications/{app_name}")),
+    );
+    props.insert("CFBundleIdentifier".into(), plist::Value::String(bundle_id));
+    props.insert(
+        "CFBundleShortVersionString".into(),
+        plist::Value::String(short_version),
+    );
+    props.insert(
+        "CFBundleVersion".into(),
+        plist::Value::String(bundle_version),
+    );
+    let mut root = plist::Dictionary::new();
+    root.insert(
+        "ApplicationProperties".into(),
+        plist::Value::Dictionary(props),
+    );
+    root.insert("ArchiveVersion".into(), plist::Value::Integer(2.into()));
+    root.insert("Name".into(), plist::Value::String(display_name.clone()));
+    root.insert("SchemeName".into(), plist::Value::String(display_name));
+    plist::Value::Dictionary(root)
+        .to_file_xml(archive.join("Info.plist"))
+        .map_err(|e| format!("write archive Info.plist: {e}"))?;
+    Ok((archive, archive_app, archive_dsym))
 }
 
 pub(super) fn entitlements(
@@ -114,6 +245,7 @@ pub(super) fn entitlements(
     // Kept secrets live in the app's private Keychain group, as account records do.
     let account = origin.is_some_and(|origin| origin.account.is_some())
         || own.config.app_secrets
+        || own.config.app_services.secrets
         || own
             .config
             .queries
@@ -132,6 +264,7 @@ pub(super) fn entitlements(
 pub(super) fn signed_product(
     inputs: super::BuildInputs<'_>,
     out: &Path,
+    with_dsym: bool,
     prepare: &Prepare<'_>,
     compiled: Vec<super::extensions::Compiled>,
 ) -> super::Result<Product> {
@@ -162,8 +295,10 @@ pub(super) fn signed_product(
     let signer = prepare(&app, extensions)?;
     let stage = Staged::new(out, SdkTarget::Device, true).map_err(|e| Failure::check(e.message))?;
     let work = tempfile::tempdir_in(stage.path())?;
+    let work_dsym = with_dsym.then(|| work.path().join("App.app.dSYM"));
     let action = BuildAction::LinkSigned {
         out: work.path(),
+        dsym: work_dsym.as_deref(),
         signer,
     };
     let mut signed =
@@ -171,6 +306,11 @@ pub(super) fn signed_product(
     let bundle = signed.bundle;
     let name = bundle.file_name().unwrap();
     std::fs::rename(&bundle, stage.path().join(name))?;
+    if let Some(dsym) = work_dsym.filter(|p| p.is_dir()) {
+        let mut dsym_name = name.to_os_string();
+        dsym_name.push(".dSYM");
+        std::fs::rename(dsym, stage.path().join(dsym_name))?;
+    }
     work.close()?;
     signed.bundle = out.join(name);
     signed.executable = signed.bundle.join(signed.executable.file_name().unwrap());

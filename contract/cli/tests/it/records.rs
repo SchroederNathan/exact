@@ -522,7 +522,7 @@ routes nav:
 component App:
   view:
     column:
-      outlet(nav)
+      outlet
 component Home:
   chrome:
     title = Row().label

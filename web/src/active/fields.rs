@@ -34,10 +34,7 @@ pub(crate) fn focused_field(plan: &Plan, replace_arrival: bool) -> String {
     if handles_blur(plan) {
         listeners.push(if plan.multiple_handlers() {
             let row = events::admit_for(EventKind::Blur, true).expect("blur is admitted");
-            format!(
-                "document.activeElement._events?.['{}:{:?}']",
-                row.dom, row.attachment
-            )
+            format!("document.activeElement._events?.{}", row.dom)
         } else {
             "document.activeElement._retireBlur".into()
         });

@@ -130,7 +130,26 @@ impl D3d11Device {
     }
 
     /// Memory for pixels that the processor writes and frames only read, clear at first.
-    pub fn pixel_memory(&self, [width, height]: [u32; 2]) -> Result<LayerMemory, String> {
+    pub fn pixel_memory(&self, size: [u32; 2]) -> Result<LayerMemory, String> {
+        let made = self.memory(size, D3D11_BIND_SHADER_RESOURCE)?;
+        let [width, height] = size;
+        let clear = vec![0; width as usize * height as usize];
+        self.write_pixels(&made, [0, 0, width, height], &clear, width as usize);
+        Ok(made)
+    }
+
+    /// Memory that a frame draws into and later passes read, which two textures can have. What it has at
+    /// first is not said.
+    pub fn target_memory(&self, size: [u32; 2]) -> Result<LayerMemory, String> {
+        let uses = D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0;
+        self.memory(size, D3D11_BIND_FLAG(uses))
+    }
+
+    fn memory(
+        &self,
+        [width, height]: [u32; 2],
+        uses: D3D11_BIND_FLAG,
+    ) -> Result<LayerMemory, String> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -142,14 +161,13 @@ impl D3d11Device {
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            BindFlags: uses.0 as u32,
             ..Default::default()
         };
         let made = self.cx.texture(&desc);
-        let made = LayerMemory(made.map_err(|e| ffi::failure("pixel memory", &e))?);
-        let clear = vec![0; width as usize * height as usize];
-        self.write_pixels(&made, [0, 0, width, height], &clear, width as usize);
-        Ok(made)
+        Ok(LayerMemory(
+            made.map_err(|e| ffi::failure("pixel memory", &e))?,
+        ))
     }
 
     /// Writes a box of [`Self::pixel_memory`], for the frames from the next on. Each pixel is `0xAARRGGBB`,

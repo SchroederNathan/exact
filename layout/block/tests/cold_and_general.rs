@@ -73,6 +73,8 @@ mod positioned;
 mod ratios;
 #[path = "cold_and_general/relative.rs"]
 mod relative;
+#[path = "cold_and_general/resized_lines.rs"]
+mod resized_lines;
 #[path = "cold_and_general/scroll.rs"]
 mod scroll;
 #[path = "cold_and_general/sheets.rs"]
@@ -81,6 +83,8 @@ mod sheets;
 mod shown_lines;
 #[path = "cold_and_general/sidebars.rs"]
 mod sidebars;
+#[path = "cold_and_general/spans.rs"]
+mod spans;
 #[path = "cold_and_general/sticky.rs"]
 mod sticky;
 #[path = "cold_and_general/tables.rs"]
@@ -203,6 +207,8 @@ enum Source {
     Drawing,
     /// An SVG with a `viewBox` so many times as wide as high, which gives it that ratio and no size.
     ViewBox(u8),
+    /// A text of three words, which the solver of lines breaks.
+    Lines,
 }
 struct Node(BoxStyle, Source, Vec<Node>);
 
@@ -232,7 +238,9 @@ fn node(s: BoxStyle, children: Vec<Node>) -> Node {
 
 fn insert(tree: &mut SimpleTree, parent: Option<NodeKey>, node: &Node) -> NodeKey {
     let key = tree.insert(parent, node.0.clone());
-    if node.1 != Source::None {
+    if node.1 == Source::Lines {
+        tree.set_text(key, "ab cde f".into());
+    } else if node.1 != Source::None {
         let epoch = tree.epoch(key);
         let source: Rc<dyn MeasureLeaf> = match node.0.leaf_sizing {
             LeafSizing::Replaced { ratio_from_host } => {

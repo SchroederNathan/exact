@@ -3,6 +3,7 @@
 //! on a device: a function that waits in `fetch` keeps the calls after it waiting. The threads
 //! take turns, so a run never depends on timing.
 mod actor;
+pub(crate) mod loops;
 pub(crate) mod sockets;
 
 use crate::carried::{failed, retired, Hostless, Issued, ModuleNotice, ModuleWorker};
@@ -17,6 +18,7 @@ use exact_js_ibex::actor::{ActorRead, ActorTicket};
 use exact_js_ibex::carrier::HostlessCarrier;
 use exact_js_ibex::{upload as js_upload, JsHttpTransport};
 use exact_service_http::{upload, CarrierError, HttpRequest, HttpResponse, HttpTransport};
+use loops::{Ask, Loops, Next, Pause, Streams, Waiting};
 use sockets::Sockets;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -30,10 +32,13 @@ use std::sync::Arc;
 
 enum Command {
     Function {
+        key: u64,
         target: (String, Kind),
         source: String,
         args: Vec<u8>,
     },
+    /// The function with this key waits for this. The end of a function has no [`Step`].
+    Resume(u64, Next),
     /// An input of the actor at a time of the test.
     Actor(f64, Input),
 }
@@ -46,6 +51,8 @@ enum Step {
     /// fails when the sender is dropped.
     Opens(String, SyncSender<PathBuf>),
     Replied(Reply),
+    /// The function waits for a stream or has a value for the page.
+    Paused(Pause),
     /// The actor ended its turn.
     Turned(Turn),
     /// A request of the actor ended.
@@ -144,6 +151,7 @@ impl Script {
         secrets: KeptSecrets,
         zone: Option<Arc<tz::TimeZoneRef<'static>>>,
         direct: Vec<exact_library_session::Library>,
+        streams: Streams,
     ) -> Result<Self, String> {
         let (commands, received) = channel::<Command>();
         let (step, steps) = channel();
@@ -177,15 +185,46 @@ impl Script {
             if let Some(zone) = zone {
                 carrier = carrier.with_test_zone(zone);
             }
+            if !streams.is_empty() {
+                carrier = carrier.with_local_streams();
+            }
             let mut actor = None;
+            let mut waiting = Waiting::default();
+            let settled = |outcome| match outcome {
+                Ok(reply) => Step::Replied(reply),
+                Err(pause) => Step::Paused(pause),
+            };
             let _ = opened.send(Ok(()));
             for command in received {
+                let hosts = (&streams, local.as_deref());
                 let _ = step.send(match command {
                     Command::Function {
                         target: (target, kind),
                         source,
                         args,
-                    } => Step::Replied(carrier.reply((&target, kind), &source, &args)),
+                        ..
+                    } if streams.is_empty() => {
+                        Step::Replied(carrier.reply((&target, kind), &source, &args))
+                    }
+                    Command::Function {
+                        key,
+                        target: (target, kind),
+                        source,
+                        args,
+                    } => {
+                        let call = exact_engine_api::Call {
+                            capability: (),
+                            target,
+                            source,
+                            args,
+                        };
+                        settled(waiting.start(carrier.app(), key, (call, kind), hosts))
+                    }
+                    Command::Resume(key, Next::End) => {
+                        waiting.end(key);
+                        continue;
+                    }
+                    Command::Resume(key, next) => settled(waiting.resume(key, next, hosts)),
                     Command::Actor(now_ms, input) => {
                         let actor = actor.get_or_insert_with(Actor::new);
                         Step::Turned(actor.run(carrier.app(), (now_ms, input), local.as_deref()))
@@ -207,9 +246,10 @@ impl Script {
         })
     }
 
-    fn call(&self, issued: &Issued, source: String, args: Vec<u8>) {
+    fn call(&self, key: u64, issued: &Issued, source: String, args: Vec<u8>) {
         let target = (issued.target.clone(), issued.capability.kind());
         let _ = self.commands.send(Command::Function {
+            key,
             target,
             source,
             args,
@@ -233,23 +273,38 @@ impl Script {
         }
     }
 
-    /// Fail every request until the function ends. Its result has no caller.
-    fn abandon(&self) {
-        while !matches!(self.next(), Step::Replied(_)) {}
+    fn resume(&self, key: u64, next: Next) {
+        let _ = self.commands.send(Command::Resume(key, next));
     }
 
-    /// The verifier's walk withholds the reply to a request, as it does for a Contract source.
+    /// Fail every request until the function ends or waits. Its result has no caller.
+    fn abandon(&self, key: u64) {
+        loop {
+            match self.next() {
+                Step::Replied(_) => return,
+                Step::Paused(_) => return self.resume(key, Next::End),
+                _ => {}
+            }
+        }
+    }
+
+    /// The verifier's walk withholds the reply to a request and the events of a stream, as it does
+    /// for a Contract source.
     /// The function still waits in the walk, so nothing it does after its `fetch` fails reaches a
     /// module.
     pub fn withholding(self) -> ModuleWorker {
         Box::new(move |issued, source, args| {
-            self.call(&issued, source, args);
+            self.call(0, &issued, source, args);
             match self.next() {
                 Step::Replied(reply) => Some(reply),
+                Step::Paused(_) => {
+                    self.resume(0, Next::End);
+                    None
+                }
                 step @ (Step::Requested(..) | Step::Opens(..)) => {
                     self.withheld.store(true, Relaxed);
                     drop(step);
-                    self.abandon();
+                    self.abandon(0);
                     self.withheld.store(false, Relaxed);
                     None
                 }
@@ -298,6 +353,8 @@ impl Call {
 pub(crate) trait Door {
     fn live(&self, ticket: Ticket) -> bool;
     fn publish(&mut self, ticket: Ticket, read: ActorRead) -> bool;
+    /// A function reads the stream `source` for the call `ticket`.
+    fn reads(&mut self, ticket: Ticket, source: String, args: Vec<u8>);
     /// It grows with each reset of navigation, which ends the actor.
     fn epoch(&self) -> u64;
     /// It grows with each sign-in, sign-out, or account identity change.
@@ -333,13 +390,8 @@ pub(crate) fn run<E: crate::Carries + crate::Resolved + crate::Provenance>(
         }
     }
     if let Some(scripts) = scripts {
-        let parked = scripts.parked.as_ref().map(|(_, id, _)| *id);
-        let requests = scripts.actor.fetches.keys().copied().chain(parked);
-        // A function that waits in `fetch` keeps the timers and the sockets waiting too.
-        let actor = &scripts.actor;
-        let timer = actor.timer.into_iter().chain(actor.sockets.due());
-        let timer = timer.reduce(f64::min).filter(|_| scripts.parked.is_none());
-        state.wait_for_scripts(scripts.unanswered().collect(), requests.collect(), timer);
+        let (calls, requests, timer) = scripts.wait_state();
+        state.wait_for_scripts(calls, requests, timer);
         let cancelled = std::mem::take(&mut scripts.cancelled);
         if let Some(carried) = carried {
             for key in cancelled {
@@ -353,6 +405,8 @@ pub(crate) fn run<E: crate::Carries + crate::Resolved + crate::Provenance>(
 /// What the script's thread does next.
 enum Job {
     Function(Call, String, Vec<u8>),
+    /// The function with this key goes on.
+    Resume(u64, Next),
     /// An input of the actor, and what led to it.
     Actor(Option<Cause>, Input),
 }
@@ -398,6 +452,8 @@ pub(crate) struct Scripts {
     /// `script`, whose thread would wait for it.
     parked: Option<(Call, u64, SyncSender<Reply>)>,
     queue: VecDeque<Job>,
+    /// The functions that wait for a stream or show their values, by the keys of their calls.
+    loops: BTreeMap<u64, (Call, Loops)>,
     actor: Session,
     /// The keys of calls that ended without an answer.
     cancelled: Vec<u64>,
@@ -412,6 +468,7 @@ impl Scripts {
         Self {
             parked: None,
             queue: VecDeque::new(),
+            loops: BTreeMap::new(),
             actor: Session {
                 sources: actor,
                 ..Session::default()
@@ -448,9 +505,18 @@ impl Scripts {
     pub(crate) fn end(&mut self, live: impl Fn(Ticket) -> bool) {
         if let Some((call, _, reply)) = self.parked.take_if(|(call, ..)| !live(call.ticket())) {
             drop(reply);
-            self.script.abandon();
+            self.script.abandon(call.key);
+            self.loops.remove(&call.key);
             self.cancelled.push(call.key);
         }
+        self.loops.retain(|&key, (call, _)| {
+            let live = live(call.ticket());
+            if !live {
+                self.script.resume(key, Next::End);
+                self.cancelled.push(key);
+            }
+            live
+        });
         self.actor.calls.retain(|&key, (call, reader)| {
             if let Some(reader) = reader.take_if(|_| !live(call.ticket())) {
                 self.queue
@@ -478,7 +544,23 @@ impl Scripts {
         while self.parked.is_none() {
             match self.queue.pop_front() {
                 Some(Job::Function(call, source, args)) => {
-                    self.script.call(&call.issued, source, args);
+                    self.script.call(call.key, &call.issued, source, args);
+                    self.follow(call, door, faults);
+                }
+                Some(Job::Resume(key, next)) => {
+                    // The call can have ended since.
+                    let Some((call, _)) = self.loops.get(&key) else {
+                        continue;
+                    };
+                    let call = call.clone();
+                    if budget == 0 {
+                        self.script.resume(key, Next::End);
+                        let reply = loops::endless(&call.issued.target, faults);
+                        self.finish(call, reply, faults);
+                        continue;
+                    }
+                    budget -= 1;
+                    self.script.resume(key, next);
                     self.follow(call, door, faults);
                 }
                 Some(Job::Actor(cause, Input::Read(key, reader))) => {
@@ -497,6 +579,13 @@ impl Scripts {
                 Some(Job::Actor(cause, input)) => self.turn(cause, input, door, faults),
                 None => {
                     let now = door.now_ms();
+                    let mut loops = self.loops.iter_mut();
+                    if let Some(job) = loops.find_map(|(&key, (_, streams))| {
+                        Some(Job::Resume(key, streams.deliver(now, faults)?))
+                    }) {
+                        self.queue.push_back(job);
+                        continue;
+                    }
                     let input = if let Some((id, event)) = self.actor.sockets.next(now, faults) {
                         Input::Socket(id, event)
                     } else if self.actor.timer.is_some_and(|due| due <= now) {
@@ -532,7 +621,7 @@ impl Scripts {
         let jobs = std::mem::take(&mut self.queue);
         for job in jobs {
             match job {
-                Job::Function(..) => self.queue.push_back(job),
+                Job::Function(..) | Job::Resume(..) => self.queue.push_back(job),
                 Job::Actor(_, Input::Call { key, source, .. }) => {
                     self.settle(key, retired(&source), faults);
                 }
@@ -679,6 +768,12 @@ impl Scripts {
     }
 
     fn finish(&mut self, call: Call, reply: Reply, faults: Option<&Faults>) {
+        let streams = self.loops.remove(&call.key);
+        if let (Some((_, streams)), Some(faults)) = (streams, faults) {
+            if streams.arranged(&reply) {
+                faults.lock().settled.insert(call.ticket(), true);
+            }
+        }
         if let (Reply::Called(result), Some(faults)) = (&reply, faults) {
             faults.lock().called(call.issued.target, result);
         }
@@ -718,8 +813,43 @@ impl Scripts {
                 }
                 Step::Opens(path, reply) => open(&path, reply, faults),
                 Step::Replied(reply) => return self.finish(call, reply, faults),
+                Step::Paused(pause) => return self.pause(call, pause, door, faults),
                 Step::Turned(_) | Step::Fetched(_) => unreachable!("a function runs"),
             }
+        }
+    }
+
+    /// Follow the streams of a function that waits, and show the value that it has.
+    fn pause(
+        &mut self,
+        call: Call,
+        Pause { asks, value }: Pause,
+        door: &mut dyn Door,
+        faults: Option<&Faults>,
+    ) {
+        let (key, ticket) = (call.key, call.ticket());
+        let (_, streams) =
+            (self.loops.entry(key)).or_insert_with(|| (call.clone(), Loops::default()));
+        for ask in asks {
+            if let Ask::Open { source, args, .. } = &ask {
+                door.reads(ticket, source.clone(), args.clone());
+            }
+            streams.ask(ask, door.now_ms(), faults);
+        }
+        let Some(value) = value else {
+            return;
+        };
+        let opens = !std::mem::replace(&mut streams.shows, true);
+        let shown = (!opens || door.publish(ticket, ActorRead::Open))
+            && door.publish(ticket, ActorRead::Value(value));
+        if shown {
+            self.queue.push_back(Job::Resume(key, Next::Pull));
+        } else if door.live(ticket) {
+            self.script.resume(key, Next::End);
+            let why =
+                "Only a resource can show each value of an async iterator. Return one answer here";
+            let reply = failed(&call.issued.target, why);
+            self.finish(call, reply, faults);
         }
     }
 
@@ -727,10 +857,15 @@ impl Scripts {
         let parked = self.parked.iter().map(|(call, ..)| call);
         let queued = self.queue.iter().filter_map(|job| match job {
             Job::Function(call, ..) => Some(call),
-            Job::Actor(..) => None,
+            Job::Actor(..) | Job::Resume(..) => None,
         });
         let actor = self.actor.calls.values().map(|(call, _)| call);
-        parked.chain(queued).chain(actor).map(Call::ticket)
+        let loops = self.loops.values().map(|(call, _)| call);
+        parked
+            .chain(queued)
+            .chain(actor)
+            .chain(loops)
+            .map(Call::ticket)
     }
 
     pub(crate) fn wait_state(
@@ -743,9 +878,10 @@ impl Scripts {
         let parked = self.parked.as_ref().map(|(_, id, _)| *id);
         let requests = self.actor.fetches.keys().copied().chain(parked).collect();
         let actor = &self.actor;
-        let timer = actor
-            .timer
-            .into_iter()
+        let loops = self.loops.values().filter_map(|(_, streams)| streams.due());
+        // A function that waits in `fetch` keeps the timers, the sockets and the loops waiting too.
+        let timer = loops
+            .chain(actor.timer)
             .chain(actor.sockets.due())
             .reduce(f64::min)
             .filter(|_| self.parked.is_none());

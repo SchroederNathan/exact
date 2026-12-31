@@ -220,13 +220,16 @@ fn a_sound_session_comes_from_the_manifest() {
     for (key, session) in [("", "ambient"), ("playback", "playback")] {
         write(app, SOUND);
         if !key.is_empty() {
-            let json = format!(r#"{{"app":{{"id":"a.b","name":"A"}},"audio_session":"{key}"}}"#);
+            let json = format!(
+                r#"{{"app":{{"id":"a.b","name":"A"}},"audio_session":"{key}","host":{{"android":{{"fastSound":true}}}}}}"#
+            );
             fs::write(app.join("app.json"), json).unwrap();
         }
         let plan = android::compile(app, None, true).unwrap();
         let features = Features::for_app(&plan, app).unwrap();
         features.kotlin_sources(&root, app).unwrap();
         let made = fs::read_to_string(app.join("SoundSession.kt")).unwrap();
+        assert!(made.contains(&format!("FAST_SOUND = {}", !key.is_empty())));
         assert!(made.contains(&format!("SOUND_SESSION = \"{session}\"\n")));
     }
 }

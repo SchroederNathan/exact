@@ -8,30 +8,50 @@ use exact_apple_tool::{build, simulator::Simulator, Result};
 use std::fs;
 
 /// UIKit's views say where a label is, and the screen what the renderer drew beside it: in a list
-/// and over it, on a page that a push brings in and that could scroll, in a dialog, while a button is
-/// held, and after a press on the page.
+/// and over it, on a page that a push brings in and that could scroll, in a part of it that is always
+/// dark, on a page with a navigation bar, in a list of many groups, in a dialog, while a button is
+/// held, and after a press on the page. UIKit selects in a text that a person may select, and follows
+/// its links, and a copied picture of an element has what it shows. A second app does not extend under
+/// the system's bars: there UIKit moves what is beside the pages, and a page that a list fills, for the
+/// navigation's bar.
 #[test]
 #[ignore = "builds a UIKit product and drives it on a fresh simulator"]
 fn the_drawing_is_where_the_views_are() -> Result<()> {
-    let fixture = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let entry = fixture.path().join("app.contract");
-    fs::write(
-        fixture.path().join("app.json"),
-        r#"{"app":{"id":"org.example.uniform","name":"Uniform"},"renderer":"uniform"}"#,
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(&entry, include_str!("uniform/app.contract")).map_err(|e| e.to_string())?;
-    let options = build::Options {
-        simulator: true,
-        development: false,
-        reference: false,
-    };
-    let product = build::build_app_from(options, "uniform", &entry)?;
-    let program = fs::read(&product.executable).map_err(|e| e.to_string())?;
-    let name = b"the uniform renderer";
-    assert!(program.windows(name.len()).any(|part| part == name));
     let device = Simulator::fresh_named("uniform")?;
-    observer::install(&device.id, &product.bundle)?;
-    let test = include_str!("uniform/Observe.swift").replace("BUNDLE_ID", &product.identifier);
-    observer::observe(&device.id, fixture.path(), &test, "UniformTests").map(drop)
+    let scoped = |text: &str| text.replace("{scope}", "@exact");
+    for (checks, needs, source) in [
+        (
+            "pages",
+            r#""data":["markdown-links"],"packages":["{scope}/clipboard"],"grants":["clipboard.read","clipboard.write"],"#,
+            include_str!("uniform/app.contract"),
+        ),
+        ("bar", "", include_str!("uniform/bar.contract")),
+    ] {
+        let fixture = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let entry = fixture.path().join("app.contract");
+        fs::write(
+            fixture.path().join("app.json"),
+            format!(
+                r#"{{"app":{{"id":"org.example.uniform","name":"Uniform"}},{}"renderer":"uniform"}}"#,
+                scoped(needs)
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(&entry, scoped(source)).map_err(|e| e.to_string())?;
+        let options = build::Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        };
+        let product = build::build_app_from(options, "uniform", &entry)?;
+        let program = fs::read(&product.executable).map_err(|e| e.to_string())?;
+        let name = b"the uniform renderer";
+        assert!(program.windows(name.len()).any(|part| part == name));
+        observer::install(&device.id, &product.bundle)?;
+        let test = include_str!("uniform/Observe.swift")
+            .replace("BUNDLE_ID", &product.identifier)
+            .replace("CHECKS", checks);
+        observer::observe(&device.id, fixture.path(), &test, "UniformTests")?;
+    }
+    Ok(())
 }

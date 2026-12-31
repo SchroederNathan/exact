@@ -291,6 +291,8 @@ Here `ticket.done` is `false`. A field can declare a matching `bool`, finite `nu
 
 Constructors, JSON data files, source answers and bound collections use the default only when the field is missing. An explicit JSON `null` means `none` for `T?` and fails for `T`. The generated TypeScript answer type and JSON Schema allow omission. The resulting record always has the field. Adding a default leaves stored rows subject to the usual migration checks.
 
+A field’s name is also its key in JSON. It can start with `$`, as in `type Reaction = { $type: string, subject: string }`, and you read it as `reaction.$type`. The names of states, parameters and types cannot, and neither can a field in a [native module](../../@main/modules/AUTHORING.md).
+
 Two records are equal when every field is equal. A trailing comma after the last field is optional. The page shows `Fix login` and `Closing changes it` because `closed` and `ticket` differ in `done`.
 
 ### Enums
@@ -348,6 +350,20 @@ component App:
 ### Lists
 
 `T[]` is a list of `T`. `T[N]` is a list of at most `N` items, which the compiler uses to bound the work on that list (see [evaluation limits](#evaluation-limits)). Contract has no `xs[i]`: `xs.at(i)` gives an option, and `xs.at(-1)` is the last item. A list is a value, so a method returns a new list and never changes the list it reads.
+
+Contract has no `const`. Write a list or another value that never changes as `data`, above the components:
+
+```contract
+data cities: string[] = ["Rome", "Oslo"]
+
+component App:
+  view:
+    column:
+      for city in cities key=city:
+        text city
+```
+
+After `=` comes a [constant value](contract-grammar.md#data). For a calculated one, write a `fn` without parameters.
 
 ## Expressions and functions
 
@@ -461,7 +477,7 @@ A component's data has three kinds of name:
 
 ### Actions read the state before the action
 
-Every read in an action sees the state as it was when the action started, and every write takes effect when the action ends. So the compiler refuses a read of a state after the action writes it (`analyze-read-after-assign`). Use `let` to keep a value that later lines read. When an action that this one calls reads the state, pass it the value as an argument.
+Every read in an action sees the state as it was when the action started, and every write takes effect when the action ends. So the compiler refuses a read of a state after the action writes it (`analyze-read-after-assign`). Write the assignments, and the calls of actions that assign, at the end of the action. Use `let` for a new value that other lines need. When an action that this one calls reads the state, pass it the value as an argument.
 
 ```contract
 component App:
@@ -541,7 +557,21 @@ component Glossary(rows: string[], terms: string[]):
     text `${found.length}`
 ```
 
-The compiler warns (`lower-termination-bound`) when it cannot prove that a derive or an action stays within the limit, for example when a state list has no maximum length. The warning says at about how many rows the page can stop, or how many list steps the worst case takes, and names a derive that is charged for each item. A component's derive is also charged once for each time that one expression reads it, as in `${total} ${total == 1 ? "label" : "labels"}`. Pass that derive's value as an argument of a `fn`, or cap the list. To cap it, give the state a bounded type, as in `state items: Item[256] = []`, or limit the list with `slice` before you iterate over it. `exact check` gives one warning for each such input, with every place it reaches, so one edit can clear many of them. An `outlet` keeps every visit, and no edit can limit that, so only [`exact verify`](testing.md#walk-the-app-with-exact-verify) lists it. `split` can make a piece of each character, so give its text an end too, as in `text.slice(0, 1024).split(" ")`. When the text is split once for each row, the warning gives an end that fits the rows.
+The compiler warns (`lower-termination-bound`) when it cannot prove that a derive or an action stays within the limit, for example when a state list has no maximum length. The warning says at about how many rows the page can stop, or how many list steps the worst case takes, and names a derive that is charged for each item. A component's derive is also charged once for each time that one expression reads it, as in `${total} ${total == 1 ? "label" : "labels"}`. Pass that derive's value as an argument of a `fn`, or cap the list. To cap it, give the state a bounded type, as in `state items: Item[256] = []`, or limit the list with `slice` before you iterate over it. `exact check` gives one warning for each such input, with every place it reaches, so one edit can clear many of them. An `outlet` keeps every visit, and no edit can limit that, so only [`exact verify`](testing.md#walk-the-app-with-exact-verify) lists it. `split` can make a piece of each character, so give its text an end too, as in `text.slice(0, 1024).split(" ")`. When the text is split once for each row, the warning gives an end that fits the rows. For a table that a person pastes, end the text, the rows and each row:
+
+```contract
+// Spreadsheets on Windows end a line with a carriage return and a newline.
+fn cells(pasted: string) -> string[][] =
+  pasted.slice(0, 20000).replaceAll("\u000d\n", "\n").split("\n").slice(0, 200).map(row => row.slice(0, 200).split("\t").slice(0, 12))
+
+component App:
+  state pasted = ""
+  derive table = cells(pasted)
+  view:
+    column:
+      textarea aria-label="Paste a table" bind=pasted
+      text `${table.length}`
+```
 
 At run time, a derive that reads another derive nests one level, and the nesting stops at 64 levels.
 
@@ -572,14 +602,24 @@ component Yielding(title: string):
 To center a question between unequal groups of buttons, let each outer column grow from the full width of its buttons. Keep the right row in place when Listen disappears. Only the button goes inside the condition.
 
 ```contract
-view width=320 display="grid" grid-template-columns="minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr)" align-items="center" gap=4:
-  row:
-    button "Archive" press=next
-  text question white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-  row justify-content="flex-end" gap=4:
-    if showListen:
-      button "Listen" press=replay
-    button "More" press=toggle
+component App:
+  state question = "Which of these did you mean?"
+  state showListen = true
+  view:
+    view width=320 display="grid" grid-template-columns="minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr)" align-items="center" gap=4:
+      row:
+        button "Archive" press=archive
+      text question white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      row justify-content="flex-end" gap=4:
+        if showListen:
+          button "Listen" press=listen
+        button "More" press=more
+  action archive:
+    question = "Archived"
+  action listen:
+    question = "Playing"
+  action more:
+    showListen = !showListen
 ```
 
 The two `1fr` columns take equal widths while both groups fit. When one group needs more room, the question shifts toward the smaller group. Only when both groups reach their minimum widths does the middle column shrink.
@@ -592,7 +632,7 @@ For a scrolling list above a footer, set `display="grid" grid-template-rows="min
 
 - `if`, `elif` and `else` show one branch.
 - `for x in xs key=k` repeats its block for each item. The key names each item, so a row keeps its own state when the list changes order. An `empty:` block after the loop shows when the list has no items.
-- `let` in a view names a value for the lines after it in the same block.
+- `let` in a view names a value for the lines after it in the same block. A component there can take it as a prop and read it in its requests, its tasks and the actions that its replies run, as in `let total = price * count` before `Order(total=total)`.
 - `match` shows the block for one case.
 - A component under `if` or `match` keeps its `state` while its arm stays shown, even when its props change to another item. To start it again for each item, give the call a key: `Card(id=selected) key=selected`. A component with a `resource` of its own [needs a row instead](#start-a-component-again-for-each-record).
 
@@ -686,6 +726,33 @@ component App:
           text(`Row ${r}`)
 ```
 
+On a page with a list, read a changing value only where you show it. Here the clock reads `ticks` above the grouped list. On each tick the engine updates that text and skips the bindings of all 240 rows. If each row shows the time too, each row needs an update.
+
+```contract
+routes nav:
+  home "/"
+  notfound render=build
+
+component App:
+  state ticks = 0
+  action tick:
+    ticks = ticks + 1
+  task clock when true key=ticks:
+    after(1000, tick)
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column position="absolute" inset=0:
+          text `Updated ${ticks}s ago` testId="clock"
+          list height=400 listStyle="inset-grouped":
+            for g in range(40) key=g:
+              section:
+                header:
+                  text `Group ${g}`
+                for r in range(6) key=r:
+                  text `Item ${r}` testId=`item-${g}-${r}`
+```
+
 ## Components, providers and slots
 
 A component that another component uses is a child component. Its parameters (props) follow its name, and each use passes them by name. A parameter can have a default value. A parameter of type `action(T)` lets the child call an action of its parent. Give it the default `noop` if a use can leave it out.
@@ -727,6 +794,25 @@ component ContactRow(contact: Contact, toggle: action(string), compact: bool = f
 - A component that declares `style: sizing?` lets each use set its size: `Title(value=name, style=[Grow])`. See [Size a component where it is used](styles.md#size-a-component-where-it-is-used).
 - A child can have its own `state`, `derive` and `action`. Under a `for`, each row has its own copy, which stays with the row's key when the list changes order and goes away with the row.
 - To show one card at a time, write `Card(id=selected, title=title) key=selected`. Editing the title keeps the child's state and the deadline of a `mount` task. Changing `selected` starts the whole subtree afresh, even when you return to a previous card. Use a string, finite number or Boolean for the key.
+
+An action can pass a prop to another action in the same component. Each pad reads its own `gain`. Press the first button and its label changes to 6. The second stays at 0 until you press it, then shows 15.
+
+```contract
+component App:
+  view:
+    column:
+      Pad(gain=2, tag="left")
+      Pad(gain=5, tag="right")
+
+component Pad(gain: number, tag: string):
+  state n = 0
+  action move(v0: number):
+    n = v0
+  action run:
+    move(3 * gain)
+  view:
+    button `${n}` press=run testId=tag
+```
 
 ### provide and inject
 
@@ -798,7 +884,23 @@ component Panel(title: string):
         children
 ```
 
-A web page holds the body of `Panel` once for both uses. A use gets a copy of its own when its content has a row with `delete=`, a `section`, a `list virtualized=true`, or a component that has state and is copied itself. A component directly in a `list` is copied unless the list has `listStyle="none"`. In iOS, macOS, Android, Linux and Windows builds, every use of a component that scrolls its `children` is a copy.
+A build for any platform holds the body of `Panel` once for both uses. A use gets a copy of its own when its content has a row with `delete=`, a `section`, a `list virtualized=true`, or a component that has state and is copied itself. A component directly in a `list` is copied unless the list has `listStyle="none"`. A native build also copies a component that has `children` in two places, if they are rows with the platform's look in only one of them, or if they are in different elements of the same `list`. If one of the places scrolls, it copies a use whose content has an element with a `position`, unless both places are directly in a `list` or a `scroll` and both or neither have a fixed height.
+
+For a long feed, put the keyed loop in the component and pass the messages as a prop. Set a positive height in points directly on the list, as in `height=88`, so the two feeds can share the list body. Each keeps its own scroll position, even when both show a message with the same key.
+
+```contract
+component App:
+  view:
+    column:
+      Feed(messages=["Hello", "Lunch?", "See you at two"])
+      Feed(messages=["Hello", "On my way", "Running late"])
+
+component Feed(messages: string[]):
+  view:
+    list(virtualized=true, height=88, estimated-item-height=44):
+      for message in messages key=message:
+        text(message, height=44)
+```
 
 ### Let a disclosure decide when to show its body
 
@@ -913,6 +1015,21 @@ component Recipe(name: string):
 - `notfound render=build` shows a "Page not found" screen for a path that no route matches. `notfound render=build MyNotFound` shows your own component. The web needs `render=build` on this line. Without the line, the app opens no screen for such a path, and the web answers with a plain "Not found".
 - `render=build` on a route prerenders it as a static HTML page on the web (see [Resources and mutations](#resources-and-mutations) for `pages=`).
 
+### Keep the item in the route
+
+A screen that shows one item takes its id from the route, as `recipe "/recipes/:name"` does above. Do not keep the id in an ordinary root state that the action sets beside the `push`:
+
+```contract-fragment
+// The screen returns without its recipe.
+action open(name: string):
+  chosen = name
+  nav = push(nav, path("recipe"))
+```
+
+iOS and Android bring the stack of screens back after the system has ended the app in the background, and the web opens the address again on a reload. An ordinary `state` starts from its declared value. `chosen` is then empty under a screen that needs it, so a line such as "Opening recipe…" stays for good. macOS brings the screens back only in an app with [`restore` state](data.md#keep-a-value-with-its-window), and Linux and Windows start at the first screen, so a try on those hosts does not show the fault.
+
+With the name in the path, the screen returns with its item, and a link can open it too. Look the item up from `name`, and say so when it no longer exists. For a value that belongs to the window and not to the address, such as an unsaved filter, write `restore` on the state. To test the return, start a [test](testing.md) with `at "/recipes/Ramen"` and expect the name on the screen.
+
 ### Move between screens
 
 A router is a value. An action moves to another screen by assigning a new router to `nav`.
@@ -927,13 +1044,15 @@ A router is a value. An action moves to another screen by assigning a new router
 | `open(nav, location)` | Opens `location` in the tab that declares its route. |
 | `select(nav, tab)` | Shows a tab. |
 
-Use `reset` when a person signs in or out. In an app without `partition account`, it deletes every answer that a resource with [`keep`](contract-grammar.md#resources-and-mutations) stored. A `keep` resource that the same action refreshes can store its new answer.
+Use `reset` when a person signs in or out. In an app without `partition account`, it deletes every answer that a resource with [`keep`](contract-grammar.md#resources-and-mutations) stored. A `keep` resource that the same action refreshes can store its new answer. `reset` does not stop a mutation of the root, so [set it to `none`](sign-in.md#drop-the-answer-to-a-write-at-sign-out) in the sign-out.
+
+`reset` also sets every resource back to its `else` value and asks again if its `when` still holds, so nothing that the last person loaded stays on the screen. An answer from the build is asked for again too.
 
 `reset` also ends every visit. On the web, an older page that loads again after it opens as a new visit with empty fields. That includes a draft that the same person has in another tab.
 
 A tab or window that is open during the `reset` keeps its screen and takes the new values of the `persist` states. When it hears of the `reset`, it also sets every resource back to its `else` value and asks again. The last person's rows then go, also when a cookie holds the session. A tab in the background does this when the browser runs it again. A native window does it at once if the same action changes a `persist` state, and otherwise the next time it is used.
 
-If a cookie holds the session, call `reset` in the `then` of the mutation that ends it. Before that, the server can still answer another tab or window with the last person's rows.
+If a cookie holds the session, call `reset` in the `then` of the mutation that ends it. Before that, the server can still answer the new requests with the last person's rows.
 
 To take the screen away as well, put a [guard](sign-in.md#show-screens-only-to-signed-in-people) on its route. An open tab then goes to the sign-in route and stays there when somebody signs in again in another tab. On native hosts the other windows close, except the first one, which opens the location of the `reset`.
 
@@ -1002,12 +1121,23 @@ type Reply = {
 
 api store:
   url "https://api.example.com"
+  refusal "error"
   source items() -> Item[]:
     get "/items"
     pointer "/data"
   source add(name: string) -> Reply:
     post "/items"
     body json
+
+fn why(failure: Failure?) -> string = match failure {
+  case none => "",
+  case some(f) => match f.code {
+    case "offline" => "No connection to the server. Check your network and try again.",
+    case "timeout" => "The server took too long to answer. Try again.",
+    case "not_available" => "This is not available right now.",
+    case _ => f.reason != "" ? `The server refused this (${f.reason}).` : `This did not work (${f.code}). Try again later.`,
+  },
+}
 
 component App:
   state name = ""
@@ -1025,16 +1155,18 @@ component App:
       input(value=name, input=edit, aria-label="Name")
       button(failed(added) ? "Try again" : "Add", press=save, disabled=pending(added))
       if failed(added):
-        text("We could not confirm that this was saved.", role="alert", aria-live="assertive")
+        text(`We could not confirm that this was saved. ${why(failure(added))}`, role="alert", aria-live="assertive")
       if current(items):
         for i in items key=i.id:
           text(i.name)
       elif pending(items):
         text("Loading…")
       if failed(items):
-        text("Could not load the items.")
+        text(`Could not load the items. ${why(failure(items))}`)
         button("Load again", press=reload)
 ```
+
+Copy `why` into your app, and add a `case` for each code that your server sends. `failed(added)` alone does not say whether the network or the server is at fault, so one sentence for every failure hides the reason from the person and from you. `refusal "error"` makes the server's own code, as in `{"error":"not_available"}`, the `code` and the `reason`. Exact has [six codes of its own](#limit-how-long-a-request-may-take).
 
 A write can get no answer, for example without a connection. `failed(added)` is then true until the next send, and [the action in a mutation's `then`](#send-a-mutation) does not run. Show success only from a reply, and leave the button usable so that a person can send the write again.
 
@@ -1045,7 +1177,7 @@ A write can get no answer, for example without a connection. `failed(added)` is 
 
 To switch servers without editing Contract, add `"env": ["API_BASE_URL"]` to `app.json` and replace the store’s `url` line with `url "{env:API_BASE_URL}"`. Set `API_BASE_URL=https://staging.example/v1` in `.env.local`. Then `get "/items"` requests `https://staging.example/v1/items` and grants access to `https://staging.example`. If you declare `app App uses [...]`, include `http("https://staging.example")` and any other origin you intend to build for.
 
-`exact check` and every build look first in the process environment, then in `.env.local` and `.env` beside `app.json`. Supply the whole HTTP(S) base, including any path prefix, in the setting. Keep arguments in the endpoint path. The value ships with the app and stays fixed until you rebuild. Keep secrets out of it and leave `launch` off.
+`exact check` and every build look first in the process environment, then in the [variant](../../@main/contract/reference/APP-JSON.md#install-a-development-build-beside-the-app) being built, then in `.env.local` and `.env` beside `app.json`. Supply the whole HTTP(S) base, including any path prefix, in the setting. Keep arguments in the endpoint path. The value ships with the app and stays fixed until you rebuild. Keep secrets out of it and leave `launch` off.
 
 ### Read a resource
 
@@ -1252,7 +1384,7 @@ component App:
 - **Tell an ended session from a lost connection.** This server answers 401 with `{"error": "signed_out"}`. The line `refusal "error"` makes that text the `code` that `ended` reads. Ask every resource for it, because the session can end after `opened` was answered. Without `ended` the screen would tell a person who is signed out that the server cannot be reached.
 - A person who loses access while the device has no connection still sees the stored rows, at every launch, until a request reaches the server. Then an answer 401 or 403 to any request with `keep` deletes all stored answers. Do not use `keep` for rows that nobody may see after they lose access.
 - **Put a `when` on a request that the server refuses for some people,** if the resource says `keep`. Each 401 or 403 to it would delete the other stored answers too.
-- **The server can turn `keep` off without a message.** An answer with `Cache-Control: no-store` or `Vary: *` is not stored, and it deletes the one before it. If a launch without a connection shows nothing, look at this header first. If the web page and the server have different origins, the server must name `Vary` in `Access-Control-Expose-Headers`, and `ETag` too for a [`live`](#hold-a-live-request) source. Otherwise the page cannot read them.
+- **The server can turn `keep` off.** An answer with `Cache-Control: no-store` or `Vary: *` is not stored, and it deletes the one before it. The app gets the answer as usual, so nothing on the screen tells. On iOS, macOS and Android, the log of a development build names the source and the header, once for each. A release build says nothing. If a launch without a connection shows no rows, look at this header first. If the web page and the server have different origins, the server must name `Vary` in `Access-Control-Expose-Headers`, and `ETag` too for a [`live`](#hold-a-live-request) source. Otherwise the page cannot read them.
 - **Give every error a status other than 2xx.** An error with status 200 that fits the declared type is an answer like any other, so it replaces the good rows on the device. If the server has to answer so, let it send `no-store`, which deletes the rows and stores nothing.
 - Rows and a `persist` token are stored as plain text, on the web in `localStorage`. A web setting with the scope `window` stays in its tab, so an answer that was asked with one is not stored. An answer that was asked only with a value from that answer is stored.
 - An answer longer than 256 KiB is not stored, and it deletes the one before it. All of them together can take 512 KiB. Past that, the web drops the oldest ones.
@@ -1320,7 +1452,7 @@ component App:
 - `Image` is a built-in record with `src`, `width` and `height`. The two numbers are the picture's own size in pixels, and 0 until it arrives. A `type Image` of your own takes its place, and its source answers JSON.
 - `src` is good only while the resource holds the picture. The memory is freed when the item leaves the list, the `when` turns false or another picture replaces it. Read `src` from the resource in the view, and do not copy it to a `state` or save it.
 - For a list, give the resource only the items on screen. By default each one makes a request, even when it comes back into the list.
-- The picture is decoded away from the thread that draws. On Windows and Linux it can be a PNG, a JPEG or a WebP without animation, and a HEIC or AVIF where the computer has a decoder.
+- The picture is decoded away from the thread that draws. On Windows and Linux it can be a PNG, a JPEG or a WebP without animation, and a HEIC or AVIF where the computer has a decoder. On [Linux](platforms/linux.md#show-heic-and-avif-photos), [Windows](platforms/windows.md#use-a-rust-crate) and [the web](../../@main/modules/AUTHORING.md#decode-pictures-on-the-web), a decoder in one of the app's modules reads the formats that the host cannot. Such a picture can have 8 MiB.
 - A reply that is an SVG, or that the device cannot decode, fails the resource with the code `error`, and one over 16 MiB with `refused`. On Windows and Linux a HEIC or AVIF over 8 MiB also fails with `error`. `failed` and `refresh` work as for any resource.
 - If the app passes a token, clear it at sign-out and empty the list or turn off the resource with `when`.
 - On iOS and macOS, an app with an account partition can leave the token to the data layer. Declare `source thumb(id: string) -> Image`, use `header "Authorization" "Bearer {secret:auth.access_token}"` and call `thumb(id)` for the signed-in account. The data layer refreshes once on a 401. Signing out releases the pictures.
@@ -1677,13 +1809,14 @@ The clauses of a mutation go under it in this order: `queue` or `parallel`, `ref
 - `on failed(e):` runs its actions when the request fails, such as after a lost connection or a 503 status. `then` does not run. So say there that it failed, and set back what the action set before the send, such as a state that turns buttons off. A "could not" message in the action of `then` is not shown after a lost connection. In a chain, where each `then` sends the next request, every mutation needs its own `on failed`. `exact check` names the requests that a person starts and whose failure nothing reads (`lower-unheard-failure`).
 - A server that limits the bytes of a text refuses a longer one every time, so "Try again" does not help. `maxlength` counts UTF-16 code units, and one can take 3 bytes in UTF-8. Set `maxlength` to a third of the limit, or count the bytes of the text that you send.
 
-  Text can grow when the app changes it before the send. Set `maxlength` to a sixth of the limit for `toUpperCase`, a ninth for `foldAccents` or `normalize`, and a 33rd for `normalize` with `"NFKC"` or `"NFKD"`. If the app makes several of these changes, use the smallest fraction. To count the bytes instead, pass the changed text to this function:
+  Text can grow when the app changes it before the send. Set `maxlength` to a sixth of the limit for `toUpperCase`, a ninth for `foldAccents`, `foldLatinAccents` or `normalize`, and a 33rd for `normalize` with `"NFKC"` or `"NFKD"`. If the app makes several of these changes, use the smallest fraction. To count the bytes instead, pass the changed text to this function:
 
   ```text
   fn byteLength(text: string) -> number = 2 * encodeURIComponent(text).replaceAll("%", "").length - encodeURIComponent(text).length
   ```
 
   A generated client can write the limit after a field, as in `title: string, // 1 to 120 bytes.`. `exact check` then names each field whose typed text can pass that limit (`lower-byte-bound`).
+- **Hold a write until what it sends is there.** A resource can wait with `when opened.scope != ""`, but a `send` cannot. A person who presses before `opened` has answered sends an empty `scope`, and the server refuses it. Disable the button until then: `disabled=(opened.scope == "" || pending(saved))`.
 - The mutation keeps its last reply while a new request is in flight. Test `pending(saved)` before an action or a timer reads the reply.
 - By default, a second `send` replaces the request that is in flight, and one path through an action can send that mutation only once (`analyze-send-twice`). `mutation saved as shape Reply queue` sends requests one at a time in order, and `mutation saved as shape Reply parallel` runs sends together without cancelling earlier ones; both are exempt from `analyze-send-twice`. A `queue` keeps the sends that wait in memory only: they are lost when the app quits or its page closes. Keep a write that must not be lost in a [`persist`](data.md#save-a-small-value) state until the server has it, as [Send text as a person types](data.md#send-text-as-a-person-types) does.
 - When several rows send one `parallel` mutation, add a key to each send: `send archived = archive(id) key=id`. `pending(archived, id)` is then true only for the rows that are waiting, and `on failed(e, id):` receives the key of the send that failed. The key is not part of the request.
@@ -1942,7 +2075,7 @@ component Note:
 
 A keyed child owns its state and timers until its key changes or it leaves the view. A child with local state can use `after`, `every`, `every(frame)` or `change`, without scheduling options. It cannot also own a mutation or a data resource. If the compiler refuses the component frame, keep the task in the parent with `key=selected` and put the display inside `for id in [selected] key=id:`.
 
-A keyed `for` row can call a timed child directly in a `column` or a virtualized list, if the child declares a `state`. Without one, the compiler refuses the call (`syntax-child-request-place`), so add a state even if nothing reads it. For a non-virtualized list, set `listStyle="none"` and wrap the call in a `column`, `row` or `view` so the child can keep its own frame. Windows refuses that list style. Use a `column` or a virtualized list when targeting all six hosts.
+A keyed `for` row can call a timed child directly in a `column` or a virtualized list, if the child declares a `state`. Without one, the compiler refuses the call (`syntax-child-request-place`), so add a state even if nothing reads it. For a non-virtualized list, set `listStyle="none"` and wrap the call in a `column`, `row` or `view` so the child can keep its own frame.
 
 Moving a row or editing a prop preserves a `mount` deadline. Removing the row cancels its timer. In a virtualized list, native hosts discard the timer with the row's state when it leaves the mounted window. Scrolling back starts a fresh timer. On the web, stateful rows keep their state and timers offscreen.
 
@@ -1950,7 +2083,7 @@ A row can follow a value from its parent. In `task follow key=selected:` with th
 
 A `change` task does not run in the same step as the action that changed its key. The app runs it right after. In a test, write `clock settle` after the `tap`, because [`clock data`](testing.md) lands replies and runs no timers.
 
-`every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A `mount` task starts at launch or when its arm appears. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
+`every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. `change(action)` calls it when the task starts and again after the value of `key=` changes. To do nothing the first time, let the action compare the key with a state that holds the last one it handled. A `mount` task starts at launch or when its arm appears. `when cond` runs the task only while the condition is true, so you start and stop it with a state. A task holds one timer: for two `after` lines, write two tasks.
 
 ```contract
 component App:
@@ -2043,7 +2176,26 @@ The visit goes on while the page is covered. Its state, scroll position and the 
 
 `firstDayOfWeek` is the day that starts the person’s week, from 1 for Monday to 7 for Sunday, as in Temporal’s `dayOfWeek`. On iOS, macOS and Windows it follows the region and the person’s own choice in system settings. Android, Linux and the web follow `formatLocale` (7 in `en-US` and 1 in `de-DE`), and a browser that does not report week data gives 7. On Android 14 and later, `formatLocale` includes the person’s own choice.
 
-`formatLocale` is the locale for dates and numbers, such as `en-US`. On iOS, macOS, Android and Linux it includes `hc-h23` or `hc-h12` when the person chose 24- or 12-hour time and the locale has the other: `en-US-u-hc-h23` on a phone in the United States that is set to 24-hour time. On Linux the locale is that of `LC_TIME`, and the choice is GNOME’s time format setting. Windows and the web do not tell this choice. A macOS app with an account [collection](data.md) tells it only when the app has [translated text](#translated-text).
+On iOS and macOS, an open account [collection](data.md) follows midnight, clock corrections, time zone changes and regional settings. The locale and first weekday change together. On iOS the scene also checks the settings when it becomes active.
+
+To keep a date selected as the week moves, store the date and derive the start of the week. January 5, 1970 was a Monday. Count days from that Monday and wrap the distance back to the first weekday into the range 0 to 6.
+
+```contract
+component App:
+  state selected = "2027-01-03"
+  resource time = exactTime()
+  derive days = calendarDiff("1970-01-05", selected, "days") ?? 0
+  derive back = ((days + 1 - time.firstDayOfWeek) % 7 + 7) % 7
+  derive start = calendarAdd(selected, -back, "days") ?? selected
+  view:
+    column:
+      text start testId="week"
+      text selected testId="selected"
+```
+
+With Sunday first, the week starts on January 3, 2027. Switching to Germany or choosing Monday in the US moves the start to December 28, 2026. Both cases leave January 3 selected.
+
+`formatLocale` is the locale for dates and numbers, such as `en-US`. On iOS, macOS, Android and Linux it includes `hc-h23` or `hc-h12` when the person chose 24- or 12-hour time and the locale has the other: `en-US-u-hc-h23` on a phone in the United States that is set to 24-hour time. On Linux the locale is that of `LC_TIME`, and the choice is GNOME’s time format setting. Windows and the web do not tell this choice.
 
 `direction` is `"rtl"` while the app shows a [strings table](#translated-text) of a language that reads right to left, and `"ltr"` otherwise. Rows and text alignment mirror without it. Read it for what the layout cannot turn, such as an arrow: `text (time.direction == "rtl" ? "←" : "→")`.
 

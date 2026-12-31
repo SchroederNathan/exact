@@ -451,7 +451,7 @@ fn an_inline_reader_sends_its_veto_before_the_first_link() {
         r#"component App
   state last = ""
   action went(e: FrameNavigation)
-    last = e.destination
+    last = e.navigationType + " " + e.destination
     preventDefault()
   action tapped(e: MouseEvent)
     last = e.defaultPrevented ? "stale" : "fresh"
@@ -482,13 +482,32 @@ component Reader(onLink: action(FrameNavigation))
     let report = "1\n0\nabout:blank\nhttps://example.com/\n\n\n\ndata:text/html,Hello";
     assert!(session.native_event(rev, id, generation, event, report.into(), 1));
     session.take_and_acknowledge_delta().unwrap();
+    let expected = if cfg!(exact_android_frame_forms) {
+        "push https://example.com/"
+    } else {
+        " https://example.com/"
+    };
     assert!(session
         .snapshot()
         .tables()
         .sides
         .texts
         .values()
-        .any(|(_, text)| text == "https://example.com/"));
+        .any(|(_, text)| text == expected));
+    #[cfg(exact_android_frame_forms)]
+    {
+        let form = "1\n8\nabout:blank\nhttps://example.com/send\n\n\n\ndata:text/html,Hello";
+        let rev = session.snapshot().header.revision;
+        assert!(session.native_event(rev, id, generation, event, form.into(), 2));
+        session.take_and_acknowledge_delta().unwrap();
+        assert!(session
+            .snapshot()
+            .tables()
+            .sides
+            .texts
+            .values()
+            .any(|(_, text)| text == "form https://example.com/send"));
+    }
     press(&mut session, 2);
     session.take_and_acknowledge_delta();
     let fresh = session
@@ -505,4 +524,78 @@ component Reader(onLink: action(FrameNavigation))
     let rev = session.snapshot().header.revision;
     assert!(session.native_event(rev, id, generation, event, report.into(), 4));
     assert!(!session.engine.take_prevented());
+}
+
+#[cfg(all(exact_native, exact_android_frames))]
+#[test]
+fn a_web_page_can_approve_one_destination_after_a_redirect() {
+    let plan = contract::compile(
+        r#"component App
+  state last = ""
+  action went(e: FrameNavigation)
+    preventDefault()
+    last = e.navigationType
+    if e.destination == "https://example.com/end"
+      navigate("tab", e.destination)
+  view
+    column
+      iframe id="tab" src="https://example.com/" sandbox="" navigate=went height=200
+      text last
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    let bytes = session.take_and_acknowledge_delta().unwrap();
+    let at = bytes.windows(4).position(|tag| tag == b"EXWF").unwrap();
+    let id = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+    assert_eq!(bytes[at + 8], 68);
+    assert_eq!(bytes[at + 13 + "https://example.com/".len() + 8], 2);
+    for (bits, kind, path) in [(16, "automatic", "other"), (32, "redirect", "end")] {
+        let rev = session.snapshot().header.revision;
+        let generation = session.snapshot().item(id).unwrap().node.generation;
+        let event = exact_scene::NativeEvent::Navigate as u32;
+        let report = format!("1\n{bits}\nhttps://example.com/\nhttps://example.com/{path}\n\n\n\nhttps://example.com/");
+        assert!(session.native_event(rev, id, generation, event, report, 1));
+        let mut sent = Vec::new();
+        while let Some(bytes) = session.take_and_acknowledge_delta() {
+            sent.extend(bytes);
+        }
+        let texts = &session.snapshot().tables().sides.texts;
+        assert!(texts.values().any(|(_, text)| text == kind));
+        assert_eq!(sent.windows(4).any(|tag| tag == b"EXWR"), path == "end");
+    }
+}
+
+#[cfg(all(exact_native, exact_android_frames))]
+#[test]
+fn an_inline_reader_opts_in_to_automatic_attempts_before_loading() {
+    let plan = contract::compile(
+        r#"component App
+  state last = ""
+  action went(e: FrameNavigation)
+    preventDefault()
+    last = e.navigationType + " " + e.destination
+  view
+    column
+      iframe src="data:text/html,Hello" sandbox="" navigate=went -exact-navigation="all" height=120
+      text last
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    let bytes = session.take_and_acknowledge_delta().unwrap();
+    let at = bytes.windows(4).position(|tag| tag == b"EXWF").unwrap();
+    let id = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+    assert_eq!(bytes[at + 13 + "data:text/html,Hello".len() + 8], 6);
+    let rev = session.snapshot().header.revision;
+    let generation = session.snapshot().item(id).unwrap().node.generation;
+    let event = exact_scene::NativeEvent::Navigate as u32;
+    let report = "1\n16\nabout:blank\nhttps://example.com/\n\n\n\ndata:text/html,Hello";
+    assert!(session.native_event(rev, id, generation, event, report.into(), 1));
+    let bytes = session.take_and_acknowledge_delta().unwrap();
+    assert!(!bytes.windows(4).any(|tag| tag == b"EXWR"));
+    let texts = &session.snapshot().tables().sides.texts;
+    assert!(texts
+        .values()
+        .any(|(_, text)| text == "automatic https://example.com/"));
 }

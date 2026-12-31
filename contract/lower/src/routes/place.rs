@@ -223,7 +223,7 @@ impl NavPlace {
         if has("navigationKey") && has("navigationBack") && !root {
             return err(
                 "lower-route-place",
-                "`navigationKey` with `navigationBack` marks a navigation root, which must be the app view's first element, outside any wrapper, branch or existing navigation root. Move the pair onto that first element and put the keyed screens directly inside it or its linked tabpanels (`contract vocab navigation-stack`)",
+                "`navigationKey` with `navigationBack` marks a navigation root, which must be the app view's first element, outside any wrapper, branch or existing navigation root. Move the pair onto that first element and put the keyed screens directly inside it or its linked tabpanels (`contract vocab navigation-stack`). To show a sign-in form before the app, make the form a route and give the other routes a guard, `when signedIn else redirect login` (`contract vocab guard`, docs/site/pages/sign-in.md)",
                 attrs.iter().find(|a| a.name == "navigationBack").unwrap().span,
             );
         }

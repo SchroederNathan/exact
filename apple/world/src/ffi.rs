@@ -4,8 +4,8 @@
 //! Zero process-global state: every handle is heap-allocated and owned exclusively
 //! by the mounting `WorldView` until `exact_world_close` reclaims it. All frame
 //! execution runs through `exact-game-mount` + `exact-game-host` + `HostLayer`.
-//! No call here waits for the frame thread. `exact_world_mount` is defined by
-//! the app's world table ([`crate::world_table`]) over [`mount_c`].
+//! Only the optional model worker waits for a picture. The app defines
+//! `exact_world_mount` with its world table ([`crate::world_table`]) over [`mount_c`].
 
 use crate::host::Status;
 #[cfg(feature = "surface")]
@@ -343,6 +343,9 @@ macro_rules! live_world {
         }
     )+};
 }
+
+#[cfg(feature = "models")]
+pub mod models;
 
 // SAFETY: The caller supplies a non-null buffer writable for `capacity` elements
 // that does not overlap the session's output.

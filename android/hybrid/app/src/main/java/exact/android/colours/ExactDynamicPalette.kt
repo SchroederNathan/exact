@@ -201,6 +201,9 @@ class ExactThemeState : WindowScheme() {
         palette = next
     }
 
+    /** The palette of the scene on screen. Another one is another array. */
+    internal val roles: IntArray get() = palette
+
     internal fun primaryArgb(dark: Boolean): Int = palette[if (dark) ExactDynamicPalette.ROLES_PER_SCHEME else 0]
 
     fun surfaceArgb(dark: Boolean): Int =

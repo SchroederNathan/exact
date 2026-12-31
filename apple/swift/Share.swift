@@ -102,7 +102,7 @@ extension AppleShareDecoder {
     if let view = host.mountedPictureView(id, in: window) {
       guard pictureReady(view) else { return nil }
       anchor = (view, nil)
-      render = { renderSharePicture(view) }
+      render = { renderSharePicture(view, host.drawnPicture(id, view)) }
       return
     }
     guard host.views[id] == nil, let scene = host.snapshot,
@@ -119,14 +119,17 @@ extension AppleShareDecoder {
     )
     .filter { !$0.isHidden && $0.opacity > 0 }
     .sorted { $0.zPosition < $1.zPosition }
-    guard !layers.isEmpty,
+    let scale = parent.traitCollection.displayScale
+    let drawn = host.drawnPicture(id, frame.size, scale, whole: false)
+    guard drawn != nil || !layers.isEmpty,
       layers.allSatisfy({ ($0.delegate as? UIView).map(pictureReady) ?? true })
     else { return nil }
     anchor = (parent, frame)
     render = {
       let format = UIGraphicsImageRendererFormat.preferred()
-      format.scale = parent.traitCollection.displayScale
+      format.scale = scale
       return UIGraphicsImageRenderer(bounds: frame, format: format).image { output in
+        drawn?.draw(at: frame.origin)
         for layer in layers { draw(layer, in: output.cgContext) }
       }
     }

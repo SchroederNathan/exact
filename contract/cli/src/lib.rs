@@ -89,7 +89,7 @@ mod image_sources;
 mod map;
 mod scrolling;
 mod search_controls;
-pub use scrolling::target_links;
+pub use scrolling::{target_links, written_name};
 mod app_icons;
 mod midi;
 mod module_events;
@@ -169,12 +169,14 @@ pub use contract_types::strings::Strings;
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_data_seam::DataSource;
 pub use image_sources::{needs_network_source, uses_image_data};
+#[cfg(feature = "exact-delivery")]
+pub use manifest::delivery_bootstrap;
 pub use manifest::{
-    admit_external_paths, external_paths, separate_routes, shared_urls_refusal, web_auth, Activity,
-    AlternateIcon, AuthManifest, CapturedManifest, CarAppService, Configuration, EntityKind,
-    EventStream, LauncherIcons, LiveUpdate, Manifest, Parameter, ResolvedStream, StreamRefusal,
-    TooltipPlacement, TooltipSettings, WatchEntry, WebAuth, Widget, RELEASED_ICONS, WEB_FIX,
-    WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
+    admit_external_paths, apply_variant, delivery_file, external_paths, for_variant, macos_name,
+    separate_routes, variant, web_auth, Activity, AlternateIcon, AuthManifest, CapturedManifest,
+    CarAppService, Configuration, EntityKind, EventStream, LauncherIcons, LiveUpdate, Manifest,
+    Parameter, ResolvedStream, StreamRefusal, TooltipPlacement, TooltipSettings, WatchEntry,
+    WebAuth, Widget, RELEASED_ICONS, VARIANT, WEB_FIX, WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
 };
 pub use map::{
     binding_declarations, by_message, cache_only_image, compile_path_mapped_inline,
@@ -1195,8 +1197,8 @@ pub(crate) use bake_lint::lint_at;
 mod module_targets;
 pub use module_targets::{
     admit_saved_web_plan, binds_dialog, closes_bound_dialog, module_plan_map,
-    package_admission_path, reached_module_slices, saved_package_admission, saved_surface_calls,
-    web_package_bindings, MODULE_TARGETS,
+    package_admission_path, presenting_sources, reached_module_slices, saved_package_admission,
+    saved_surface_calls, uses_view_prop, web_package_bindings, MODULE_TARGETS,
 };
 
 /// Check the reached package declarations for the build's target; the web

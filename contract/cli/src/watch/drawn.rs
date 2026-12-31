@@ -398,6 +398,11 @@ component A:
             ("image \"symbol:\"", 10, "symbol:heart.fill"),
             ("scroll\n  text \"a\"", 10, "scrolls the whole view"),
             ("column class=Loud", 2, "`color` on `column`"),
+            (
+                "view -exact-view-that-fits=\"horizontal\"\n  text \"a\"\n  text \"b\"",
+                10,
+                "`-exact-view-that-fits` on `view`",
+            ),
             ("text \"a\" padding=4", 10, "on a `column` around the text"),
             (
                 "text \"a\" display=(on ? \"none\" : \"block\")",

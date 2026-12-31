@@ -44,14 +44,18 @@ final class MotionHost: NSObject {
     let generation: UInt32
     var parentId: Int64
     var runToken: UInt64
-    let attachedAt: CFTimeInterval
+    /// Where the tracks were placed on the device's clock, which can be in the future.
+    var attachedAt: CFTimeInterval
+    /// When this run starts on the session's clock. `lastStart` forgets a start that was cleared.
+    let start: UInt32?
+    var lastStart: UInt32?
     var lastWire: String
     var enterSpecs: [MotionAnimSpec]
     var exitSpecs: [MotionAnimSpec]
     var keys: [String] = []
     var completedSpecs: Set<Int> = []
     var pendingDelayedSpecs: Set<Int> = []
-    // Every spec starts at attachedAt until it resumes from a pause.
+    // Every spec starts with its run until it resumes from a pause at a time of its own.
     var specStartTimes: [Int: CFTimeInterval] = [:]
     var pausedTimes: [Int: Double] = [:]
     var committedPose = MotionPose()
@@ -84,6 +88,7 @@ final class MotionHost: NSObject {
   var appliedInputs = 0
   var pressStates: [UInt32: PressState] = [:]
   let timelines = ScrollTimelines()
+  private let animationClock = AnimationClock()
   private var animStates: [UInt32: AnimState] = [:]
   private struct ExitLayer {
     let layer: CALayer
@@ -125,6 +130,7 @@ final class MotionHost: NSObject {
     }
     let host = MotionHost()
     host.session = view
+    host.animationClock.attach(view)
     objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
@@ -140,6 +146,7 @@ final class MotionHost: NSObject {
       }
     }
     host.timelines.detach()
+    host.animationClock.detach()
     host.activeGhosts.removeAll()
     host.pressStates.removeAll()
     host.animStates.removeAll()
@@ -672,6 +679,17 @@ final class MotionHost: NSObject {
     SharedPress.refresh(self, on: session, animated: true)
   }
 
+  /// Sleep moves the session's clock against the device's, so nothing keeps this result.
+  private func begin(_ state: AnimState, at now: CFTimeInterval) -> CFTimeInterval {
+    state.start.map { animationClock.start($0, at: now) } ?? state.attachedAt
+  }
+
+  /// Places the animations with a start again if the device slept.
+  func followClock() {
+    guard let session else { return }
+    for (id, state) in animStates where state.start != nil { syncKeyframes(id, on: session) }
+  }
+
   private func flushElapsedEnterSpecs(
     for id: UInt32, on session: SessionView, reapplyPress: Bool = true
   ) {
@@ -682,7 +700,7 @@ final class MotionHost: NSObject {
       let active = spec.activeDuration
       guard active.isFinite else { continue }
       let endSec = max(Double(spec.delayMs) / 1000 + active, 0)
-      let start = state.specStartTimes[idx] ?? state.attachedAt
+      let start = state.specStartTimes[idx] ?? begin(state, at: now)
       if now >= start + endSec {
         handleEnterSpecCompleted(
           nodeId: id, specIndex: idx, runToken: state.runToken, reapplyPress: reapplyPress
@@ -845,15 +863,21 @@ final class MotionHost: NSObject {
       : state.completedSpecs.contains(index)
   }
 
+  /// Before a future start, a negative delay makes the animation active from the delay on, as
+  /// Core Animation plays it.
+  private func pausedProgress(_ spec: MotionAnimSpec, at time: Double) -> Double? {
+    Self.directedProgress(spec, atLocalTime: time, earliest: -.infinity)
+  }
+
   private func committedPose(for state: AnimState, basis: KeyframeBasis) -> MotionPose {
     var pose = MotionPose()
     for (idx, spec) in state.enterSpecs.enumerated() where !spec.stops.isEmpty {
       let progress: Double
       let before: Bool
       if spec.paused {
-        guard let paused = Self.directedProgress(spec, atLocalTime: state.pausedTimes[idx] ?? 0)
-        else { continue }
-        before = spec.beforeFlag(at: state.pausedTimes[idx] ?? 0)
+        let time = state.pausedTimes[idx] ?? 0
+        guard let paused = pausedProgress(spec, at: time) else { continue }
+        before = spec.beforeFlag(at: time, earliest: -.infinity)
         progress = paused
       } else if completed(spec, at: idx, in: state) {
         guard spec.fillsAfter else { continue }
@@ -961,7 +985,7 @@ final class MotionHost: NSObject {
   ) -> Bool {
     if spec.stops.isEmpty { return false }
     if spec.paused {
-      return Self.directedProgress(spec, atLocalTime: state.pausedTimes[idx] ?? 0.0) != nil
+      return pausedProgress(spec, at: state.pausedTimes[idx] ?? 0) != nil
     }
     return state.completedSpecs.contains(idx) && spec.fillsAfter
   }
@@ -1053,11 +1077,12 @@ final class MotionHost: NSObject {
 
   private func syncKeyframes(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot,
-      snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil
+      let row: ExactSceneKeyframeAnim = snapshot.row(id, .keyframeanim)
     else {
       retireKeyframes(id, departing: false, on: session)
       return
     }
+    let start = row.flags & MotionAnimFlag.hasStart != 0 ? row.start : nil
     let wire = stringBytes {
       exact_snapshot_side_text(snapshot.raw, SceneTable.keyframeanim.rawValue, UInt64(id), $0)
     }
@@ -1150,7 +1175,10 @@ final class MotionHost: NSObject {
       case .completedImmediately:
         state.completedSpecs.insert(idx)
         holdsPose = spec.fillsAfter
-      case .paused, .none:
+      case .paused:
+        if start != nil { state.pausedTimes[idx] = time }
+        return false
+      case .none:
         return false
       }
       if holdsPose && !state.superseded.isEmpty {
@@ -1173,15 +1201,23 @@ final class MotionHost: NSObject {
             Self.sameSpecIgnoringPaused($0, $1)
           })
 
+      // Clearing the start leaves this run in place. Setting it again starts another run.
+      let sameStart = start == nil || start == existing.lastStart
+      existing.lastStart = start
       // A view can gain or lose a sibling paint layer without starting a new entry.
-      if existing.generation == gen, existing.lastViewLayerId == viewLayerId,
+      if sameStart, existing.generation == gen, existing.lastViewLayerId == viewLayerId,
         view != nil || paintUnchanged, sameSpecsModuloPaused, existing.reducedMotion == reduced
       {
         // A list track includes the box's own transform in every sample.
         let recompose =
           (!wireUnchanged || existing.lastRestingTransform != resting)
           && enterSpecs.contains { !$0.transforms.isEmpty }
-        let reattachRunning = recompose || !paintUnchanged || !sizeUnchanged || !schemeUnchanged
+        // Two readings of an unmoved clock differ by much less than this.
+        let placed = begin(existing, at: CACurrentMediaTime())
+        let clockMoved = abs(placed - existing.attachedAt) > 0.005
+        if clockMoved { existing.attachedAt = placed }
+        let reattachRunning =
+          recompose || clockMoved || !paintUnchanged || !sizeUnchanged || !schemeUnchanged
         existing.lastPaintLayerId = paintLayerId
         existing.lastSize = size
         existing.isDark = isDark
@@ -1225,6 +1261,11 @@ final class MotionHost: NSObject {
           if let primaryBg = paintLayer ?? view?.layer {
             let layers = targetLayers()
             let now = CACurrentMediaTime()
+            let begun = begin(existing, at: now)
+            func elapsed(_ idx: Int) -> Double {
+              let time = now - (existing.specStartTimes[idx] ?? begun)
+              return existing.start == nil ? max(time, 0) : time
+            }
             let oldSpecs = existing.enterSpecs
             existing.enterSpecs = enterSpecs
             if reattachRunning {
@@ -1241,8 +1282,7 @@ final class MotionHost: NSObject {
             for (idx, newSpec) in enterSpecs.enumerated() {
               let oldSpec = oldSpecs[idx]
               if !oldSpec.paused && newSpec.paused {
-                let elapsed = max(now - (existing.specStartTimes[idx] ?? existing.attachedAt), 0.0)
-                existing.pausedTimes[idx] = elapsed
+                existing.pausedTimes[idx] = elapsed(idx)
                 existing.pendingDelayedSpecs.remove(idx)
                 clearSupersededIfNotOverridden(specIndex: idx, spec: newSpec, in: &existing)
                 if !reattachRunning {
@@ -1253,13 +1293,12 @@ final class MotionHost: NSObject {
                   existing.keys.removeAll { $0.hasPrefix(prefix) }
                 }
               } else if oldSpec.paused && !newSpec.paused {
-                let resumedAt = existing.pausedTimes.removeValue(forKey: idx) ?? 0.0
-                existing.specStartTimes[idx] = now - resumedAt
-                toAttach.append((idx, resumedAt))
+                let pausedAt = existing.pausedTimes.removeValue(forKey: idx) ?? 0.0
+                if start == nil { existing.specStartTimes[idx] = now - pausedAt }
+                toAttach.append((idx, elapsed(idx)))
               } else if reattachRunning && !newSpec.paused && !existing.completedSpecs.contains(idx)
               {
-                let elapsed = max(now - (existing.specStartTimes[idx] ?? existing.attachedAt), 0.0)
-                toAttach.append((idx, elapsed))
+                toAttach.append((idx, elapsed(idx)))
               }
             }
 
@@ -1300,9 +1339,12 @@ final class MotionHost: NSObject {
       clearEnterAnimations(existing, id: id, on: session)
     }
 
+    let now = CACurrentMediaTime()
+    let attachedAt = start.map { animationClock.start($0, at: now) } ?? now
     var state = AnimState(
       generation: gen, parentId: parentId, runToken: nextRunToken,
-      attachedAt: CACurrentMediaTime(), lastWire: wire, enterSpecs: enterSpecs,
+      attachedAt: attachedAt, start: start, lastStart: start, lastWire: wire,
+      enterSpecs: enterSpecs,
       exitSpecs: exitSpecs, hasPercentTranslate: hasPct, hasBackgroundTrack: hasBgTrack,
       lastSize: size, lastViewLayerId: viewLayerId, lastPaintLayerId: paintLayerId,
       lastRestingEffect: restEffect, lastRestingBg: restBgPair, lastRestingTransform: resting,
@@ -1319,7 +1361,8 @@ final class MotionHost: NSObject {
       let background = restingBackgroundColor(for: id, view: view, on: session)
       for idx in enterSpecs.indices {
         _ = attach(
-          idx, at: 0, to: &state, layers: layers, backgroundLayer: primaryBg,
+          idx, at: now - attachedAt, to: &state, layers: layers,
+          backgroundLayer: primaryBg,
           basis: rest, background: background)
       }
     }

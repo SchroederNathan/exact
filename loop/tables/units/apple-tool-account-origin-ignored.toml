@@ -5,7 +5,7 @@ budget_ms = 600000
 builds = "Builds the account-origin unit's Rust archive through the device recipe's wrapper snapshot in the row's own compiler directory, and links the account fixture for development and release and Hello for release under private Simulator names."
 
 prebuilt = ["cache:apple-simulator"]
-exclusive = ["cache:apple-account-origin"]
+exclusive = ["cache:apple-account-origin", "build:apple-session"]
 
 gate = false
 platform = "macos"

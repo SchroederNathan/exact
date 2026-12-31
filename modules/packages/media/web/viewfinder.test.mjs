@@ -142,14 +142,18 @@ component App:
 const reporting = `use Viewfinder as camera-view, CameraReport, CameraFormat from "@exact/media"
 
 component App:
+  state rate = 10
   state formats: CameraFormat[] = []
   state report = ""
+  action slower:
+    rate = 5
   action describe(info: CameraReport):
     formats = info.capabilities.formats
     report = \`\${info.settings.width}/\${info.settings.height}/\${info.settings.frameRate ?? 0}/\${info.capabilities.frameRate?.min ?? 0}/\${info.capabilities.frameRate?.max ?? 0}/\${info.settings.facingMode ?? "unknown"}\`
   view:
     column:
-      camera-view settingschange=describe width=320 height=240
+      camera-view frameRate=rate settingschange=describe width=320 height=240
+      button "Slower" press=slower
       text report
       text \`formats: \${formats.length}\`
 `;
@@ -545,7 +549,7 @@ test.each(engines)('%s: a page without HTTPS says so in the view and in the phot
 test('takePhoto without the view opens a camera of its own and links nothing of the view', async () => {
   expect(scripts('app').map(path => path.split('/').pop())).toEqual(['camera.mjs', 'viewfinder.mjs']);
   const plain = scripts('timed').find(path => path.endsWith('/viewfinder.mjs'));
-  expect(readFileSync(join(work, 'timed-site', plain), 'utf8')).not.toContain('getCapabilities');
+  expect(readFileSync(join(work, 'timed-site', plain), 'utf8')).not.toMatch(/getCapabilities|applyConstraints/);
   const [camera, ...others] = scripts('still');
   expect(others).toEqual([]);
   expect(readFileSync(join(work, 'still-site', camera), 'utf8')).not.toMatch(/finder/i);
@@ -564,17 +568,23 @@ test('the live camera reports the track settings and frame rate limits again aft
     const page = await browser.newPage();
     await page.goto(server.url.href);
     await page.locator('video').click();
-    for (const width of [null, 320]) {
-      const expected = await page.evaluate(async width => {
+    async function checkReport(rate, width) {
+      const expected = await page.evaluate(async ({rate, width}) => {
         const video = document.querySelector('video');
         if (!video.videoWidth) await new Promise(resolve => video.addEventListener('playing', resolve, {once: true}));
         const [track] = video.srcObject.getVideoTracks();
         if (width) await track.applyConstraints({width: {exact: width}});
         const settings = track.getSettings(), range = track.getCapabilities().frameRate;
-        return [settings.width, settings.height, settings.frameRate, range.min, range.max, settings.facingMode ?? 'unknown'].join('/');
-      }, width);
+        return [settings.width, settings.height, rate ?? settings.frameRate, range.min, range.max, settings.facingMode ?? 'unknown'].join('/');
+      }, {rate, width});
       await page.getByText(expected, {exact: true}).waitFor({timeout: 3000});
+      if (rate) expect(await page.locator('video').evaluate(video =>
+        video.srcObject.getVideoTracks()[0].getSettings().frameRate)).toBe(rate);
     }
+    await checkReport(10);
+    await page.getByText('Slower').click();
+    await checkReport(5);
+    await checkReport(null, 320);
   } finally {
     await browser.close();
   }

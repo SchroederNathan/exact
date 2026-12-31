@@ -32,11 +32,16 @@ impl CoreLayoutDriver {
                 continue;
             }
             let label = match &*option.text {
-                "" => self.reservations.get(child).map_or("", |s| s.as_ref()),
-                text => text.split("\t\n").next().unwrap_or_default(),
+                // An empty title falls back to the option value, which keeps its case.
+                "" => self
+                    .reservations
+                    .get(child)
+                    .map_or("", |s| s.as_ref())
+                    .into(),
+                text => option.cased(text.split("\t\n").next().unwrap_or_default()),
             };
             if !label.is_empty() {
-                labels.push_str(label);
+                labels.push_str(&label);
                 labels.push('\n');
             }
         }

@@ -1245,3 +1245,39 @@ component App:
         "1"
     );
 }
+
+#[test]
+fn a_page_turn_changes_only_the_edges_of_each_band() {
+    let source = r#"component App:
+  state shown = 10
+  action show(page: number):
+    shown = page
+  view:
+    scroll display="flex" flex-direction="row" overflow-x="scroll" overflow-y="hidden" scroll-snap-type="x mandatory" width=240 height=120:
+      for i in range(PAGES) key=i:
+        column width=240 flex-shrink=0 scroll-snap-align="start":
+          if i >= shown - 1 && i <= shown + 1:
+            text `Day ${i}`
+          else:
+            if i >= shown - 6 && i <= shown + 6:
+              text "Loading"
+            else:
+              box height=20
+"#;
+    let counts = [24, 240].map(|pages| {
+        let mut pair = sessions(&source.replace("PAGES", &pages.to_string()));
+        let bindings = |s: &Session| s.core.table_work().read().bindings_run;
+        let before = bindings(&pair[0]);
+        step(&mut pair, 0, &[Value::Number(11.)]);
+        let turn = bindings(&pair[0]) - before;
+        for page in [10., 0., 23., 10.5, 120., 9.] {
+            step(&mut pair, 0, &[Value::Number(page)]);
+        }
+        turn
+    });
+    assert_eq!(counts, [37, 37]);
+
+    // Fractional keys can cross an integer boundary too.
+    let mut pair = sessions(&source.replace("range(PAGES)", "[8.5, 9.5, 11.5, 16.5]"));
+    step(&mut pair, 0, &[Value::Number(11.)]);
+}

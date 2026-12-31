@@ -21,7 +21,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 98] {
+) -> [(PathBuf, &'static str, bool); 99] {
     [
         (
             "late_width_reader",
@@ -188,6 +188,12 @@ pub fn viewport_seeds(
             "previous.minY != newValue.minY",
             "true",
             "bottom clearance invalidated the large title",
+        ),
+        (
+            "title_on_moved_page",
+            "to: insetOwner).y ?? 0 > 0",
+            "to: insetOwner).y ?? 0 < 0",
+            "a list in a page that moved clipped the large title",
         ),
         (
             "title_on_sibling",

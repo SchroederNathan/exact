@@ -1,0 +1,25 @@
+use loginItem, setLoginItem, LoginItem from "@exact/login-item"
+
+type Note = { id: string, title: string }
+
+collection notes: Note key id origin:
+  order (id)
+
+component Notes:
+  resource login = loginItem() as shape LoginItem
+  mutation saved as shape LoginItem
+  action toggle:
+    send saved = setLoginItem(enabled=!login.enabled)
+  action add:
+    write notes.add(Note(title="Tea"))
+  view:
+    column gap=8:
+      if current(login):
+        text `status ${login.status}`
+        text (login.launchedAtLogin ? "by the login" : "by hand")
+        button "Open at login" aria-checked=login.enabled press=toggle
+      button "Add a note" press=add
+      list virtualized=true height=200 estimated-item-height=48:
+        for n in notes:
+          row height=48:
+            text n.title

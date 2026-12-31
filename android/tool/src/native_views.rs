@@ -506,6 +506,11 @@ pub(crate) fn stage_or_check_with_cleartext(
     // An app that calls nothing in its `app.ts` ships without the bytecode.
     let module = module.filter(|_| exact_core_plan::has_app_sources(plan));
     let app_code_present = crate::app_code::uses_any(app, plan);
+    let app_code_manifest = if app_code_present {
+        crate::app_code::manifest_contributions(app, &config)?
+    } else {
+        Vec::new()
+    };
     let app_code_sends = crate::app_code::sends_http(app, &config);
     if offline {
         network::check_offline_with_app_code(plan, module, app_code_present, app_code_sends)?;
@@ -540,6 +545,7 @@ pub(crate) fn stage_or_check_with_cleartext(
         || messaging
         || catalog.is_some()
         || wear.is_some()
+        || !app_code_manifest.is_empty()
         || (out.is_some() && plan.locales.len() > 1);
     let linked = !(routes.is_empty() && web.is_empty());
     if !has_account && !has_views && !has_local && !linked && !needs_activity && !tabs {
@@ -599,14 +605,21 @@ pub(crate) fn stage_or_check_with_cleartext(
             }
             media_linked = true;
             let (schema, asked) = granted(plan, id, &root)?;
-            let reports = if let Some(view) = schema.views.first() {
+            let (reports, rate) = if let Some(view) = schema.views.first() {
                 let tag = local::view_tag(id, &view.name);
                 views.push_str(&format!("            \"{tag}\" to exact.modules.exact_media.photo.viewfinder(context),\n"));
-                exact_core_plan::native_tables::handles_view_event(plan, &tag, "settingschange")
+                (
+                    exact_core_plan::native_tables::handles_view_event(
+                        plan,
+                        &tag,
+                        "settingschange",
+                    ),
+                    contract::uses_view_prop(plan, &tag, "frameRate"),
+                )
             } else {
-                false
+                (false, false)
             };
-            let staged = media::stage(id, &schema, &asked, dir, reports)?;
+            let staged = media::stage(id, &schema, &asked, dir, reports, rate)?;
             shared_take = staged.shared_take;
             calls.push_str(&staged.calls);
             presentations.push_str(&staged.presentations);
@@ -1198,6 +1211,7 @@ pub(crate) fn stage_or_check_with_cleartext(
         &[]
     };
     contributions.extend(bluetooth_manifest);
+    contributions.extend(app_code_manifest);
     let mut manifest = exact_module_schema::android::assemble_with_legacy_permissions(
         &base,
         &contributions,
@@ -1253,10 +1267,14 @@ pub(crate) fn stage_or_check_with_cleartext(
         fs::create_dir(dir.join("url")).map_err(|e| e.to_string())?;
         write(dir, "url/OpenUrlGrants.kt", &grants)?;
     }
-    // An app that shows a file also has the URL grants, so the folder is there.
     if let Some(folders) = shown {
+        // The engine then takes files in `share` and answers `canShareFiles` with true.
+        if !folders.is_empty() && crate::shares_files(plan) {
+            write(dir, "share-files", "")?;
+        }
         let folders = kotlin_literals(&folders)?;
         let grants = format!("package exact.android\n\ninternal val showFileGrants: List<String> = listOf({folders})\n");
+        fs::create_dir_all(dir.join("url")).map_err(|e| e.to_string())?;
         write(dir, "url/ShowFileGrants.kt", &grants)?;
     }
     if let Some(folders) = captures {

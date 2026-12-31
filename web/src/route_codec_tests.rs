@@ -161,6 +161,16 @@ fn compiled_codec_matches_location_for_fragments_typed_params_scoped_queries_and
                     expected.location.destination().route(),
                     "raw={raw}"
                 );
+                let route = spec
+                    .routes
+                    .iter()
+                    .find(|r| r.name == expected.location.destination().route())
+                    .unwrap();
+                assert_eq!(
+                    js_res["params"].as_object().unwrap().len(),
+                    route.path_params().count(),
+                    "raw={raw}"
+                );
                 let (url, fragment) = expected.url.split_once('#').unwrap_or((&expected.url, ""));
                 assert_eq!(js_res["url"], url, "raw={raw}");
                 assert_eq!(js_res["fragment"], fragment, "raw={raw}");

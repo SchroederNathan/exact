@@ -69,3 +69,33 @@ fn an_authored_or_sectioned_estimate_stands() {
     let rail = "display=\"flex\" width=200 height=48";
     assert_eq!(estimate(rail, "button id width=80 height=48"), None);
 }
+
+#[test]
+fn fitted_strip_estimates_require_a_count_and_native_layout() {
+    let source = r#"component App:
+  view:
+    list virtualized=true display="flex" direction="ltr" height=96 gap=10 estimated-item-width="fit(3)":
+      for i in range(500) key=i:
+        view width="100%" height=96
+"#;
+    for bad in ["fit(0)", "fit(1.5)", "fit(-1)"] {
+        assert_eq!(
+            contract::compile(&source.replace("fit(3)", bad))
+                .unwrap_err()
+                .id,
+            "lower-list-height"
+        );
+    }
+    let path = std::path::Path::new("app.contract");
+    let plan = contract::compile(source).unwrap();
+    for target in ["ios", "macos", "android", "linux", "windows", "web"] {
+        let result = contract::check_plan_target(&plan, target, None, path);
+        if target == "web" {
+            assert!(result.unwrap_err().iter().any(
+                |e| e.message.contains("estimated-item-width") && e.message.contains("fit(3)")
+            ));
+        } else {
+            result.unwrap();
+        }
+    }
+}

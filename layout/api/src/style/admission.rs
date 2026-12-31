@@ -205,7 +205,7 @@ impl SimpleTree {
                 if let Some(child) = node
                     .refusing_children
                     .next(next)
-                    .and_then(|i| node.children.get(i))
+                    .and_then(|i| node.children().get(i))
                 {
                     key = *child;
                     next = 0;

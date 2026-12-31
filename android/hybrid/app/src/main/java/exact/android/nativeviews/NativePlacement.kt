@@ -255,6 +255,12 @@ internal class NativeBinding(
     var isPointerNone: Boolean = false
     var isAxHidden: Boolean = false
     var isHidden: Boolean = false
+
+    /**
+     * Whether an opaque box in front covers the whole view. The canvas then leaves no hole, but the view
+     * stays shown: a hidden TextureView gets no surface, and an app can keep the box until the view reports.
+     */
+    var isCovered: Boolean = false
     var prevChildDelegate: View.AccessibilityDelegate? = null
     var installedChildDelegate: View.AccessibilityDelegate? = null
     var installedProxyDelegate: View.AccessibilityDelegate? = null
@@ -276,7 +282,7 @@ internal class NativeBinding(
     val isOverlay get() = instance is ExactNativeInstance.WindowOverlay
 
     /** Whether the view lies behind the canvas, which leaves a hole for it. */
-    val showsThroughCanvas get() = !isHidden && instance != null && !isOverlay
+    val showsThroughCanvas get() = !isHidden && !isCovered && instance != null && !isOverlay
 
     /**
      * Move [canvas] from the fractional box of the node to the whole pixels of this view, so that its

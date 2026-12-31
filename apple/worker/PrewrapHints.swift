@@ -1,7 +1,7 @@
-// UIKit draws pre-wrapped text with these hints, which keep the segments of a path together.
+// UIKit labels use hints to keep path segments together. Text areas wrap the original text.
 func workerParagraph(
-  _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ whitespace: UInt32
+  _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ paragraph: ExactSceneMeasureParagraph
 ) -> CFAttributedString {
-  whitespace == SceneKernelWhiteSpace.prewrap.rawValue
+  paragraph.field < 2 && paragraph.whitespace == SceneKernelWhiteSpace.prewrap.rawValue
     ? prewrappedLayout(text as NSAttributedString) : text
 }

@@ -1,0 +1,14 @@
+component Washes:
+  view:
+    column width=200 padding=10 gap=8 background-color="#ffffff":
+      row gap=8:
+        box width=86 height=40 border-radius=12 background-image="radial-gradient(circle at 25% 30%, #ffd6f3, #2b6fd6 70%)"
+        box width=86.5 height=40 margin-left=0.5 background-image="radial-gradient(#0a62d6 0%, #0a62d6 40%, #ffb000 40%, #ffb00000 100%)"
+      row gap=8:
+        box width=40 height=40 border-radius=20 background-image="conic-gradient(#d62a0a, #ffb000, #0a8a4a, #d62a0a)"
+        box width=40 height=40 border-radius=20 background-color="#eef3f7" background-image="conic-gradient(from 45deg at 40% 50%, #0a62d6 0%, #0a62d6 30%, #0a62d600 30%, #0a62d600 100%)"
+        box width=84 height=40 border-radius=8 background-image="repeating-linear-gradient(45deg, #1c1b19 0%, #1c1b19 6%, #ffb000 6%, #ffb000 12%)"
+      row gap=8:
+        box width=86 height=30 background-image="repeating-linear-gradient(to right, #eef3f7 0px, #eef3f7 9px, #a0dbff 9px, #61a2fd 13px)"
+        box width=86 height=30 border-width=3 border-style="solid" border-radius=8 border-color="#1c1b19" background-image="linear-gradient(to right, #d62a0a80, #d62a0a00), radial-gradient(circle at 100% 100%, #0a8a4a, #0a8a4a00 60%), linear-gradient(#ffffff, #a0dbff)"
+      column width=180 height=150 flex-shrink=0 border-radius=16 background-color="#1c1b19" background-image="radial-gradient(circle at 50% 0%, #7a5cffcc, #7a5cff00 90%)"

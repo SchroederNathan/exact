@@ -1,7 +1,7 @@
 // Runs in the page of an authored test. A request stays here, in the order the app made it,
 // until the test has its reply. Only then does the browser send it.
 export function holdRequests(){
-  const {fetch:load,Worker,XMLHttpRequest:Xhr}=self,rows=[],uploads=new Set();
+  const {fetch:load,Worker,XMLHttpRequest:Xhr}=self,rows=[],uploads=new Set(),socketSent=[];
   // Calls, and requests that the app has no record of, have no tickets of the app's.
   let next=0,calls=2**40;
   const requests=()=>document.body?.sessionHost?.frame().requests??[];
@@ -72,13 +72,13 @@ export function holdRequests(){
       const row=rows[next];
       if(!row)return null;
       next++;
-      const {signal,stream,method,bare}=row;
+      const {signal,stream,socket,method,bare}=row;
       const body=typeof row.body==='string'?row.body:[...new Uint8Array(await row.body.arrayBuffer())];
       const {ticket=0,target='',forced=false,headers=row.headers}=
         row.caller?{ticket:row.ticket,target:row.caller.target}:row.record??{};
       // The test server's port is not the app's. A source of the page's origin declares a path.
       const {origin}=location,url=row.url.startsWith(origin+'/')?row.url.slice(origin.length):row.url;
-      return {live:!signal?.aborted,stream:stream&&(stream()??null),imported:!!row.caller?.imported,awaited:bare?.awaited,work:{ticket,target,method,url,body,headers,forced:!!forced}};
+      return {live:!signal?.aborted,stream:stream&&(stream()??null),socket:!!socket,imported:!!row.caller?.imported,awaited:bare?.awaited,work:{ticket,target,method,url,body,headers,forced:!!forced}};
     },
     waiting:()=>next<rows.length,
     open:()=>open().length>0,
@@ -104,6 +104,59 @@ export function holdRequests(){
       else send();
       do await painted();while(requests().some(w=>w.ticket===ticket));
     },
+    // Answer a held fetch in pull-based parts on the test clock (slow readers hold back later parts).
+    async streamFetch({ticket,status,headers,parts}){
+      const row=rows.find(r=>r.record?.ticket===ticket);
+      if(!row)return false;
+      if(row.bare)row.bare.done=true;
+      if(row.signal?.aborted)return false;
+      const at=row.at??exactClock.now(),encoder=new TextEncoder();
+      let idx=0,timers=[];
+      row.signal?.addEventListener('abort',()=>timers.forEach(exactClock.clear));
+      const body=new ReadableStream({
+        pull(controller){
+          if(row.signal?.aborted)return;
+          if(idx>=parts.length){controller.close();return;}
+          const [offset,kind,text]=parts[idx++];
+          const deliver=()=>{
+            if(row.signal?.aborted)return;
+            if(kind==='error')controller.error(new TypeError('Stream interrupted'));
+            else if(kind==='close')controller.close();
+            else controller.enqueue(encoder.encode(text));
+          };
+          const wait=at+offset-exactClock.now();
+          if(wait>0)return new Promise(done=>{
+            timers.push(exactClock.set(()=>{deliver();done();},wait));
+          });
+          deliver();
+        },
+        cancel(){timers.forEach(exactClock.clear);}
+      });
+      row.resolve(new Response(body,{status,headers}));
+      await painted();
+      return true;
+    },
+    // Open or fail a held direct WebSocket (`answer socket`).
+    async openSocket({ticket,events,code,error}){
+      const row=rows.find(r=>r.record?.ticket===ticket);
+      if(!row||row.signal?.aborted)return;
+      if(error){row.fail?.(error);await painted();return;}
+      const {signal,at}=row,timers=[];
+      signal.addEventListener('abort',()=>timers.forEach(exactClock.clear));
+      const source=row.open();
+      for(const [offset,kind,text] of events){
+        const run=()=>{
+          if(signal.aborted)return;
+          if(kind==='close')source.close(code??1000);
+          else source[kind](text);
+        };
+        const wait=at+offset-exactClock.now();
+        if(wait>0)timers.push(exactClock.set(run,wait));
+        else run();
+      }
+      await painted();
+    },
+    drainSocketSent(){return socketSent.splice(0);},
     // Open a stream and give the app each event at its time after the app asked. Leaving the
     // stream drops the events that are left.
     async play({ticket,events}){
@@ -145,7 +198,7 @@ export function holdRequests(){
     },reject);
     // A stream can be read once, so the browser sends the bytes that the test has read.
     const once=whole||options?.body instanceof ReadableStream,{eventStream}=options??{};
-    hold({url:whole?href:String(url),href,method,headers:given,signal,reject,
+    hold({url:whole?href:String(url),href,method,headers:given,signal,resolve,reject,at:exactClock.now(),
       body:typeof options?.body==='string'?options.body:sent.body?sent:'',
       upload:once&&sent.body?()=>collect(sent.body,signal):undefined,
       stream:eventStream===undefined?undefined:()=>eventStream,
@@ -240,22 +293,66 @@ export function holdRequests(){
     return true;
   };
   // A socket connects when the test gives its messages.
-  self.WebSocket=class{
+  self.WebSocket=class extends EventTarget{
+    static CONNECTING=0;
     static OPEN=1;
+    static CLOSING=2;
+    static CLOSED=3;
     readyState=0;
+    binaryType='blob';
+    protocol='';
+    bufferedAmount=0;
+    #url;
+    #protocols;
     #closed=new AbortController();
-    constructor(url){
-      const end=(wasClean,code)=>{this.close();this.onclose?.({wasClean,code});};
-      hold({url,href:new URL(url,location).href,method:'GET',headers:[],body:'',signal:this.#closed.signal,
+    #emit(type,ev){
+      this['on'+type]?.(ev);
+      this.dispatchEvent(ev);
+    }
+    constructor(url,protocols){
+      super();
+      this.#url=String(url);
+      this.#protocols=Array.isArray(protocols)?protocols:protocols?[String(protocols)]:[];
+      const end=(wasClean,code,reason='')=>{
+        if(this.readyState===3)return;
+        this.readyState=3;
+        this.#closed.abort();
+        this.#emit('close',new CloseEvent('close',{wasClean,code,reason}));
+      };
+      hold({url:this.#url,href:new URL(this.#url,location).href,method:'GET',headers:[],body:'',signal:this.#closed.signal,
         stream:()=>this.eventStream,
+        socket:true,
         open:()=>{
+          this.protocol=this.#protocols[0]??'';
           this.readyState=1;
-          this.onopen?.();
-          return {value:data=>this.onmessage?.({data}),close:()=>end(true,1000),error:()=>end(false,1006)};
+          this.#emit('open',new Event('open'));
+          return {
+            value:data=>this.#emit('message',new MessageEvent('message',{data})),
+            close:(code=1000)=>end(true,code,''),
+            error:()=>end(false,1006,''),
+          };
+        },
+        fail:msg=>{
+          this.#emit('error',new Event('error'));
+          end(false,1006,msg??'');
         }});
     }
-    send(){}
-    close(){this.readyState=3;this.#closed.abort();}
+    send(data){
+      if(this.readyState!==1)return;
+      if(typeof data==='string'){
+        socketSent.push({url:this.#url,text:data,bytes:null});
+      }else{
+        const u8=data instanceof ArrayBuffer?new Uint8Array(data):
+          ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(0);
+        socketSent.push({url:this.#url,text:null,bytes:[...u8]});
+      }
+    }
+    close(code=1000,reason=''){
+      if(this.readyState===3)return;
+      this.readyState=3;
+      this.#closed.abort();
+      this.#emit('close',new CloseEvent('close',{wasClean:true,code:code??1000,reason:reason??''}));
+    }
   };
   // A public client keeps its tokens in this worker and sends the app's requests from there.
   self.Worker=function(url,options){

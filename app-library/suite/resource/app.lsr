@@ -1,0 +1,17 @@
+// Typed Laser S suite program for `resource` (LLP 1279 D2, D6).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "greet"
+
+record App:
+	_unused: u32
+
+fn greet(edit app: App, call: u64, key: u8[]):
+	if key == "bad":
+		exact_fail(call, "E_REFUSED", "bad key")
+		return
+	var out: u8[+]
+	out.add_all("hello:")
+	out.add_all(key)
+	answer_greet(call, out)

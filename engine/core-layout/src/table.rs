@@ -130,7 +130,7 @@ pub(crate) fn apply_cell_padding(style: &ComputedStyle, terminal: bool, out: &mu
         StylePropId::PAD_LEFT,
     ];
     for (i, prop) in PADS.into_iter().enumerate() {
-        if !style.written(prop) {
+        if !style.authored(prop) {
             out.padding[i] = LengthValue::Px(CELL_PADDING);
         }
     }
@@ -162,7 +162,7 @@ impl CoreLayoutDriver {
     /// absolute position does (CSS 2 §9.7).
     fn is_plain(&self, part: SlotId) -> bool {
         let meta = self.nodes.find(&slot_key(part));
-        meta.is_some_and(|meta| meta.style.written(StylePropId::DISPLAY)) || self.is_absolute(part)
+        meta.is_some_and(|meta| meta.style.authored(StylePropId::DISPLAY)) || self.is_absolute(part)
     }
 
     fn is_absolute(&self, part: SlotId) -> bool {
@@ -181,7 +181,7 @@ impl CoreLayoutDriver {
             }
         };
         match Part::of(meta.kind)? {
-            Part::Table if !meta.style.written(StylePropId::DISPLAY) => Some(Context::Table),
+            Part::Table if !meta.style.authored(StylePropId::DISPLAY) => Some(Context::Table),
             Part::Table => Some(own()),
             Part::Group | Part::Row => {
                 self.part_of(meta.parent?)?;
@@ -259,7 +259,7 @@ impl CoreLayoutDriver {
         let in_table =
             |up| self.table_context(up) == Some(Context::Table) || self.table_of(up).is_some();
         part && !is_absolute(meta)
-            && meta.style.written(StylePropId::DISPLAY)
+            && meta.style.authored(StylePropId::DISPLAY)
             && meta.parent.is_some_and(in_table)
     }
 
@@ -926,7 +926,7 @@ impl CoreLayoutDriver {
         {
             set_table_tracks(grid.columns, self.spacing(), out);
             out.part = grid.nested.then_some(BoxPart::NestedTable);
-            if !style.written(StylePropId::BOX_SIZING) {
+            if !style.authored(StylePropId::BOX_SIZING) {
                 out.box_sizing = BoxSizing::BorderBox;
             }
             return;

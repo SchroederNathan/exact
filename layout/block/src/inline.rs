@@ -1,5 +1,11 @@
 //! A contiguous inline run shares a paragraph and asks the frame stack for its atomics.
-use super::{geometry::*, shaper::BatchShaper, *};
+use super::{
+    geometry::*,
+    inline_cache::{Kept, PreparedCacheKey, PreparedCoreCache},
+    plain_text::PlainText,
+    shaper::BatchShaper,
+    *,
+};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -10,6 +16,19 @@ use exact_text::{
     items::{ItemKind, Items},
     lines::{BalancedLines, BreakFilter, LineJob, LineStart, Preparation, Prepared, Settings},
 };
+
+/// Leaves what a paragraph has prepared for its next layout.
+pub(crate) fn keep(
+    slot: &InlineCacheSlot,
+    key: PreparedCacheKey,
+    kept: Kept,
+    arena: &FragmentArena,
+) {
+    let evicted = slot.with_or_init(PreparedCoreCache::default, |cache| cache.insert(key, kept));
+    if !evicted.is_empty() {
+        arena.retire_values(evicted);
+    }
+}
 
 struct Span {
     node: NodeKey,
@@ -60,6 +79,8 @@ pub(crate) struct Paragraph {
     configured: usize,
     source: usize,
     committed: usize,
+    /// What the last line has below the end that its paragraph is trimmed to.
+    below: U,
     /// Where the line in hand begins, and the gaps kept from what stands before it.
     line_start: LineStart,
     bands_before: Option<U>,
@@ -112,8 +133,13 @@ pub(crate) struct Held {
     pub(crate) lookahead: Option<Box<dyn core::any::Any>>,
 }
 
-/// The paragraph of a run that starts at the frame's cursor.
-fn start(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) -> Paragraph {
+/// The inline phase of a run that starts at the frame's cursor, with the most lines it shows.
+fn start(
+    f: &mut MeasuredBlockFrame,
+    ctx: &StepContext<'_>,
+    text: Option<NodeKey>,
+    limit: Option<core::num::NonZeroU32>,
+) -> Box<dyn InlinePhase> {
     let y = if f.adjoins {
         f.cursor()
     } else {
@@ -123,23 +149,21 @@ fn start(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey
     f.inline_run_index = f.inline_run_index.wrapping_add(1);
     f.own_text = false;
     f.phase = Phase::Inline;
-    let mut p = Paragraph::new(
-        ctx,
-        point(f.metrics.start.x, y),
-        text,
-        f.intrinsic(),
-        run_index,
-        f.walk().is_empty(),
-    );
+    let start = point(f.metrics.start.x, y);
+    if let Some(plain) = PlainText::new(f, ctx, start, text, run_index, limit) {
+        return Box::new(plain);
+    }
+    let whole = f.walk().is_empty();
+    let mut p = Paragraph::new(ctx, start, text, f.intrinsic(), run_index, whole);
     if f.intrinsic() {
         p.leading_float_run = core::mem::take(&mut f.float_run);
         p.leading_float_peak = core::mem::take(&mut f.float_run_peak);
     }
-    p
+    p.shown(limit)
 }
 
 pub(crate) fn paragraph(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) {
-    f.paragraph = Some(Box::new(start(f, ctx, text)));
+    f.paragraph = Some(start(f, ctx, text, None));
 }
 
 struct ClampedParagraph(Paragraph, core::num::NonZeroU32);
@@ -149,11 +173,8 @@ pub(crate) fn clamped_paragraph(
     ctx: &StepContext<'_>,
     text: Option<NodeKey>,
 ) {
-    let paragraph = start(f, ctx, text);
-    f.paragraph = Some(match ctx.tree.paragraph_limit(ctx.node) {
-        Some(limit) => Box::new(ClampedParagraph(paragraph, limit)),
-        None => Box::new(paragraph),
-    });
+    let limit = ctx.tree.paragraph_limit(ctx.node);
+    f.paragraph = Some(start(f, ctx, text, limit));
 }
 
 impl InlinePhase for ClampedParagraph {
@@ -192,6 +213,17 @@ impl InlinePhase for Paragraph {
     }
 }
 impl Paragraph {
+    /// The phase that shows the first `limit` lines of the paragraph, or all of them.
+    pub fn shown(self, limit: Option<core::num::NonZeroU32>) -> Box<dyn InlinePhase> {
+        match limit {
+            Some(limit) => Box::new(ClampedParagraph(self, limit)),
+            None => Box::new(self),
+        }
+    }
+    /// Takes the run of the paragraph's text, asked for before the paragraph was made.
+    pub fn know(&mut self, input: ShapeInput, result: ShapeResult) {
+        self.shaper.know(&self.root_style, input, result);
+    }
     pub fn new(
         ctx: &StepContext<'_>,
         start: LayoutPoint,
@@ -231,6 +263,7 @@ impl Paragraph {
             configured: 0,
             source: 0,
             committed: 0,
+            below: Z,
             line_start: LineStart::default(),
             bands_before: None,
             start,
@@ -620,9 +653,15 @@ impl Paragraph {
                 }
                 return Ok(Some(FrameStep::Continue));
             }
-            let reusable = s.display != Display::Inline || ctx.tree.has_measured_leaf(n);
-            let style = self.intern_style(text_style, reusable);
-            if s.display != Display::Inline || ctx.tree.has_measured_leaf(n) {
+            let atomic = s.display != Display::Inline || ctx.tree.has_measured_leaf(n);
+            if let Some(around) = ctx.tree.parent(n).filter(|_| atomic) {
+                // Whether a line can break beside it is its parent's to say (CSS Text 3 §5.1).
+                let around = ctx.tree.text_style(around);
+                text_style.white_space = around.white_space;
+                text_style.text_wrap = around.text_wrap;
+            }
+            let style = self.intern_style(text_style, atomic);
+            if atomic {
                 let parent_writing = ctx.tree.style(ctx.node).writing;
                 if f.intrinsic() {
                     self.atomic = Some((n, style));
@@ -858,17 +897,23 @@ impl Paragraph {
                     omitted: f.omitted_place(),
                     ..Default::default()
                 };
-                let cached = cache_key.and_then(|key| {
-                    ctx.inline_cache?
-                        .with_if_present::<crate::inline_cache::PreparedCoreCache, _>(|cache| {
-                            cache.get(key)
-                        })
-                        .flatten()
-                        .filter(|core| {
-                            core.styles.as_slice() == self.styles_slice()
-                                && core.direction == settings.direction
-                                && core.itemization.boxes.is_empty()
-                        })
+                let kept = cache_key.and_then(|key| {
+                    let slot = ctx.inline_cache?;
+                    slot.with_if_present(|cache: &mut PreparedCoreCache| cache.get(key))?
+                });
+                let cached = match kept {
+                    Some(Kept::Core(core)) => Some(core),
+                    // The text fitted its width before. Its run is still good.
+                    Some(Kept::Plain(plain)) => {
+                        self.know(plain.input.clone(), Ok(plain.run.clone()));
+                        None
+                    }
+                    None => None,
+                };
+                let cached = cached.filter(|core| {
+                    core.styles.as_slice() == self.styles_slice()
+                        && core.direction == settings.direction
+                        && core.itemization.boxes.is_empty()
                 });
                 if let Some(core) = cached {
                     if self.styles.is_none() {
@@ -967,13 +1012,7 @@ impl Paragraph {
                         && p.styles.len() == 1
                         && p.itemization.boxes.is_empty()
                     {
-                        let evicted = slot.with_or_init(
-                            crate::inline_cache::PreparedCoreCache::default,
-                            |cache| cache.insert(key, p.core.clone()),
-                        );
-                        if !evicted.is_empty() {
-                            ctx.arena.retire_values(evicted);
-                        }
+                        keep(slot, key, Kept::Core(p.core.clone()), ctx.arena);
                     }
                 }
                 self.prepared = Some(p);
@@ -1123,6 +1162,14 @@ impl Paragraph {
                         {
                             budget.layout_work.line_boxes += 1;
                         }
+                        if let Some(rows) = &p.styles[0].properties {
+                            let [over, under] = rows.trim;
+                            if let Some(over) = over.filter(|_| self.committed == 1) {
+                                self.start.y = self.start.y - (line.baseline - over);
+                            }
+                            let below = |under| line.height - line.baseline - under;
+                            self.below = under.map_or(Z, below);
+                        }
                         let direction = p.line_direction(&line);
                         // An overfull line stays aligned to the start edge of
                         // its paragraph's resolved base, whatever `text-align`
@@ -1186,11 +1233,7 @@ impl Paragraph {
         }
     }
 
-    fn cache_key(
-        &self,
-        f: &MeasuredBlockFrame,
-        ctx: &StepContext<'_>,
-    ) -> Option<crate::inline_cache::PreparedCacheKey> {
+    fn cache_key(&self, f: &MeasuredBlockFrame, ctx: &StepContext<'_>) -> Option<PreparedCacheKey> {
         #[cfg(debug_assertions)]
         if f.omitted_place().is_some() {
             return None;
@@ -1205,16 +1248,8 @@ impl Paragraph {
         {
             return None;
         }
-        Some(crate::inline_cache::PreparedCacheKey {
-            block_node: ctx.node,
-            run_index: self.run_index,
-            block_epoch: ctx.tree.epoch(ctx.node),
-            text_digest: self.text_digest,
-            source_len: self.source,
-            env_revision: f.space.env.0,
-            direction: ctx.tree.style(ctx.node).writing.direction,
-            tab_size_bits: 0x4020_0000_0000_0000, // default 8.0 tab-size; CSS tab-size is checked via `styles[0]`
-        })
+        let (run, digest) = (self.run_index, self.text_digest);
+        Some(PreparedCacheKey::new(f, ctx, run, digest, self.source))
     }
 
     fn inline_line_float_width(
@@ -1294,6 +1329,8 @@ impl Paragraph {
         } else {
             if f.intrinsic() {
                 f.intrinsics.min_content = f.intrinsics.min_content.max(self.intrinsic_width);
+            } else if self.below != Z {
+                f.cursor = LayoutSum::ZERO.add_unit(f.cursor() - self.below);
             }
             f.font_services = self.shaper.services.take();
             InlineStep::Done

@@ -518,6 +518,119 @@ component Child:
     }
 }
 
+/// One dialog asks about any row of a list. The button can be in the row's own component, and the
+/// dialog in the arm or the row that holds the list. A dialog that can be absent stays refused.
+#[test]
+fn one_dialog_serves_the_rows_of_a_list_beside_it() {
+    const OPENED: &str = "[openBrowserDialog,\"remove\"";
+    let build = |bound: bool, list: &str, view: &str| {
+        let (state, ask, bind) = if bound {
+            (
+                "state who: string? = none",
+                "who = some(name)",
+                " bind=who close=gone",
+            )
+        } else {
+            (
+                "state who = \"\"",
+                "who = name\n    showModal(\"remove\")",
+                "",
+            )
+        };
+        let view = view.replace("LIST", list).replace("BIND", bind);
+        let source = format!(
+            r#"component App:
+  state shown = true
+  view:
+    column:
+      if shown:
+        People()
+component People:
+  state people = ["Ada", "Bo"]
+  state ready = true
+  {state}
+  action ask(name: string):
+    {ask}
+  action gone:
+    ready = true
+  view:
+    column:
+{view}
+component Person(name: string, ask: action(string)):
+  view:
+    button `Remove ${{name}}` press=ask(name)
+"#
+        );
+        let manifest = r#"{"app":{"id":"dev.exact.fixture.rows","name":"Rows"}}"#;
+        let (dir, result) = crate::tests::build_app(manifest, &source, false);
+        let page = std::fs::read_to_string(dir.path().join("out/index.html"));
+        let findings: Vec<_> = (result.findings.iter())
+            .map(|f| f.message.clone())
+            .collect();
+        (page.unwrap_or_default(), findings)
+    };
+    let dialog = "dialog id=\"remove\"BIND aria-label=\"Remove?\":\n";
+    let cancel = "button \"Cancel\" commandfor=\"remove\" command=\"close\"\n";
+    let beside =
+        format!("      for p in people key=p:\n        LIST\n      {dialog}        {cancel}");
+    let within = format!(
+        "      for team in [\"A\", \"B\"] key=team:\n        column:\n          for p in people key=p:\n            LIST\n          {dialog}            {cancel}"
+    );
+    let apart = format!(
+        "      for p in people key=p:\n        LIST\n      if ready:\n        {dialog}          {cancel}"
+    );
+    for list in ["button p press=ask(p)", "Person(name=p, ask=ask)"] {
+        for bound in [false, true] {
+            let (page, findings) = build(bound, list, &beside);
+            assert!(findings.is_empty(), "{list}, {bound}: {findings:?}");
+            assert!(page.contains(OPENED), "{list}, {bound}");
+        }
+        let (page, findings) = build(false, list, &within);
+        assert!(findings.is_empty(), "{list}: {findings:?}");
+        assert!(page.contains("[openBrowserDialog,\"remove@"), "{list}");
+        let (_, findings) = build(false, list, &apart);
+        assert!(
+            findings[0].contains("outside the handler's dialog copy"),
+            "{list}: {findings:?}"
+        );
+    }
+}
+
+/// In a row, an action that a parent passes down opens the parent's dialog, also when the child has
+/// one with the same id.
+#[test]
+fn a_passed_action_opens_the_dialog_of_its_author_in_a_row() {
+    let source = r#"component App:
+  view:
+    column:
+      for team in ["Red", "Blue"] key=team:
+        Outer()
+component Outer:
+  action ask:
+    showModal("remove")
+  view:
+    column:
+      Inner(ask=ask)
+      dialog id="remove" aria-label="Outer":
+        text "Outer"
+component Inner(ask: action):
+  action own:
+    showModal("remove")
+  view:
+    column:
+      button "Ask" press=ask
+      button "Own" press=own
+      dialog id="remove" aria-label="Inner":
+        text "Inner"
+"#;
+    let page = published(source, false, None);
+    let opened: std::collections::BTreeSet<_> =
+        (page.split("[openBrowserDialog,\"remove@").skip(1))
+            .map(|rest| rest.split(':').next())
+            .collect();
+    assert_eq!(opened.len(), 2, "{opened:?}");
+}
+
 /// Each page has another handler that needs `attachEvent`, where the early opening is told. The
 /// two pages share one build, and each holds the view of the other.
 #[test]

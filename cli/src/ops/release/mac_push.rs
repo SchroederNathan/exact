@@ -57,13 +57,23 @@ pub(super) fn run(request: &Request) -> signer::Result<Outcome> {
         against = against.join("Contents/Resources/delivery.json");
     }
     let installed = mac_build(&against).map_err(|e| format!("{}: {e}", against.display()))?;
-    if !request.cwd.join("delivery.json").is_file()
+    if !contract::delivery_file(&request.cwd).is_file()
         || std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some()
     {
         return Err("build the Mac update from a source checkout with the original delivery.json in the app".into());
     }
-    let (_temp, resources) =
-        exact_macos::build::update_candidate(&request.cwd).map_err(|e| e.to_string())?;
+    contract::delivery_bootstrap(&request.cwd, &fs::read(&against)?).map_err(|e| {
+        format!(
+            "{} is from another build of the app. {e} Set EXACT_VARIANT to the variant of that release, or unset it for the app itself.",
+            against.display()
+        )
+    })?;
+    let (_temp, resources) = exact_macos::build::update_candidate(
+        &request.cwd,
+        &against,
+        &installed.linked_capabilities,
+    )
+    .map_err(|e| e.to_string())?;
     let manifest = mac_manifest(&installed, &resources)
         .map_err(|e| format!("{e}. Remove the change or ship a new executable."))?;
     let json = serde_json::to_string(&manifest)?;

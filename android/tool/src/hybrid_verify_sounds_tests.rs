@@ -13,7 +13,11 @@ fn an_apk_has_the_sound_output_exactly_when_the_app_has_a_sound() {
         .unwrap()
     };
     let (sounds, silent) = (app("stopSounds()"), app("haptic(\"success\")"));
-    let names = METHODS.map(|method| format!("Java_exact_android_{CLASS}_{method} T 1000 10\n"));
+    let names: Vec<_> = include_str!("../../sound/src/bindings.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("entry!("))
+        .map(|entry| format!("{} T 1000 10\n", entry.split_once('(').unwrap().0))
+        .collect();
     let all = MockTools::world("org.exact.pad", false).with_android_exports(&names.concat());
     let some = MockTools::world("org.exact.pad", false).with_android_exports(&names[1..].concat());
     let without = HashMap::new();

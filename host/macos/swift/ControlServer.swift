@@ -304,7 +304,7 @@ final class MacControlServer {
         host.snapshot.map { scene in
           scene.all.compactMap { id in
             let text = scene.text(id)
-            return text.isEmpty ? nil : text
+            return text.isEmpty || host.inClosedDialog(id) ? nil : text
           }
         } ?? []
       return [
@@ -362,9 +362,11 @@ final class MacControlServer {
       let key = keys.first ?? "offset"
       guard let value = cmd[key] == nil ? 0 : number(key)
       else { return Self.failure("\(key) must be a number") }
+      guard cmd["settle"] == nil || cmd["settle"] is Bool
+      else { return Self.failure("settle must be true or false") }
       let commits = trace?.commits
       let ok = scriptAppScroll(host, id, value, relative: key == "deltaY")
-      if ok { _ = scriptAppScrollSettle(host, id) }
+      if ok, cmd["settle"] as? Bool != false { _ = scriptAppScrollSettle(host, id) }
       // A scroll that mounts no rows commits nothing, but the window shows another picture.
       if ok, trace?.commits == commits { trace?.record(host) }
       return show(ok)
@@ -419,14 +421,8 @@ final class MacControlServer {
     case "key":
       let chars = (cmd["key"] as? String) ?? (cmd["chars"] as? String) ?? ""
       let code = UInt16((cmd["keyCode"] as? NSNumber)?.intValue ?? 0)
-      guard !chars.isEmpty || code != 0,
-        let ev = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: [],
-          timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: host.window?.windowNumber ?? 0, context: nil, characters: chars,
-          charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
-      else { return Self.failure("invalid key") }
-      return show(host.dispatchMacKeyEvent(ev))
+      guard !chars.isEmpty || code != 0 else { return Self.failure("invalid key") }
+      return show(host.pressScriptKey(chars, code))
     case "submit":
       guard let id = target() else { return missing("field") }
       return show(deliverAppFieldSubmit(host, id))

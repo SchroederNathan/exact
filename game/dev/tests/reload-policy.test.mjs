@@ -65,8 +65,16 @@ describe('LLP 1229 static policy & zero-release-bytes containment', () => {
       changed(load, `${load}\n        dlopen(newer.as_ptr(), RTLD_NOW);`),
       changed(windows, `LoadLibraryW(newer.as_ptr());\n        ${windows}`),
       changed('if self.module.is_none() {', 'if self.module.is_none() || self.changed() {'),
+      changed('if let Some(decode) = self.decode.get() {', 'if let Some(decode) = self.decode.get().filter(|_| !self.changed()) {'),
+      changed('Ok(unsafe { entry() })', 'load(newer)'),
     ]) {
       expect(kinds(again)).toEqual(['second-library-load']);
+    }
+    for (const other of [
+      changed('&& (*interface).build == build;', '&& build != 0;'),
+      changed('let interface = checked(interface, build)?;', 'let interface = &*interface;'),
+    ]) {
+      expect(kinds(other)).toEqual(['library-build']);
     }
     for (const close of ['dlclose(library);', 'FreeLibrary(library);']) {
       expect(kinds(changed(load, `${load}\n        ${close}`))).toEqual(['library-unload']);
@@ -75,6 +83,8 @@ describe('LLP 1229 static policy & zero-release-bytes containment', () => {
       changed('std::env::current_exe()', 'std::env::current_dir()'),
       changed('.with_file_name(file)', '.join(file)'),
       changed('let file = file.as_ref();', 'let file = Path::new(&std::env::var("EXACT_MODULES").unwrap());'),
+      changed('let (path, build) = &self.library;', 'let (path, build) = &newest();'),
+      changed('Some((path.clone(), build))', 'Some((newest(), build))'),
     ]) {
       expect(kinds(elsewhere)).toEqual(['library-path']);
     }

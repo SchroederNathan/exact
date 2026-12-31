@@ -26,8 +26,8 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
         width=next;/*shares{*/
         // Lay the pages out again in the frame that has the new width.
         if(state.share){
-          if(state.wide!==undefined&&state.wide!==box.width){reset();reflow=true;}
-          state.wide=box.width;
+          if(state.wide!==undefined&&state.wide!==height){reset();reflow=true;}
+          state.wide=height;
         }/*}else{*//*}shares*/
       }else if(slot.parentElement===rail/*exact{*/&&!state.exact/*}else{*//*}exact*/){
         const key=slot.firstElementChild?.dataset.k;
@@ -199,15 +199,20 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
       rows=next;pending.clear();dirty.clear();invalid=true;
     }/*}else{*//*}window-kept*/
     /*window-element{*/
-    /*glides{*/if(state.glide)travel=null;/*}else{*//*}glides*/if(travel){
-      if(rows!==next||invalid||anchor||state.pressed||travel.event.defaultPrevented)travel=null;
-      else travel.y=actual;
+    /*end-keys{*//*glides{*/if(state.glide)travel=null;/*}else{*//*}glides*/if(travel){
+      if(rows!==next||invalid||anchor||state.pressed||travel.event.defaultPrevented||performance.now()>travel.late)travel=null;
+      else{
+        if(node.scrollTop!==travel.from)travel.late=1/0;
+        travel.y=actual;
+      }
     }
+    /*}else{*//*}end-keys*/
     // Preserve a jump to the old end only for the tail's first measurement.
     // A change of rows, geometry or scroll position cancels the landing.
     if(state.jump||pending.size){
-      const atEnd=actual>0&&Math.abs(state.total-actual-state.height)<1;
-      if(travel||port!==node||rows!==next||invalid||anchor||state.pressed||!atEnd)state.jump=0;
+      const atEnd=actual>0&&Math.abs(state.total+foot()-actual-state.height)<1;
+      // A browser that snaps has moved to an item by the time the tail is measured.
+      if(/*end-keys{*/travel||/*}else{*//*}end-keys*/port!==node||rows!==next||invalid||anchor||state.pressed||!atEnd/*loose{*/&&!(state.jump&&state.marks)/*}else{*//*}loose*/)state.jump=0;
       else{
         const last=rows.at(-1)?.key;
         if(pending.has(last)&&!state.measured(last))state.jump=actual;
@@ -276,7 +281,8 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
     pending.clear();/*row-content{*/
     for(const key of recheck)changed=verify(key,next,rendered)||changed;/*}else{*//*}row-content*//*exact{*/
     // The rail makes room before the offset is restored.
-    if(state.exact&&changed)state.publish(state.offsetAt(rows.length),true);/*}else{*//*}exact*/
+    if((state.exact/*loose{*/||state.marks/*}else{*//*}loose*/)&&changed)state.publish(state.offsetAt(rows.length),true);/*}else{*//*}exact*//*loose{*/
+    if(changed)state.drawn=0;/*}else{*//*}loose*/
     /*section-headers{*/if(state.sectionHeader>=0){
       // Commit the opening inset with the index. It can change even when the ordinary height is unchanged.
       const inset=lacking(rows[0]?.key);
@@ -288,18 +294,18 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
   state.restore=(offset,d,placing)=>{
     /*work{*/node.windowRowWork.resetChecks=(node.windowRowWork.resetChecks??0)+1;/*}else{*//*}work*/
     /*window-element{*/
-    if(travel){
+    /*end-keys{*/if(travel){
       // A correction during the browser's animation can stop it mid-list.
       if(placing||!travel.done)return travel.y;
       const end=travel.event.key==='End';
       travel=null;
-      return end?Math.max(0,Math.ceil(state.offsetAt(rows.length)-state.height)):0;
+      return end?/*loose{*/state.jump=/*}else{*//*}loose*/Math.max(0,Math.ceil(state.offsetAt(rows.length)+foot()-state.height)):/*padded{*/-(state.inset??0)/*}else{*/0/*}padded*/;
     }
+    /*}else{*//*}end-keys*/
     if(state.jump){
       // Placement moves the slots. Only the frame can extend the rail.
-      const y=state.jump;
-      if(!placing)state.jump=0;
-      const end=state.offsetAt(rows.length)-state.height;
+      const y=state.jump,end=state.offsetAt(rows.length)+foot()-state.height;
+      if(!placing/*loose{*/&&!(state.marks&&windowTail(state,y,end))/*}else{*//*}loose*/)state.jump=0;
       // Round toward the end. The scroller clamps to its actual limit.
       if(end>y)return placing?y:Math.ceil(end);
     }
@@ -323,24 +329,39 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
   state.empty=i=>/*across{*/{const h=heights.get(rows[i].key);return h===null||h===0&&!state.gap;}/*}else{*/heights.get(rows[i].key)===0/*}across*/;
   /*measured-end{*/state.near=(h,m,c)=>{/*work{*/const work=node.windowRowWork,key=c?'endChecks':'endPins';work[key]=(work[key]??0)+1;/*}else{*//*}work*/const a=state.a;return a?.h===h&&a.n>a.o+h+m&&a.n<=a.x+h+m&&a.n;};/*}else{*//*}measured-end*/state.observer=observer;
   const options={passive:true,signal};
-  /*window-element{*/
-  let travel;
+  /*scroll-keys{*/// A key that would scroll the list does something else in these.
+  const fields='input:not([type=checkbox]),select,textarea,audio,video,[contenteditable]:not([contenteditable=false])';
+  /*}else{*//*}scroll-keys*//*window-element{*/
+  const foot=()=>parseFloat(getComputedStyle(node).paddingBottom)||0;
+  /*}else{*//*}window-element*//*end-keys{*/
+  let travel,pressed=[];
   if(port===node&&'onscrollend' in node){
-    const cancel=()=>{travel=null;};
-    node.addEventListener('keydown',event=>{
+    const cancel=()=>{travel=null;/*loose{*/if(state.marks)state.jump=0;/*}else{*//*}loose*/};
+    const early={...options,capture:true};
+    // After a press in a row that takes no focus, the key goes to the page, and the browser still
+    // moves this list.
+    addEventListener('pointerdown',event=>{pressed=event.composedPath();cancel();},early);
+    addEventListener('keydown',event=>{
       if(!event.isTrusted)return;
       cancel();
-      if(event.target!==node||event.isComposing||event.defaultPrevented||
-        event.metaKey||event.ctrlKey||event.altKey||event.shiftKey)return;
-      const forward=event.key==='End'&&node.scrollTop+state.height+1<state.total;
-      if(forward||(event.key==='Home'&&node.scrollTop>0))travel={event};
-    },options);
-    for(const name of ['blur','wheel','pointerdown','touchstart'])node.addEventListener(name,cancel,options);
+      let path=event.composedPath();
+      const {key}=event,from=node.scrollTop;
+      if(event.metaKey||event.ctrlKey||event.altKey||event.shiftKey||path[0].closest(fields))return;
+      if(path[0]===document.body)path=pressed;
+      const at=path.indexOf(node);
+      // A scroller in the row takes the key.
+      if(at<0||path.slice(0,at).some(e=>e.scrollHeight>e.clientHeight&&/auto|scroll/.test(getComputedStyle(e).overflowY)))return;
+      // A list that has not moved by then does not have the key, and its next scroll has another cause.
+      if(key==='End'?from+node.clientHeight+1<node.scrollHeight:key==='Home'&&from>0)travel={event,from,late:event.timeStamp+500};
+    },early);
+    for(const name of ['blur','wheel','touchstart'])node.addEventListener(name,cancel,options);
   }
-  /*}else{*//*}window-element*/
+  /*}else{*//*}end-keys*/
   scrollTarget.addEventListener('scrollend',()=>{
-    /*window-element{*/if(travel)travel.done=true;/*}else{*//*}window-element*/
-    state.scrolling=false;
+    /*end-keys{*/// The end of an earlier scroll can come after the key.
+    if(travel&&node.scrollTop!==travel.from)travel.done=true;/*}else{*//*}end-keys*/
+    state.scrolling=false;/*loose{*/
+    if(state.marks&&!state.exact)windowSettle(state);/*}else{*//*}loose*/
     queue();
   },options);
   /*glides{*/
@@ -356,8 +377,7 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
     const {key,target}=event;
     if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey||
       !/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(key)||port===node&&!node.contains(target)||
-      target.closest('input:not([type=checkbox]),select,textarea,audio,video,[contenteditable]:not([contenteditable=false])'+
-        (key===' '?',input,button,summary':'')))return;
+      target.closest(fields+(key===' '?',input,button,summary':'')))return;
     stop();
   },options);
   /*}else{*//*}glides*/scrollTarget.addEventListener('pointerdown',()=>{anchor=undefined;state.pressed=true;},options);

@@ -1,5 +1,5 @@
-//! Private providers for the pictures of a share and for a file that the app shows. A text or a
-//! URL needs no provider.
+//! Private providers for the pictures of a share, and for the files that an app shares or shows.
+//! A text or a URL needs no provider.
 
 use exact_module_schema::android::Component;
 use exact_plan::Plan;
@@ -70,20 +70,41 @@ fn a_geometry_read_before_html_does_not_add_the_picture_provider() {
 }
 
 #[test]
-fn a_web_only_file_share_does_not_link_the_picture_provider() {
-    let plan = contract::compile(
-        r##"type Page = { canShareFiles: bool }
+fn only_a_share_that_can_name_a_file_links_the_file_provider() {
+    for (guard, files, linked) in [
+        (
+            "page.canShareFiles",
+            r#"["app:/data/notes.txt"]"#,
+            [true, true],
+        ),
+        ("page.canShare", r##"["#card"]"##, [true, false]),
+        ("page.canShare", r##"["#card", path]"##, [true, true]),
+        (
+            r#"page.platform == "web""#,
+            r#"["app:/data/notes.txt"]"#,
+            [false, false],
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"type Page = {{ canShare: bool, canShareFiles: bool, platform: string }}
 component App:
   resource page = exactPage() as shape Page
+  state path = "app:/data/notes.txt"
   action send:
-    if page.canShareFiles:
-      share(files=["app:/data/notes.txt"])
+    if {guard}:
+      share(files={files})
     else:
       share(text="Notes")
+    path = "app:/data/more.txt"
   view:
-    button "Share" press=send
-"##,
-    )
-    .unwrap();
-    assert!(!used(&plan));
+    button("Share", id="card", press=send)
+"##
+        ))
+        .unwrap();
+        assert_eq!(
+            [used(&plan), crate::lends_files(&plan)],
+            linked,
+            "{guard} {files}"
+        );
+    }
 }

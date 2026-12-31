@@ -9,12 +9,7 @@ use exact_windows::{
 use exact_windows_app::Standard;
 use support::*;
 
-const NONE: Held = Held {
-    control: false,
-    alt: false,
-    shift: false,
-    meta: false,
-};
+const NONE: Held = Held::NONE;
 
 fn page(body: &str) -> Display<Standard> {
     open(&format!(

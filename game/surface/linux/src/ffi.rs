@@ -167,7 +167,7 @@ pub unsafe fn open(rows: &'static [Row], name: *const u8, len: usize, host: Host
 }
 
 /// Passes the `canvas`'s arguments (0), a message (1), or what an input method drafts (2) or
-/// commits (3).
+/// commits (3). A partial mark (4) prefixes the draft with two little-endian UTF-16 offsets.
 ///
 /// # Safety
 /// The session is open and this is its thread. The bytes are readable during the call.
@@ -186,14 +186,27 @@ pub unsafe extern "C" fn exact_linux_surface_pass_v1(
             canvas.args(bytes);
             return Ok(());
         }
-        let text = utf8(bytes)?;
         let edit = match kind {
-            2 => Edit::Compose {
-                text: text.into(),
-                marked: [0, text.encode_utf16().count() as u32],
-            },
-            3 => Edit::Commit(text.into()),
-            _ => return canvas.post(at, text),
+            2 => {
+                let text = utf8(bytes)?;
+                Edit::Compose {
+                    text: text.into(),
+                    marked: [0, text.encode_utf16().count() as u32],
+                }
+            }
+            3 => Edit::Commit(utf8(bytes)?.into()),
+            4 => {
+                let Some((range, text)) = bytes.split_first_chunk::<8>() else {
+                    return Err("Missing marked range".into());
+                };
+                let start = u32::from_le_bytes(range[..4].try_into().unwrap());
+                let end = u32::from_le_bytes(range[4..].try_into().unwrap());
+                Edit::Compose {
+                    text: utf8(text)?.into(),
+                    marked: [start, end],
+                }
+            }
+            _ => return canvas.post(at, utf8(bytes)?),
         };
         canvas.input(at, Input::Edit(&edit))
     });

@@ -175,10 +175,14 @@ fn verify_non_stub_pixels(name: &str, bytes: &[u8]) -> Result<usize, String> {
 
 /// Renders `spec` offscreen through `MetalDevice::new(CAPABILITIES)` using its
 /// baked Metal shader bundle, returning `(bgra_pixels, state_hash_hex)`.
-fn render_offscreen_metal(spec: &GameSpec, bundle: &[u8]) -> (Vec<u8>, String) {
+fn render_offscreen_metal(
+    spec: &GameSpec,
+    hosted: exact_game_hosted::HostedWorld,
+    frames: u64,
+    mut picture: impl FnMut(&[u8]) -> bool,
+) -> (Vec<u8>, String) {
     let mut device = MetalDevice::new(CAPABILITIES).expect("open MetalDevice with BASE_INSTANCE");
     let wake = Arc::new(|| {});
-    let hosted = (spec.hosted)("{}", Some(bundle)).expect("hosted with bundle");
     let mut world = match RenderedWorld::from_hosted(hosted, Sides::new(wake), None, WallTime(0))
         .expect("from_hosted")
     {
@@ -203,7 +207,9 @@ fn render_offscreen_metal(spec: &GameSpec, bundle: &[u8]) -> (Vec<u8>, String) {
     world.view(facts()).expect("attach view");
 
     let mut last_pixels = None;
-    for idx in 0..4u64 {
+    let mut elapsed = 0;
+    for idx in 0..frames {
+        elapsed += PERIOD;
         let mut frame = Frame {
             commands: Vec::new(),
             bytes: Vec::new(),
@@ -255,9 +261,11 @@ fn render_offscreen_metal(spec: &GameSpec, bundle: &[u8]) -> (Vec<u8>, String) {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+        if want_readback && picture(last_pixels.as_deref().unwrap()) {
+            break;
+        }
     }
-
-    let save_bytes = world.save(WallTime(4 * PERIOD)).expect("save world");
+    let save_bytes = world.save(WallTime(elapsed)).expect("save world");
     let digest = exact_gpu_manifest::sha256(&save_bytes);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     (last_pixels.expect("readback pixels"), hex)
@@ -306,7 +314,8 @@ fn metal_drift_and_greybox_bake_mount_and_present_real_frames() {
         let bundle = bake_metal_bundle(&spec);
 
         // 1. Offscreen Metal GPU pixel readback & deterministic save digest check.
-        let (pixels, metal_digest) = render_offscreen_metal(&spec, &bundle);
+        let hosted = (spec.hosted)("{}", Some(&bundle)).unwrap();
+        let (pixels, metal_digest) = render_offscreen_metal(&spec, hosted, 4, |_| false);
         let distinct = verify_non_stub_pixels(spec.name, &pixels)
             .unwrap_or_else(|e| panic!("Metal pixel verification failed: {e}"));
         let expected_digest = raw_hosted_save_digest(&spec, &bundle);
@@ -502,4 +511,46 @@ fn seeded_missing_base_instance_capability_is_refused() {
         saw_fault,
         "MetalDevice without Capabilities::BASE_INSTANCE must refuse nonzero first_instance draws"
     );
+}
+
+#[path = "support/triangle.rs"]
+mod triangle;
+
+#[test]
+fn preview_draws_the_uploaded_texture_with_baked_shaders() {
+    use exact_game_model_preview::{hosted, producers};
+    let spec = GameSpec {
+        name: "model-preview",
+        hosted: |_, bundle| hosted(CAPABILITIES, bundle.is_none(), bundle).map(|(world, _)| world),
+        table: || shader_table(&mut Renderer::for_post(CAPABILITIES, 1, 0), producers),
+    };
+    let bundle = bake_metal_bundle(&spec);
+    let (mut world, uploads) = hosted(CAPABILITIES, false, Some(&bundle)).unwrap();
+    let models = world.models(uploads, Default::default()).unwrap();
+    let mut empty = Vec::new();
+    let mut reply: Option<std::sync::mpsc::Receiver<Result<bool, String>>> = None;
+    let mut loaded = false;
+    let (shown, _) = render_offscreen_metal(&spec, world, 32, |pixels| {
+        if let Some(answer) = &reply {
+            if let Ok(result) = answer.try_recv() {
+                assert_eq!(result, Ok(true));
+                loaded = true;
+            }
+        } else {
+            empty.extend_from_slice(pixels);
+            reply = Some(models.load_model("stage", triangle::bundle(false)).unwrap());
+        }
+        loaded
+    });
+    assert!(loaded, "no upload reply within 32 frames");
+    let red = shown
+        .chunks_exact(4)
+        .zip(empty.chunks_exact(4))
+        .filter(|(pixel, before)| {
+            pixel != before
+                && pixel[2] > pixel[1].saturating_add(40)
+                && pixel[2] > pixel[0].saturating_add(40)
+        })
+        .count();
+    assert!(red > 1000, "{red} changed red pixels");
 }

@@ -50,9 +50,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// `inner` is the innermost element under the pointer. A key or an assistive tool sends no
     /// `flags`, and then it is the element that was pressed.
-    pub fn press_facts(&self, inner: SlotId, flags: Option<u8>) -> Vec<Value> {
+    pub fn press_facts(&self, inner: impl Fn() -> Option<SlotId>, flags: Option<u8>) -> Vec<Value> {
         self.facts("MouseEvent", |field| match field {
-            "target" => self.nearest_id(inner),
+            "target" => inner().map_or_else(|| Value::str(""), |slot| self.nearest_id(slot)),
             "pointerType" => Value::str(match flags.map(|flags| flags >> 4 & 3) {
                 None => "",
                 Some(1) => "touch",

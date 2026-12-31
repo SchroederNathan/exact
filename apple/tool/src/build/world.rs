@@ -12,6 +12,17 @@ pub(super) fn header() -> &'static str {
     include_str!("../../../world/include/exact_world.h")
 }
 
+fn model_header(messages: &str) -> Option<&'static str> {
+    core_product::artifacts(messages, "exact_apple_world")
+        .any(|row| {
+            row["target"]["name"] == "exact_apple_world"
+                && row["features"]
+                    .as_array()
+                    .is_some_and(|features| features.iter().any(|f| f == "models"))
+        })
+        .then_some(include_str!("../../../world/include/exact_world_models.h"))
+}
+
 /// The value at a JSON pointer in the manifest that the build reads.
 pub(crate) fn manifest_range(app_dir: &Path, pointer: &str) -> Option<Range> {
     use serde_json::value::RawValue;
@@ -119,8 +130,14 @@ pub(super) fn motion_stub(worlds: &BTreeMap<String, String>) -> &'static str {
     }
 }
 
-pub(super) fn motion_header(prefix: &str) -> String {
-    format!("bool {prefix}motion_target(void *, uint32_t *);\nbool {prefix}answer_motion(void *, bool, bool);\n")
+/// What a session offers its worlds: records, messages and the answer to a motion request.
+pub fn world_session_header(prefix: &str) -> String {
+    format!(
+        "bool {prefix}motion_target(void *, uint32_t *);\n\
+         bool {prefix}answer_motion(void *, bool, bool);\n\
+         bool {prefix}set_surface_record(void *, const uint8_t *, size_t, const uint8_t *, size_t);\n\
+         bool {prefix}take_surface_message(void *, const uint8_t **, size_t *, const uint8_t **, size_t *);\n"
+    )
 }
 
 pub(super) fn attach(
@@ -134,8 +151,7 @@ pub(super) fn attach(
     return_if!(worlds.is_empty());
     *bridge += header();
     if !captured {
-        *bridge += &motion_header("exact_session_");
-        *bridge += "bool exact_session_set_surface_record(void *, const uint8_t *, size_t, const uint8_t *, size_t);\n     bool exact_session_take_surface_message(void *, const uint8_t **, size_t *, const uint8_t **, size_t *);\n";
+        *bridge += &world_session_header("exact_session_");
     }
     if two_contacts {
         *bridge += contact_header();
@@ -246,7 +262,7 @@ pub(super) fn emit_view_hooks(out: &mut String, selection: &super::swift_hooks::
             world_type,
             selection.shaders,
             selection.surface_events,
-            selection.surface_colours,
+            (selection.surface_colours, selection.surface_platform),
             selection.colour_scopes,
             "acknowledgement == nil && !publication.unapplied && !applyingRevision",
             r#"
@@ -1057,13 +1073,15 @@ pub(super) fn build_archive_with_options(
         "the world table for {target} did not build (Cargo's output is above); fix: each package a worlds row names exports `pub fn {ENTRY}`, an `exact_apple_world::WorldMake`");
     // Cargo names the archive it wrote, so no path inside the target directory is assumed.
     let name = TABLE_PACKAGE.replace('-', "_");
-    let archive = core_product::archives(&String::from_utf8_lossy(&output.stdout), &name)
+    let messages = String::from_utf8_lossy(&output.stdout);
+    let archive = core_product::archives(&messages, &name)
         .next()
         .ok_or_else(|| "Cargo did not report the world archive")?;
     let dirs: Vec<_> = world_dirs.into_values().collect();
     let snapshot = include_str!("../../../world/include/exact_world_snapshot.h");
     let declared: String = [
         (true, header()),
+        (true, model_header(&messages).unwrap_or_default()),
         (snapshot_capture, snapshot),
         (two_contacts, contact_header()),
         (surface::has_drawer(worlds), surface::header()),

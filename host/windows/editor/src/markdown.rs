@@ -27,7 +27,7 @@ pub enum Format {
     Outdent,
 }
 
-pub(super) struct Formatting {
+pub struct Formatting {
     pub at: Range<usize>,
     pub text: String,
     pub selection: Range<usize>,
@@ -334,7 +334,7 @@ fn splice(rope: &Rope, base: usize, edit: md::Edit) -> Option<Formatting> {
 
 impl Document {
     pub fn with_markdown(mut self) -> Self {
-        self.markdown = Some(Index::new(&self.text));
+        self.markdown = Some(Box::new(Index::new(&self.text)));
         self
     }
 
@@ -398,9 +398,42 @@ impl Document {
             .then_some((at, text))
     }
 
+    /// Use the shared command rules, including refusals inside code fences.
+    /// Commands such as footnote numbering need the whole source.
+    pub fn toolbar(&self, name: &str, argument: &str) -> Option<Formatting> {
+        self.markdown.as_ref()?;
+        if self.marked.is_some() {
+            return None;
+        }
+        let at = md::Range::new(self.selection.start as u32, self.selection.end as u32);
+        let source = self.text.to_string();
+        let edit = match md::BlockMove::command(name).filter(|_| argument.is_empty()) {
+            Some(step) => step.edit(&source, at)?,
+            None => {
+                let (replacements, after) =
+                    md::wire::replacements(&source, &[at], name, argument).ok()?;
+                md::Edit {
+                    replacements,
+                    selection: after[0],
+                }
+            }
+        };
+        let edit = splice(&self.text, 0, edit)?;
+        (!edit.text.contains(['\0', '\r'])
+            && self.fits(edit.at.len(), edit.text.encode_utf16().count()))
+        .then_some(edit)
+    }
+
     pub fn markdown(&self) -> Option<Markdown> {
+        let index = self.markdown.as_deref()?.clone();
+        let row = |p| self.text.char_to_line(self.text.utf16_cu_to_char(p));
+        let composing = self
+            .marked
+            .as_ref()
+            .map_or(0..0, |r| row(r.start)..row(r.end) + 1);
         Some(Markdown {
-            index: self.markdown.clone()?,
+            index,
+            composing,
             text: self.text.clone(),
             lines: 0..0,
             styled: md::Styled::default(),
@@ -412,6 +445,7 @@ impl Document {
 /// group of visible lines together, even when layout starts in the middle.
 pub struct Markdown {
     index: Index,
+    composing: Range<usize>,
     text: Rope,
     lines: Range<usize>,
     styled: md::Styled,
@@ -660,16 +694,53 @@ impl Markdown {
         around(&self.index.groups, line)
     }
 
+    /// A form supplies the foreground, including in dark mode. Leave every
+    /// word in that ink and dim the syntax against either background.
+    #[cfg(feature = "decorations")]
+    pub fn field_line(&mut self, number: usize) -> Vec<Decoration> {
+        self.styled_line(number, true)
+    }
+
+    #[cfg(feature = "decorations")]
+    pub fn field_runs(&mut self, visible: Range<usize>) -> Box<[Decoration]> {
+        let mut runs = Vec::new();
+        let at = self
+            .text
+            .utf16_cu_to_char(visible.start.min(self.text.len_utf16_cu()));
+        let first = self.text.char_to_line(at);
+        let mut start = self.text.char_to_utf16_cu(self.text.line_to_char(first));
+        for number in first..self.text.len_lines() {
+            if start >= visible.end {
+                break;
+            }
+            for mut run in self.field_line(number) {
+                run.range = run.range.start + start..run.range.end + start;
+                runs.push(run);
+            }
+            start += self.text.line(number).len_utf16_cu();
+        }
+        runs.into_boxed_slice()
+    }
+
     pub fn line(&mut self, number: usize) -> Vec<Decoration> {
+        self.styled_line(number, false)
+    }
+
+    fn styled_line(&mut self, number: usize, form: bool) -> Vec<Decoration> {
         let line = crate::content(self.text.line(number));
-        if line.len_chars() == 0 {
+        if line.len_chars() == 0 || self.composing.contains(&number) {
             return Vec::new();
         }
         let kind = self.index.blocks.char(number);
         if kind == BODY {
             return vec![Decoration {
                 range: 0..line.len_utf16_cu(),
-                rgba: CODE,
+                rgba: if form { 0 } else { CODE },
+                #[cfg(feature = "decorations")]
+                source: form.then_some(crate::SourceStyle {
+                    monospace: true,
+                    ..Default::default()
+                }),
                 ..Decoration::default()
             }];
         }
@@ -687,13 +758,21 @@ impl Markdown {
         let mut runs = Vec::new();
         let blocks = &self.styled.paragraphs;
         let first = blocks.partition_point(|p| p.range.end as usize <= start);
-        if let Some(heading) = blocks.get(first).filter(|p| {
-            matches!(p.kind, md::ParagraphKind::Heading(_)) && (p.content as usize) < end
-        }) {
+        if let Some(md::Paragraph {
+            kind: md::ParagraphKind::Heading(_level),
+            content,
+            ..
+        }) = blocks.get(first).filter(|p| (p.content as usize) < end)
+        {
             runs.push(Decoration {
-                range: (heading.content as usize - start)..end - start,
-                rgba: 0x203b60ff,
+                range: (*content as usize - start)..end - start,
+                rgba: if form { 0 } else { 0x203b60ff },
                 bold: true,
+                #[cfg(feature = "decorations")]
+                source: form.then_some(crate::SourceStyle {
+                    heading: *_level,
+                    ..Default::default()
+                }),
                 ..Decoration::default()
             });
         }
@@ -706,7 +785,14 @@ impl Markdown {
                 break;
             }
             let rgba = match span.style {
-                s if s & md::MARKER != 0 => 0x596679ff,
+                s if s & md::MARKER != 0 => {
+                    if form {
+                        0x777777ff
+                    } else {
+                        0x596679ff
+                    }
+                }
+                _ if form => 0,
                 s if s & md::CODE != 0 => CODE,
                 s if s & (md::LINK | md::IMAGE) != 0 => 0x1558b2ff,
                 _ => 0x713d97ff,
@@ -718,7 +804,12 @@ impl Markdown {
                 strike: span.style & md::STRIKE != 0,
                 bold: span.style & md::BOLD != 0,
                 #[cfg(feature = "decorations")]
-                source: None,
+                source: form.then_some(crate::SourceStyle {
+                    monospace: span.style & md::CODE != 0,
+                    underline: span.style & (md::LINK | md::IMAGE) != 0
+                        && span.style & md::MARKER == 0,
+                    ..Default::default()
+                }),
             });
         }
         runs

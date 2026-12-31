@@ -2,7 +2,7 @@
   "id": "analyze-read-after-assign",
   "severity": "error",
   "class": "finding",
-  "message": "`count` is read here after action `go` assigns it at line 5. Every read sees the value from before the action. For the new value, write `let next = …` and `count = next` in `go`, and read `next` here. For the old value, write `let was = count` at the start of `go` and read `was` here.",
+  "message": "`count` is read here after action `go` assigns it at line 5. Every read sees the value from before the action. For the new value, write `let next = …` and `count = next` in `go`, and read `next` here. For the old value, move line 5 below the lines that read `count`, or write `let was = count` at the start of `go` and read `was` here.",
   "range": {
     "file": "app.contract",
     "start": 102,

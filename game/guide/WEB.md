@@ -255,9 +255,16 @@ listener. It answers `"granted"` if the device has one
 and `"unavailable"` otherwise. Only a browser can answer `"denied"`. Keep the
 Roll button available in all three cases.
 
-The mutation fails if the game is not ready or its canvas leaves before the
-answer. For desktop builds, use the `platform` field of `exactPage()` to
-limit the call to `"web"`, `"ios"` and `"android"`.
+macOS and Linux always answer `"unavailable"`, so the call needs no test of the
+platform. Their hosts refuse the `Shake` binding itself:
+[add it only for the targets that take it](../GUIDE.md#4-input). On Linux, a
+game fills the window, so put the buttons inside its canvas. Windows does not
+show games. In an app for Windows as well, put the canvas and its buttons under
+one `if page.platform != "windows":`, where `page` is `exactPage()`. A Linux
+game cannot use that guard.
+
+Except on Linux, the mutation fails if the game is not ready or its canvas
+leaves before the answer. On Linux the answer does not wait for the game.
 
 If `app.ts` exports a function named `requestPermission`, rename it. A `send`
 with `"accelerometer"` first uses the built-in operation.
@@ -283,8 +290,9 @@ reports with each HTML page.
 ## Load a model into a running world
 
 A page can show a model that nobody baked, such as an upload in a previewer. The
-game reserves a named place, and the app loads a converted file into it, replaces
-it or empties it while the world runs. The
+game reserves a named place, and the app loads a model into it, replaces it or
+empties it while the world runs. The model is a file that your server converted, or
+[a `.glb` that the page converts](#take-a-glb-that-a-person-chooses). The
 [model preview](../fixtures/model-preview/src/lib.rs) is a whole game that does
 only this.
 
@@ -323,7 +331,7 @@ catalogue reserves the places where it adds its models. If its `Arrives` type
 `Models` keeps a clone of the `ModelAssets`, `places` returns
 `session.arrives(|models: &mut Models| Uploads::new(models.assets.clone()))`.
 
-**On the server,** convert the upload to one file with `exact-game-glb`:
+**On a server,** convert the upload to one file with `exact-game-glb`:
 
 ```rust,ignore
 let model = exact_game_glb::convert(&upload, "uploads/fox.glb", 60, &Budget::default())?;
@@ -377,6 +385,75 @@ mutation does.
 A lost device needs nothing from the app: the world keeps every loaded model in
 ordinary memory and writes it to the new device before the next frame. A page
 whose game does not call `export_models!` has none of this code.
+
+### Take a GLB that a person chooses
+
+The page can convert a `.glb` itself, so a person sees their model without an
+upload. Add `glb` to the game's `page.mjs` and build the game again:
+
+```js
+glb: { large_pictures: 'shrink' },
+```
+
+`loadModel` then takes a `.glb` wherever it takes a converted file. In an app
+written in Contract, add `"modules": ["app-sources"]` to `app.json` and return an
+address for each chosen file from `app.ts`:
+
+```ts
+export function pickFiles(files: File[]) {
+  return files.map(file => ({
+    path: URL.createObjectURL(file), name: file.name, type: file.type, size: file.size,
+  }));
+}
+```
+
+```contract
+component App:
+  mutation shown as shape bool
+  action chosen(files: Picked[]):
+    match first(files)
+      case some(file):
+        send shown = loadModel("world", "stage", file.path)
+      case none:
+        send shown = unloadModel("world", "stage")
+  view:
+    column:
+      canvas surface=world() width=320 height=320 aria-label="Preview"
+      input type="file" accept=".glb" change=chosen aria-label="Choose a model"
+      if pending(shown):
+        text "Loading…"
+      text match failure(shown) { case some(why) => why.message, case none => "" }
+```
+
+The conversion runs in a worker of its own, so the page and the world go on. A
+later `loadModel` or `unloadModel` for the same place ends it. The page fetches
+the converter, about 155 KB after Brotli, with the first `.glb`. A page without
+`glb` has none of this.
+
+The file must hold everything it uses. PNG, JPEG and KTX2 pictures inside it are
+read. A model with joints, animations or morph targets needs a place that [draws
+moving models](#load-a-model-into-a-running-world), and the game says which
+animation plays: the page is not told their names. Draco and Meshopt compression are
+refused. A file that is damaged, too large or not a GLB fails the mutation in
+words, and the old model stays:
+
+```text
+GLB declared length differs from its bytes; fix: export glTF triangles with
+embedded geometry, then embed PNG, JPEG or KTX2 images or use relative PNG files
+```
+
+`glb: true` takes these limits, and an object changes the ones it names:
+
+| Limit | Default | What it bounds |
+|---|---|---|
+| `file_bytes` | 64 MiB | The file |
+| `seconds` | 30 | The conversion, from when the converter has loaded |
+| `large_pictures` | `'refuse'` | What happens to a picture over `picture_side` or `picture_bytes`: `'refuse'` or `'shrink'` |
+| `picture_side`, `triangles` and the others | | The fields of [`Budget`](SPATIAL.md#convert-a-creators-glb-while-the-game-runs), with its defaults |
+
+The build refuses a name that is no limit. To keep 2K maps, write
+`picture_side: 2048` and reserve layers in the fourth number of `colour_layers`
+and `data_layers`.
 
 ## Include extra files
 

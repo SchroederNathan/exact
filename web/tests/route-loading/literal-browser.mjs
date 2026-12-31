@@ -106,7 +106,7 @@ export async function inBrowser(browser, site, mode, run, {csp, coarse, init, tr
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/favicon.ico') return new Response(null, {status: 204});
-    if (url.pathname.startsWith('/regions/') && !site.routes.some(row => row.pattern === url.pathname)) {
+    if (/^\/(regions|assets)\//.test(url.pathname) && !site.routes.some(row => row.pattern === url.pathname)) {
       transfers.push(url.pathname);
       const response = transfer?.(url.pathname, request);
       if (response) return response;

@@ -1,0 +1,48 @@
+use exact_app
+use exact_types
+use text
+
+const EXACT_SOURCES = "makeLarge, measureLarge"
+const ONE_MIB: u32 = 1048576
+
+record App:
+	_unused: u32
+
+fn makeLarge(edit app: App, call: u64, count: f64):
+	let n = u32(count)
+	var b = ChunkBuilder_new()
+	for i in 0..<n:
+		let ch = u8(65 + (i % 26))
+		var body: u8[+]
+		body.add_many(ONE_MIB, ch)
+		ChunkBuilder_push(edit b, Chunk(id: f64(i), body: take(edit body))) else:
+			ChunkBuilder_free(b)
+			exact_fail(call, "E_TABLE", "failed to push chunk")
+			return
+	let tbl = ChunkBuilder_finish(b) else:
+		exact_fail(call, "E_TABLE", "failed to build large table")
+		return
+	answer_makeLarge(call, tbl)
+	ChunkTable_release(tbl)
+
+fn measureLarge(edit app: App, call: u64, chunks: ChunkTable):
+	let rows = ChunkTable_open(chunks) else:
+		exact_fail(call, "E_TABLE", "invalid chunks table")
+		return
+	let n = ChunkRows_len(rows)
+	var id_sum: i64 = 0
+	var total_bytes: u64 = 0
+	for i in 0..<n:
+		id_sum += i64(ChunkRows_id(rows, i))
+		let body = ChunkRows_body(rows, i)
+		total_bytes += u64(body.len)
+		let want = u8(65 + (i % 26))
+		if body.len == 0 or body[0] != want or body[body.len - 1] != want:
+			answer_measureLarge(call, "bad")
+			return
+	var out: u8[+]
+	out.add_number(id_sum)
+	out.add(58)
+	out.add_number(total_bytes)
+	out.add_all(":ok")
+	answer_measureLarge(call, out)

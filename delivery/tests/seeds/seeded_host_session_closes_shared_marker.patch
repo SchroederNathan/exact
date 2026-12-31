@@ -1,14 +1,14 @@
 --- a/delivery/src/host.rs
 +++ b/delivery/src/host.rs
-@@ -692,5 +692,11 @@
-             "healthy": self.healthy,
-         })
-         .to_string()
-+    }
-+}
+@@ -729,5 +729,11 @@
+     /// Read the verified stage before activation or inspect a recorded refusal.
+     pub fn store(&self) -> &Delivery {
+         &self.store
+     }
+ }
 +
 +impl Drop for HostSession {
 +    fn drop(&mut self) {
 +        self.marker.set(None);
-     }
- }
++    }
++}

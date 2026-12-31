@@ -383,3 +383,36 @@ component Box(style: sizing?):
         assert_eq!(engine.run(), Verdict::Accepted);
     }
 }
+
+/// Its `flex-basis` takes the place of its `height` (CSS Flexbox 1 §7.2.3).
+#[test]
+fn a_card_with_a_content_basis_stays_as_tall_as_its_text() {
+    let plan = contract::compile(
+        r#"component App:
+  state basis = "min-content"
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column:
+      column height=600 width=100:
+        view height=100 flex-basis=basis testId="card":
+          text (open ? "a\nb\nc" : "a")
+        for i in range(15) key=i:
+          view height=10
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for height in [16., 48., 16.] {
+        present(&mut engine, &mut scene);
+        let card = super::find(&mut engine, "card").unwrap();
+        assert_eq!(scene.item(card).unwrap().node.height, height);
+        let node = super::find(&mut engine, "toggle").unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}

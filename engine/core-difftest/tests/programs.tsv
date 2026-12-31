@@ -36,7 +36,7 @@ generated/actions	16	0	0	0	0
 generated/state	32	0	0	0	0
 operators	51	0	0	0	0
 regions	4	0	0	0	0
-roster	59	0	12	0	1
+roster	59	0	13	0	1
 row-slots	224	0	0	0	0
 style-turns	2	0	0	0	0
 turns	2	0	0	0	0
@@ -1125,6 +1125,7 @@ case	roster	"formatDateRange"	differs	line 2: core Some("outcome ok"), reference
 case	roster	"formatDuration"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")
 case	roster	"normalize"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")
 case	roster	"foldAccents"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")
+case	roster	"foldLatinAccents"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")
 case	roster	"graphemes"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")
 case	roster	"isIdeographic"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")
 case	roster	"timestampAt"	differs	line 2: core Some("outcome ok"), reference Some("outcome refused")

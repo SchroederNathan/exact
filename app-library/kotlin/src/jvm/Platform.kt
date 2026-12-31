@@ -1,9 +1,67 @@
 // Java runtime (JVM & Android ART) backing for `exact.app` (LLP 1279 D1, D4, D6).
 package exact.app
 
+import java.lang.ref.PhantomReference
+import java.lang.ref.ReferenceQueue
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Borrowed host handles lent only for the synchronous duration of [Platform.mainThread].
+ * Do not store or retain any handle past the closure returning.
+ */
+class PlatformHandles internal constructor(
+    val kind: PlatformKind,
+    val rawApplication: Any?,
+    val rawActivity: Any?,
+    val classLoader: ClassLoader?,
+) {
+    /** Android `android.app.Application` instance (null on non-Android hosts). */
+    val application: android.app.Application?
+        get() = rawApplication as? android.app.Application
+
+    /** Current Android `android.app.Activity` instance (null when headless or non-Android). */
+    val activity: android.app.Activity?
+        get() = rawActivity as? android.app.Activity
+}
+
+/** Runs native platform closures on the host's main/UI thread (LLP 1279 step 5c). */
+object Platform {
+    /**
+     * Runs [body] on the host's main thread, lending [PlatformHandles] for its duration, and
+     * returns its result.
+     */
+    suspend fun <R> mainThread(body: (PlatformHandles) -> R): R {
+        val ctx = coroutineContext[CallContext]
+            ?: throw ExactError("E_THREAD", "Platform.mainThread must run inside a source call")
+        val resultRef = AtomicReference<Result<R>?>(null)
+        ctx.runtime.platformMain(ctx.callId) { kindCode, appObj, actObj, loaderObj ->
+            val handles = PlatformHandles(
+                kind = PlatformKind.fromWire(kindCode),
+                rawApplication = appObj,
+                rawActivity = actObj,
+                classLoader = loaderObj as? ClassLoader,
+            )
+            val outcome = try {
+                Result.success(body(handles))
+            } catch (t: Throwable) {
+                Result.failure(
+                    when (t) {
+                        is ExactError -> t
+                        else -> ExactError("E_PANIC", t.message ?: t.javaClass.simpleName)
+                    }
+                )
+            }
+            resultRef.set(outcome)
+        }
+        val outcome = resultRef.get()
+            ?: throw ExactError("E_CANCELLED", "mainThread closure did not complete")
+        return outcome.getOrThrow()
+    }
+}
 
 /** Direct read-only little-endian ByteBuffer viewing Exact's memory in place. */
 typealias RawBytes = ByteBuffer
@@ -12,6 +70,152 @@ val RawBytes.byteLength: Int get() = remaining()
 fun RawBytes.getByte(at: Int): Byte = get(at)
 fun RawBytes.getIntLE(at: Int): Int = getInt(at)
 fun RawBytes.getDoubleLE(at: Int): Double = getDouble(at)
+
+private val currentAfterFailure = ThreadLocal<Boolean>()
+
+internal fun currentAfterFailureFlag(): Boolean = currentAfterFailure.get() == true
+
+internal fun pushAfterFailureFlag(value: Boolean): Boolean {
+    val prev = currentAfterFailure.get() == true
+    currentAfterFailure.set(value)
+    return prev
+}
+
+internal fun popAfterFailureFlag(previous: Boolean) {
+    if (previous) currentAfterFailure.set(true) else currentAfterFailure.remove()
+}
+
+internal fun discoverCoroutinesBridge(): CoroutinesBridge? = try {
+    val cls = Class.forName(
+        "exact.app.ExactCoroutinesBridge",
+        true,
+        CoroutinesBridge::class.java.classLoader,
+    )
+    cls.getDeclaredConstructor().newInstance() as? CoroutinesBridge
+} catch (_: Throwable) {
+    null
+}
+
+/**
+ * Unified little-endian IBSL v1 byte reader over either a zero-copy JNI direct [ByteBuffer] or an
+ * owned [ByteArray].
+ */
+class SlabAccess private constructor(
+    private val direct: ByteBuffer?,
+    private val array: ByteArray?,
+    val byteLength: Int,
+) {
+    fun getByte(offset: Int): Byte = direct?.get(offset) ?: array!![offset]
+
+    fun getIntLE(offset: Int): Int {
+        val d = direct
+        if (d != null) return d.getInt(offset)
+        val b = array!!
+        return (b[offset].toInt() and 0xff) or
+            ((b[offset + 1].toInt() and 0xff) shl 8) or
+            ((b[offset + 2].toInt() and 0xff) shl 16) or
+            ((b[offset + 3].toInt() and 0xff) shl 24)
+    }
+
+    fun getLongLE(offset: Int): Long {
+        val d = direct
+        if (d != null) return d.getLong(offset)
+        val b = array!!
+        val lo = (b[offset].toLong() and 0xffL) or
+            ((b[offset + 1].toLong() and 0xffL) shl 8) or
+            ((b[offset + 2].toLong() and 0xffL) shl 16) or
+            ((b[offset + 3].toLong() and 0xffL) shl 24)
+        val hi = (b[offset + 4].toLong() and 0xffL) or
+            ((b[offset + 5].toLong() and 0xffL) shl 8) or
+            ((b[offset + 6].toLong() and 0xffL) shl 16) or
+            ((b[offset + 7].toLong() and 0xffL) shl 24)
+        return lo or (hi shl 32)
+    }
+
+    fun getDoubleLE(offset: Int): Double {
+        val d = direct
+        if (d != null) return d.getDouble(offset)
+        return Double.fromBits(getLongLE(offset))
+    }
+
+    fun readUtf8(offset: Int, length: Int): String {
+        if (length <= 0) return ""
+        val d = direct
+        if (d != null) {
+            val tmp = ByteArray(length)
+            val dup = d.duplicate()
+            dup.position(offset)
+            dup.limit(offset + length)
+            dup.get(tmp)
+            return tmp.decodeToString(0, length)
+        }
+        return array!!.decodeToString(offset, offset + length)
+    }
+
+    fun copyAllBytes(): ByteArray {
+        val a = array
+        if (a != null) return a.copyOf(byteLength)
+        val d = direct ?: return ByteArray(0)
+        val out = ByteArray(byteLength)
+        val dup = d.duplicate()
+        dup.position(0)
+        dup.limit(byteLength)
+        dup.get(out)
+        return out
+    }
+
+    companion object {
+        fun fromBytes(bytes: ByteArray): SlabAccess = SlabAccess(null, bytes, bytes.size)
+
+        fun fromDirectBuffer(buf: ByteBuffer?): SlabAccess {
+            if (buf == null) return SlabAccess(null, ByteArray(0), 0)
+            val le = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            return SlabAccess(le, null, le.capacity())
+        }
+    }
+}
+
+internal class PlatformAutoHold(
+    private val shared: SharedState,
+    val handle: Long,
+) {
+    private var released = false
+    internal var phantom: AutoHoldPhantom? = null
+
+    fun checkValid() {
+        if (released || shared.isAutoHoldInvalidated()) {
+            throw IllegalStateException("this table was released or its library closed")
+        }
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        val p = phantom
+        phantom = null
+        shared.releaseAutoHold(handle, p)
+    }
+
+    fun passthroughValue(): Value? {
+        checkValid()
+        return Value.AutoHeldTable(this)
+    }
+}
+
+internal class AutoHoldPhantom(
+    referent: PlatformAutoHold,
+    queue: ReferenceQueue<PlatformAutoHold>,
+    val handle: Long,
+) : PhantomReference<PlatformAutoHold>(referent, queue)
+
+internal fun <R : Any> openTypedTableFromRaw(schema: RowSchema<R, *>, raw: RawTable): Table<R> {
+    raw.validateTurn()
+    val access = SlabAccess.fromDirectBuffer(raw.raw.directBuffer)
+    val header = SlabHeader.open(access, schema.schemaId, schema.rowStride, schema.hasNullMask)
+        ?: throw ExactError.code("E_TABLE", "table schema or framing does not match ${schema.contractName}")
+    val hold = raw.runtime.shared.acquireAutoHold(raw.handle)
+    return Table(schema, access, header, null, 0L, hold)
+}
 
 internal object PlatformLimits {
     const val enforceWasmByteLimit: Boolean = false
@@ -25,7 +229,7 @@ internal class PlatformLock {
     inline fun <T> withLock(block: () -> T): T = synchronized(monitor, block)
 }
 
-internal class PlatformView(private val directBuffer: ByteBuffer?) {
+internal class PlatformView(internal val directBuffer: ByteBuffer?) {
     fun <T> readRange(handle: Long, start: Int, end: Int, block: (RawBytes) -> T): T {
         val length = end - start
         val slice = if (length == 0 || directBuffer == null) {
@@ -124,6 +328,18 @@ internal class SharedState(
     private val free = ArrayList<Long>()
     private val threads = ArrayList<Thread>()
 
+    private class AutoHoldEntry(
+        var count: Int,
+        var keptSent: Boolean,
+        var pendingKeep: Boolean,
+    )
+
+    private val autoHeld = HashMap<Long, AutoHoldEntry>()
+    private val autoKeepAcks = HashMap<Long, Int>()
+    private val autoRefQueue = ReferenceQueue<PlatformAutoHold>()
+    private val autoPhantoms = HashSet<AutoHoldPhantom>()
+    private var autoInvalidated = false
+
     private inline fun <T> withLock(block: () -> T): T {
         lock.lock()
         try {
@@ -221,7 +437,9 @@ internal class SharedState(
             val next = current - 1
             if (next == 0) {
                 held.remove(handle)
-                free.add(handle)
+                if (!autoHeld.containsKey(handle)) {
+                    free.add(handle)
+                }
                 released.signalAll()
                 !turning && !closing && !closed
             } else {
@@ -230,6 +448,95 @@ internal class SharedState(
             }
         }
         if (shouldWake) wakeHost()
+    }
+
+    fun isAutoHoldInvalidated(): Boolean = withLock { autoInvalidated }
+
+    fun acquireAutoHold(handle: Long): PlatformAutoHold {
+        val hold = PlatformAutoHold(this, handle)
+        val phantom = AutoHoldPhantom(hold, autoRefQueue, handle)
+        hold.phantom = phantom
+        withLock {
+            autoPhantoms.add(phantom)
+            val entry = autoHeld[handle]
+            if (entry != null) {
+                entry.count++
+            } else {
+                autoHeld[handle] = AutoHoldEntry(count = 1, keptSent = false, pendingKeep = true)
+            }
+        }
+        return hold
+    }
+
+    fun releaseAutoHold(handle: Long, phantom: AutoHoldPhantom?) {
+        val shouldWake = withLock {
+            if (phantom != null) {
+                autoPhantoms.remove(phantom)
+                phantom.clear()
+            }
+            decrementAutoHoldLocked(handle)
+        }
+        if (shouldWake) wakeHost()
+    }
+
+    private fun decrementAutoHoldLocked(handle: Long): Boolean {
+        val entry = autoHeld[handle] ?: return false
+        entry.count--
+        if (entry.count > 0) return false
+        autoHeld.remove(handle)
+        if (entry.keptSent && !held.containsKey(handle)) {
+            free.add(handle)
+            return !turning && !closing && !closed
+        }
+        return false
+    }
+
+    fun pollAutoHolds() {
+        var shouldWake = false
+        while (true) {
+            val ref = autoRefQueue.poll() as? AutoHoldPhantom ?: break
+            val wake = withLock {
+                if (autoPhantoms.remove(ref)) {
+                    ref.clear()
+                    decrementAutoHoldLocked(ref.handle)
+                } else {
+                    false
+                }
+            }
+            if (wake) shouldWake = true
+        }
+        if (shouldWake) wakeHost()
+    }
+
+    fun takePendingAutoKeeps(): List<Long> = withLock {
+        if (autoHeld.isEmpty()) return emptyList()
+        val out = ArrayList<Long>()
+        for ((handle, entry) in autoHeld) {
+            if (entry.pendingKeep && !entry.keptSent) {
+                entry.pendingKeep = false
+                entry.keptSent = true
+                autoKeepAcks[handle] = (autoKeepAcks[handle] ?: 0) + 1
+                out.add(handle)
+            }
+        }
+        out
+    }
+
+    fun consumeAutoKeepAck(handle: Long): Boolean = withLock {
+        val n = autoKeepAcks[handle] ?: return false
+        if (n <= 1) autoKeepAcks.remove(handle) else autoKeepAcks[handle] = n - 1
+        true
+    }
+
+    fun releaseAllAutoHoldsOnClose() {
+        withLock {
+            autoInvalidated = true
+            for (p in autoPhantoms) p.clear()
+            autoPhantoms.clear()
+            autoHeld.clear()
+            autoKeepAcks.clear()
+            released.signalAll()
+        }
     }
 
     fun waitForAllHoldsReleased(drain: (List<() -> Unit>) -> Unit) {
@@ -418,7 +725,8 @@ internal class JniSession internal constructor(private val session: OpenSession)
         buf.putInt(outViews.size)
         for (v in outViews) {
             buf.putInt(v.bytes.size)
-            buf.putInt(if (v.ownedTable) 1 else 0)
+            val flags = (if (v.ownedTable) 1 else 0) or (if (v.mainClosure) 2 else 0)
+            buf.putInt(flags)
         }
         if (rec.size > 0) buf.put(rec.data, 0, rec.size)
         for (v in outViews) {
@@ -437,6 +745,21 @@ internal class JniSession internal constructor(private val session: OpenSession)
 
     private fun close() {
         session.close()
+    }
+
+    private fun invokeMainClosure(
+        closureId: Long,
+        platformKind: Int,
+        application: Any?,
+        activity: Any?,
+        classLoader: Any?,
+    ) {
+        val fn = session.runtime.takeMainClosure(closureId) ?: return
+        fn(platformKind, application, activity, classLoader)
+    }
+
+    private fun dropMainClosure(closureId: Long) {
+        session.runtime.takeMainClosure(closureId)
     }
 
     companion object {

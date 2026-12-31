@@ -1,0 +1,2 @@
+#pragma once
+#include "exact_wasm_std.hpp"

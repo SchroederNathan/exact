@@ -21,7 +21,12 @@ impl Drop for BorrowedView {
 
 #[derive(Clone)]
 enum Backing {
-    Owned { words: Arc<Vec<u64>>, length: usize },
+    Owned {
+        words: Arc<Vec<u64>>,
+        length: usize,
+    },
+    /// Package bytes, HTTP bodies and chunks, and WebSocket payloads, taken over without a copy.
+    Raw(Arc<Vec<u8>>),
     Borrowed(Arc<BorrowedView>),
 }
 
@@ -52,6 +57,11 @@ impl Table {
             words: Arc::new(words),
             length,
         })
+    }
+
+    /// Takes ownership of raw sidecar bytes without copying (not for 8-byte-aligned IBSL slabs).
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        Self(Backing::Raw(Arc::new(bytes)))
     }
 
     /// Borrows immutable library memory without copying; calls `drop_view(handle)` once when the
@@ -85,6 +95,7 @@ impl Table {
                     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), *length) }
                 }
             }
+            Backing::Raw(bytes) => bytes.as_slice(),
             Backing::Borrowed(view) => {
                 if view.length == 0 {
                     &[]
@@ -99,6 +110,7 @@ impl Table {
     pub fn len(&self) -> usize {
         match &self.0 {
             Backing::Owned { length, .. } => *length,
+            Backing::Raw(bytes) => bytes.len(),
             Backing::Borrowed(view) => view.length,
         }
     }

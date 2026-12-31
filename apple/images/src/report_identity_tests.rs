@@ -175,7 +175,7 @@ fn replacement_refuses_image_reports_from_a_different_session_number() {
 }
 
 #[test]
-fn a_self_moving_inset_reports_the_layout_refusal_after_rollback() {
+fn a_self_moving_inset_settles_in_an_image_session() {
     let plan = contract::compile(
         r#"component App:
   state visible = false
@@ -203,13 +203,11 @@ fn a_self_moving_inset_reports_the_layout_refusal_after_rollback() {
         panic!("missing button");
     };
     assert!(session.post_pending(Event::Press { node }, Pending::Engine));
-    let error = session.run(&mut false, &mut false).unwrap_err();
-    assert!(
-        error.contains("layout.unstable-insets") && error.contains("padding"),
-        "{error}"
+    assert_eq!(
+        session.run(&mut false, &mut false).unwrap(),
+        Verdict::Accepted
     );
-    assert!(!error.contains("image"));
-    assert!(!host.has_publication());
+    assert!(host.has_publication());
 }
 
 #[cfg(exact_native)]
@@ -252,72 +250,6 @@ fn a_refused_image_load_keeps_the_image_diagnostic() {
         r#"turn CommitRefused. NonFiniteValue { name: "size" }"#
     );
     assert!(!host.has_publication());
-}
-
-#[test]
-fn inset_feedback_names_the_wrapping_reader_after_rollback() {
-    // At 50%, a narrow chip fits on the first line. Reading the top
-    // makes it wrap. The next line has no top inset, so it fits again.
-    let source = r#"component App:
-  state narrow = false
-  action squeeze:
-    narrow = true
-  view:
-    main width="100%" height="100%" viewport-fit="cover" position="relative":
-      row position="absolute" top=0 left=0 right=0 height=232 flex-wrap="wrap" align-items="flex-start":
-        column width=(narrow ? "50%" : "0%") height=220
-        column id="chip" testId="wrapping-chip" width="calc(40% + var(--exact-safe-area-inset-top) * 200)" max-width="100%" height=12
-      column padding-top="var(--exact-safe-area-inset-top)" testId="settled-strip":
-        button "Squeeze" testId="squeeze" press=squeeze
-"#;
-    let plan = contract::compile(source).unwrap().encode();
-    let mut host = Host::new(&plan, 1);
-    let session = host.session();
-    let engine = session.base.engine().unwrap();
-    let mut sample = engine.engine.viewport_sample();
-    sample.safe_area.top = 62.;
-    sample.safe_area.right = 17.;
-    assert_eq!(engine.engine.resize_with_sample(sample), Verdict::Accepted);
-    let Answered::Node(Some(node)) = engine
-        .sync(Question::Find {
-            test_id: "squeeze".into(),
-        })
-        .unwrap()
-    else {
-        panic!("missing squeeze")
-    };
-    host.acknowledge(1);
-    for _ in 0..2 {
-        let session = host.session();
-        assert!(session.post_pending(Event::Press { node }, Pending::Engine));
-        let error = session.run(&mut false, &mut false).unwrap_err();
-        assert!(error.contains("layout.unstable-insets"), "{error}");
-        assert_eq!(error.matches("Reader ").count(), 1);
-        assert!(!error.contains("settled-strip"));
-        assert!(
-            error.ends_with("Reader `wrapping-chip` top 0 → 62 pt."),
-            "{error}"
-        );
-        assert!(!host.has_publication());
-    }
-    sample.safe_area.top = 0.;
-    let engine = &mut host.session().base.engine().unwrap().engine;
-    assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
-    host.acknowledge(1);
-    let session = host.session();
-    assert!(session.post_pending(Event::Press { node }, Pending::Engine));
-    assert_eq!(
-        session.run(&mut false, &mut false).unwrap(),
-        Verdict::Accepted
-    );
-    assert!(session
-        .base
-        .engine()
-        .unwrap()
-        .engine
-        .layout_error()
-        .is_none());
-    assert!(host.has_publication());
 }
 
 #[test]

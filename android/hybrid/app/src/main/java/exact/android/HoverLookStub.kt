@@ -21,5 +21,7 @@ internal fun HoverFeedback.clear() {}
 internal fun HoverFeedback.follow() {}
 internal fun HoverFeedback.beginDraw() {}
 internal fun HoverFeedback.endDraw() {}
+internal fun HoverFeedback.forEachMoved(visit: (Int) -> Unit) {}
+internal fun HoverFeedback.colours(filled: (Int) -> Boolean) = IntArray(0)
 internal fun HoverFeedback.repaints(node: SceneNode) = false
 internal fun HoverFeedback.visual(id: Int, base: GestureController.TransformState?) = base

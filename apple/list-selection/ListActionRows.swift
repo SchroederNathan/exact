@@ -184,8 +184,12 @@ private struct ListMount: Equatable {
   }
 
   var waiting: Bool { focus != nil }
+  var afterCapture: ((SessionView) -> Bool)?
 
-  func cancel() { focus = nil }
+  func cancel() {
+    afterCapture = nil
+    focus = nil
+  }
 
   func settle(_ host: SessionView) {
     guard let pending = focus, let scene = host.snapshot else { return }

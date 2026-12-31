@@ -109,6 +109,21 @@ pub(crate) fn across(runtime: &str) -> String {
     .fold(runtime.to_owned(), |source, (from, to)| source.replace(from, to))
 }
 
+/// The same where a list can run from right to left, on a page that [`across`] has turned.
+pub(crate) fn leftward(runtime: &str) -> String {
+    [
+        (
+            "strip?n.getBoundingClientRect().left+n.clientLeft:",
+            "strip?strip.turn*n.getBoundingClientRect()[strip.edge]+(strip.turn<0?n.offsetWidth-n.clientWidth-n.clientLeft:n.clientLeft):",
+        ),
+        ("windowLists.get(n)?.across;", "[windowLists.get(n)].find(s=>s?.across);"),
+        ("b[strip?'left':'top']", "(strip?strip.turn*b[strip.edge]:b.top)"),
+        ("b[strip?'right':'bottom']", "(strip?strip.turn*b[strip.far]:b.bottom)"),
+    ]
+    .into_iter()
+    .fold(runtime.to_owned(), |source, (from, to)| source.replace(from, to))
+}
+
 pub(crate) fn runtime(
     window_rows: bool,
     contained: bool,

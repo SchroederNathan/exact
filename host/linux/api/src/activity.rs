@@ -1004,9 +1004,11 @@ fn admit_sources(
     if !p.modules.is_empty()
         || !p.fetches.is_empty()
         || !p.surfaces.is_empty()
-        || exact_core_plan::any_command(p, |name, args| !super::recolours(name, args))
+        || exact_core_plan::any_command(p, |name, args| {
+            !super::recolours(name, args) && !super::videos::moves(name, args)
+        })
     {
-        return Err("A Linux app with live activities has no modules, requests, canvases or commands besides setScheme(scheme) and setMode(axis, value). Remove the others from its Linux entry.".into());
+        return Err("A Linux app with live activities has no modules, requests, canvases or commands besides setScheme(scheme), setMode(axis, value) and, for a video, fastSeek(id, second). Remove the others from its Linux entry.".into());
     }
     Ok(())
 }

@@ -87,6 +87,38 @@ fn a_resting_style_still_names_a_row_that_only_a_look_may_use() {
 }
 
 #[test]
+fn a_refusal_names_what_the_app_wrote_and_what_to_write_instead() {
+    let app = br#"component App:
+  state hit = ""
+  action find(e: PointerEvent):
+    hit = elementFromPoint(e.clientX, e.clientY) ?? ""
+  view:
+    scroll height=200 overscroll-behavior-x="none" pointermove=find:
+      text hit
+"#;
+    let files: Files = &[("app.contract", app), ("app.json", MANIFEST)];
+    let (out, _) = run("exact check ios", files);
+    for (key, starts, repair) in [
+        (
+            "stdlib.elementFromPoint",
+            "The ios host does not take `elementFromPoint` (1 occurrence)",
+            "`frame(id)`",
+        ),
+        (
+            "style.overscroll_behavior_x",
+            "The ios host does not take `overscroll-behavior-x` (1 occurrence)",
+            "`by platform`",
+        ),
+    ] {
+        let message = &finding(&out, key).unwrap().message;
+        assert!(
+            message.starts_with(starts) && message.contains(repair),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn a_translated_app_reads_the_page_and_offers_a_choice_on_every_host() {
     let app = br#"{"app":{"id":"org.example.words","name":"Words"},"strings":{"base":"en"}}"#;
     let source = r#"type Page = { hasFocus: bool }

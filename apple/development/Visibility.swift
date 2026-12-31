@@ -98,6 +98,16 @@ func platformTexts(_ root: UIView, _ host: SessionView, work: VisibilityWork? = 
         ? [root.accessibilityLabel ?? ""].filter { !$0.isEmpty } : []
     }
   #endif
+  #if UNIFORM
+    // The renderer draws the lines of such a view, and what a button without a title of its own says.
+    let untitled = (root as? UIButton).map {
+      $0.configuration?.title == nil && $0.currentTitle == nil
+    }
+    if root is GlyphTextView || untitled == true {
+      return visibleCentre(root, work: work) == nil
+        ? [] : [root.accessibilityLabel ?? ""].filter { !$0.isEmpty }
+    }
+  #endif
   if root is UILabel {
     var at = root.superview
     while let parent = at, parent !== host {

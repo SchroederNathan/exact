@@ -6,8 +6,12 @@ has_sounds=0
 if [ "$sound_session" != 0 ]; then
     has_sounds=1
     [ "$has_background_playback" = 1 ] && background_audio=true || background_audio=false
-    printf 'package exact.android\n\ninternal const val SOUND_SESSION = "%s"\ninternal const val BACKGROUND_AUDIO = %s\n' \
-        "$sound_session" "$background_audio" > "$stage/SoundSession.kt"
+    fast=false
+    case "$sound_session" in
+        *+fast) fast=true; sound_session=${sound_session%+fast} ;;
+    esac
+    printf 'package exact.android\n\ninternal const val FAST_SOUND = %s\ninternal const val SOUND_SESSION = "%s"\ninternal const val BACKGROUND_AUDIO = %s\n' \
+        "$fast" "$sound_session" "$background_audio" > "$stage/SoundSession.kt"
 fi
 
 sound_library() {

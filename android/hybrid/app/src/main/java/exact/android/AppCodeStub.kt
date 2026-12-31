@@ -17,3 +17,21 @@ internal inline fun keptPage(context: Context): PageSlot? = null
 internal inline fun PageSlot.read(): ByteArray? = null
 
 internal inline fun PageSlot.write(handle: Long) {}
+
+internal class AppCodeStreamSlot private constructor()
+
+internal inline fun appCodeStreamPacer(
+    activity: ExactActivity,
+    owner: PressOwner,
+    noinline sessionHandle: () -> Long,
+    noinline nowMs: () -> Long,
+    noinline drainOwner: () -> Unit,
+): AppCodeStreamSlot? = null
+
+internal inline fun AppCodeStreamSlot.scheduleIfPending(handle: Long) {}
+
+internal inline fun AppCodeStreamSlot.onPause() {}
+
+internal inline fun AppCodeStreamSlot.onResume() {}
+
+internal inline fun AppCodeStreamSlot.onDestroy() {}

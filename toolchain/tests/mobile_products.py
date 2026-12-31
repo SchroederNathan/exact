@@ -89,6 +89,22 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
         (self.app / ".exact3/settings.json").write_bytes(b"{}")
         self.assertNotEqual(self.source, release.source_id(self.app))
 
+    def test_a_file_that_changes_during_a_build_is_named(self):
+        (self.app / "old.txt").write_text("old")
+        args = SimpleNamespace(app=self.app, out=self.root / "out", kind="android", version="1.0",
+                               build_number="1", rehearsal=True, icon=None)
+
+        def build(app, *_):
+            (app / "old.txt").unlink()
+            (app / "app.contract").write_text("edited")
+            for n in range(9):
+                (app / f"script-{n}.mjs").write_text("new")
+
+        with patch.object(worker, "android", side_effect=build), self.assertRaisesRegex(
+                ValueError, "changed app.contract, removed old.txt, added script-0.mjs, .*script-7.mjs, 1 more"):
+            worker.prepare(args)
+        self.assertFalse(args.out.exists())
+
     def test_links_are_refused(self):
         (self.app / "other.contract").symlink_to("app.contract")
         with self.assertRaises(ValueError):
@@ -1184,6 +1200,7 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
             config["grants"] = ["signin.apple", "device.private-cloud-compute"]
             self.assertNotIn(cloud, grants())
             for name, entitlement, capability in (
+                ("device.age-range", "com.apple.developer.declared-age-range", "Declared Age Range"),
                 ("device.private-cloud-compute", cloud, "Private Cloud Compute"),
                 ("device.health-read", release.HEALTH, "HealthKit"),
                 ("device.health-write", release.HEALTH, "HealthKit"),

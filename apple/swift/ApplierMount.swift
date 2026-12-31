@@ -192,9 +192,7 @@ extension SessionView {
         type = inlineTextType(self, n, type)
         type = textBoxType(self, id, type)
       #endif
-      #if !UNIFORM  // The glyph view selects by the glyphs that the renderer draws.
-        if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
-      #endif
+      if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
       type = foregroundTextType(self, id, type)
       if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {
         // A side row can change the view class without changing the node or its frame.

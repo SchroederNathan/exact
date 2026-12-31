@@ -275,7 +275,7 @@ component App:
   action choose(value: string):
     scope = value
   view:
-    main:
+    main width="100%" height="100%":
       header:
         input id="q" type="search" aria-label="Find"
         select value=scope change=choose aria-controls="q" aria-label="Scope" toolbarPlacement="search":
@@ -292,6 +292,40 @@ component App:
         .replace("scope = value", "scope = ids.join(\",\")")
         .replace("select value=scope", "select multiple")
         .replace("option \"All\"", "option \"All\" selected=true");
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, text) in [("range", false), ("date", false), ("search", true)] {
+        let value = if kind == "date" { "2026-01-01" } else { "1" };
+        let source = format!(
+            r#"{tokens}      input type="{kind}" list="items" aria-label="Choice"
+      datalist id="items":
+        option value="{value}"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let product = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        let mut sources = Vec::new();
+        let mut hooks = crate::build::swift_link::select_opt_in_hosts(
+            &plan,
+            dir.path(),
+            false,
+            false,
+            false,
+            &mut sources,
+            &product,
+        )
+        .unwrap();
+        hooks.owner = crate::build::swift_hooks::owner_policy(&plan);
+        hooks.select_editors(true, true, &mut sources);
+        assert!(sources.iter().any(|p| p.ends_with("SearchTokens.swift")));
+        assert!(sources.iter().any(|p| p.ends_with("Suggestions.swift")));
+        assert_eq!(
+            sources
+                .iter()
+                .any(|p| p.ends_with("TokenSuggestions.swift")),
+            text,
+            "{kind}"
+        );
+    }
     for (source, placed, select, multiple) in [
         (search, true, true, false),
         (&tokens, true, true, true),

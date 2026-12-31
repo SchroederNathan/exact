@@ -61,3 +61,39 @@ fn a_float_counts_no_less_than_nothing_in_the_width_of_the_content() {
         }
     }
 }
+
+/// A growing item of a column holds the floats inside it, also one that hangs out of a box in it.
+/// The boxes are those of Chromium and Firefox.
+#[test]
+fn a_growing_block_is_as_high_as_a_float_that_hangs_out_of_a_box_in_it() {
+    let sized = |size: [f32; 2]| {
+        let mut s = style(Display::Block);
+        s.size = size.map(px);
+        s
+    };
+    let page = |deep: bool| {
+        let mut column = sized([120., 40.]);
+        (column.display, column.flex_direction) = (Display::Flex, FlexDirection::Column);
+        let mut grows = style(Display::Block);
+        (grows.flex_grow, grows.flex_basis) = (1., px(0.));
+        let mut float = sized([10., 60.]);
+        float.float = FloatSide::Left;
+        let mut inner = node(
+            style(Display::Block),
+            vec![node(sized([30., 10.]), vec![]), node(float, vec![])],
+        );
+        if deep {
+            inner = node(style(Display::Block), vec![inner]);
+        }
+        let last = node(sized([120., 20.]), vec![]);
+        node(column, vec![node(grows, vec![inner]), last])
+    };
+    let inner = [[0., 0., 120., 10.], [0., 0., 30., 10.], [0., 10., 10., 60.]];
+    for deep in [false, true] {
+        let mut expected = vec![[0., 0., 120., 40.], [0., 0., 120., 70.]];
+        expected.extend(deep.then_some(inner[0]));
+        expected.extend(inner);
+        expected.push([0., 70., 120., 0.]);
+        assert_boxes(page(deep), &expected);
+    }
+}

@@ -506,7 +506,7 @@ component App:
     );
     // 2.5: private source map for bundled direct output prepends ';' for the injected import line.
     let root5 = t5.path().join("app").canonicalize().unwrap();
-    let plan5 = contract::compile_path(&root5.join("app.contract")).unwrap();
+    let (plan5, sources) = contract::compile_path_mapped(&root5.join("app.contract")).unwrap();
     let direct5 = exact_library_build::direct::inspect(&root5).unwrap();
     let surface5 = exact_js_ts_build::direct::DirectSurface {
         tables: direct5.tables,
@@ -520,6 +520,7 @@ component App:
         &["score".into()],
         None,
         &plan5,
+        &sources,
         &mut |p| p.canonicalize(),
         Some(&mut private_maps),
         Some(crate::app_data::esm::DirectLink {
@@ -528,7 +529,7 @@ component App:
                 Ok((
                     "exact-direct.0123456789ab.mjs".into(),
                     std::collections::BTreeMap::new(),
-                    "assets/app.0123456789ab.wasm".into(),
+                    vec!["assets/app.0123456789ab.wasm".into()],
                 ))
             }),
         }),
@@ -614,26 +615,117 @@ console.log(String(mod.score()));
         "12"
     );
 
-    // Replacing app.rs with app.c while app.ts imports exact:app is refused naming app.c.
+    // Direct-only app.kt works on the web identically to app.rs and app.c!
     fs::remove_file(app6.join("app.rs")).unwrap();
+    if exact_library_build::check_kotlin_wasm_tools().is_ok() {
+        fs::write(
+            app6.join("app.kt"),
+            r#"import exact.app.*
+import exact.types.*
+fun best(orders: Rows<Order>): Double {
+    var sum = 0.0
+    for (r in orders) {
+        if (r.active) sum += r.price
+    }
+    return sum
+}
+val exactApp = exactExport(direct = listOf("best"))
+"#,
+        )
+        .unwrap();
+        let out_kt = t6.path().join("out-kt");
+        let built_kt = crate::build(&Build {
+            app: app6.clone(),
+            out: out_kt.clone(),
+            development: true,
+            fragment: None,
+        });
+        assert_eq!(built_kt.verdict, Verdict::Pass, "{built_kt:?}");
+        let assets_kt = out_kt.join("assets");
+        let entry_kt = fs::read_dir(&assets_kt)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                let n = p.file_name().unwrap().to_str().unwrap();
+                n.starts_with("app.") && n.ends_with(".mjs")
+            })
+            .unwrap();
+        let wasm_kt = fs::read_dir(&assets_kt)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "wasm"))
+            .unwrap();
+        let call_kt = format!(
+            r#"
+import {{ readFileSync }} from 'node:fs';
+import {{ pathToFileURL }} from 'node:url';
+const wasmBytes = readFileSync({wasm_path});
+globalThis.fetch = async () => new Response(wasmBytes, {{ status: 200, headers: {{ 'Content-Type': 'application/wasm' }} }});
+const mod = await import(pathToFileURL({entry_path}).href);
+console.log(String(mod.score()));
+"#,
+            wasm_path = serde_json::to_string(&wasm_kt.to_string_lossy().as_ref()).unwrap(),
+            entry_path = serde_json::to_string(&entry_kt.to_string_lossy().as_ref()).unwrap(),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&crate::tests::run_js(&call_kt)).trim(),
+            "12"
+        );
+        fs::remove_file(app6.join("app.kt")).unwrap();
+    }
+
+    // Direct-only app.c works on the web identically to app.rs!
     fs::write(
         app6.join("app.c"),
-        "EXACT_EXPORT(a, b, c, d, \"desktopOnly\");\n",
+        r#"#include "exact_types.h"
+static double best(OrderRows orders) {
+    double sum = 0.0;
+    for (size_t i = 0; i < orders.len; i++) {
+        OrderRow r = OrderRows_get(orders, i);
+        if (OrderRow_active(r)) sum += OrderRow_price(r);
+    }
+    return sum;
+}
+EXACT_EXPORT_DIRECT(best);
+"#,
     )
     .unwrap();
-    let refused6 = crate::build(&Build {
+    let out_c = t6.path().join("out-c");
+    let built_c = crate::build(&Build {
         app: app6,
-        out: t6.path().join("out-c"),
-        development: true,
+        out: out_c.clone(),
+        development: false,
         fragment: None,
     });
-    assert_eq!(refused6.verdict, Verdict::Findings);
-    assert!(
-        refused6
-            .findings
-            .iter()
-            .any(|f| f.message.contains("app.c") && f.message.contains("exact:app")),
-        "{:?}",
-        refused6.findings
+    assert_eq!(built_c.verdict, Verdict::Pass, "{built_c:?}");
+    let assets_c = out_c.join("assets");
+    let wasm_c = fs::read_dir(&assets_c)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "wasm"))
+        .unwrap();
+    let entry_c = fs::read_dir(&assets_c)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.starts_with("app.") && n.ends_with(".mjs")
+        })
+        .unwrap();
+    let call_c = format!(
+        r#"
+import {{ readFileSync }} from 'node:fs';
+import {{ pathToFileURL }} from 'node:url';
+const wasmBytes = readFileSync({wasm_path});
+globalThis.fetch = async () => new Response(wasmBytes, {{ status: 200, headers: {{ 'Content-Type': 'application/wasm' }} }});
+const mod = await import(pathToFileURL({entry_path}).href);
+console.log(String(mod.score()));
+"#,
+        wasm_path = serde_json::to_string(&wasm_c.to_string_lossy().as_ref()).unwrap(),
+        entry_path = serde_json::to_string(&entry_c.to_string_lossy().as_ref()).unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&crate::tests::run_js(&call_c)).trim(),
+        "12"
     );
 }

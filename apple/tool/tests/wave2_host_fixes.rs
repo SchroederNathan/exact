@@ -532,10 +532,10 @@ const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
     include_str!("../../accessibility/BarActions.swift"),
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
+    include_str!("navigation/BottomBarTitles.swift"),
 );
 
-#[test]
-fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
+fn chrome_bar_sources() -> (String, String, Vec<PathBuf>) {
     let swift = repo_root().join("apple/swift");
     let navigation = fs::read_to_string(swift.join("Navigation.swift")).unwrap();
     let start = navigation.find("  func layoutEntries(").unwrap();
@@ -545,12 +545,17 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let search = include_str!("../../search/HeaderSearch.swift");
     let start_place = search.find("@MainActor\nfunc searchToolbarItem(").unwrap();
     let end_place = start_place + search[start_place..].find("\n}").unwrap() + 2;
-    let commands = include_str!("../../keyboard/Shortcuts.swift").replace(
-        "UIDevice.current.userInterfaceIdiom",
-        "UIUserInterfaceIdiom.pad",
-    );
+    let commands = include_str!("../../keyboard/Shortcuts.swift")
+        .replace(
+            "UIDevice.current.userInterfaceIdiom",
+            "UIUserInterfaceIdiom.pad",
+        )
+        .replace(
+            "UIWindow.didBecomeKeyNotification",
+            "MenuWindow.didBecomeKey",
+        );
     let chrome_src = format!(
-        "{}\n{}\n{}\nextension SessionView {{\n{}\n}}\n{join}\n{commands}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\nextension SessionView {{\n{}\n}}\n{join}\n{commands}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
         &search[start_place..end_place],
         include_str!("../../swift/ChromeProminence.swift"),
@@ -560,18 +565,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         include_str!("../../swift/SheetBar.swift"),
         include_str!("../../system-bars/BarScheme.swift"),
         include_str!("../../swift/BarInk.swift"),
+        include_str!("../../toolbar/BottomAction.swift"),
     );
-    let tmp = tempfile::tempdir().unwrap();
-    let chrome_path = tmp.path().join("Chrome.swift");
-    fs::write(&chrome_path, &chrome_src).unwrap();
-    let harness_path = tmp.path().join("Harness.swift");
-    let bin = tmp.path().join("chrome_bar_items");
-
     let style = exact_core_plan::measured_button_style("bordered-prominent").unwrap();
     let harness =
         format!("let borderedProminentStyle: UInt32 = {style}\n{CHROME_BAR_ITEMS_HARNESS}");
-    fs::write(&harness_path, &harness).unwrap();
-    let badge_path = swift.join("ChromeBadge.swift");
     let support = [
         "../panes/BarCommands.swift",
         "../panes/BarGroups.swift",
@@ -589,6 +587,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "../controls/RepeatTap.swift",
         "../controls/BarSelect.swift",
         "../title/TitleEditor.swift",
+        "../title/TitleMenu.swift",
         "../title/TitleSegments.swift",
         "../keyboard/CommandTarget.swift",
         "../title/BackTitle.swift",
@@ -596,6 +595,20 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "NoTestIdentifiers.swift",
     ]
     .map(|file| swift.join(file));
+    (chrome_src, harness, support.into())
+}
+
+#[test]
+fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
+    let (chrome_src, harness, support) = chrome_bar_sources();
+    let tmp = tempfile::tempdir().unwrap();
+    let chrome_path = tmp.path().join("Chrome.swift");
+    fs::write(&chrome_path, &chrome_src).unwrap();
+    let harness_path = tmp.path().join("Harness.swift");
+    let bin = tmp.path().join("chrome_bar_items");
+
+    fs::write(&harness_path, &harness).unwrap();
+    let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
     let compile_chrome = |a: &Path, b: &Path, out: &Path| {
         let mut files = vec![a, b];
         files.extend(support.iter().map(PathBuf::as_path));
@@ -886,6 +899,16 @@ extension SessionView {{
         ),
         ("search?.isActive != true", "true", "an open search moved"),
         (
+            "placement = .integratedButton",
+            "placement = .automatic",
+            "dismissal lost the button request",
+        ),
+        (
+            "search?.isActive != true",
+            "search?.isActive != true || row.flags & (1 << 28) != 0",
+            "an open button search moved",
+        ),
+        (
             "    cancelled = true\n    controller.isActive = false\n",
             "",
             "the command left the search open",
@@ -1061,6 +1084,7 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         "list-placement/GroupedTitle",
         "list-placement/ReadableLines",
         "panes/SidebarCount",
+        "panes/SidebarSelection",
     ]
     .map(|name| fs::read_to_string(repo_root().join(format!("apple/{name}.swift"))).unwrap())
     .concat();
@@ -1118,10 +1142,20 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         ),
         ("section", "frame.origin.x += node.frame.minX", "_ = frame"),
         ("guide", "lines.draw(host, scene, Set(cards))", "_ = cards"),
-        ("site", "for site in sites { changed(site.node) }", ""),
+        (
+            "site",
+            "for site in revision.sites { changed(site.node) }",
+            "",
+        ),
         ("retire", "old?.removeFromSuperlayer()", "_ = old"),
         ("offset", "force: descendants", "force: true"),
-        ("ambiguous", "matches.count == 1", "!matches.isEmpty"),
+        ("source", "if source == id", "if false"),
+        (
+            "remount",
+            "revision.route_sources.contains(where: { $0.node == node })",
+            "false",
+        ),
+        ("ambiguous", "matches == 1", "matches > 0"),
         (
             "restore",
             "content?.isOpaque = saved.1",

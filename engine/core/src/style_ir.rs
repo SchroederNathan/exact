@@ -432,6 +432,10 @@ impl ComputedStyle {
     fn set_font(&mut self, points: f64) -> Result<(), CoreFault> {
         let size = range::font_size(points)?;
         self.system_line = Default::default();
+        #[cfg(exact_font_leading)]
+        {
+            self.text.start.source &= 1;
+        }
         self.font_size = size.units;
         self.text.presence |= 1;
         self.text.precise_size = size.precise;
@@ -450,16 +454,18 @@ impl ComputedStyle {
     pub fn written(&self, property: StylePropId) -> bool {
         (1..=64).contains(&property.0) && self.written & (1 << (property.0 - 1)) != 0
     }
-    pub(crate) fn layout_equal(&self, other: &Self) -> bool {
-        // Properties whose authored-vs-implied presence changes default box sizing or
-        // scroll overflow even when their computed value equals the initial value.
-        const LAYOUT_WRITTEN: u64 = (1 << (StylePropId::WIDTH.0 - 1))
+    /// The bits of [`Self::written`] for the properties whose authored-vs-implied presence
+    /// changes default box sizing or scroll overflow even when their computed value equals the
+    /// initial value.
+    const fn layout_written_bits() -> u64 {
+        (1 << (StylePropId::WIDTH.0 - 1))
             | (1 << (StylePropId::HEIGHT.0 - 1))
             | (1 << (StylePropId::MIN_WIDTH.0 - 1))
             | (1 << (StylePropId::MAX_WIDTH.0 - 1))
             | (1 << (StylePropId::DISPLAY.0 - 1))
             | (1 << (StylePropId::ALIGN.0 - 1))
             | (1 << (StylePropId::BOX_SIZING.0 - 1))
+            | (1 << (StylePropId::OVERFLOW_X.0 - 1))
             | (1 << (StylePropId::OVERFLOW_Y.0 - 1))
             | (1 << (StylePropId::PADDING.0 - 1))
             | (1 << (StylePropId::PAD_TOP.0 - 1))
@@ -498,8 +504,30 @@ impl ComputedStyle {
                 (1 << (StylePropId::WHITE_SPACE.0 - 1)) | (1 << (StylePropId::LINE_CLAMP.0 - 1))
             } else {
                 0
-            };
-        (self.written & LAYOUT_WRITTEN) == (other.written & LAYOUT_WRITTEN)
+            }
+            | if cfg!(exact_host_appkit) {
+                // An AppKit button asks whether its title's font is the author's.
+                (1 << (StylePropId::FONT_SIZE.0 - 1))
+                    | (1 << (StylePropId::WEIGHT.0 - 1))
+                    | (1 << (StylePropId::FONT_STYLE.0 - 1))
+                    | (1 << (StylePropId::FONT_FAMILY.0 - 1))
+            } else {
+                0
+            }
+    }
+    /// [`Self::written`] for code that lays out by the answer: an edit reaches layout only where
+    /// [`Self::layout_equal`] compares the property too, which a debug build checks.
+    pub fn authored(&self, property: StylePropId) -> bool {
+        debug_assert!(
+            (1..=64).contains(&property.0)
+                && Self::layout_written_bits() & (1 << (property.0 - 1)) != 0,
+            "add {property:?} to `layout_written_bits`: layout reads whether it is written"
+        );
+        self.written(property)
+    }
+    pub(crate) fn layout_equal(&self, other: &Self) -> bool {
+        let changed = self.written ^ other.written;
+        changed & const { Self::layout_written_bits() } == 0
             && self.limits == other.limits
             && self.width == other.width
             && self.height == other.height
@@ -546,6 +574,7 @@ impl ComputedStyle {
                     && self.extension(StylePropId::FIXED_CONTAINER)
                         == other.extension(StylePropId::FIXED_CONTAINER)
                     && self.content_sized_field() == other.content_sized_field()
+                    && self.view_that_fits() == other.view_that_fits()
                     && self.grid_columns() == other.grid_columns()
                     && self.grid_rows() == other.grid_rows()
                     && self.justify_items() == other.justify_items()
@@ -684,6 +713,7 @@ impl ComputedStyle {
         ) | u16::from(
             self.font_size != other.font_size
                 || self.text.precise_size != other.text.precise_size
+                || cfg!(exact_font_leading) && self.text.start.source >> 1 != other.text.start.source >> 1
                 || self.system_line != other.system_line
                 || self.text.font() != other.text.font()
                 // A box with a text limit inherits the size at another body.
@@ -700,7 +730,7 @@ impl ComputedStyle {
             | u16::from(
                 self.text.weight != other.text.weight
                     || self.text.start.weight != other.text.start.weight
-                    || self.text.start.weight_said != other.text.start.weight_said,
+                    || self.text.start.weight_said() != other.text.start.weight_said(),
             ) << 5
             | u16::from(
                 self.text.start.leading != other.text.start.leading
@@ -858,7 +888,7 @@ impl ComputedStyle {
             }
             (P::WEIGHT, StyleValue::Keyword(k)) => {
                 self.text.weight = k;
-                self.text.start.weight_said = true;
+                self.text.start.set_weight_said(true);
                 self.text.start.weight = k;
                 self.text.presence |= 8;
             }
@@ -868,6 +898,8 @@ impl ComputedStyle {
             (p, v) if p.scroll_spacing() => self.set_extension(p, v)?,
             #[cfg(exact_text_fit)]
             (P::TEXT_FIT, v) => self.set_extension(p, v)?,
+            #[cfg(exact_view_that_fits)]
+            (P::VIEW_THAT_FITS, v) => self.set_extension(p, v)?,
             #[cfg(exact_theme_modes)]
             (P::MODE, v) => self.set_extension(p, v)?,
             #[cfg(exact_face_options)]

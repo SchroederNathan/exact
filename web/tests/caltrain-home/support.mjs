@@ -73,6 +73,11 @@ export function leaves(page, id) {
   });
 }
 
+export function clockSample(mode) {
+  const origin = mode === 'development' ? 'r._exactClockOrigin' : '$clockOrigin';
+  return `const $clockAt=c.now()-${origin};`;
+}
+
 export async function interceptPublication(page, url, anchor, replacement, ...additional) {
   await page.route(url, async route => {
     const response = await route.fetch();

@@ -11,7 +11,7 @@
   "host_fact": null,
   "fixes": [
     {
-      "title": "Retry after resolving the build errors",
+      "title": "Do what the message says, then build again",
       "applicability": "none",
       "action": {
         "kind": "command",

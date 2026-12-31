@@ -142,7 +142,8 @@ pub fn place(children: &[(Own, Potentials)]) -> Vec<Placed> {
     children.iter().map(placement()).collect()
 }
 
-fn placement() -> impl FnMut(&(Own, Potentials)) -> Placed {
+/// Start a sibling list. Pass each child in order to get its isolation and rank.
+pub fn placement() -> impl FnMut(&(Own, Potentials)) -> Placed {
     // Whether an earlier sibling is positioned, stacks, is isolated or leaks;
     // and whether one leaks.
     let (mut layered, mut leaked) = (false, false);

@@ -32,6 +32,7 @@ final class AppDelegate: LaunchAppDelegate, UIApplicationDelegate {
   }
 
   private var exactApp: UnsafeMutableRawPointer?
+  var loadedExactApp: UnsafeMutableRawPointer? { exactApp }
   private var nextSessionId: UInt64 = 0
   private var didConnectWindow = false
   func takeLaunchURL() -> String? {

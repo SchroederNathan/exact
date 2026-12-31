@@ -54,7 +54,7 @@ pub(crate) fn prop_syntax(name: &str, prop: PropId) -> PropSyntax {
         PropId::Severity => PropSyntax::Words(&["critical"], "`-exact-severity` takes \"critical\""),
         PropId::TransferEffect => PropSyntax::Words(&["copy", "move"], "`effectAllowed` takes \"copy\" (the default) or \"move\""),
         PropId::Alpha => PropSyntax::Words(&["stacked"], "`alpha` takes \"stacked\""),
-        PropId::SearchBarPlacement => PropSyntax::Words(&["automatic", "stacked"], "`searchBarPlacement` takes \"stacked\" (the field has a row of its own below the title) or \"automatic\" (the default)"),
+        PropId::SearchBarPlacement => PropSyntax::Words(&["automatic", "button", "stacked"], "`searchBarPlacement` takes \"button\" (a magnifying glass while inactive), \"stacked\" (the field has a row of its own below the title) or \"automatic\" (the default)"),
         PropId::SearchScopeActivation => PropSyntax::Words(&["text-entry"], "`searchScopeActivation` takes \"text-entry\". Without it, the scopes appear with the search"),
         PropId::WritingSuggestions => PropSyntax::Words(&["true", "false"], "`writingsuggestions` takes true or false"),
         PropId::TextAxis => PropSyntax::Words(&["vertical"], "`-exact-text-axis` takes \"vertical\""),

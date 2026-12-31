@@ -91,11 +91,10 @@
     }
   },
   "targetRefusals": {
-    "android": "Use @exact/login-item on Windows or macOS 13 or later. Omit the login setting on this host.",
-    "ios": "Use @exact/login-item on Windows or macOS 13 or later. Omit the login setting on this host.",
-    "linux": "Use @exact/login-item on Windows or macOS 13 or later. Omit the login setting on this host.",
-    "tvos": "Use @exact/login-item on Windows or macOS 13 or later. Omit the login setting on this host.",
-    "web": "Use @exact/login-item on Windows or macOS 13 or later. Omit the login setting on this host."
+    "android": "Use @exact/login-item on Linux, Windows or macOS 13 or later. Omit the login setting on this host.",
+    "ios": "Use @exact/login-item on Linux, Windows or macOS 13 or later. Omit the login setting on this host.",
+    "tvos": "Use @exact/login-item on Linux, Windows or macOS 13 or later. Omit the login setting on this host.",
+    "web": "Use @exact/login-item on Linux, Windows or macOS 13 or later. Omit the login setting on this host."
   },
   "version": "0.1.0",
   "views": {}

@@ -10,6 +10,12 @@ use crate::routes::split::is_placeholder;
 
 type Checked<T> = Result<T, String>;
 
+pub(crate) fn late_field(plan: &Plan) -> bool {
+    plan.facts.route_options.client_shell
+        && crate::plan::has_prop(plan.view_bindings(), PropId::Autofocus)
+        && possible(plan)
+}
+
 pub(crate) fn possible(plan: &Plan) -> bool {
     use exact_kernel_style::{NodeType, PropId::*};
     plan.nodes.iter().any(|n| {

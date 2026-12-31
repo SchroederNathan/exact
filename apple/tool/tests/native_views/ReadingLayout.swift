@@ -29,10 +29,13 @@ import UIKit
     page.frame = scroll.bounds
     var fill = "light-dark(#ffe08a, #6b5200)"
     var styled = false
-    func show(_ visible: Bool) throws -> [CGRect] {
+    func show(_ visible: Bool, blanks: [String]? = nil, placeholder: String? = nil) throws
+      -> [CGRect]
+    {
       try instance.update(
         .init(
-          runs: runs, revealed: visible ? ["tokyo"] : [],
+          runs: runs, revealed: visible ? ["tokyo", "today"] : [],
+          hiddenSpans: blanks, placeholder: placeholder,
           highlighted: visible ? ["capital"] : [], highlightColor: fill,
           lang: styled ? "ja" : nil, fontFamily: styled ? "Missing Reading Face" : nil,
           fontSize: styled ? "-exact-scaled(21px, -exact-headline)" : nil,
@@ -92,7 +95,7 @@ import UIKit
     }
     checkFont()
     text.selectAll(nil)
-    text.copy(nil)
+    precondition(text.text(in: text.selectedTextRange!) == "明日は東京に行きます。")
     precondition(messages.isEmpty)
     precondition(lookup.actionHandler?(lookup) == true)
     precondition(messages.count == 1 && messages[0].contains("capital"))
@@ -115,7 +118,8 @@ import UIKit
       .map { ReadingRun(id: $0.0, base: $0.0, reading: $0.1, spans: []) }
     try instance.update(
       .init(
-        runs: runs, revealed: ["東京", "新宿"], highlighted: nil, highlightColor: nil,
+        runs: runs, revealed: ["東京", "新宿"], hiddenSpans: nil, placeholder: nil, highlighted: nil,
+        highlightColor: nil,
         lang: "ja", fontFamily: "Hiragino Sans", fontSize: "-exact-scaled(21px, -exact-headline)",
         color: "-exact-secondary-label", scale: 0.5,
         singleLine: true))
@@ -148,7 +152,8 @@ import UIKit
     precondition(text.text == "東京駅から新宿駅まで" && size.height == narrow.height)
     try instance.update(
       .init(
-        runs: runs, revealed: [], highlighted: nil, highlightColor: nil, lang: "ja",
+        runs: runs, revealed: [], hiddenSpans: nil, placeholder: nil, highlighted: nil,
+        highlightColor: nil, lang: "ja",
         fontFamily: nil, fontSize: "21px", color: nil, scale: 0.5, singleLine: true))
     page.layoutIfNeeded()
     let marker = NSAttributedString.Key("fixed")
@@ -158,6 +163,87 @@ import UIKit
     page.updateTraitsIfNeeded()
     page.layoutIfNeeded()
     precondition(text.textStorage.attribute(marker, at: 0, effectiveRange: nil) != nil)
+    messages.removeAll()
+    page.frame = scroll.bounds
+    styled = false
+    runs = [
+      ReadingRun(
+        id: "today", base: "今日", reading: "きょう",
+        spans: [
+          ReadingSpan(id: "first", start: 0, end: 1),
+          ReadingSpan(id: "second", start: 1, end: 2),
+        ]),
+      ReadingRun(
+        id: "read", base: "読む", reading: nil,
+        spans: [
+          ReadingSpan(id: "verb", start: 0, end: 1)
+        ]),
+    ]
+    func places() -> [CGRect] {
+      let manager = text.textLayoutManager!
+      return (0..<4).map { offset in
+        let a = manager.location(manager.documentRange.location, offsetBy: offset)!
+        let b = manager.location(a, offsetBy: 1)!
+        var rect = CGRect.zero
+        manager.enumerateTextSegments(
+          in: NSTextRange(location: a, end: b)!, type: .standard, options: []
+        ) {
+          _, box, _, _ in
+          rect = box.offsetBy(dx: page.origin.x, dy: page.origin.y)
+          return false
+        }
+        return rect
+      }
+    }
+    _ = try show(true)
+    let full = places()
+    // Compare the pixels covered. TextKit can composite a ruby edge more than once.
+    func ink(_ rect: CGRect) -> [Bool] {
+      let width = Int(rect.width * 3)
+      let height = Int(rect.height * 3)
+      let image = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      image.translateBy(x: 0, y: CGFloat(height))
+      image.scaleBy(x: 3, y: -3)
+      image.translateBy(x: -rect.minX, y: -rect.minY)
+      text.layer.render(in: image)
+      let pixels = image.data!.assumingMemoryBound(to: UInt8.self)
+      return (0..<(width * height)).map { pixels[$0 * 4 + 3] != 0 }
+    }
+    let ruby = CGRect(x: 0, y: 0, width: size.width, height: page.origin.y)
+    let reading = ink(ruby)
+    precondition(reading.contains(true))
+    let first = ink(full[0])
+    _ = try show(true, blanks: ["first", "second", "verb"], placeholder: "空欄")
+    precondition(places() == full && text.accessibilityHint == "空欄空欄 きょう")
+    precondition(text.accessibilityValue == "空欄空欄空欄む")
+    precondition(ink(ruby) == reading && ink(full[0]) != first)
+    let second = ink(full[1])
+    let blank = text.accessibilityCustomActions!.first!
+    precondition(blank.name == "空欄 1" && blank.actionHandler?(blank) == true)
+    precondition(messages.count == 1 && messages[0].contains("first"))
+    messages.removeAll()
+    let hit = CGPoint(x: full[0].midX, y: full[0].midY)
+    precondition(instance.span(at: hit) == "first")
+    _ = try show(true, blanks: ["second", "verb"], placeholder: "空欄")
+    precondition(places() == full && text.accessibilityValue == "今空欄空欄む")
+    precondition(ink(ruby) == reading, "ruby")
+    precondition(ink(full[0]) == first, "first")
+    precondition(ink(full[1]) == second, "second")
+    text.selectAll(nil)
+    text.copy(nil)
+    _ = try show(true, blanks: ["verb", "second"], placeholder: "空欄")
+    precondition(text.selectedRange == NSRange(0..<4))
+    runs[0] = ReadingRun(
+      id: "today", base: "今日", reading: "きょう",
+      spans: [ReadingSpan(id: "word", start: 0, end: 2)])
+    for placeholder in [nil, ""] {
+      _ = try show(true, blanks: ["word"], placeholder: placeholder)
+      precondition(text.accessibilityValue == "□読む" && text.accessibilityHint == "□ きょう")
+      precondition(text.accessibilityCustomActions?.first?.name == "□ 1")
+    }
     print("passed")
   }
 }

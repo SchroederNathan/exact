@@ -11,18 +11,18 @@ fn retained(plan: &Plan) -> bool {
             .resources
             .iter()
             .any(|resource| has_rows(plan, resource))
-        || (facts.binding_graph.get() || facts.derive_cache.get()) && repeats(plan, |_| true)
+        || (facts.binding_graph.get() || facts.derive_cache.get()) && repeats(plan, |_, _| true)
 }
 
 /// Whether a resource that `reads` takes can get another answer with the same records.
-pub(crate) fn repeats(plan: &Plan, reads: impl Fn(&ResourcesRow) -> bool) -> bool {
+pub(crate) fn repeats(plan: &Plan, reads: impl Fn(ResourcesId, &ResourcesRow) -> bool) -> bool {
     let mut refreshed = std::collections::BTreeSet::new();
     for action in plan.actions.iter() {
         refreshed.extend(crate::active::access(plan, action.body, Opcode::Refresh));
     }
     refreshed.extend(plan.mutation_refreshes.iter().map(|row| row.resource.0));
     (0..).zip(plan.resources.iter()).any(|(id, resource)| {
-        reads(resource)
+        reads(ResourcesId(id), resource)
             && has_rows(plan, resource)
             && !crate::resource::sources::platform(plan, resource)
             && !crate::world::resource(plan, resource)

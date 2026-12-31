@@ -1,9 +1,9 @@
 //! Shared admission and native shared-library build for Linux and Windows compiled app code
-//! (`app.rs`, `app.c`, LLP 1279 D2, D5, D6).
+//! (LLP 1279 D2, D5, D6).
 use crate::{
     c::{find_msvc_tool, find_unix_cc},
-    check_sources, detect_for, grants, lock_work, plain_http, run, sends, sources, uses_direct,
-    write_changed, write_entry, ContractPlans, CrateType, Host, Language, Package,
+    check_all_sources, detect_all_for, grants, lock_work, plain_http, run, sends, sources,
+    uses_direct, write_changed, write_entry, ContractPlans, CrateType, Host, Language, Package,
 };
 use std::{
     ffi::OsString,
@@ -70,48 +70,15 @@ pub fn check_desktop(
     host: Host,
     manifest: &serde_json::Value,
     plan_sources: &[String],
-    collection: bool,
 ) -> Result<Option<DesktopAppCode>, String> {
-    let Some((language, _)) = detect_for(app, host)? else {
+    let langs = detect_all_for(app, host)?;
+    let Some(&(language, _)) = langs.first() else {
         return Ok(None);
     };
     let file = language.file_name();
-    if collection {
-        return Err(format!(
-            "Use {file} in a standalone app without collections."
-        ));
-    }
-    if app.join("delivery.json").exists() {
-        return Err(format!(
-            "An app with {file} takes no signed updates yet. Remove delivery.json."
-        ));
-    }
-    if host == Host::Linux && manifest.pointer("/host/linux/updates").is_some() {
-        return Err(format!(
-            "An app with {file} takes no signed updates yet. Remove host.linux.updates from app.json."
-        ));
-    }
-    if manifest
-        .pointer("/rust/module/package")
-        .and_then(|v| v.as_str())
-        .is_some()
-        && !crate::drawing_only_module(app)
-    {
-        return Err(format!(
-            "Use either {file} or rust.module.package, not both."
-        ));
-    }
-    let data_actor = manifest["dataActor"].as_object().is_some_and(|obj| {
-        obj.get("sources")
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| !arr.is_empty())
-            || !obj.is_empty()
-    });
-    if data_actor {
-        return Err(format!("Remove dataActor from app.json when using {file}."));
-    }
 
     grants(manifest)?;
+    crate::check_service_grants(app, manifest, Some(host))?;
     let store_sources: Vec<String> = if host == Host::Linux {
         manifest
             .pointer("/host/linux/store/sources")
@@ -128,13 +95,20 @@ pub fn check_desktop(
         .filter(|name| !store_sources.iter().any(|s| s == *name))
         .cloned()
         .collect();
-    let exported = check_sources(app, language, &app_plan_sources)?;
-    if let Some(overlap) = exported
+    let by_lang = check_all_sources(app, &app_plan_sources)?;
+    let exported: Vec<String> = by_lang
         .iter()
-        .find(|name| store_sources.iter().any(|s| s == *name))
-    {
+        .flat_map(|(_, srcs)| srcs.iter().cloned())
+        .collect();
+    if let Some((owner_lang, overlap)) = by_lang.iter().find_map(|(l, srcs)| {
+        srcs.iter()
+            .find(|name| store_sources.iter().any(|s| s == *name))
+            .map(|name| (*l, name))
+    }) {
         return Err(format!(
-            "{file} and host.linux.store both answer `{overlap}`. Remove it from {file}."
+            "{} and host.linux.store both answer `{overlap}`. Remove it from {}.",
+            owner_lang.file_name(),
+            owner_lang.file_name()
         ));
     }
     let owned: Vec<String> = app_plan_sources
@@ -148,12 +122,20 @@ pub fn check_desktop(
         .cloned()
         .collect();
     let has_ts = app.join("app.ts").is_file();
-    if let Some(missing) = script_sources.first().filter(|_| !has_ts) {
+    let has_rust_module = manifest
+        .pointer("/rust/module/package")
+        .and_then(|v| v.as_str())
+        .is_some()
+        && !crate::drawing_only_module(app);
+    if let Some(missing) = script_sources
+        .first()
+        .filter(|_| !has_ts && !has_rust_module)
+    {
         return Err(format!("Export `{missing}` from {file} or add app.ts."));
     }
-    let direct = language == Language::Rust && uses_direct(app);
+    let direct = langs.iter().any(|(l, _)| l.supports_direct()) && uses_direct(app);
     let used = !owned.is_empty() || (!app_plan_sources.is_empty() && direct);
-    let sends_http = sends(manifest);
+    let sends_http = sends(manifest) || crate::opens_sockets(manifest);
     let sends_plain_http = plain_http(manifest)? != exact_grants::PlainHttp::NONE;
     Ok(Some(DesktopAppCode {
         language,
@@ -167,8 +149,8 @@ pub fn check_desktop(
     }))
 }
 
-/// Compiles `app.rs` or `app.c` into a shared library at `out_lib` exporting only
-/// `exact_app_libraries`, and returns the source files it was compiled from.
+/// Compiles all compiled app code files in `app` into a shared library at `out_lib` exporting only
+/// `exact_app_libraries`, and returns the source files they were compiled from.
 pub fn build_shared(
     app: &Path,
     root: &Path,
@@ -181,12 +163,16 @@ pub fn build_shared(
     out_lib: &Path,
 ) -> Result<Vec<PathBuf>, String> {
     let lock = lock_work(work)?;
-    let Some((lang, _)) = detect_for(app, host)? else {
+    let found = detect_all_for(app, host)?;
+    if found.is_empty() {
         return Err(format!("compiled app code is missing in {}", app.display()));
-    };
-    let file = lang.file_name();
+    }
+    let langs: Vec<Language> = found.iter().map(|(l, _)| *l).collect();
+    let label: Vec<_> = langs.iter().map(|l| l.file_name()).collect();
+    let file_label = label.join(", ");
     let expected = sources(app)?;
-    let entry = write_entry(work, manifest, &expected)?;
+    let symbols: Vec<&str> = langs.iter().map(|l| l.entry_symbol()).collect();
+    let entry = write_entry(work, manifest, &symbols, &expected)?;
     if let Some(parent) = out_lib.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -199,7 +185,7 @@ pub fn build_shared(
     } else {
         &[]
     };
-    let built = Package {
+    let pkg = Package {
         app,
         root,
         work,
@@ -207,24 +193,71 @@ pub fn build_shared(
         crate_type: CrateType::StaticLib,
         env,
         plans,
+    };
+
+    if target.contains("windows-msvc") && langs.contains(&Language::Blood) {
+        let mut files = Vec::new();
+        let mut other_archives = Vec::new();
+        let mut link_flags = Vec::new();
+        for &lang in &langs {
+            if lang == Language::Blood {
+                continue;
+            }
+            let built = pkg.build_lang_with_lock(lang, release, &lock)?;
+            files.extend(built.files);
+            link_flags.extend(built.link_flags);
+            other_archives.push(built.library);
+        }
+        let blood_files =
+            pkg.build_blood_windows_dll(release, &entry, &other_archives, &link_flags, out_lib)?;
+        files.extend(blood_files);
+        return Ok(files);
     }
-    .build_with_lock(release, &lock)?;
-    let archive = built.library;
+
+    let built_all = pkg.build_all_with_lock(release, &lock)?;
+    let mut files = Vec::new();
+    let mut archives = Vec::with_capacity(built_all.len());
+    let mut link_flags = Vec::new();
+    for (lang, built) in built_all {
+        files.extend(built.files);
+        link_flags.extend(built.link_flags);
+        archives.push((lang, built.library));
+    }
 
     if target.contains("windows-msvc") {
-        link_windows_msvc(work, target, release, &entry, &archive, out_lib, file)?;
+        link_windows_msvc(
+            work,
+            target,
+            release,
+            &entry,
+            &archives,
+            &link_flags,
+            out_lib,
+            &file_label,
+        )?;
     } else {
-        link_unix(work, target, release, &entry, &archive, out_lib, file)?;
+        link_unix(
+            work,
+            target,
+            release,
+            &entry,
+            &archives,
+            &link_flags,
+            out_lib,
+            &file_label,
+        )?;
     }
-    Ok(built.files)
+    Ok(files)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn link_unix(
     work: &Path,
     target: &str,
     release: bool,
     entry: &Path,
-    archive: &Path,
+    archives: &[(Language, PathBuf)],
+    link_flags: &[String],
     out_lib: &Path,
     file: &str,
 ) -> Result<(), String> {
@@ -241,10 +274,11 @@ fn link_unix(
             "-Wl,-dead_strip",
             &format!("-Wl,-exported_symbol,_{EXPORT}"),
         ])
-        .arg(entry)
-        .arg(archive)
-        .arg("-o")
-        .arg(out_lib);
+        .arg(entry);
+        for (_, archive) in archives {
+            link.arg(archive);
+        }
+        link.args(link_flags).arg("-o").arg(out_lib);
     } else {
         link.args([
             "-Wl,--gc-sections",
@@ -252,20 +286,25 @@ fn link_unix(
             "-Wl,--exclude-libs,ALL",
         ])
         .args(release.then_some("-Wl,--strip-all"))
-        .arg(entry)
-        .arg(archive)
-        .args(["-lm", "-ldl", "-lpthread", "-o"])
-        .arg(out_lib);
+        .arg(entry);
+        for (_, archive) in archives {
+            link.arg(archive);
+        }
+        link.args(link_flags)
+            .args(["-lm", "-ldl", "-lpthread", "-o"])
+            .arg(out_lib);
     }
     run(link, &format!("link {file}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn link_windows_msvc(
     work: &Path,
     target: &str,
     release: bool,
     entry: &Path,
-    archive: &Path,
+    archives: &[(Language, PathBuf)],
+    link_flags: &[String],
     out_lib: &Path,
     file: &str,
 ) -> Result<(), String> {
@@ -274,7 +313,6 @@ fn link_windows_msvc(
 
     let entry_obj = crate::c::msvc_path(&work.join("entry.obj"));
     let entry_msvc = crate::c::msvc_path(entry);
-    let archive_msvc = crate::c::msvc_path(archive);
     let out_msvc = crate::c::msvc_path(out_lib);
     let implib_msvc = crate::c::msvc_path(&work.join("exact_app_code.imp.lib"));
     let pdb_msvc = crate::c::msvc_path(&work.join("exact_app_code.pdb"));
@@ -301,17 +339,19 @@ fn link_windows_msvc(
         .arg(&out_arg)
         .arg(&implib_arg)
         .arg(&pdb_arg)
-        .arg(&entry_obj)
-        .arg(&archive_msvc)
-        .args([
-            "kernel32.lib",
-            "advapi32.lib",
-            "bcrypt.lib",
-            "dbghelp.lib",
-            "ntdll.lib",
-            "synchronization.lib",
-            "userenv.lib",
-            "ws2_32.lib",
-        ]);
+        .arg(&entry_obj);
+    for (_, archive) in archives {
+        link.arg(crate::c::msvc_path(archive));
+    }
+    link.args(link_flags).args([
+        "kernel32.lib",
+        "advapi32.lib",
+        "bcrypt.lib",
+        "dbghelp.lib",
+        "ntdll.lib",
+        "synchronization.lib",
+        "userenv.lib",
+        "ws2_32.lib",
+    ]);
     run(link, &format!("link {file}"))
 }

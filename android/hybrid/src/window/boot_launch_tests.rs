@@ -91,6 +91,8 @@ fn shares_only_the_nodes_of_the_acknowledged_scene_or_nothing() {
     share(title="Cards", text="Both", files=["#button", "#card"])
     share(text="Missing", files=["#card", missing])
     share(text="Path", files=[path])
+    share(text="Mixed", files=["app:/data/a b.txt", "#card", path])
+    share(files=["app:/data/\u{1}0 app:/data/notes.txt"])
     share(text="Too many", files=[CARDS])
   view:
     column(id="card"):
@@ -106,6 +108,18 @@ fn shares_only_the_nodes_of_the_acknowledged_scene_or_nothing() {
     let revision = session.snapshot().header.revision;
     let card = session.roots()[0];
     let picture = format!("\0{revision},{button},{card}\0Cards\0Both");
+    let mixed = "\u{1}0 app:/data/a b.txt\u{1}1 app:/data/notes.txt";
+    let files = [
+        "\0\u{1}0 app:/data/notes.txt\0\0Path".into(),
+        format!("\0{revision},{card}{mixed}\0\0Mixed"),
+    ];
+    let files = files.map(|entry| {
+        if cfg!(exact_share_files) {
+            entry
+        } else {
+            "\0\0\0".into()
+        }
+    });
     for time in [1, 2] {
         if time == 2 {
             assert!(session.press(revision, button, generation, time));
@@ -113,7 +127,7 @@ fn shares_only_the_nodes_of_the_acknowledged_scene_or_nothing() {
         }
         assert_eq!(
             *session.engine.android_launches(),
-            [picture.as_str(), "\0\0\0", "\0\0\0", "\0\0\0"]
+            [&picture, "\0\0\0", &files[0], &files[1], "\0\0\0", "\0\0\0"]
         );
         session.engine.android_launches().clear();
     }
@@ -122,7 +136,7 @@ fn shares_only_the_nodes_of_the_acknowledged_scene_or_nothing() {
 #[test]
 fn the_page_offers_a_share_only_in_an_app_that_links_the_sheet() {
     let plan = contract::compile(
-        r#"type Page = { canShare: bool, canSharePictures: bool }
+        r#"type Page = { canShare: bool, canSharePictures: bool, canShareFiles: bool }
 component App
   resource page = exactPage() as shape Page
   view
@@ -138,6 +152,7 @@ component App
     };
     assert_eq!(page[0], Value::Bool(cfg!(exact_android_share)));
     assert_eq!(page[1], Value::Bool(cfg!(exact_android_share_pictures)));
+    assert_eq!(page[2], Value::Bool(cfg!(exact_share_files)));
 }
 
 #[cfg(exact_android_share)]

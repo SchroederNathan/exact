@@ -257,7 +257,12 @@ component About(visitId: string):
                 "{file}\n{source}"
             );
             // The visit that owns a node is read from its frame, or from the pane that is one.
-            let frame = ["'data-route-frame':k", "node.matches('[data-route-pane]')"];
+            let frame = [
+                "'data-route-frame':k",
+                "node.matches('[data-route-pane]')",
+                "focusFrame:node.closest('[data-route-pane]')?",
+                "routeOwner=node=>node.closest('[data-route-pane]')",
+            ];
             assert!(frame.iter().any(|f| html.contains(f)), "{file}\n{source}");
         }
     }
@@ -529,6 +534,35 @@ fn an_unsupported_local_action_identifies_its_button() {
     let error = crate::regressions_tests::refused(&request, "SharedFiles");
     let range = error.range.unwrap();
     assert_eq!(&app[range.start..range.end], r#"button "Run" press=run"#);
+}
+
+#[test]
+fn a_literal_choice_can_skip_a_row_local_that_reads_state() {
+    let app = r#"routes nav:
+  home "/"
+component App:
+  state count = 0
+  state extra = 2
+  action show:
+    count = count + 1
+  view:
+    column:
+      button "Show" press=show
+      if count > 0:
+        for r in [1] key=r:
+          let total = r + count + extra
+          text (CHOICE).toString()
+"#;
+    for (choice, expected) in [
+        ("false ? total : r", "1"),
+        ("true ? r : total", "1"),
+        ("true ? total : r", "4"),
+    ] {
+        let source = app.replace("CHOICE", choice);
+        for dev in [false, true] {
+            press(&source, "/", expected, "/", dev);
+        }
+    }
 }
 
 #[test]

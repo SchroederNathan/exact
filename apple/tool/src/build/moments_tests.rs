@@ -77,16 +77,38 @@ fn a_build_writes_the_moments_of_what_it_links() {
 #[test]
 #[ignore = "reuses a UIKit label on an owned simulator"]
 fn a_recycled_row_releases_its_pointer() -> crate::Result<()> {
+    pointer_probe("PointerReuse", true)
+}
+
+#[test]
+#[ignore = "sends UIKit touches without the optional contact reader on an owned simulator"]
+fn pointer_modifiers_without_touch_facts() -> crate::Result<()> {
+    pointer_probe("PointerModifiers", false)
+}
+
+fn pointer_probe(probe: &str, detailed: bool) -> crate::Result<()> {
+    use crate::build::{swift_hooks::SwiftHooks, swift_link::context_sources};
     use crate::simulator::{simctl, Simulator};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir()?;
+    let hooks = SwiftHooks {
+        pointer_events: true,
+        touch_facts: detailed,
+        pointer_samples: detailed,
+        ..Default::default()
+    };
+    let tests = crate::root().join("apple/tool/tests/gestures");
     let mut sources = vec![
-        crate::root().join("apple/swift/PointerInput.swift"),
-        crate::root().join("apple/pointer/TouchFacts.swift"),
-        crate::root().join("apple/pointer/PointerSamples.swift"),
-        crate::root().join("apple/tool/tests/gestures/PointerReuse.swift"),
+        tests.join("PointerHost.swift"),
+        tests.join(format!("{probe}.swift")),
     ];
-    link(dir.path(), &mut sources).unwrap();
-    let binary = dir.path().join("Reuse");
+    context_sources(&mut sources, &hooks, false, false);
+    let mut links = String::from("import UIKit\n");
+    hooks.emit_pointer_stubs(&mut links);
+    let file = dir.path().join("Links.swift");
+    fs::write(&file, links)?;
+    sources.push(file);
+    link(dir.path(), &mut sources)?;
+    let binary = dir.path().join(probe);
     let mut args = crate::strings(&[
         "--sdk",
         "iphonesimulator",
@@ -98,7 +120,7 @@ fn a_recycled_row_releases_its_pointer() -> crate::Result<()> {
     ]);
     args.extend(sources.iter().map(|p| p.display().to_string()));
     crate::run_swift(&args, dir.path())?;
-    let mut device = Simulator::named("pointer-reuse")?;
+    let mut device = Simulator::named(probe)?;
     let result = simctl(&["spawn", &device.id, binary.to_str().unwrap()]);
     let deleted = device.delete();
     result?;

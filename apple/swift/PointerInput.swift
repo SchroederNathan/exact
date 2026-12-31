@@ -86,7 +86,7 @@ extension SessionView {
   private var target: NativeTarget?
   private var point = (position: "", samples: PointerSamples(), facts: TouchFacts())
   private var pressure: CGFloat = 0
-  private var device = 0
+  private var flags = 0
   private var frame: CADisplayLink?
 
   init(
@@ -101,10 +101,18 @@ extension SessionView {
     delaysTouchesEnded = false
   }
 
+  private func updateModifiers(_ event: UIEvent) {
+    let held = event.modifierFlags
+    // UIKit bits 17 through 20 are Shift, Control, Option and Command in wire order.
+    let modifiers = Int((held.rawValue >> 17) & 15)
+    flags = (flags & 0x30) | modifiers | TouchFacts.locks(held)
+  }
+
   private func sample(_ touch: UITouch, _ event: UIEvent, began: Bool = false, keep: Bool = true) {
     let local = PointerSamples.location(touch, in: view)
     let client = PointerSamples.location(touch, in: host)
-    point.facts.sample(touch, event, local, client, began, on: self)
+    updateModifiers(event)
+    point.facts.sample(touch, local, client, began, on: self)
     if keep { point.samples.append(local, touch) }
     point.position = "\(local.x),\(local.y),\(client.x),\(client.y)"
     let maximum = touch.maximumPossibleForce
@@ -115,7 +123,7 @@ extension SessionView {
   private func post(_ event: SceneNativeEvent, ending: Bool = false) {
     guard let target else { return }
     let value =
-      "\(point.position),\(ending ? 0 : pressure),\(ending ? "0" : "1"),\(point.facts.flags(device)),\(contacts.id)"
+      "\(point.position),\(ending ? 0 : pressure),\(ending ? "0" : "1"),\(flags),\(contacts.id)"
     let drags = row.down != 0 && row.motion != 0 && row.up != 0
     host?.nativeInput(target, event, value: point.facts.value(value, drags) + point.samples.take())
   }
@@ -129,7 +137,7 @@ extension SessionView {
     contacts.id = contacts.id == .max ? 1 : contacts.id + 1
     finger = touch
     target = input
-    device = touch.type == .pencil ? 32 : touch.type == .indirectPointer ? 0 : 16
+    flags = touch.type == .pencil ? 32 : touch.type == .indirectPointer ? 0 : 16
     sample(touch, event, began: true, keep: row.down != 0)
     let transform: ExactSceneTransform? = snapshot.row(node, .transform)
     if (transform?.touch_action ?? 0) & 0x303 == 1 { state = .began }
@@ -181,7 +189,9 @@ extension SessionView {
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-    if let finger, touches.contains(finger) { cancel() }
+    guard let finger, touches.contains(finger) else { return }
+    updateModifiers(event)
+    cancel()
   }
 
   func cancel() {

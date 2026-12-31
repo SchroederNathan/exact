@@ -64,6 +64,11 @@ internal fun SceneState.turnToggles(nowMs: Long, animated: Boolean): Boolean {
     return turning
 }
 
+/** The toggles that are on their way. */
+internal inline fun SceneState.forEachTurn(visit: (SceneNode) -> Unit) {
+    if (turning) for ((node, turn) in toggles) if (turn.at != turn.goal) visit(node)
+}
+
 private fun mix(a: Int, b: Int, t: Float): Int {
     var colour = 0
     for (shift in 0..24 step 8) {

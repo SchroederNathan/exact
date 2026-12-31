@@ -62,9 +62,9 @@ private fun choices() {
     )) same(nearest(offered, 30.0, asked)?.second, size, "the size for $asked")
 }
 
-private class Clip(val width: Long?, val height: Long?, val rate: Double?, val bytes: Long?, val path: String?, val lasts: Long)
+internal class Clip(val width: Long?, val height: Long?, val rate: Double?, val bytes: Long?, val path: String?, val lasts: Long)
 
-private class App {
+internal class App {
     val activity = Activity()
     val context = ExactModuleContext(androidContext = activity)
     val calls = GeneratedLocalCalls()
@@ -260,6 +260,44 @@ private fun incompleteCameraReports() {
     same((format["frameRate"] as JSONObject)["max"], 30, "the valid range beside a zero rate")
 }
 
+private fun previewRate() {
+    val app = App()
+    app.activity.granted.add(CAMERA)
+    val screen = Screen(app)
+    val cameras = CameraManager.cameras
+    fun ask(rate: String) = screen.finder.setProps(mapOf("frameRate" to rate))
+    fun reported() = (screen.report()["settings"] as JSONObject)["frameRate"]
+    try {
+        CameraManager.cameras = mapOf("0" to CameraManager.preview)
+        ask("60")
+        screen.open()
+        screen.picture()
+        val camera = app.camera
+        same(camera.rate, Range(60, 60), "fixed preview range")
+        same(reported(), 60, "initial rate")
+        camera.onConfigure = { error("rate change rebuilt the session") }
+        ask("24")
+        same(camera.rate, Range(15, 30), "nearest preview range")
+        same(reported(), 30, "fallback")
+        ask("60")
+        same(reported(), 60, "live change")
+        ask("90")
+        same(camera.rate, Range(60, 60), "texture timing excludes 90 fps")
+        screen.finder.setProps(emptyMap())
+        same(camera.rate, Range(30, 30), "clear restores the template")
+        camera.rejectRate = true
+        ask("60")
+        camera.rejectRate = false
+        screen.finder.setProps(emptyMap())
+        same(camera.rate, Range(30, 30), "rejected change keeps the preview")
+        same(camera.builder.build().rate, camera.rate, "builder matches the running preview")
+        check(app.camera === camera)
+    } finally {
+        screen.close()
+        CameraManager.cameras = cameras
+    }
+}
+
 private fun cameraReports() {
     val app = App()
     app.activity.granted.add(CAMERA)
@@ -273,6 +311,7 @@ private fun cameraReports() {
         val settings = report["settings"] as JSONObject
         same(settings["facingMode"], lens, "active lens")
         same(settings["width"] to settings["height"], 1280 to 720, "preview buffer")
+        same(app.camera.rate, null, "no preview override")
         same(settings["frameRate"], 30, "preview target")
         val capabilities = report["capabilities"] as JSONObject
         val formats = (capabilities["formats"] as JSONArray).items.map { it as JSONObject }
@@ -446,6 +485,8 @@ private fun behindPreview() {
     preview.picture()
     record()
     same(rate(), 60, "preview during recording")
+    finder.setProps(mapOf("frameRate" to "24"))
+    same(camera.rate, Range(60, 60), "recording owns the rate")
     preview.picture()
     val failure = app.call("takeStillPhoto")()?.exceptionOrNull()
     check((failure as? ExactCallFailure)?.code == "CameraUnavailable") { "Still during recording: $failure" }
@@ -457,6 +498,7 @@ private fun behindPreview() {
     preview.picture()
     check(app.stop().getOrThrow().bytes == 4096L)
     same(rate(), 30, "restored preview")
+    same(camera.rate, Range(30, 30), "pending preview request")
     record()
     preview.stop()
     check(!camera.closed && camera.targets.single() === screen)
@@ -542,6 +584,7 @@ suspend fun main() {
     brokenRecorder()
     distanceSensor()
     oneMicrophone()
+    previewRate()
     behindPreview()
     delayedSwitch()
     cameraReports()

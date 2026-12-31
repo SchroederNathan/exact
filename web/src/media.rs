@@ -87,12 +87,13 @@ fn sources<'a>(
     site: usize,
     node: &NodesRow,
 ) -> impl Iterator<Item = BindingsRow> + 'a {
-    let player = node.node_type == NodeType::Video as u8;
-    plan.nodes_at(player.then_some(NodesId(site as u32)), node.arm)
-        .filter(move |(id, _)| {
-            player && props::direct(plan, *id, PropId::SemanticTag) == Some("source")
-        })
-        .filter_map(|(id, _)| props::binding(plan, id, PropId::Src))
+    (node.node_type == NodeType::Video as u8)
+        .then(|| plan.children(Some(NodesId(site as u32)), node.arm).0)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|&id| props::direct(plan, id, PropId::SemanticTag) == Some("source"))
+        .filter_map(|id| props::binding(plan, id, PropId::Src))
 }
 
 pub(crate) fn picture_target(

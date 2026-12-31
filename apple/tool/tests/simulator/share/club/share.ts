@@ -9,12 +9,19 @@ export function submitShared({ text }: { text: string }, answer: ShareAnswer | n
     return { outcome: "done", message: `Ranked ${rank} of ${of}` };
   }
   if (answer) return { outcome: "open", message: null };
+  const time = /^Puzzle (\d{4}-\d{2}-\d{2}) (\d+):([0-5]\d)$/.exec(text);
+  const score = time
+    ? { puzzleDate: time[1], timeAsSeconds: Number(time[2]) * 60 + Number(time[3]) }
+    : { text };
   return {
     outcome: "send",
     request: {
       url: "http://127.0.0.1:4173/scores",
-      headers: [{ name: "authorization", value: "Bearer {secret:auth.access_token}" }],
-      body: JSON.stringify({ text }),
+      headers: [
+        { name: "authorization", value: "Bearer {secret:auth.access_token}" },
+        { name: "content-type", value: "application/json" },
+      ],
+      body: JSON.stringify(score),
     },
   };
 }

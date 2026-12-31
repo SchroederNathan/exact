@@ -6,15 +6,15 @@
 package exact.app
 
 /**
- * A table that Exact holds for one turn. Read it in place during that turn, or [keep] it for
- * longer.
+ * A raw table that Exact holds for one turn. Read it in place during that turn, or [keep] it for
+ * longer. Generated `ExactAppEntry` wraps incoming [RawTable]s into typed [Table]s.
  */
-class Table internal constructor(
-    private val runtime: Runtime,
-    private val turn: Long,
+class RawTable internal constructor(
+    internal val runtime: Runtime,
+    internal val turn: Long,
     internal val handle: Long,
     val length: Int,
-    private val raw: PlatformView,
+    internal val raw: PlatformView,
 ) {
     val isEmpty: Boolean get() = length == 0
 
@@ -48,7 +48,7 @@ class Table internal constructor(
         return runtime.keep(ctx.callId, handle, length, raw)
     }
 
-    private fun validateTurn() {
+    internal fun validateTurn() {
         if (!runtime.shared.isOnTurnThread() || runtime.currentTurn != turn) {
             throw IllegalStateException("this table was good for an earlier turn; keep it")
         }

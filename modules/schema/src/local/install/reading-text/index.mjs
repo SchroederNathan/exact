@@ -28,7 +28,7 @@ class ReadingText {
     element.append(this.root);
   }
 
-  setProps({ runs, revealed, highlighted, highlightColor, scale = 0.5, singleLine = false,
+  setProps({ runs, revealed, hiddenSpans, placeholder, highlighted, highlightColor, scale = 0.5, singleLine = false,
     lang, fontFamily, fontSize, color: ink }) {
     if (!(scale > 0 && scale <= 1)) throw Error('Give scale a number above 0 and up to 1');
     const color = highlightColor ?? 'color-mix(in srgb, var(--exact-accent, AccentColor) 25%, transparent)';
@@ -63,7 +63,7 @@ class ReadingText {
       const edges = new Set([sentence.length]);
       for (const { index } of graphemes.segment(sentence)) edges.add(index);
       let offset = 0;
-      const nodes = runs.map(run => {
+      const nodes = runs.flatMap(run => {
         const spans = ordered(run, offset, edges);
         offset += run.base.length;
         return this.run(run, spans, readings, bases, singleLine);
@@ -88,10 +88,38 @@ class ReadingText {
       // A hidden box keeps its place in the line and leaves the accessibility tree.
       rt.style.visibility = revealed.includes(id) ? 'visible' : 'hidden';
     }
-    for (const [id, base] of this.bases) {
+    const hidden = hiddenSpans && new Set(hiddenSpans);
+    for (const [id, base, isSpan] of this.bases) {
+      const blank = isSpan && hidden?.has(id);
+      if (isSpan && (blank || base.firstElementChild)) {
+        this.mask(base, blank ? placeholder || '□' : '');
+      }
       // An inline box is taller than its characters and reaches into the reading.
-      base.style.background = highlighted?.includes(id) ? fill + ' center / 100% 1em no-repeat' : '';
+      const mark = highlighted?.includes(id) ? fill + ' center / 100% 1em no-repeat' : '';
+      const line = blank ? 'linear-gradient(currentColor 0 0) center bottom / calc(100% - 2px) 1px no-repeat' : '';
+      base.style.background = line && mark ? line + ', ' + mark : line || mark;
     }
+  }
+
+  mask(part, placeholder) {
+    if (!part.firstElementChild) {
+      const measure = this.document.createElement('span');
+      measure.append(part.firstChild);
+      const label = this.document.createElement('span');
+      // A label inside ruby would share the space between base characters.
+      // Elsewhere an absolute box can suppress a break between adjacent words.
+      label.style.cssText = 'pointer-events:none;font-size:0;opacity:0;-webkit-user-select:text;user-select:text';
+      if (part.closest('ruby')) label.style.position = 'absolute';
+      part.append(measure, label);
+    }
+    const [measure, label] = part.children;
+    if (label.textContent === placeholder) return;
+    // Only the label can be selected. A tap on the blank still activates the span.
+    part.style.webkitUserSelect = part.style.userSelect = placeholder ? 'none' : '';
+    measure.style.cssText = placeholder ? 'visibility:hidden;-webkit-user-select:none;user-select:none' : '';
+    if (placeholder) measure.setAttribute('aria-hidden', 'true');
+    else measure.removeAttribute('aria-hidden');
+    label.textContent = placeholder;
   }
 
   run(run, spans, readings, bases, singleLine) {
@@ -101,7 +129,7 @@ class ReadingText {
     let at = 0;
     for (const span of spans) {
       const part = this.part(span.id, base.slice(span.start, span.end), singleLine);
-      bases.push([span.id, part]);
+      bases.push([span.id, part, true]);
       text.append(base.slice(at, span.start), part);
       at = span.end;
     }
@@ -114,8 +142,12 @@ class ReadingText {
     rt.style.cssText = '-webkit-user-select:none;user-select:none';
     node.append(text, rt);
     readings.push([id, rt]);
-    if (!singleLine) return node;
-    // An atomic inline box lets ellipsis discard a base and its reading together.
+    if (!singleLine) {
+      // A positioned label at the end can suppress the break after ruby.
+      // Leave the base inline so a long phrase can still wrap.
+      return at === base.length && at > 0 ? [node, this.document.createElement('wbr')] : node;
+    }
+    // Ellipsis discards the base and its reading together.
     const unit = this.document.createElement('span');
     unit.style.display = 'inline-block';
     unit.append(node);

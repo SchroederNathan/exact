@@ -44,7 +44,7 @@ pub fn native_bar(p: &Plan) -> u32 {
     use crate::vocab::PropId::{NavigationBar, NavigationKey, NavigationScroll};
     let bar = [NavigationKey, NavigationBar, NavigationScroll].map(|id| id as u16);
     let sets = |b: exact_plan::BindingsRow| b.kind == BindingKind::Prop && bar.contains(&b.id);
-    if p.bindings.iter().any(sets) {
+    if p.bindings.unique_iter().any(sets) {
         crate::NATIVE_BAR
     } else {
         0
@@ -57,5 +57,68 @@ pub fn tabs(p: &Plan) -> u32 {
         crate::TABS
     } else {
         0
+    }
+}
+
+/// Visits each tab list that can become a native bar, with whether it needs remote icons.
+pub fn visit_native_tab_bars(
+    p: &Plan,
+    photos: bool,
+    include: impl Fn(NodesId) -> bool,
+    mut visit: impl FnMut(NodesId, bool),
+) {
+    use crate::native_tables::{bundled_tab_icon, remote_tab_icon};
+    use crate::vocab::{NodeType, StyleId};
+    use crate::{any_word, enclosing_row};
+    use alloc::collections::BTreeMap;
+    use exact_plan::NodesRow;
+    if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
+        return;
+    }
+    let role = |n: &NodesRow, word: &str| {
+        node_bindings(p, n).any(|b| {
+            // The compiler admits tabPlacement only on a search tab, including fallback roles.
+            word == "tab" && b.is_prop(PropId::TabPlacement)
+                || b.is_prop(PropId::AccessibilityRole)
+                    && b.direct_text(p).is_none_or(|r| r == word)
+        })
+    };
+    let drawn = |n: &NodesRow| {
+        node_bindings(p, n).any(|b| {
+            b.direct_text(p).is_some_and(|word| {
+                b.is_style(StyleId::Appearance) && word == "none"
+                    || b.is_prop(PropId::AccessibilityOrientation)
+                        && word.eq_ignore_ascii_case("vertical")
+            })
+        })
+    };
+    let mut bars = BTreeMap::new();
+    let images = NodeType::Image as u8;
+    for image in p.nodes.iter().filter(|n| n.node_type == images) {
+        // A for inside an if has no direct node parent until the enclosing arm.
+        let row = |n: &NodesRow| enclosing_row(p, n).map(|id| (id, p.node(id)));
+        let Some((id, tab)) = row(&image).filter(|(_, tab)| role(tab, "tab")) else {
+            continue;
+        };
+        let Some((bar, _)) =
+            row(&tab).filter(|(id, bar)| include(*id) && role(bar, "tablist") && !drawn(bar))
+        else {
+            continue;
+        };
+        for b in node_bindings(p, &image).filter(|b| b.is_prop(PropId::ImageSource)) {
+            let local = any_word(p, &b, |s| s.starts_with("symbol:") || bundled_tab_icon(s));
+            let remote = photos && any_word(p, &b, remote_tab_icon);
+            if !local && !remote {
+                continue;
+            }
+            let (first, many, photo) = bars.entry(bar).or_insert((id, false, false));
+            *many |= id != *first || tab.parent.is_none() && tab.arm.is_some();
+            *photo |= remote;
+        }
+    }
+    for (bar, (_, many, remote)) in bars {
+        if many {
+            visit(bar, remote);
+        }
     }
 }

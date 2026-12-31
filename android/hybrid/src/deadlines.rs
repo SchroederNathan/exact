@@ -44,6 +44,11 @@ impl SessionClock {
         })
     }
 
+    #[cfg(all(exact_native, any(test, exact_android_animation_start)))]
+    pub(crate) fn origin_ms(&self) -> u32 {
+        self.origin.as_millis() as u32
+    }
+
     pub(crate) fn now_ms(&self) -> f64 {
         self.manual_ms
             .get()

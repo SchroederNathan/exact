@@ -1403,3 +1403,59 @@ fn activity_press_parameters_keep_reflection_in_release() {
         .iter()
         .any(|flag| flag == "-disable-reflection-metadata"));
 }
+
+#[test]
+fn label_ink_has_one_provider_for_each_unguarded_reader() {
+    for appearance in [false, true] {
+        let hooks = SwiftHooks {
+            accessibility: true,
+            appearance,
+            ..Default::default()
+        };
+        assert_ne!(appearance, emitted(hooks).contains("func labelInk("));
+    }
+    for (attributes, reader) in [
+        (r#"text-wrap-style="balance""#, "GlyphTextView.swift"),
+        (
+            r#"text-wrap-style="balance" color="red""#,
+            "GlyphTextView.swift",
+        ),
+        (r#"user-select="text""#, "SelectableParagraph.swift"),
+        (
+            r#"user-select="text" writing-mode="vertical-rl""#,
+            "ColumnReader.swift",
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    text \"Shaped\" {attributes} width=200\n"
+        ))
+        .unwrap();
+        let (tier2_text, _, _, _, mut sources) = crate::build::core_product_tier2_plan_check(&plan);
+        let mut hooks = SwiftHooks {
+            tier2_text,
+            ..Default::default()
+        };
+        super::super::swift_hooks::window_hooks::attach_text_selection(
+            &mut hooks,
+            &plan,
+            false,
+            &mut sources,
+        );
+        hooks.appearance = hooks.select_appearance(&plan, false, &mut sources);
+        assert!(
+            sources.iter().any(|path| path.ends_with(reader)),
+            "{attributes}"
+        );
+        let style = sources.iter().any(|path| path.ends_with("Style.swift"));
+        assert_eq!(
+            style,
+            attributes.contains("color") || !tier2_text,
+            "{attributes}"
+        );
+        assert_ne!(
+            style,
+            emitted(hooks).contains("func labelInk("),
+            "{attributes}"
+        );
+    }
+}

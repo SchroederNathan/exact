@@ -188,6 +188,15 @@ pub fn product(
     dev: bool,
     release: Option<Release<'_>>,
 ) -> Result<App, Refusals> {
+    describe_inner(root, p, dev, status_payload(root, p, release)?)
+}
+
+/// What the installed program tells an app that reads its release or the clock.
+fn status_payload(
+    root: &Path,
+    p: &Plan,
+    release: Option<Release<'_>>,
+) -> Result<Option<Payload>, Refusals> {
     #[cfg(feature = "wall-clock")]
     let timed = services::needs_clock(p);
     #[cfg(not(feature = "wall-clock"))]
@@ -195,10 +204,24 @@ pub fn product(
     // The presenter of a window with requests or sample rows has the clock as a part.
     let carried = !p.fetches.is_empty() || manifest(root)?.pointer("/host/linux/local").is_some();
     if !requested(p) && (!timed || carried) {
-        return super::describe(root, p, dev);
+        return Ok(None);
     }
-    let installed = read(root, p, release)?;
-    describe_inner(root, p, dev, Some(Payload::Facts(installed)))
+    Ok(Some(Payload::Facts(read(root, p, release)?)))
+}
+
+/// The first release or an update of an app that takes updates at its next launch.
+#[cfg(feature = "signed-updates")]
+pub fn updated_product(
+    root: &Path,
+    p: &Plan,
+    release: Option<Release<'_>>,
+) -> Result<App, Refusals> {
+    let payload = status_payload(root, p, release)?;
+    let ranges = exact_core_plan::field_decorations(p);
+    #[cfg(feature = "app-code")]
+    return super::describe_build(root, p, false, payload, ranges, None);
+    #[cfg(not(feature = "app-code"))]
+    super::describe_build(root, p, false, payload, ranges)
 }
 
 pub(super) fn standalone(
@@ -249,6 +272,14 @@ pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
 }
 
 pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), String> {
+    decode_status(bytes, presenter, validate_header::<false, true>)
+}
+
+fn decode_status(
+    bytes: &[u8],
+    presenter: Provider,
+    check: fn(super::format::Header, &Plan) -> Result<App, String>,
+) -> Result<(App, Plan), String> {
     let (mut header, body) = unpack(bytes)?;
     let split = body
         .iter()
@@ -257,7 +288,7 @@ pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), Stri
     let installed = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
     let plan = Plan::decode(&body[split + 1..]).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(Payload::Facts(installed));
-    let app = validate_header::<false, true>(header, &plan)?;
+    let app = check(header, &plan)?;
     if app.provider(&plan) != presenter {
         return Err("expected Linux facts presenter".into());
     }
@@ -269,11 +300,20 @@ mod handoff;
 pub use handoff::{compatible, decode_live, live_product, Handoff};
 
 #[cfg(feature = "signed-live")]
-pub fn live_links() -> exact_core_plan::Links {
+pub fn live_links(drawn: bool) -> exact_core_plan::Links {
     use exact_core_plan::native_tables::NativeTables;
-    const LIVE: NativeTables = NativeTables::GTK_LIVE.with_intersections();
+    const LIVE: NativeTables = {
+        let live = NativeTables::GTK_LIVE.with_intersections();
+        #[cfg(feature = "videos")]
+        let live = live.with_gtk_video();
+        live
+    };
+    let live = match drawn {
+        true => const { &LIVE.with_uniform_renderer(true) },
+        false => &LIVE,
+    };
     exact_core_plan::Links {
-        native: Some(&LIVE),
+        native: Some(live),
         ..desktop_links()
     }
 }

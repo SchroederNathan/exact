@@ -31,6 +31,7 @@ let macosCanHideButtons = true
 let macosHasHiddenTitle = false
 let macosHasWindowBackground = false
 let macosUsesOrigin = false
+let macosIsUniform = false
 let macosHasMultiWindow = false
 let macOpensStore = false
 let readsWindowContent = false
@@ -127,6 +128,7 @@ struct MacInlineHits {
 struct MacBorderLayers {
   func layout(_ view: NSView) {}
 }
+func macShadowBackground(_ view: NSView) -> CALayer? { nil }
 struct MacBackground {
   func reset() {}
   func painted(_ layer: CALayer?) {}
@@ -197,22 +199,16 @@ func macBitmapContext(_ width: Int, _ height: Int, _ scale: CGFloat, _ space: CG
 @MainActor func openingViewportCover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func exact_session_viewport_cover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func refreshNavigationInsets(_ view: SessionView) {}
-@MainActor func installMacDocuments() {}
 @MainActor func installMacDocumentCommands() {}
-@MainActor func addMacServices(to menu: NSMenu) {}
-@MainActor func identifyMacMenu(_ item: NSMenuItem, _ name: String) {}
 typealias AppMenuBar = NSMenu
 func macMenuTitle(_ name: String) -> String { name }
 func macAppMenuTitle(_ verb: String) -> String { verb }
-@MainActor func addMacListDelete(to menu: NSMenu) {}
 @MainActor func addMacPlainPaste(to menu: NSMenu) {
   let paste = menu.addItem(
     withTitle: "Paste and Match Style", action: #selector(NSTextView.pasteAsPlainText(_:)),
     keyEquivalent: "V")
   paste.keyEquivalentModifierMask = [.command, .option]
 }
-@MainActor func closeMacUpdates(_ app: ExactMacAppDelegate) {}
-@MainActor func finishMacStreams() {}
 @MainActor func reviewMacQuit(_ completion: @escaping @MainActor (Bool) -> Void)
   -> NSApplication.TerminateReply
 { .terminateNow }
@@ -220,15 +216,9 @@ func macAppMenuTitle(_ verb: String) -> String { verb }
 @MainActor func registerAppWindow(
   _ app: ExactMacAppDelegate, _ win: ExactWindow, sessionId: UInt64 = 1
 ) {}
-@MainActor func installMacWorkspace(_ win: ExactWindow, _ view: SessionView) {}
-func attachMacServices(_ window: ExactWindow, _ view: SessionView) {}
-func bindMacServicePaste(_ item: NSMenuItem, _ app: ExactMacAppDelegate) {}
-func reviewMacServicesQuit(_ view: SessionView?) -> NSApplication.TerminateReply { .terminateNow }
-func prepareMacUniform() {}
-@MainActor func closeAuxiliarySessions(_ app: ExactMacAppDelegate) {}
-@MainActor func createMacExactApp(_ plan: Data) -> UnsafeMutableRawPointer? { nil }
-@MainActor func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {}
-@MainActor func startMacCalls(_ view: SessionView, _ plan: Data) -> Bool { true }
+@MainActor func attachMacServices(_ window: ExactWindow, _ view: SessionView) {
+  lifecycleEvents.append("attach")
+}
 @MainActor func macDeliveryRefused() {}
 func loadBundledPlan(_ data: NSData) -> NSData? { data }
 @MainActor func loadMacLaunchPlan(_ app: ExactMacAppDelegate, embedded: Data) -> Data { embedded }
@@ -344,15 +334,11 @@ extension ExactMacAppDelegate {
     }
     if login { precondition(lifecycleEvents.first == "login") }
     precondition(started, "delegate did not start")
-    // Verify the first occurrence order: start -> layout -> draw -> show.
-    // (AppKit's `displayIfNeeded` and `CATransaction.flush` can re-invoke layout/display passes.)
-    let firstStart = lifecycleEvents.firstIndex(of: "start")
-    let firstLayout = lifecycleEvents.firstIndex(of: "layout")
-    let firstDraw = lifecycleEvents.firstIndex(of: "draw")
-    let firstShow = lifecycleEvents.firstIndex(of: "show")
+    // AppKit may lay out and draw the window again after it appears.
+    let expected = ["start", "attach", "layout", "draw", "show"]
+    let first = expected.compactMap { lifecycleEvents.firstIndex(of: $0) }
     precondition(
-      firstStart != nil && firstLayout != nil && firstDraw != nil && firstShow != nil
-        && firstStart! < firstLayout! && firstLayout! < firstDraw! && firstDraw! < firstShow!,
+      first.count == expected.count && first == first.sorted(),
       "wrong launch order: \(lifecycleEvents)")
     if spotlight {
       lifecycleEvents = ["minimize"]

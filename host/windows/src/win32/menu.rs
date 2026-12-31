@@ -19,10 +19,47 @@ impl Popup {
             match row {
                 None => self.add(0, "", MF_SEPARATOR)?,
                 Some(row) => {
-                    let gray = if row.enabled { 0 } else { MF_GRAYED };
-                    let check = if row.checked { MF_CHECKED } else { 0 };
-                    self.add(at + 1, &row.name, gray | check)?;
+                    self.row(at + 1, row, 0)?;
                 }
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(feature = "tray")]
+    fn row(
+        &self,
+        id: usize,
+        row: &display::host::status::Row,
+        flags: MENU_ITEM_FLAGS,
+    ) -> Option<()> {
+        let gray = if row.enabled { 0 } else { MF_GRAYED };
+        let check = if row.checked { MF_CHECKED } else { 0 };
+        self.add(id, &row.name, gray | check | flags)
+    }
+
+    /// Command numbers identify leaves across the whole tree. Windows handles
+    /// hover, Left, Right and Enter on each MF_POPUP row.
+    #[cfg(feature = "tray")]
+    pub(super) fn commands(
+        &self,
+        menu: &display::host::menus::Opened,
+        choices: &mut Vec<(u32, u32)>,
+    ) -> Option<()> {
+        for row in &menu.rows {
+            let Some(row) = row else {
+                self.add(0, "", MF_SEPARATOR)?;
+                continue;
+            };
+            if let Some(child) = menu.child(row.node) {
+                let popup = Self::new()?;
+                popup.commands(child, choices)?;
+                self.row(popup.0 as usize, row, MF_POPUP)?;
+                // DestroyMenu on the parent now releases the child too.
+                std::mem::forget(popup);
+            } else {
+                choices.push((row.node, row.generation));
+                self.row(choices.len(), row, 0)?;
             }
         }
         Some(())

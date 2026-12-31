@@ -282,6 +282,27 @@ pub(super) fn section(
             }),
     );
     sheet.push(shadow::mark(false, span));
+    // An inset list's card stands in from the list's edges. A grouped
+    // list's runs edge to edge where the platform has that shape (UIKit's);
+    // where it has one shape for both (the Mac's form), its inset and its
+    // corners are the inset list's, and are no row elsewhere.
+    let (edge, corner) = match style {
+        "inset-grouped" => (
+            Some("card-inset"),
+            Some(("card-radius", "card-corner-shape")),
+        ),
+        "grouped" => (
+            Some("edge-inset"),
+            Some(("edge-radius", "edge-corner-shape")),
+        ),
+        _ => (None, None),
+    };
+    let margins = |edge, at| {
+        [
+            list.margin("margin-left", edge, at),
+            list.margin("margin-right", edge, at),
+        ]
+    };
     let mut label = |node: &Node| {
         let Node::Element {
             tag,
@@ -327,11 +348,25 @@ pub(super) fn section(
         } else {
             ("header-font", "header-color", "header-weight")
         };
-        let mut rows = vec![
-            s("box-sizing", "border-box", span),
-            list.padding("padding-left", span),
-            list.padding("padding-right", span),
-        ];
+        let mut rows = vec![s("box-sizing", "border-box", span)];
+        let card = |a: &Attr| {
+            a.name == "margin-inline" && matches!(&a.value, Expr::Str(v, _) if v == "-exact-card")
+        };
+        if let Some(a) = attrs.iter().find(|a| card(a)) {
+            let Some(edge) = edge.filter(|_| !list.look.sidebar) else {
+                return err(
+                    "lower-grouped-list",
+                    r#"`margin-inline="-exact-card"` needs a section in an `inset-grouped` or `grouped` list. Remove the margin or change the list style."#,
+                    a.span,
+                );
+            };
+            rows.extend(margins(edge, a.span));
+        } else {
+            rows.extend([
+                list.padding("padding-left", span),
+                list.padding("padding-right", span),
+            ]);
+        }
         if disclosure {
             rows.push(s("display", "flex", span));
             rows.push(s("flex-direction", "column", span));
@@ -354,7 +389,7 @@ pub(super) fn section(
         if !footer {
             rows.push(m("font-weight", weight, span));
         }
-        rows.extend(attrs.iter().cloned());
+        rows.extend(attrs.iter().filter(|a| !card(a)).cloned());
         Ok(Node::Element {
             tag: tag.clone(),
             positional: positional.clone(),
@@ -391,26 +426,8 @@ pub(super) fn section(
             m("border-color", "separator", span),
         ]);
     }
-    // An inset list's card stands in from the list's edges. A grouped
-    // list's runs edge to edge where the platform has that shape (UIKit's);
-    // where it has one shape for both (the Mac's form), its inset and its
-    // corners are the inset list's, and are no row elsewhere.
-    let (edge, corner) = match style {
-        "inset-grouped" => (
-            Some("card-inset"),
-            Some(("card-radius", "card-corner-shape")),
-        ),
-        "grouped" => (
-            Some("edge-inset"),
-            Some(("edge-radius", "edge-corner-shape")),
-        ),
-        _ => (None, None),
-    };
     if let Some(edge) = edge {
-        group.extend([
-            list.margin("margin-left", edge, span),
-            list.margin("margin-right", edge, span),
-        ]);
+        group.extend(margins(edge, span));
     }
     // No card, no card corners to clip a header image to; their curve is the platform's.
     if let Some((radius, shape)) = corner.filter(|_| !cardless) {

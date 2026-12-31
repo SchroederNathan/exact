@@ -1314,6 +1314,7 @@ extension ChromeBarItemsMain {
     checkButtonOwners()
     checkLeadingTitle(session, snap, item)
     checkRename(session, snap, item)
+    checkTitleMenu(session, snap, item)
     checkTitleSegments(session, snap, item)
     checkTitleGroup(session, snap, item)
   }

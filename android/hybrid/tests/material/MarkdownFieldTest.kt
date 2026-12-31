@@ -401,6 +401,133 @@ class MarkdownFieldTest {
         assertEquals(11, edit.selectionStart)
     }
 
+    @Test fun preserveKeepsBackwardSelections() {
+        answer("Hello world")
+        fields.applyFieldCommand(field.id, blur = false)
+        edit.setSelection(11, 6)
+        fields.replaceRange(field.id, "**Hello**", 0, 5, 0)
+        assertEquals(15 to 10, edit.selectionStart to edit.selectionEnd)
+        fields.replaceRange(field.id, "x", -1, -1, 0)
+        assertEquals("**Hello** x", edit.text.toString())
+        assertEquals(11 to 10, edit.selectionStart to edit.selectionEnd)
+    }
+
+    @Test fun overLimitReplacementLeavesFocusAlone() {
+        answer("word")
+        edit.filters += InputFilter.LengthFilter(4)
+        assertFalse(edit.isFocused)
+        fields.replaceRange(field.id, "**word**", 0, 4, 1)
+        assertFalse(edit.isFocused)
+        assertEquals("word", edit.text.toString())
+    }
+
+    @Test fun overLimitReplacementLeavesCompositionAlone() {
+        answer("a ")
+        fields.applyFieldCommand(field.id, blur = false)
+        keyboard.setComposingText("word", 1)
+        edit.filters += InputFilter.LengthFilter(6)
+        fields.replaceRange(field.id, "**word**", 2, 6, 1)
+        assertEquals("a word", edit.text.toString())
+        assertEquals(2, BaseInputConnection.getComposingSpanStart(edit.text))
+    }
+
+    @Test fun lockedFieldsIgnoreReplacement() {
+        answer("word")
+        for (flag in listOf(FLAG_DISABLED, FLAG_FIELD_READONLY, FLAG_COVERED, 0)) {
+            field.flags = WRITABLE or flag
+            field.inert = flag == 0
+            fields.replaceRange(field.id, "x", 0, 4, 1)
+            assertEquals("word", edit.text.toString())
+        }
+    }
+
+    @Test fun passwordReplacementSkipsToolbarHistory() {
+        field.flags = WRITABLE and FLAG_FIELD_MULTILINE.inv()
+        field.fieldHints = FieldHints(SECURE_BIT, 0)
+        answer("word")
+        fields.applyFieldCommand(field.id, blur = false)
+        edit.setSelection(4, 1)
+        fields.replaceRange(field.id, "x", 1, 4, 1)
+        assertEquals("wx", edit.text.toString())
+        edit.onTextContextMenuItem(android.R.id.undo)
+        assertFalse(edit.selectionStart == 4 && edit.selectionEnd == 1)
+    }
+
+    @Test fun replaceSelectionDuringComposition() {
+        answer("a ")
+        fields.applyFieldCommand(field.id, blur = false)
+        val ime = keyboard
+        ime.beginBatchEdit()
+        ime.setComposingText("word", 1)
+        edit.setSelection(3, 5)
+        fields.replaceRange(field.id, "**or**", -1, -1, 0)
+        ime.endBatchEdit()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("a w**or**d", edit.text.toString())
+        assertEquals(3 to 9, edit.selectionStart to edit.selectionEnd)
+        assertEquals(-1, BaseInputConnection.getComposingSpanStart(edit.text))
+        assertTrue(edit.isFocused)
+        assertTrue(edit.onTextContextMenuItem(android.R.id.undo))
+        assertEquals("a word", edit.text.toString())
+        assertEquals(3 to 5, edit.selectionStart to edit.selectionEnd)
+    }
+
+    @Test fun replaceUsesSourceOffsetsAndNormalizesLineBreaks() {
+        answer("A😀B")
+        fields.replaceRange(field.id, "a\r\nb\rc", 2, Int.MAX_VALUE, 1)
+        assertEquals("Aa\nb\nc", edit.text.toString())
+        assertEquals(1 to 6, edit.selectionStart to edit.selectionEnd)
+        sent.clear()
+        fields.replaceRange(field.id, "a\nb\nc", 1, 6, 2)
+        assertEquals(1 to 1, edit.selectionStart to edit.selectionEnd)
+        assertTrue(sent.isEmpty())
+        fields.replaceRange(field.id, "", 1, 6, 3)
+        assertEquals("A", edit.text.toString())
+    }
+
+    @Test fun replaceInWrappingInput() {
+        checkInputReplacement(1 shl 19, "abcd", "X\nY", "aXYcd", 3)
+    }
+
+    @Test fun replaceWithNumericKeyboard() {
+        checkInputReplacement(2 shl 3, "1234", "1,200", "11,20034", 6)
+    }
+
+    private fun checkInputReplacement(hints: Int, original: String, value: String, result: String, end: Int) {
+        field.flags = WRITABLE and FLAG_FIELD_MULTILINE.inv()
+        field.fieldHints = FieldHints(hints, 0)
+        answer(original)
+        fields.applyFieldCommand(field.id, blur = false)
+        edit.setSelection(2, 1)
+        fields.replaceRange(field.id, value, 1, 2, 1)
+        fun checkResult() {
+            assertEquals(result, edit.text.toString())
+            assertEquals(1 to end, edit.selectionStart to edit.selectionEnd)
+        }
+        checkResult()
+        assertTrue(edit.onTextContextMenuItem(android.R.id.undo))
+        assertEquals(original, edit.text.toString())
+        assertEquals(2 to 1, edit.selectionStart to edit.selectionEnd)
+        assertTrue(edit.onTextContextMenuItem(android.R.id.redo))
+        checkResult()
+    }
+
+    @Test fun replaceInPlainField() {
+        field.fieldHints = FieldHints(0, 0)
+        answer("Hello world")
+        fields.applyFieldCommand(field.id, blur = false)
+        listOf(10 to 15, 0 to 9, 0 to 0, 9 to 9).forEachIndexed { mode, expected ->
+            edit.setSelection(6, 11)
+            sent.clear()
+            fields.replaceRange(field.id, "**Hello**", 0, 5, mode)
+            assertEquals(listOf("**Hello** world"), sent)
+            assertEquals(expected, edit.selectionStart to edit.selectionEnd)
+            assertTrue(edit.onTextContextMenuItem(android.R.id.undo))
+            assertEquals("Hello world", edit.text.toString())
+            assertEquals(6 to 11, edit.selectionStart to edit.selectionEnd)
+        }
+    }
+
     @Test fun formatEndsTheWordThatAKeyboardMarks() {
         answer("a ")
         fields.applyFieldCommand(field.id, blur = false)

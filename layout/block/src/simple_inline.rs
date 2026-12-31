@@ -20,11 +20,11 @@ pub(super) fn zero_gutter_overflow(s: &BoxStyle) -> bool {
 }
 
 #[inline]
-fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
+fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>, cold: &ColdContext<'_>) -> bool {
     in_flow(cs)
         && plain_placement(cs)
         && cs.block.is_none()
-        && !info.has_text
+        && !cold.declines_text(info)
         && info.deps.nan_lengths == 0
         && matches!(
             cs.display,
@@ -60,7 +60,7 @@ fn simple_child<'a>(
     cold: &mut ColdContext<'_>,
 ) -> Option<Source<'a>> {
     let cs = info.style;
-    if !reusable_child_style_ok(cs, info)
+    if !reusable_child_style_ok(cs, info, cold)
         || cs.has_intrinsic_bounds(0)
         || cs.size[0].is_intrinsic_keyword() && (info.children.is_empty() || !cs.fits_content())
     {
@@ -388,7 +388,7 @@ fn try_answer_cold_block_inner(
             _ if chain.is_some() => chain.flatten(),
             Ok((id, _))
                 if prev.is_none() && simple_child(tree, ch, cinfo, cold).is_none()
-                    || !reusable_child_style_ok(cs, cinfo) =>
+                    || !reusable_child_style_ok(cs, cinfo, cold) =>
             {
                 ctx.arena.release(id);
                 None
@@ -688,7 +688,7 @@ fn recorded_widths(
                 cold.leaf_memos,
             )?;
             (cm.used(0, lmin), cm.used(0, lmax))
-        } else if !cinfo.children.is_empty() || cs.display != Display::Block {
+        } else if !cinfo.children.is_empty() || cinfo.has_text || cs.display != Display::Block {
             let input = IntrinsicInput {
                 max_content_only: true,
                 ..intrinsic_sp.intrinsic_input(cinfo.epoch, HeightKnown::First)
@@ -842,7 +842,7 @@ fn solve_simple_child(
     budget: &mut Budget,
     depth: u8,
 ) -> Option<(FragmentId, u64, ChildSummary)> {
-    if cinfo.children.is_empty() {
+    if cinfo.children.is_empty() && !cinfo.has_text {
         let solved = solve_childless((ch, cinfo, source), child_space, ctx, cold);
         if solved.is_some() {
             return solved;
@@ -872,7 +872,8 @@ fn solve_container(
 ) -> Option<(FragmentId, u64, ChildSummary)> {
     let (ch, cinfo) = child;
     let solved = match cinfo.style.display {
-        _ if cinfo.children.is_empty() => None,
+        // A text can hold boxes, which only its lines place.
+        _ if cinfo.children.is_empty() || cinfo.has_text => None,
         Display::Block
             if depth + 1 < cold.depth()
                 && !cold.is_declined(ch, || child_space.fixed[1].is_some()) =>

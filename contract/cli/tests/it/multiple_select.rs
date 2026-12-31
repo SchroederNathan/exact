@@ -167,3 +167,58 @@ component App:
         assert!(errors[0].message.contains(fix), "{errors:?}");
     }
 }
+
+#[test]
+fn one_scope_select_and_one_token_select_can_share_a_search() {
+    let field = r#"component App:
+  state query = "たべる"
+  state due = true
+  state scope = "deck"
+  action filters(ids: string[]):
+    due = ids.includes("due")
+  action choose(value: string):
+    scope = value
+  view:
+    column:
+      input id="q" type="search" bind=query aria-label="Search"
+"#;
+    let scopes = r#"      select value=scope change=choose aria-controls="q" toolbarPlacement="search" aria-label="Search in":
+        option "This Deck" value="deck"
+        option "All Decks" value="all"
+"#;
+    let tokens = r#"      select multiple change=filters aria-controls="q" toolbarPlacement="search":
+        option "Due" value="due" selected=due
+"#;
+    let button = r#"      button "All" aria-pressed=due aria-controls="q" toolbarPlacement="search" press=choose("all")
+"#;
+    let dir = Folder::new();
+    let path = dir.join("app.contract");
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    for (first, second) in [(scopes, tokens), (tokens, scopes)] {
+        std::fs::write(&path, format!("{field}{first}{second}")).unwrap();
+        for host in ["ios", "macos"] {
+            check(host).unwrap();
+        }
+        for host in ["web", "android", "linux", "windows"] {
+            let errors = check(host).err().expect("unsupported placement");
+            let message = &errors[0].message;
+            assert!(
+                message.contains("toolbarPlacement") && message.contains("page"),
+                "{host}: {message}"
+            );
+        }
+    }
+    for (first, second) in [
+        (scopes, scopes),
+        (tokens, tokens),
+        (button, tokens),
+        (scopes, button),
+    ] {
+        std::fs::write(&path, format!("{field}{first}{second}")).unwrap();
+        let errors = check("ios").err().expect("conflicting search controls");
+        assert!(
+            errors[0].message.contains("one `select multiple`"),
+            "{errors:?}"
+        );
+    }
+}

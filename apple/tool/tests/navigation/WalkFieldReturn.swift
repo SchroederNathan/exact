@@ -493,6 +493,8 @@ extension FrameObserver {
       case "portrait", "landscape":
         let turn: UIInterfaceOrientationMask = change == "portrait" ? .portrait : .landscapeRight
         window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: turn))
+      case "open":
+        search.isActive = true
       case "cancel":
         search.searchBar.delegate?.searchBarCancelButtonClicked?(search.searchBar)
         search.isActive = false
@@ -670,6 +672,13 @@ extension FrameObserver {
         }
       }
       reading["searchStacked"] = item.searchBarPlacement == .stacked
+      reading["searchAutomatic"] = item.preferredSearchBarPlacement == .automatic
+      if #available(iOS 26.0, *) {
+        reading["searchButton"] = item.searchBarPlacement == .integratedButton
+        reading["searchToolIndex"] = nav.topViewController?.toolbarItems?.firstIndex {
+          $0 === item.searchBarPlacementBarButtonItem
+        }
+      }
       reading["searchHides"] = item.hidesSearchBarWhenScrolling
       reading["searchController"] = String(describing: ObjectIdentifier(search))
       reading["searchEditor"] = String(describing: ObjectIdentifier(field))

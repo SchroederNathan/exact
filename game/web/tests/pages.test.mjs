@@ -7,6 +7,7 @@ import { assertTierLinks, CEILING, EMBED, games, pageSeams, readPage } from '../
 import { NIGHTLY, countsTowardRuntimeBudget, declaredAsset, readSource, stripRingFixture, refusalSources, selectGame, selectToolchain } from '../build.mjs';
 import { appended, assetName, localName } from '../../dev/place.mjs';
 import { deviceSeams } from '../device-seams.mjs';
+import { assertConverterSize } from '../glb.mjs';
 import { BUILDS as IDENTITY_BUILDS, differences, main as identityMain } from './identity.mjs';
 import { pageBuild } from './page.mjs';
 
@@ -40,6 +41,13 @@ describe('the build reads every game from its description', () => {
       const lines = (await readFile(`${game.dir}/page.mjs`, 'utf8')).trimEnd().split('\n').length;
       assert(lines <= 60, `${game.dir}/page.mjs is ${lines} lines`);
       assert.equal((await readPage(game.dir)).name, game.name);
+    }
+  });
+
+  test('a converter over its ceiling is refused', () => {
+    for (const [nightly, ceiling] of [[true, 163_840], [false, 180_224]]) {
+      assertConverterSize(ceiling, nightly);
+      assert.throws(() => assertConverterSize(ceiling + 1, nightly), new RegExp(`${ceiling + 1} bytes under brotli, over ${ceiling}; fix:`));
     }
   });
 
@@ -135,6 +143,12 @@ describe('a description is refused before anything compiles', () => {
         ['invalid resume', good.replace('  keys:', "  resume: 'yes', keys:"), /resume.*fix:.*resume: true/],
         ['two startup saves', good.replace('  keys:', "  resume: true, store: { save: 'a', settings: 'b', persist: false }, keys:"), /resume.*store/],
         ['multi-touch', good.replace('  keys:', '  multiTouch: true, keys:'), null],
+        ['GLB files', good.replace('  keys:', '  glb: { file_bytes: 1, seconds: 0.5 }, keys:'), null],
+        ['no GLB files', good.replace('  keys:', '  glb: false, keys:'), null],
+        ['a GLB of another form', good.replace('  keys:', "  glb: 'yes', keys:"), /glb is invalid; fix: write glb: true/],
+        ['GLB bytes past 2 GiB', good.replace('  keys:', '  glb: { file_bytes: 2 ** 31 }, keys:'), /glb.file_bytes is invalid; fix:/],
+        ['no time for a GLB', good.replace('  keys:', '  glb: { seconds: 0 }, keys:'), /glb.seconds is invalid; fix:/],
+        ['two limits in one', good.replace('  keys:', "  glb: { large_pictures: 'shrink\\ntriangles 0' }, keys:"), /glb.large_pictures is invalid; fix:/],
         ['a count of fingers', good.replace('  keys:', '  multiTouch: 5, keys:'), /multiTouch is invalid; fix: write multiTouch: true/],
         ['rate as text', good.replace('  keys:', "  frameRate: 'false', keys:"), /frameRate.*boolean/],
         ['devices with a whole-game embed', good.replace("'simple'", "'whole'").replace("keys: { Space: 'gust' }", "devices: true, embed: { html: 'hud.html', command: 'control' }"), null],

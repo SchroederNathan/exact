@@ -802,6 +802,9 @@ final class HostListener {
         tree = try labels ?? host.observedTexts(node.uint32Value, action["testId"] as? String)
         // A visible blank label has a value. A missing target returns no strings.
         if tree.isEmpty, root is UILabel { tree = [""] }
+        #if UNIFORM
+          if tree.isEmpty, root is GlyphTextView { tree = [""] }
+        #endif
         if seed == "scene-texts" {
           shown = host.snapshot!.subtree([node.uint32Value]).map { id in
             if let field = host.views[id] as? ObservedEditor, host.hidesCapturedText(field) {

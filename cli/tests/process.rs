@@ -16,6 +16,8 @@ mod android_updates;
 #[cfg(unix)]
 #[path = "process/app_folder.rs"]
 mod app_folder;
+#[path = "process/bundlers.rs"]
+mod bundlers;
 #[cfg(unix)]
 #[path = "process/element_actions.rs"]
 mod element_actions;
@@ -943,6 +945,89 @@ fn native_checks_and_authored_tests_bundle_single_file_settings() {
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
+}
+
+/// Every host builds from one `app.json`, but only the iPhone build carries `share.ts` and
+/// `watchos.ts`.
+#[cfg(unix)]
+#[test]
+fn seeded_every_host_counts_the_settings_of_entries_it_does_not_build() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+    write("app.contract", "routes nav:\n  home \"/\"\n  share \"/share\"\ncomponent App:\n  resource base = appBase() as shape string\n  view:\n    main:\n      text base\n      text searchParam(top(nav), \"score\")\n");
+    write(
+        "watch.contract",
+        "component Wrist:\n  resource base = watchBase() as shape string\n  view:\n    text base\n",
+    );
+    write(
+        "app.ts",
+        "export function appBase() { return import.meta.env.APP_BASE ?? '' }",
+    );
+    let share = "export function submit({score}: {score: string}) { return {outcome: 'done', message: score + import.meta.env.SHARE_BASE} as const }";
+    write("share.ts", share);
+    write(
+        "watchos.ts",
+        "export function watchBase() { return import.meta.env.WATCH_BASE ?? '' }",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let run = |host: &str, verb: &str, unread: bool| {
+        let mut env = vec!["APP_BASE", "SHARE_BASE", "WATCH_BASE"];
+        env.extend(unread.then_some("NO_READER"));
+        let mut manifest = serde_json::json!({
+            "app": {"id": "dev.exact.settings", "name": "Settings"},
+            "modules": ["app-sources"],
+            "env": env,
+        });
+        if host == "ios" {
+            manifest["watch"] =
+                serde_json::json!({"source": "watch.contract", "component": "Wrist"});
+            manifest["share_target"] = serde_json::json!({"action": "/share", "params": {"text": "score"}, "handle": "submit"});
+        }
+        write("app.json", &manifest.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .env("EXACT_NATIVE_CACHE", cache.path())
+            .current_dir(app.path())
+            .args([verb, host, "--json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let unused = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["message"].as_str().unwrap().contains("Remove unused"))
+            .count();
+        (out.status.success(), unused, report)
+    };
+    for host in ["web", "ios", "android", "macos", "linux", "windows"] {
+        let (passed, _, report) = run(host, "check", false);
+        assert!(passed, "{host}: {report}");
+        let (passed, unused, report) = run(host, "check", true);
+        assert!(!passed && unused == 1, "{host}: {report}");
+        assert!(report.to_string().contains("NO_READER"), "{host}: {report}");
+    }
+    let (passed, _, report) = run("web", "build", false);
+    assert!(passed, "{report}");
+
+    // A warm native build must still notice when the last reader goes away.
+    std::fs::remove_file(app.path().join("share.ts")).unwrap();
+    let (passed, unused, report) = run("macos", "check", false);
+    assert!(
+        !passed && unused == 1 && report.to_string().contains("SHARE_BASE"),
+        "{report}"
+    );
+
+    // The window no longer calls appBase. The share build must count its read and report the unused name.
+    write("share.ts", share);
+    write("app.contract", "routes nav:\n  home \"/\"\n  share \"/share\"\ncomponent App:\n  view:\n    text searchParam(top(nav), \"score\")\n");
+    let (passed, unused, report) = run("ios", "check", true);
+    assert!(
+        !passed && unused == 1 && report.to_string().contains("NO_READER"),
+        "{report}"
+    );
 }
 
 #[test]

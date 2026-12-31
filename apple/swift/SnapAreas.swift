@@ -193,6 +193,31 @@ struct SnapAreas {
     return ((vertical ? visible.minY : visible.minX) + leading, length)
   }
 
+  // A turn can cross many stops. Compare the mounted elements only at the final offset,
+  // including when UIKit paged without consulting the projected-stop solver.
+  func element(
+    _ id: UInt32, _ port: ExactSceneSnapPort, _ vertical: Bool, _ rest: SnapRest, rtl: Bool
+  ) -> UInt32? {
+    guard let areas = groups[id],
+      let (edge, length) = Self.edges(vertical, port, rest.visible)
+    else { return nil }
+    let at = vertical ? rest.at.y : rest.at.x
+    let low = vertical ? rest.range.minY : rest.range.minX
+    let high = vertical ? rest.range.maxY : rest.range.maxX
+    var best: (distance: CGFloat, start: Float, node: UInt32)?
+    for area in areas.values {
+      guard let stop = Self.stop(area, vertical, edge: edge, length: length, near: at)
+      else { continue }
+      let distance = abs(max(low, min(high, stop)) - at)
+      guard port.mandatory != 0 || distance <= length / 3 else { continue }
+      // At a clamped edge take the first area along the axis, independent of dictionary order.
+      let start = vertical ? area.y : rtl ? -(area.x + area.width) : area.x
+      let entry = (distance, start, area.node)
+      if best.map({ entry < $0 }) ?? true { best = entry }
+    }
+    return best?.node
+  }
+
   /// The area at which the view rests on one axis. At the end of the range several areas can share
   /// one offset. The one whose own stop is nearest counts.
   func resting(

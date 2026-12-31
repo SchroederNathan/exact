@@ -22,8 +22,8 @@ mod accents;
 use accents::terminal_accent;
 pub use accents::{accent_follows_dial, app_accent};
 pub(crate) use accents::{
-    accent_pair, appkit_pair, fixed_role_pair, literal_pair, own_colour, resolve_role_pair,
-    terminal_pair, theme_colour_value, theme_pairs,
+    accent_pair, appkit_pair, fixed_role_pair, literal_pair, own_colour, platform_token,
+    resolve_role_pair, terminal_pair, theme_colour_value, theme_pairs,
 };
 use accents::{fixed_or_pair, palette_role};
 #[path = "box_values.rs"]
@@ -318,7 +318,7 @@ impl Roles {
 
 fn has_accent_scope(plan: &Plan) -> bool {
     plan.bindings
-        .iter()
+        .unique_iter()
         .any(|b| b.is_style(StyleId::AccentColor))
 }
 
@@ -467,12 +467,6 @@ fn set(
         }
         return Some(Declaration::Palette(colors.into()));
     }
-    let platform_fallback = |colour| match colour {
-        ColorValue::Platform(id) if allow_roles != Roles::Scene => {
-            Some(roles::platform(id)?.fallback)
-        }
-        c => Some(c),
-    };
     if matches!(
         id,
         K::BackgroundImage | K::BoxShadow | K::TextShadow | K::Filter
@@ -501,11 +495,7 @@ fn set(
             Some(ColorValue::Role(id)) if allow_roles != Roles::Scene => {
                 Some(ShadowColour::Pair(resolve_role_pair(plan, id)?))
             }
-            Some(c) => fixed_or_pair(
-                platform_fallback(c)?,
-                ShadowColour::Fixed,
-                ShadowColour::Pair,
-            ),
+            Some(c) => fixed_or_pair(c, ShadowColour::Fixed, ShadowColour::Pair),
         };
         let alpha = |x, y, blur, ink| {
             Some(ShadowLayer {
@@ -552,24 +542,36 @@ fn set(
         return Some(Declaration::Shadows(ShadowList::new(layers)));
     }
     if matches!(id, K::Animation | K::ExitAnimation) {
+        if exact_core_plan::visibility::fade(plan, binding).is_some() {
+            return exact_core_plan::paint::parse_tracks(plan, false, value, true);
+        }
         return paint_values::parse_keyframe_anim(plan, id, value);
     }
     #[cfg(any(not(exact_core_product), exact_box_transforms))]
     if id == K::Transform {
-        use exact_kernel_style::svg::TransformList;
+        use exact_core_plan::paint::BoxMatrix;
+        use exact_kernel_style::style::space::Transform;
         // An `svg` part has its own grammar, and the vector catalogue reads it.
         let text = value.as_str().unwrap_or("none");
-        return Some(
-            TransformList::parse(text).map_or(Declaration::Clear, |list| {
-                Declaration::TransformList(
-                    exact_core_plan::paint::BoxList {
-                        text: text.to_owned().into(),
-                        matrix: list.matrix().map(f32::to_bits),
-                    }
-                    .into(),
-                )
-            }),
-        );
+        return Some(Transform::parse(text).map_or(Declaration::Clear, |list| {
+            let matrix = match list {
+                Transform::Affine(list) => BoxMatrix::Affine(list.matrix().map(f32::to_bits)),
+                Transform::Tilt {
+                    degrees,
+                    perspective,
+                } => BoxMatrix::Tilt(
+                    degrees.to_bits(),
+                    perspective.map_or(0., |px| 1. / px.max(1.)).to_bits(),
+                ),
+            };
+            Declaration::TransformList(
+                exact_core_plan::paint::BoxList {
+                    text: text.to_owned().into(),
+                    matrix,
+                }
+                .into(),
+            )
+        }));
     }
     if let Some(field) = super::paint::field(id.name()) {
         if matches!(value, Value::Option(None)) || unsets(binding.id, value) {
@@ -635,6 +637,7 @@ fn set(
         K::FontVariantCaps => Some(|p| p.font_variant_caps as u16),
         K::SymbolVariant => Some(|p| p.symbol_variant as u16),
         K::AllowsTightening => Some(|p| p.allows_tightening as u16),
+        K::ViewThatFits => Some(|p| p.view_that_fits as u16),
         K::MaxTextSize => Some(|p| p.max_text_size as u16),
         K::TextAlign => Some(|p| p.text_align as u16 + 1),
         K::TextColor
@@ -675,10 +678,15 @@ fn set(
             K::TextColor => !allow_roles.keeps_name(plan, name),
             _ => matches!(id, K::PlaceholderColor | K::TextDecorationColor),
         })
-        .and_then(|name| (super::THEME.colour)(plan, name))
+        .and_then(|name| (super::THEME.colour)(plan, name).or_else(|| platform_token(plan, name)))
         .map(Value::str);
     let value = ink.as_ref().unwrap_or(value);
     if let Some(text) = value.as_str() {
+        if id == K::FontFamily {
+            if let Some(face) = exact_core_plan::family_keyword(binding, text) {
+                return Some(Declaration::Set(face));
+            }
+        }
         // Contextual lookups require a selected theme or a host colour receipt, except fixed
         // `family` theme tokens (`kind == 6`) resolved directly onto `plan.stacks`.
         let lower = text.to_ascii_lowercase();
@@ -696,8 +704,13 @@ fn set(
                     && plan.str(r.role).is_empty()
                     && plan.str(r.name) == text.trim()
             });
+        // A mode of a token can be a platform colour. An attribute cannot.
+        #[cfg(exact_theme_modes)]
+        let mode = *binding == exact_core_plan::modes::INK;
+        #[cfg(not(exact_theme_modes))]
+        let mode = false;
         if lower.contains("color(--")
-            || text.contains("-exact-platform-color(")
+            || (!mode && text.contains("-exact-platform-color("))
             || (box_property.is_some_and(|p| {
                 let whole = lower.trim();
                 (p.border_width_side().is_none() || whole != "-exact-hairline")
@@ -716,13 +729,6 @@ fn set(
         {
             return None;
         }
-    }
-    if id == K::FontFamily
-        && value
-            .as_str()
-            .is_some_and(|s| exact_core_plan::inherits_family(binding, s))
-    {
-        return Some(Declaration::Set(StyleValue::Auto));
     }
     // A branch that leaves no value removes the declaration, as an authored clear does.
     if matches!(value, Value::Option(None)) || unsets(binding.id, value) {
@@ -762,7 +768,7 @@ fn set(
         K::TextDecorationColor => match patch.text_decoration_color {
             None => return Some(Declaration::Clear),
             Some(ColorValue::Role(role)) => StyleValue::ColorPair(resolve_role_pair(plan, role)?),
-            Some(c) => StyleValue::ColorPair(literal_pair(platform_fallback(c)?)?),
+            Some(c) => StyleValue::ColorPair(literal_pair(c)?),
         },
         K::TextColor => match patch.text_color {
             ColorValue::Role(id)
@@ -786,11 +792,7 @@ fn set(
                 StyleValue::ColorRole(id + 1)
             }
             ColorValue::Role(id) => StyleValue::ColorPair(resolve_role_pair(plan, id)?),
-            c => fixed_or_pair(
-                platform_fallback(c)?,
-                StyleValue::Color,
-                StyleValue::ColorPair,
-            )?,
+            c => fixed_or_pair(c, StyleValue::Color, StyleValue::ColorPair)?,
         },
         K::PointerEvents => match patch.get(id) {
             RowValue::Enum(word @ ("auto" | "none")) => {
@@ -848,6 +850,7 @@ fn set(
                 K::LineHeight => StyleValue::Em(n.to_bits()),
                 _ => StyleValue::Factor(n.to_bits()),
             },
+            Some((Unit::FontLeading(i), _)) => StyleValue::Keyword(u16::from(i)),
             Some((Unit::LineGap, px)) => exact_core::style_ir::literal::line_gap(px)?,
             _ if id == K::LineHeight => match patch.line_height {
                 exact_kernel_style::LineHeight::Normal => StyleValue::Auto,

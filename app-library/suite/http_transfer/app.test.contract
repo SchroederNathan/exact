@@ -1,0 +1,12 @@
+test "starts a background transfer, finds it after reload, and cancels another":
+  answer fetch "https://api.example.test/archive.bin" with 200 "archive-bytes"
+  answer fetch "https://api.example.test/slow.bin" with 200 "slow-bytes"
+  tap "start"
+  expect text "step" == "bg-1:200:13"
+  reload
+  tap "find"
+  expect text "step" == "found:completed:archive-bytes"
+  defer fetch "https://api.example.test/slow.bin"
+  tap "cancel"
+  expect text "step" == "cancelled"
+  expect no failures

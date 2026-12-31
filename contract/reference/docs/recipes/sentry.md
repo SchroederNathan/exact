@@ -14,13 +14,14 @@ in an Exact checkout. Start the receiver in its own terminal.
 bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json --attributes
 ```
 
-Follow `apps/sentry/GUIDE.md` for the platform build. Press **Send test
-error**. Match the ID on screen to the receiver's `event_id`. Send a
-note and check its `contexts.feedback.associated_event_id`. The next
-anonymous message should have a different ID and no customer ID.
+Follow [the Sentry guide](../../../../apps/sentry/GUIDE.md) for the platform
+build. Press **Send test error**. Match the ID on screen to the receiver's
+`event_id`. Send a note and check its `contexts.feedback.associated_event_id`.
+The next anonymous message should have a different ID and no customer ID.
 
 To add the reporter to your own app, complete the checkout setup in
-`apps/sentry/GUIDE.md`. From that checkout, run the following for web.
+[the Sentry guide](../../../../apps/sentry/GUIDE.md#start-the-receiver). From
+that checkout, run the following for web.
 
 ```sh
 uv run --no-project python -B apps/sentry/setup_reporter.py /path/to/app --web
@@ -122,7 +123,7 @@ component App:
       text "Checkout" font-size="max(26px, 1.625rem)" font-weight=600
       button(
         "Save order", press=save, disabled=pending(saved), testId="save",
-        height=46, border-radius=10, border-width=0, appearance="none",
+        min-height=46, border-radius=10, border-width=0, appearance="none",
         display="flex", align-items="center", justify-content="center",
         font-size="max(16px, 1rem)", font-weight=600, color="light-dark(#ffffff, #17142e)",
         background-color="light-dark(#5342bd, #bcafff)"

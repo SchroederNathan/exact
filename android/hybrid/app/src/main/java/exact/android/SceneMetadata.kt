@@ -61,6 +61,17 @@ const val FIT_NONE = 3
 const val FIT_SCALE_DOWN = 4
 internal const val FIT_MASK = 7
 
+/** The mount can receive input before it becomes scrollable. */
+internal class InputToken {
+    var scroll: ScrollMotion? = null
+}
+
+/** Distance moved by local input, in layout units, excluding changes to row placement. */
+internal class ScrollMotion {
+    var x = 0.0
+    var y = 0.0
+}
+
 class SceneNode(var id: Int) : ZoomNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
@@ -155,8 +166,8 @@ class SceneNode(var id: Int) : ZoomNode() {
     var placeholder: String = ""
     internal var fieldHints: FieldHints? = null
     internal var mountedAt = 0L
-    internal var inputToken: Any? = null
-    internal fun inputIdentity(): Any = inputToken ?: Any().also { inputToken = it }
+    internal var inputToken: InputToken? = null
+    internal fun inputIdentity(): InputToken = inputToken ?: InputToken().also { inputToken = it }
     internal var motion: CanvasMotion? = null
     var gestureSpec: String = ""
     var gestureStyleMask: Int = 0
@@ -528,6 +539,10 @@ internal fun SceneNode.applyScrollBounds(
     // Placement bounds the axis of its rows when it commits, unless the app wrote that offset.
     if (!LIST_STRIP || !placed || !placesAcross || request?.writeX == true) scrollX = scrollX.coerceIn(0f, maxScrollX)
     if (!placed || LIST_STRIP && placesAcross || request?.writeY == true) scrollY = scrollY.coerceIn(0f, maxScrollY)
+    inputToken?.scroll?.let {
+        if (request?.writeX == true || scrollX != beforeX) it.x = 0.0
+        if (request?.writeY == true || scrollY != beforeY) it.y = 0.0
+    }
     if (if (reportsScrollX) scrollX != fromX else scrollY != fromY) {
         if (request != null) request.reportDue = true else owesReport()
     }

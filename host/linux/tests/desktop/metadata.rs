@@ -234,8 +234,23 @@ fn the_desktop_draws_a_line_at_the_size_that_fits() {
 
 #[test]
 fn desktop_keys_reach_a_tab_stop() {
+    fn refuse_without(mut bytes: Vec<u8>, marker: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let at = bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap();
+        bytes.drain(at..at + marker.len());
+        let digest = Sha256::digest(&bytes[32..]);
+        bytes[..32].copy_from_slice(&digest);
+        assert_eq!(
+            decode(&bytes).err().as_deref(),
+            Some("incompatible Linux application")
+        );
+    }
+
     let source = r#"component App:
-  state last = ""
+  state last = "none"
   action key(k: string):
     if k == "j":
       last = "j"
@@ -256,7 +271,7 @@ fn desktop_keys_reach_a_tab_stop() {
     for (page, index) in [(source, Some(0)), (child.as_str(), None)] {
         let plan = contract::compile(page).unwrap();
         let info = describe(dir.path(), &plan, false).unwrap();
-        let mut bytes = encode(&info, &plan).unwrap();
+        let bytes = encode(&info, &plan).unwrap();
         let (_, plan) = decode(&bytes).unwrap();
         let mut host = boot(plan, (360, 240));
         host.frame().unwrap();
@@ -280,15 +295,21 @@ fn desktop_keys_reach_a_tab_stop() {
             .values()
             .any(|(_, text)| text == "j"));
 
-        use sha2::{Digest, Sha256};
-        let at = marked(&bytes).expect("a key listener needs a capable presenter");
-        bytes.drain(at..at + marker.len());
-        let digest = Sha256::digest(&bytes[32..]);
-        bytes[..32].copy_from_slice(&digest);
-        assert_eq!(
-            decode(&bytes).err().unwrap(),
-            "incompatible Linux application"
-        );
+        refuse_without(bytes, marker);
+    }
+    // A presenter that sends only `keydown` refuses the other two.
+    for (event, routes) in [("keydown", false), ("keyup", true), ("keycapture", true)] {
+        let plan = contract::compile(&source.replace("keydown", event)).unwrap();
+        let info = describe(dir.path(), &plan, false).unwrap();
+        let bytes = encode(&info, &plan).unwrap();
+        assert!(marked(&bytes).is_some(), "{event}");
+        let marker = br#""key_routes":true,"#;
+        let found = bytes.windows(marker.len()).any(|w| w == marker);
+        assert_eq!(found, routes, "{event}");
+        decode(&bytes).unwrap();
+        if routes {
+            refuse_without(bytes, marker);
+        }
     }
     for value in ["-1", "1", "(last == \"j\" ? 0 : -1)"] {
         let plan =

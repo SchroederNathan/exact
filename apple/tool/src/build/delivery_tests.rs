@@ -138,6 +138,33 @@ fn signed_map_update_requires_the_linked_mapkit_view() {
 }
 
 #[test]
+fn signed_pushmessage_needs_a_delegate_that_sends_action() {
+    use super::signed::{Fixture, SCHEMA};
+    use exact_module_schema::{local::Release, Target};
+
+    let app = root().join("modules/packages/notifications/tests/wake");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&app.join("app.contract"), "ios").unwrap()
+    else {
+        panic!()
+    };
+    let candidate = native_views::local::inspect(&app, &plan, Target::Ios).unwrap();
+    let mut receipt = serde_json::to_value(&candidate).unwrap();
+    receipt.as_object_mut().unwrap().remove("push_action");
+    let old: Release = serde_json::from_value(receipt).unwrap();
+    let mut fixture = Fixture::new();
+    fixture.envelope.plan_format = exact_plan::FORMAT_VERSION;
+    let mut manifest = fixture.manifest(&[("hello.plan", &plan.encode())]);
+    manifest.linked_capabilities = candidate.delivery_capabilities();
+    let update = fixture.signed(1, &manifest);
+    for (binary, compatible) in [(&candidate, true), (&old, false)] {
+        fixture.envelope.linked_capabilities = binary.delivery_capabilities();
+        let result = fixture.open().stage_update(update.input(), SCHEMA);
+        assert_eq!(result.is_ok(), compatible, "{result:?}");
+    }
+}
+
+#[test]
 fn signed_translation_update_requires_more_than_status() {
     use exact_module_schema::local::translation::PACKAGE_ID;
 
@@ -1188,7 +1215,7 @@ fn an_ios_update_keeps_the_canvas_worlds_of_the_installed_app() {
         }
         let data = bootstrap(&signed_root()).to_string().into_bytes();
         let path = bundle.path();
-        let bytes = record_ios_needs(path, Some(data), plan, path, &manifest, false);
+        let bytes = record_ios_needs(path, Some(data), plan, path, &manifest, false, None);
         let recorded: exact_delivery::DeliveryBootstrap =
             serde_json::from_slice(&bytes.unwrap().unwrap()).unwrap();
         let mut names = recorded.linked_capabilities;
@@ -1313,6 +1340,7 @@ component Status
         app.path(),
         &manifest,
         false,
+        None,
     )
     .unwrap();
     let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();

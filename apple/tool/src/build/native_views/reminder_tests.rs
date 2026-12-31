@@ -373,7 +373,7 @@ fn quiet_push_requires_routes_and_push_registration() {
 }
 
 #[test]
-fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
+fn reply_buttons_need_an_immediate_reminder_and_a_click_handler() {
     let app = root().join("modules/packages/notifications/tests/replies");
     let entry = app.join("app.contract");
     for host in ["ios", "macos"] {
@@ -393,11 +393,11 @@ fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
             .iter()
             .any(|p| p.ends_with("NotificationActions.swift")));
     }
+    contract::compile_path_ported_for_target(&entry, "windows").unwrap();
     for (host, fix) in [
         ("web", "Remove actions"),
         ("android", "Remove actions"),
         ("linux", "Remove actions"),
-        ("windows", "no notification provider"),
     ] {
         let errors = contract::compile_path_ported_for_target(&entry, host)
             .err()
@@ -410,11 +410,14 @@ fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
     let entry = dir.path().join("app.contract");
     let (_, actions) = source.split_once("actions=").unwrap();
     let (buttons, _) = actions.split_once(']').unwrap();
-    let wrapped = format!("some({buttons}])");
     let list = format!("{buttons}]");
+    fs::write(&entry, source.replace(&list, &format!("some({list})"))).unwrap();
+    for host in ["ios", "windows"] {
+        contract::compile_path_ported_for_target(&entry, host).unwrap();
+    }
+    let nested = format!("some(some({list}))");
     for (from, to, fix) in [
-        (list.as_str(), "some([])", "type-option-option"),
-        (list.as_str(), wrapped.as_str(), "type-option-option"),
+        (list.as_str(), nested.as_str(), "type-option-option"),
         (" notificationclick=receive", "", "Bind notificationclick"),
         (
             r#"some("Where did you find it?")"#,
@@ -439,10 +442,12 @@ fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
         ("actions=", r#"tapUrl="/", actions="#, "Omit at"),
     ] {
         fs::write(&entry, source.replace(from, to)).unwrap();
-        let errors = contract::compile_path_ported_for_target(&entry, "ios")
-            .err()
-            .unwrap();
-        assert!(format!("{errors:?}").contains(fix), "{errors:?}");
+        for host in ["ios", "windows"] {
+            let errors = contract::compile_path_ported_for_target(&entry, host)
+                .err()
+                .unwrap();
+            assert!(format!("{errors:?}").contains(fix), "{host}: {errors:?}");
+        }
     }
 }
 
@@ -453,7 +458,7 @@ fn empty_reply_buttons_keep_the_plain_reminder_provider() {
     let dir = tempfile::tempdir().unwrap();
     fs::copy(app.join("app.json"), dir.path().join("app.json")).unwrap();
     let entry = dir.path().join("app.contract");
-    for actions in ["none", "[]"] {
+    for actions in ["none", "[]", "some([])"] {
         fs::write(
             &entry,
             format!(
@@ -467,7 +472,7 @@ component App:
             ),
         )
         .unwrap();
-        for host in ["android", "linux", "web", "ios", "macos"] {
+        for host in ["android", "linux", "windows", "web", "ios", "macos"] {
             let contract::PortCompiled::Ordinary(plan, _) =
                 contract::compile_path_ported_for_target(&entry, host).unwrap()
             else {
@@ -525,10 +530,9 @@ fn reminder_click_links_the_delegate_without_a_route() {
             .iter()
             .any(|s| s.ends_with("NotificationClicks.swift")));
     }
-    let errors = contract::compile_path_ported_for_target(&entry, "linux")
-        .err()
-        .unwrap();
-    assert!(format!("{errors:?}").contains("notificationclick"));
+    for host in ["linux", "windows"] {
+        contract::compile_path_ported_for_target(&entry, host).unwrap();
+    }
 }
 
 /// An app that registers for push without `notification_actions` compiles nothing of the buttons.
@@ -580,9 +584,10 @@ fn remote_notification_requires_the_grant_and_mode_for_a_root_wake() {
         let Err(error) = contract::compile_path_ported_for_target(&entry, host) else {
             panic!("pushmessage was accepted on {host}")
         };
+        let message = format!("{error:?}");
         assert!(
-            format!("{error:?}").contains("pushmessage"),
-            "{host}: {error:?}"
+            message.contains("pushmessage") && message.contains("button"),
+            "{host}: {message}"
         );
     }
     let check = |plan: &Plan, doc: &serde_json::Value, enabled: bool| {
@@ -649,6 +654,74 @@ fn push_plan(app: &Path, source: &str) -> Plan {
 }
 
 #[test]
+fn pushmessage_accepts_a_button_and_its_reply_before_the_first_window() {
+    let fixture = root().join("modules/packages/notifications/tests/push-answer");
+    let app = tempfile::tempdir().unwrap();
+    let mut manifest = contract::Manifest::read(&fixture).unwrap().json;
+    manifest["host"]["ios"]["backgroundModes"] = serde_json::json!(["remote-notification"]);
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    fs::copy(fixture.join("app.ts"), app.path().join("app.ts")).unwrap();
+    let source = fs::read_to_string(fixture.join("app.contract"))
+        .unwrap()
+        .replace(
+            "use PushSubscription",
+            "use pushmessage, PushMessage, PushSubscription",
+        )
+        .replace(
+            "component App:\n  view:\n    main ",
+            r#"component App:
+  state lastAnswer = ""
+  action receive(e: PushMessage):
+    lastAnswer = e.action + e.data
+  view:
+    main pushmessage=receive "#,
+        )
+        .replace("      outlet", "      text lastAnswer\n      outlet");
+    let plan = push_plan(app.path(), &source);
+    crate::admit_ios_plan(&plan, app.path(), false).unwrap();
+    assert!(ios(&plan, app.path()).unwrap().push_wakes);
+}
+
+#[test]
+fn pushmessage_explains_why_a_local_collection_cannot_wake() {
+    let (app, source) = push_app();
+    let source = source
+        .replace(
+            "component App:",
+            r#"type Entry = {
+  id: string,
+  kind: string,
+}
+
+collection history: Entry key id origin:
+  order (id)
+
+component App:"#,
+        )
+        .replace(
+            "      text seen",
+            r#"      text seen
+      list virtualized=true height=384 estimated-item-height=48:
+        for entry in history:
+          row height=48:
+            text entry.kind"#,
+        );
+    let entry = app.path().join("app.contract");
+    fs::write(&entry, source).unwrap();
+    let errors = contract::compile_path_ported_for_target(&entry, "ios")
+        .err()
+        .unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message.contains("pushmessage")
+                && error.message.contains("HTTP")
+                && error.message.contains("collection")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn pushmessage_needs_a_standalone_single_window_in_checks_and_builds() {
     use crate::build::{core_product::Selected, BuildAction};
     let (app, source) = push_app();
@@ -665,7 +738,12 @@ fn pushmessage_needs_a_standalone_single_window_in_checks_and_builds() {
     let configure = |plan: &Plan, canvas, world, origin| {
         let mut own = Selected::of(&BuildAction::Link);
         own.set_worlds(world);
-        own.configure_plan_providers(plan, &serde_json::Value::Null, (canvas, false, origin))
+        let manifest = if world {
+            serde_json::json!({"worlds": {"world": "exact-game-vector-swarm"}})
+        } else {
+            serde_json::Value::Null
+        };
+        own.configure_plan_providers(plan, &manifest, (canvas, false, origin))
             .map(|()| own.config.uikit.push_wakes)
     };
     assert!(configure(&single, false, false, false).unwrap());
@@ -684,7 +762,7 @@ fn pushmessage_needs_a_standalone_single_window_in_checks_and_builds() {
 }
 
 #[test]
-fn pushmessage_refuses_window_workers_and_sends_from_reply_handlers() {
+fn pushmessage_allows_http_and_refuses_workers_in_each_reply_handler() {
     let (app, source) = push_app();
     fs::write(
         app.path().join("app.ts"),
@@ -719,6 +797,10 @@ fn pushmessage_refuses_window_workers_and_sends_from_reply_handlers() {
         for name in ["save", "refresh"] {
             let body =
                 format!("{handler}send next = {name}(seen)\n  mutation next as shape string");
+            if name == "refresh" {
+                check(&follow(&body)).unwrap();
+                continue;
+            }
             let errors = check(&follow(&body)).unwrap_err();
             assert!(
                 errors.iter().any(|e| e.message.contains("pushmessage")

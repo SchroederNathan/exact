@@ -4,8 +4,8 @@ import PackageDescription
 let package = Package(
   name: "ExactApp",
   platforms: [
-    .macOS(.v15),
-    .iOS(.v18),
+    .macOS(.v14),
+    .iOS(.v16),
   ],
   products: [
     .library(name: "ExactApp", targets: ["ExactApp"])
@@ -15,7 +15,10 @@ let package = Package(
     .target(
       name: "ExactApp",
       dependencies: ["CExactLibrary"],
-      swiftSettings: [.swiftLanguageMode(.v6)]
+      swiftSettings: [
+        .swiftLanguageMode(.v6),
+        .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+      ]
     ),
   ]
 )

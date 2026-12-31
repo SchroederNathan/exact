@@ -185,6 +185,7 @@ fn readers(plan: &str) -> Selection {
             send_keys,
             shared_derives: true,
             run_room: true,
+            font_leading: true,
             text_language: true,
             text_size_limit: true,
             decoration_ink: true,
@@ -195,6 +196,7 @@ fn readers(plan: &str) -> Selection {
             visit_visible: general,
             swipe_groups: general,
             action_calls: general,
+            bottom_bar: general,
             dials: general,
         };
         return Selection {
@@ -252,7 +254,7 @@ pub fn fixed_boxes() {
 
 /// The cascade and the admission table must select the same properties.
 #[allow(dead_code)]
-pub fn style_readers() -> [bool; 8] {
+pub fn style_readers() -> [bool; 9] {
     [
         marked("exact_inline_sides", code_links::INLINE_SIDES),
         marked("exact_grid_rows", code_links::GRID_ROWS),
@@ -262,5 +264,6 @@ pub fn style_readers() -> [bool; 8] {
         marked("exact_text_limit", code_links::TEXT_SIZE_LIMIT),
         marked("exact_numerals", code_links::NUMERALS),
         marked("exact_decoration_ink", code_links::DECORATION_INK),
+        marked("exact_view_that_fits", code_links::VIEW_THAT_FITS),
     ]
 }

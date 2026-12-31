@@ -1,9 +1,7 @@
 --- a/delivery/src/assets.rs
 +++ b/delivery/src/assets.rs
-@@ -37,7 +37,7 @@
- impl Transfer {
-     pub fn new(root: &Path) -> Result<Self> {
-         let _lock = record::transaction(root)?;
+@@ -42,5 +42,5 @@
+     pub fn new_locked(root: &Path, _lock: &record::Lock) -> Result<Self> {
 -        let parent = Directory::open(root)?.ensure("tmp")?;
 +        let parent = Directory::open(root)?;
          let nonce = std::time::SystemTime::now()

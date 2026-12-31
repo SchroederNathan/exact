@@ -231,7 +231,7 @@ struct LinkOffer {
       let data = String(bytes: bytes[c..<d], encoding: .utf8),
       let paths = LinkPhoto.decode(bytes[d..<e]),
       let names = LinkPhoto.decode(bytes[e..<count]),
-      names.isEmpty || (d == 0 && names.count == paths.count && offer.has_pictures == 0),
+      names.isEmpty || (d == a && names.count == paths.count && offer.has_pictures == 0),
       paths.isEmpty || !names.isEmpty || offer.has_pictures == 1
     else { return nil }
     files = !names.isEmpty

@@ -1207,7 +1207,9 @@ fn an_image_in_a_row_from_a_basis_of_zero_follows_an_edit_beside_it() {
     for words in [1, 5, 9] {
         for source in [UNLOADED, loaded(4, 2)] {
             assert_fresh(page(words, source), &edits);
-            assert_kept(&page(words, source), &edits);
+            // Where boxes are handed over, the column is recorded as one that stays at its height,
+            // which a fresh layout leaves unproved. It does stay so after each of these edits.
+            assert_kept_by(Lay::Edited, &page(words, source), &edits);
         }
     }
 }

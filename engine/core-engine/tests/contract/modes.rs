@@ -221,6 +221,50 @@ fn a_mode_publishes_the_scene_of_a_design_written_with_its_values() {
     }
 }
 
+/// A platform colour paints as its fallback written in its place: as a token, in one mode of a
+/// token, and as the colour of a role.
+#[test]
+fn a_platform_colour_publishes_the_scene_of_its_fallback() {
+    let design = |colour: &dyn Fn(&str) -> String| {
+        let [page, bar, accent, field] = [
+            "#112233",
+            "light-dark(#445566, #30b0c7)",
+            "#778899",
+            "#aabbcc",
+        ]
+        .map(colour);
+        format!(
+            "forma modes
+
+axes
+  dark-style = black | dim
+
+theme
+  surface.page = {page}
+  surface.bar = #ddeeff
+    when dark-style=dim: {bar}
+  AccentColor = {accent}
+  Field = {field}
+"
+        )
+    };
+    let roles = r#"      column height=10 border="1px solid AccentColor" background-color="AccentColor"
+      column height=10 border="1px solid AccentColorText" background-color="Field"
+      text "Accent" color="AccentColor" text-decoration-line="underline"
+      text "Field" color="Field"
+"#;
+    let source = painted("setMode(\"dark-style\", \"dim\")", LITERAL) + roles;
+    let platform =
+        |hex: &str| format!("-exact-platform-color(ios systemTealColor, web var(--ink), {hex})");
+    let mut app = Shown::open(&compile(&design(&platform), &source));
+    let mut twin = Shown::open(&compile(&design(&str::to_owned), &source));
+    same(&app, &twin, "opened");
+    for press in ["mode", "choose", "more"] {
+        assert!(app.press(press) && twin.press(press));
+        same(&app, &twin, press);
+    }
+}
+
 const ANY: &str = r#"component App:
   state wanted = "dim"
   state oversized = false

@@ -5,8 +5,8 @@ chooses it; the platform's own drawing is the default (LLP 1172.023.007).
 
 `lower` turns the list into a page of quads, glyphs and vector parts in device pixels. `Renderer` keeps the page
 and draws it at any scroll position, and keeps each glyph and vector part it has drawn in an atlas. The host owns
-the device and submits the frames. The renderer draws boxes, solid borders, clips, text, pictures
-and vectors, and refuses a page with anything else.
+the device and submits the frames. The renderer draws boxes, borders, clips, text, pictures,
+vectors, linear gradients and shadows, and refuses a page with anything else.
 
 The host says in `Pictures` which pictures it has and how large they are, and keeps the pictures
 itself. `Renderer::wanted` names those near the screen, and the host gives the pixels of each, made
@@ -35,7 +35,9 @@ what it asks of UIKit beside it and what it asks of AppKit in `host/macos/swift/
 and the host's is `uniform/Uniform.kt`, which gives it pictures and draws its tiles on the page's canvas.
 `uniform/UniformScreen.kt` shows whole frames beneath that canvas, and says when it has to draw the page.
 `uniform/FieldPictures.kt` gives those frames the text fields in scrollers, as pictures.
+`uniform/ControlPictures.kt` gives the renderer what is in the boxes of controls, as pictures.
 `uniform/KnownPictures.kt` keeps the pictures of rows that a list has scrolled away.
+`uniform/PictureDecoder.kt` decodes pictures into bitmaps that are used again, with `uniform/android/src/decode.rs`.
 
 `linux/` is the part of a Linux app with the setting that reads scenes and draws tiles (D18). The
 app's program links it, by the feature `uniform` of `host/linux`. The host's side is
@@ -51,15 +53,17 @@ License), which stands behind Explain Sans and Extra. Those two and Exchequer Mo
 repository's `fonts/`. The engine publishes glyph lines only when it is built with `--cfg
 exact_tier2_text`, and pictures with `--cfg exact_typography --cfg exact_canvas_images`, vectors with
 `--cfg exact_vectors`, so every build that uses this renderer sets those four. Opacities and gradients come
-with `--cfg exact_native`, which a host with controls of the platform's sets. The Windows host paints its
-own, and gives the opacities to the reader.
+with `--cfg exact_native`, which a host with controls of the platform's sets, and all gradients but a
+single linear one with `--cfg exact_background_layers`. The Windows host paints its own, and gives the
+opacities to the reader.
 
 ## Checks
 
 `cargo test -p exact-uniform --lib` and `cargo test -p exact-uniform-text` need no GPU. The pixel
 tests draw on one, and need `export RUSTFLAGS='--cfg exact_tier2_text --cfg exact_typography --cfg
-exact_canvas_images --cfg exact_vectors --cfg exact_native --cfg exact_host_appkit'`. The last is there
-because the engine refuses a page with a gradient unless its host draws one.
+exact_canvas_images --cfg exact_vectors --cfg exact_native --cfg exact_background_layers --cfg
+exact_host_appkit'`. The last is there because the engine refuses a page with a gradient unless its host
+draws one.
 
 On a Mac with Xcode:
 

@@ -6,6 +6,13 @@ mod attempt;
 mod clock;
 mod directory;
 mod presentation;
+
+#[cfg(all(feature = "windows", not(feature = "startup-probe")))]
+mod windows;
+#[cfg(all(feature = "windows", not(feature = "startup-probe")))]
+use windows::Boot;
+#[cfg(any(not(feature = "windows"), feature = "startup-probe"))]
+type Boot = OriginEngine;
 #[cfg(feature = "startup-probe")]
 #[path = "../tests/support/thread_probe.rs"]
 mod probe;
@@ -217,7 +224,10 @@ pub unsafe extern "C" fn exact_origin_links_requests_account(links: *mut c_void)
     (*links.cast::<Product>()).links.select_account_requests();
 }
 
-pub struct OriginEngine(pub Collecting);
+pub struct OriginEngine(
+    pub Collecting,
+    #[cfg(all(feature = "windows", not(feature = "startup-probe")))] windows::Peers,
+);
 
 impl Collection for OriginEngine {
     type Capability = CollectionCapability;
@@ -274,7 +284,7 @@ pub fn exact_apple_origin_start(
     silent: Duration,
     wake: Box<dyn Fn() + Send + Sync>,
     #[cfg(feature = "startup-probe")] probe: std::sync::Arc<probe::Probe>,
-) -> Result<Starting<OriginEngine>, StartRefused> {
+) -> Result<Starting<Boot>, StartRefused> {
     collection::start(
         envelope,
         path,
@@ -303,7 +313,7 @@ fn start_with_registry(
     wake: Box<dyn Fn() + Send + Sync>,
     product: impl FnOnce() -> Product,
     #[cfg(feature = "startup-probe")] probe: std::sync::Arc<probe::Probe>,
-) -> Result<Starting<OriginEngine>, StartRefused> {
+) -> Result<Starting<Boot>, StartRefused> {
     #[cfg(feature = "startup-probe")]
     probe.begin();
     let Product {
@@ -332,6 +342,20 @@ fn start_with_registry(
         })?;
     let partition = collection_partition(&plan.plan().app_id, name);
     let row_pairs = registry.row_pairs;
+    #[cfg(all(feature = "windows", not(feature = "startup-probe")))]
+    let (wake, open) = windows::opener(
+        session,
+        platform,
+        viewport,
+        wake,
+        envelope,
+        product_links.collection,
+        row_pairs,
+    );
+    #[cfg(any(not(feature = "windows"), feature = "startup-probe"))]
+    let open = move |launched, selection| {
+        open_styled(selection, session, platform, viewport, launched, row_pairs)
+    };
     exact_origin_start::start_admitted(
         plan,
         product_links,
@@ -346,9 +370,7 @@ fn start_with_registry(
         descriptor,
         silent,
         wake,
-        move |launched, selection| {
-            open_styled(selection, session, platform, viewport, launched, row_pairs)
-        },
+        open,
     )
 }
 
@@ -360,6 +382,7 @@ fn open_styled(
     viewport: Viewport,
     launched: Launched,
     row_pairs: Option<exact_engine_origin::RowPairConfig>,
+    #[cfg(all(feature = "windows", not(feature = "startup-probe")))] peers: windows::Peers,
 ) -> Result<OriginEngine, String> {
     let origin = Origin {
         app_id: launched.app_id,
@@ -390,7 +413,11 @@ fn open_styled(
     collecting.set_display_scale(exact_apple_session::display::scale());
     #[cfg(all(target_vendor = "apple", exact_bundle_version))]
     collecting.set_delivery(exact_apple_session::bundle_delivery());
-    Ok(OriginEngine(collecting))
+    Ok(OriginEngine(
+        collecting,
+        #[cfg(all(feature = "windows", not(feature = "startup-probe")))]
+        peers,
+    ))
 }
 
 #[cfg(not(all(test, target_os = "linux")))]

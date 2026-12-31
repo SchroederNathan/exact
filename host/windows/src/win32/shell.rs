@@ -294,27 +294,8 @@ pub(super) struct Moves {
     press: std::cell::Cell<Press>,
 }
 
-/// Where the primary button went down, and whether the pointer has dragged since. The window
-/// keeps this, because the engine reads only the newest of several moves.
 #[cfg(feature = "pointers")]
-#[derive(Clone, Copy, Default)]
-struct Press {
-    at: (i32, i32),
-    dragged: bool,
-}
-
-#[cfg(feature = "pointers")]
-impl Press {
-    /// Follow the pointer in a page of this DPI while the button is down.
-    fn travel(&mut self, (x, y): (i32, i32), dpi: u32) -> crate::Button {
-        let (across, down) = ((x - self.at.0) as f32, (y - self.at.1) as f32);
-        self.dragged |= across.hypot(down) * 96. > display::host::DRAG * dpi as f32;
-        match self.dragged {
-            true => crate::Button::Dragged,
-            false => crate::Button::Down,
-        }
-    }
-}
+use crate::turns::Press;
 
 impl Moves {
     /// Keep `motion`, and give the slot when no queued message has it yet.
@@ -449,15 +430,15 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
             let motion = Motion {
                 at: (x, y),
                 #[cfg(feature = "pointers")]
-                held: super::modifiers(),
+                held: super::message_keys(),
                 #[cfg(feature = "pointers")]
                 button: if w & MK_LBUTTON != 0 {
                     let mut press = port.moved.press.get();
-                    let button = press.travel((x, y), port.targets.look.dpi(hwnd));
+                    let button = press.travel((x, y), port.targets.look.dpi(hwnd), w);
                     port.moved.press.set(press);
                     button
                 } else {
-                    crate::Button::Up
+                    crate::Button::Up.with_buttons(crate::turns::other_buttons(w))
                 },
             };
             if let Some(slot) = port.moved.keep(motion) {
@@ -486,11 +467,11 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
                 WM_LBUTTONUP => {
                     let mut press = port.moved.press.get();
                     let before = press.dragged;
-                    let button = press.travel((x, y), port.targets.look.dpi(hwnd));
+                    let button = press.travel((x, y), port.targets.look.dpi(hwnd), w);
                     port.moved.press.set(press);
                     // The release can be the first message from its place.
                     if press.dragged && !before {
-                        post(Input::MouseMove(x, y, super::modifiers(), button));
+                        post(Input::MouseMove(x, y, super::message_keys(), button));
                     }
                 }
                 _ => (),
@@ -684,7 +665,7 @@ mod tests {
                 dragged: false,
             };
             for (place, button) in places {
-                assert_eq!(press.travel(place, dpi), button, "{place:?} at {dpi}");
+                assert_eq!(press.travel(place, dpi, 0), button, "{place:?} at {dpi}");
             }
         }
     }

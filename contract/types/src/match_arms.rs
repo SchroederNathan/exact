@@ -483,10 +483,39 @@ pub(crate) fn infer_expr_match(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<Ty, TypeError> {
+    let mut result = Ty::Unknown;
+    each_arm(
+        subject,
+        outcome,
+        arms,
+        span,
+        scope,
+        shapes,
+        |body, inner| {
+            let arm_ty = infer(body, inner, shapes)?;
+            result = result
+                .unify(&arm_ty)
+                .ok_or_else(|| disagree(e, &result, &arm_ty))?;
+            Ok(())
+        },
+    )?;
+    Ok(result)
+}
+
+/// Visit the body of each arm in the scope of its pattern's bindings, then require the arms to be
+/// exhaustive.
+pub(crate) fn each_arm(
+    subject: &Expr,
+    outcome: Option<&OutcomeSubject>,
+    arms: &[EnumMatchArm],
+    span: Span,
+    scope: &Scope,
+    shapes: &Shapes,
+    mut visit: impl FnMut(&Expr, &Scope) -> Result<(), TypeError>,
+) -> Result<(), TypeError> {
     let kind = classify(subject, outcome, scope, shapes)?;
     let mut covered = BTreeSet::new();
     let mut has_wildcard = false;
-    let mut result = Ty::Unknown;
     for arm in arms {
         let bindings = check_arm_pattern(
             &kind,
@@ -505,13 +534,9 @@ pub(crate) fn infer_expr_match(
                     .collect(),
             );
         }
-        let arm_ty = infer(&arm.body, &inner, shapes)?;
-        result = result
-            .unify(&arm_ty)
-            .ok_or_else(|| disagree(e, &result, &arm_ty))?;
+        visit(&arm.body, &inner)?;
     }
-    check_exhaustive(&kind, &covered, has_wildcard, span, shapes)?;
-    Ok(result)
+    check_exhaustive(&kind, &covered, has_wildcard, span, shapes)
 }
 
 /// Type-check a view `Node::MatchArms`.

@@ -167,6 +167,13 @@ The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer dir
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 The iOS readiness check and the Mac development snapshot follow the same rule.
 The development socket draws the page by default so tests can run offscreen.
+When a dialog shares the hidden page’s window, capture the whole page
+with the dialog in place. A point from `layout` then locates the same
+content in the PNG at the display scale. If the front sheet, dialog or
+popover has its own window, capture that window’s content.
+`a_picture_of_a_hidden_window_shows_its_open_dialog` checks the page
+size and the pixels inside the dialog.
+
 For a page capture, ask visible native views for a picture of their
 bounds. The launch probe waits for deferred mounts. The development
 socket asks only views already mounted. Only development builds link
@@ -233,6 +240,19 @@ menu and Share anchor as a header action. With both text and an `aria-label`,
 the text names the palette and overflow entries and the label names the
 button for VoiceOver.
 
+On that row, a literal `value` sets the initial display mode to `"icons"`,
+`"labels"` or `"both"`. Without it the toolbar keeps its usual appearance.
+Apply the initial mode before attaching the toolbar so AppKit can restore
+the person's choice. The row's `change` handler receives the restored mode
+and subsequent choices. Observe the saved toolbar once per row generation
+so opening a page with its own controls preserves the binding. The first
+visible command mounts the toolbar. A modal dialog or an inactive row
+defers reporting until the window can deliver the latest choice. Retry on
+dismissal even without a new scene. On the worker, wait for the input
+verdict before recording a report as delivered (LLP 1250.001 D3).
+`mail::bar::toolbar_labels_follow_the_saved_choice` checks both engine
+owners on first appearance, dismissal, reactivation, push and relaunch.
+
 AppKit mirrors edits by index across toolbars with the same identifier.
 Only window commands belong in that toolbar. A window with Back, search,
 header actions or sidebar controls presents them alongside the commands in a
@@ -256,10 +276,18 @@ overflow entry. Keep the button pressed until the scene changes, even
 if a click has no effect. When the command turns off, AppKit can supply
 both again.
 
-Include search alongside the window commands in the default set so a
-reset leaves the field editor attached. Give the palette a separate preview.
-Copying the live item can end editing. Keep search out of the saved
-commands and the list of items a person can drag into the toolbar.
+The default set shows what a reset leaves on the current page. After the
+sidebar controls and Back, put the commands the page offers in their declared
+order, then all header controls and search. A reset removes every item outside
+the set, so including search keeps its editor attached. Keep page controls out
+of the saved commands and the list of items a person can drag into the toolbar.
+
+Give the palette separate views of search, tabs and the wordmark. Reusing a
+live control can detach it or end editing. Keep disabled tabs disabled and
+tint the template image with the label color.
+`the_default_set_is_the_toolbar_that_a_reset_leaves` checks the root and detail
+pages, a disabled tab and a reset while search has focus.
+`toolbar_wordmark_page` checks the preview as the image and heading change.
 
 `window_commands_follow_the_inspector_and_keep_search_editing` toggles
 one section through the View menu, the window button and the disclosure
@@ -462,8 +490,16 @@ callbacks identifies a session. Return each window during restoration and
 mount its session after launch URLs arrive. When no saved window can reopen,
 launch normally. Reserve session 1 for the primary even if it arrives last.
 Open each returning session at the app’s start URL before applying its record.
-For a local collection, the primary window reads and writes the record through
-the collection view. Apply it after the store opens and before the first frame.
+For a local collection, each window reads and writes its record through its
+own collection view. Apply it after the store opens and before the first frame.
+An app that reads `exactPage().name` sees `main` in its primary window and
+an empty string in each unnamed window, including after restoration.
+For `reuse=true`, compare the requested identity with each live window’s
+current route, including routes restored from an archive. If the last window
+has closed, let its queued teardown release the store before opening it again.
+`mail::restore_windows::local_notes_windows` closes the primary, edits two
+notes and reopens both unnamed windows from their archives in reverse order.
+It requests the restored note again and delivers a late archive during close.
 After quit review approves, the worker takes the record in
 input order before the delegate replies. A cancelled quit or the next edit
 invalidates that copy.
@@ -603,7 +639,7 @@ release window and a virtualized list on the worker.
    - A scripted `submit` step and the control socket’s `submit` command use the same mounted field and Return handler. Refuse while the editor holds marked text. Otherwise commit its draft, even when the field has no submit handler. Check that the original field generation still has an enabled single-line submit handler and that the scene accepts the target. The same editor policy as for `type` applies to disabled and inert fields, including toolbar search.
      Count and time an accepted post even when its handler leaves the scene unchanged. Record a refusal in `script.missed` and continue, or return `ok: false` on the socket. A worker can accept a post before applying a draft that removes the field. That submit counts even if the engine later drops it.
      `seeded_probe_waits_only_for_the_named_mount` checks six refusals and two handlers through both paths. It also checks draft commits with no handler and with a field that disappears. `seeded_worker_probe_misses_text_a_person_cannot_type` checks five refusals and a following submit in a release app on a worker.
-   - The control socket measures and captures a hidden window. `resize` sets the content size. All sizes and positions are in page points. At a page zoom of 2, `resize` makes the window twice as large. `layout` gives the frame of each identified element from the top left corner of its window or sheet, also of a box without a view and of a search field in the toolbar, and the position and extent of a scroll view. `scroll` takes a position as `offset` or a distance as `deltaY`, which leaves the other axis alone. Refuse a value of the wrong type. `metrics` returns the fields of a probe report. `snapshot` writes a PNG through the same capture as `--exact-snapshot-png`. A development host with the socket reads back Metal frames (LLP 1258.000 D3). If a visible world has no frame at its current size, refuse and leave the file alone, since a frame from before a resize would fill the picture stretched. A release host has no socket. `a_control_socket_captures_and_measures_a_hidden_window` checks both appearances, the refusals and the numbers. `a_control_socket_captures_each_size_of_a_metal_world` resizes a game between two captures. `a_control_socket_measures_a_toolbar_a_sheet_and_a_zoomed_page` also holds back an image while it captures.
+   - The control socket measures and captures a hidden window. A release app does not link it, and names the flag on stderr. `resize` sets the content size. All sizes and positions are in page points. At a page zoom of 2, `resize` makes the window twice as large. `layout` gives the frame of each identified element from the top left corner of its window or sheet, also of a box without a view and of a search field in the toolbar, and the position and extent of a scroll view. `scroll` takes a position as `offset` or a distance as `deltaY`, which leaves the other axis alone. Refuse a value of the wrong type. `metrics` returns the fields of a probe report. `snapshot` writes a PNG through the same capture as `--exact-snapshot-png`. A development host with the socket reads back Metal frames (LLP 1258.000 D3). If a visible world has no frame at its current size, refuse and leave the file alone, since a frame from before a resize would fill the picture stretched. A release host has no socket. `a_control_socket_captures_and_measures_a_hidden_window` checks both appearances, the refusals and the numbers. `a_control_socket_captures_each_size_of_a_metal_world` resizes a game between two captures. `a_control_socket_measures_a_toolbar_a_sheet_and_a_zoomed_page` also holds back an image while it captures.
    - `trace` records a small gray picture at the end of the outermost `take()` that applied a revision, so a tool can find late, repeated and blank frames without a visible window. Draw on the main thread, since AppKit draws nowhere else, and convert and write on a queue. The queue holds four pictures. Count a commit that finds it full instead of waiting, so a slow disk cannot change what the trace measures. All pictures have the size and scale of the first. A `scroll` that mounts no rows has no commit, so the command records it. `frames.json` appears atomically once every picture is on disk. `a_control_socket_traces_each_commit` checks the pictures, their times, the refusals and a trace that the app ends as it closes.
    - A packaged probe can pass `--exact-settings-dir <dir>` with `--exact-probe`. Only plans with persisted root slots link the Contract store. An adjustable split or a sidebar with a View menu choice also uses this directory for its width or visibility, even without persisted slots. Validate the directory before the engine opens and install the session's store with the same app identity, encoding and per-value limit as preferences (LLP 1172.009 E12). An empty directory starts fresh. Reusing it restores the last saved values. Report a directory or save failure before publishing the report, without falling back to preferences. Omitting the flag keeps the app's preferences. `--exact-origin-dir <dir>` selects the collection store independently.
    - If `scroll` or `scroll-settle` cannot find a scroll view at the requested test ID, append the original command to `script.missed` and continue. Do the same when a `scroll` offset is missing or fails to parse as a finite number. Clamp a finite offset to the scroll range and count the step even when the position stays the same. `flat_rows_share_the_document_translation` checks the report and the following action.
@@ -775,8 +811,10 @@ release window and a virtualized list on the worker.
 #### Session time
 
 When a window reads `exactTime()`, sample the wall clock when it opens and
-again on system wake, clock correction and time zone change. Commit the Unix
-epoch at session zero, offset and zone together on the session owner. Keep
+again at midnight, on system wake, on clock correction and on a time zone
+change. An account window drains pending input on its current mount before
+reading elapsed and wall time together. Commit the Unix epoch at session
+zero, offset and zone together on the session owner. Keep
 the elapsed clock and pending deadlines intact (LLP 1172.005 E13). A window
 that only reads the zone needs the notifications without a timer.
 
@@ -2400,7 +2438,7 @@ When a build must publish a plist, check both paths even if the plist is absent.
 
 **Account collections (LLP 1172.026.006 §8).** The account declaration selects one archive with the account door and `exact-apple-auth`. The builder registers the callback scheme and generates the sign-in hooks only for that product. AppKit and UIKit share authorization, Keychain access, transport and account view entries. AppKit anchors the system sheet to the window that asked and retires every view before mounting a different login. The windows of one app share the door and the collection (LLP 1172.009.001 §5). The door places rows under `Accounts/<key>/Origin` in the app’s Application Support directory. Activation prompts a fresh read after unlock.
 
-A local collection uses the styled text measurer and links the AppKit control measurements it calls. The account host measures plain text. For a translated account app, the session clock reads the preferred languages and regional settings at each mount (LLP 1060 §2). The local collection alone uses the collection clock observer.
+A local collection uses the styled text measurer and links the AppKit control measurements it calls. The account host measures plain text. Switches, checkboxes, selects, range inputs and list selections post to the account view that displayed the target. A selectable list needs mouse modifiers only on the row that owns the selection. A link or button inside the row keeps its own press, so an internal link with `target="_blank"` opens another window without selecting the row. The view checks its mount before it delivers the event. A sign-out or account change retires that mount. The builder checks each event requirement separately so a control cannot admit an unrelated event on the same page. For a translated account app, the session clock reads the preferred languages and regional settings at each mount (LLP 1060 §2). Both kinds of collection use the window’s clock observer when they read the clock or regional settings.
 
 The checker refuses document windows and unsupported inputs at the collection declaration. The host checks the running signature against `anchor apple generic` and requires the app’s own identifier as its only Keychain group. An account build with `--sign-identity` requires a matching provisioning profile. An ad hoc build displays the signing remedy before opening the door. A missing item cannot establish access. A data protection Keychain read on the test Mac returned `-25300` and an add returned `-34018`.
 
@@ -2510,6 +2548,17 @@ clock rearming. Section 8 defines which windows use the engine worker.
 A closed window discards pending wakes and releases the session after the
 active turn returns. File I/O and JS execution never borrow an AppKit
 object or a live session on the worker.
+
+A standalone app with one window can put one `beforeunload` listener on a
+permanent root view. Finish composition and commit the current edit before
+asking about a close or quit. A veto also prevents hiding the window. If the
+app declares `cancelClose()`, hold a vetoed quit with `.terminateLater`
+until `close()` approves or `cancelClose()` declines. Otherwise cancel
+immediately so a veto alone cannot stall logout. During a deferred quit,
+deliver HTTP replies and timer wakes in AppKit's modal loop because the
+main dispatch queue can be blocked. The AppKit tests
+`beforeunload_reviews_close_and_quit` and `beforeunload_kept_http` check
+marked text, both replies and an HTTP save during quit.
 
 During workspace review (LLP 1115.002), suspend edits and cancel timer
 wakes in each window. When the workspace binds Save, also hold the live
@@ -3018,7 +3067,7 @@ main pane widths and table visibility. It uses no column autosave name
 and writes neither setting. Save each chosen width even when
 the window can only display a narrower pane.
 
-The four dimensions in `host.macos.window` measure content in points.
+The dimensions in `host.macos.window` measure content in points.
 `width` and `height` set the main window's opening size. Apply `minWidth`
 and `minHeight` to the main window and every named window with
 [`NSWindow.contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize)
@@ -3034,7 +3083,7 @@ limit follows the new limit when the toolbar goes away. A page with
 
 `menus::settings_link_opens_and_reuses_its_own_window` checks clicks,
 menu commands, keys, pane titles, reopening and distinct names at one URL.
-A `host.macos.window.named` entry overrides the four content dimensions by
+A `host.macos.window.named` entry overrides the content dimensions by
 link target. Reserve `main` for the defaults on `host.macos.window`.
 Resolve missing dimensions against those defaults before validation.
 Check group membership in `close()` because AppKit detaches the tab before
@@ -3045,6 +3094,29 @@ after its selected tab. The test checks a 540 by 560 opening size and
 minimum.
 `mail::list_windows_on_appkit` and `mail::list_windows_on_main` check page
 names, navigation of an existing window and sign-out on both engine paths.
+
+Set `idealWidth` and `idealHeight` together for Window → Zoom. Named
+windows inherit each dimension from the main window. Both dimensions
+must meet the resulting minimum. Settings disables Zoom, so it inherits
+neither dimension and refuses an explicit ideal size. Unnamed windows
+keep the system standard frame.
+
+Link the command and
+[`windowWillUseStandardFrame`](https://developer.apple.com/documentation/appkit/nswindowdelegate/windowwillusestandardframe%28_%3Adefaultframe%3A%29)
+only for the shared development host and apps that can open a window
+with an ideal size. Check the address and target on the same link.
+A computed target can open any named window. Omit unused ideal sizes
+from the bundle so the shared host offers the same menu as a release.
+On each Zoom, convert content to a frame with the window’s current toolbar.
+For a page beside a sidebar, add the same title bar allowance as for the
+minimum. A page in cover mode needs none.
+Keep the top left corner where possible and fit the frame inside the
+rectangle AppKit supplies for the current display. Return that rectangle
+unchanged for a window without an ideal size. AppKit keeps the user’s frame
+for the next Zoom. `menus::zoom_uses_the_ideal_content_size` checks both
+directions before and after resizing beyond the ideal width.
+`menus::zoom_accounts_for_the_sidebar_toolbar` measures the page below
+and behind the toolbar and checks named and unnamed windows.
 
 For a window with a custom title bar, set `host.macos.window.hiddenTitle` to
 true. The main and named windows open with a hidden title and an empty unified
@@ -3060,12 +3132,32 @@ On Back and when AppKit exits full screen, apply the current page’s toolbar
 to that window alone.
 
 `menus::hidden_title_survives_reopening_and_toolbar_changes` checks two
-reopenings with and without cover, then removes the last toolbar item and
+reopenings with and without cover, zooms a restored window to the display’s
+width, then removes the last toolbar item and
 checks all three window buttons in both toolbar styles.
 `mail::bar::fullscreen_review_releases_the_empty_toolbar` checks the window
 buttons and the page’s top inset in two windows. Back must restore the same
 toolbar with one change to the content layout rectangle. The check also
 simulates AppKit restoring stale toolbar state on either side of Back.
+
+With `host.macos.window.autoHideToolbar` set to true, the window delegate
+asks AppKit to [reveal the toolbar with the menu bar](https://developer.apple.com/documentation/appkit/nsapplication/presentationoptions-swift.struct/autohidetoolbar)
+when the window enters a full-screen Space. The green button and
+`requestFullscreen()` reach the same delegate. Leave hidden and empty
+toolbars alone. Keep the toolbar, its items and its saved arrangement
+intact. Remember visibility on each window for the transition and restore
+it on exit after applying the current page’s controls. Discard the saved
+visibility if entry fails. The shared development host reads the bundle
+setting. A release links the hover behavior only when the app opts in
+and uses a native toolbar. This includes the toolbar that adaptive tabs
+install for the sidebar toggle and tracking separator.
+
+`mail::seeded_the_window_enters_and_leaves_full_screen` checks the options,
+moves one of two commands, presses it in full screen and checks both
+initial visibility states. `mail::bar::fullscreen_review_releases_the_empty_toolbar`
+checks a failed entry and two windows sharing a delegate with different
+visibility. `tab_selection::only_plans_that_ask_for_a_sidebar_link_one`
+checks that the sidebar alone can select the hover behavior.
 
 `host.macos.window.trafficLights` defaults to true. When false, a named
 window uses full-size content and hides the title, separator and three

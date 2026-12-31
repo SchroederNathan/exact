@@ -128,6 +128,37 @@ mod native {
     }
 
     #[test]
+    fn seeded_underlines_survive_display_scaling() {
+        let source = r#"component App:
+  view:
+    column padding=20:
+      text "Remove" font-size=15 text-decoration="underline"
+"#;
+        let inline = r#"component App:
+  view:
+    column padding=20:
+      text font-size=15:
+        text "Item "
+        text "Remove" text-decoration="underline"
+"#;
+        for (source, dpi) in [(source, 96), (source, 144), (source, 240), (inline, 240)] {
+            let size = (dpi * 2, dpi);
+            let plain = render_at(&source.replace("underline", "none"), size, dpi);
+            let marked = render_at(source, size, dpi);
+            let width = size.0 as usize;
+            let stroke = plain
+                .pixels
+                .chunks_exact(width)
+                .zip(marked.pixels.chunks_exact(width))
+                .map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).count())
+                .max()
+                .unwrap();
+            // The stroke should span at least 32 of the word's 53 logical pixels.
+            assert!(stroke >= dpi as usize / 3, "{stroke} pixels at {dpi} DPI");
+        }
+    }
+
+    #[test]
     fn seeded_directwrite_repaints_ranges_on_cached_text() {
         let program = compile(super::MATCHES).with_directwrite();
         let mut view = Display::open(&program, (380, 140), 96, || {}).unwrap();

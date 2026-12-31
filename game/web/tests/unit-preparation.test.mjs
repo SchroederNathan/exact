@@ -59,17 +59,20 @@ function optimizes(command) {
   });
 }
 
+// A row may prepare more after the optimizer.
+const installs = row => row.prepare?.split(' && ')[0] === prepare;
+
 function missing(rows) {
-  return rows.filter(([, row]) => optimizes(row.check) && row.prepare !== prepare).map(([name]) => name);
+  return rows.filter(([, row]) => optimizes(row.check) && !installs(row)).map(([name]) => name);
 }
 
 test('each engine check that optimizes Wasm prepares the pinned optimizer', () => {
   const rows = readdirSync(unitDir).filter(name => /^engine-game-.*\.toml$/.test(name))
     .map(name => [name, Bun.TOML.parse(readFileSync(join(unitDir, name), 'utf8'))]);
   assert.deepEqual(missing(rows), []);
-  assert.deepEqual(rows.filter(([, row]) => row.prepare === prepare && !row.requires?.includes(platform)).map(([name]) => name), []);
+  assert.deepEqual(rows.filter(([, row]) => installs(row) && !row.requires?.includes(platform)).map(([name]) => name), []);
   // Every prepared row must be reported once its preparation is gone, so the reader cannot lose sight of one.
-  const prepared = rows.filter(([, row]) => row.prepare === prepare);
+  const prepared = rows.filter(([, row]) => installs(row));
   assert.deepEqual(missing(prepared.map(([name, row]) => [name, { ...row, prepare: undefined }])), prepared.map(([name]) => name));
 });
 

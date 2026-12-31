@@ -13,6 +13,8 @@ fn members(size: usize) -> Live {
                     failure: None,
                     #[cfg(any(exact_data_actor, not(exact_core_product)))]
                     stream: None,
+                    #[cfg(any(exact_data_actor, not(exact_core_product)))]
+                    lossless: false,
                 }))
             })
             .collect(),
@@ -124,7 +126,12 @@ fn an_open_iterator_and_its_count_are_part_of_the_encoded_state() {
     live.member_mut(1).asked.active = Some(cap);
     live.pending = 1;
     let mut states = vec![encoded(&live)];
-    assert!(live.open_stream(1, cap));
+    let mut every = live.clone();
+    assert!(every.open_stream(1, cap, true) && every.is_lossless(1, cap));
+    states.push(encoded(&every));
+    every.end_stream(1, cap);
+    assert!(!every.is_lossless(1, cap));
+    assert!(live.open_stream(1, cap, false) && !live.is_lossless(1, cap));
     states.push(encoded(&live));
     for _ in 0..2 {
         let mut land = Land::new(&live);

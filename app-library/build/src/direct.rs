@@ -11,10 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ExportDecl {
+pub struct ExportDecl {
     pub app_type: Option<String>,
     pub sources: Vec<String>,
     pub direct: Vec<String>,
+    /// Exported Rust source methods whose trailing parameter is `Stream<T>` / `EveryStream<T>`.
+    pub stream_sources: BTreeMap<String, crate::ir::StreamSourceIr>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,8 +24,9 @@ pub struct AppDirectSurface {
     pub tables: Vec<TableSchema>,
     pub functions: Vec<DirectFunction>,
     pub(crate) fallible: Vec<bool>,
-    /// Parallel to `functions[i].params`: `true` when Rust takes owned `Table<R>`, `false` for
-    /// borrowed `Rows<'_, R>` or scalar parameters.
+    pub owners: Vec<crate::Language>,
+    /// Parallel to `functions[i].params`: `true` when the language takes owned `Table<R>`,
+    /// `false` for borrowed `Rows<'_, R>` or scalar parameters.
     pub(crate) owned_table_params: Vec<Vec<bool>>,
 }
 
@@ -77,11 +80,105 @@ pub(crate) fn parse_export_header(text: &str) -> Result<ExportDecl, String> {
         );
     }
     crate::rust_naming::check_source_methods(sources.iter().map(String::as_str))?;
+    let stream_sources = detect_rust_stream_sources(text, app_type.as_deref(), &sources);
     Ok(ExportDecl {
         app_type,
         sources,
         direct,
+        stream_sources,
     })
+}
+
+/// Inspects `app.rs` inherent `impl` methods matching exported sources to detect trailing
+/// `Stream<T>` / `EveryStream<T>` parameters without requiring extra export macro syntax.
+fn detect_rust_stream_sources(
+    text: &str,
+    app_type: Option<&str>,
+    sources: &[String],
+) -> BTreeMap<String, crate::ir::StreamSourceIr> {
+    let mut found = BTreeMap::new();
+    let Some(app_ty) = app_type else { return found };
+    let Ok(file) = syn::parse_file(text) else {
+        return found;
+    };
+    let want_ident = app_ty.rsplit("::").next().unwrap_or(app_ty).trim();
+    let method_to_source: BTreeMap<String, &str> = sources
+        .iter()
+        .map(|s| (crate::rust_naming::field_name(s), s.as_str()))
+        .collect();
+    for item in &file.items {
+        let syn::Item::Impl(imp) = item else { continue };
+        if imp.trait_.is_some() {
+            continue;
+        }
+        let syn::Type::Path(tp) = imp.self_ty.as_ref() else {
+            continue;
+        };
+        let Some(seg) = tp.path.segments.last() else {
+            continue;
+        };
+        if seg.ident != want_ident {
+            continue;
+        }
+        for impl_item in &imp.items {
+            let syn::ImplItem::Fn(func) = impl_item else {
+                continue;
+            };
+            let fn_name = func.sig.ident.to_string();
+            let Some(&source_name) = method_to_source.get(&fn_name) else {
+                continue;
+            };
+            let Some(syn::FnArg::Typed(last_arg)) = func.sig.inputs.last() else {
+                continue;
+            };
+            if let Some(info) = classify_stream_param_type(&last_arg.ty) {
+                found.insert(source_name.to_owned(), info);
+            }
+        }
+    }
+    found
+}
+
+fn classify_stream_param_type(ty: &syn::Type) -> Option<crate::ir::StreamSourceIr> {
+    let syn::Type::Path(tp) = ty else { return None };
+    let seg = tp.path.segments.last()?;
+    let ident = seg.ident.to_string();
+    let syn::PathArguments::AngleBracketed(ab) = &seg.arguments else {
+        return None;
+    };
+    let type_args: Vec<&syn::Type> = ab
+        .args
+        .iter()
+        .filter_map(|a| match a {
+            syn::GenericArgument::Type(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    if type_args.is_empty() {
+        return None;
+    }
+    let is_bytes = matches!(
+        type_args[0],
+        syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Bytes")
+    );
+    let mode = if ident == "EveryStream" {
+        crate::ir::StreamMode::Every
+    } else if ident == "Stream" {
+        let is_every = type_args.get(1).is_some_and(|t| {
+            matches!(
+                t,
+                syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Every")
+            )
+        });
+        if is_every {
+            crate::ir::StreamMode::Every
+        } else {
+            crate::ir::StreamMode::Latest
+        }
+    } else {
+        return None;
+    };
+    Some(crate::ir::StreamSourceIr { mode, is_bytes })
 }
 
 fn scan_rust_export_body(rest: &str) -> Option<String> {
@@ -162,12 +259,12 @@ fn parse_ident_list(raw: &str, kind: &str) -> Result<Vec<String>, String> {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ContractShapes {
-    tables: Vec<TableSchema>,
-    unit_fields: BTreeMap<String, String>,
+pub(crate) struct ContractShapes {
+    pub(crate) tables: Vec<TableSchema>,
+    pub(crate) unit_fields: BTreeMap<String, String>,
 }
 
-fn contract_shapes(app: &Path) -> Result<ContractShapes, String> {
+pub(crate) fn contract_shapes(app: &Path) -> Result<ContractShapes, String> {
     let path = app.join("app.contract");
     if !path.is_file() {
         return Ok(ContractShapes::default());
@@ -283,7 +380,7 @@ fn has_unit_type(ty: &TypeExpr) -> bool {
     }
 }
 
-fn is_reserved_direct_fn_name(name: &str) -> bool {
+pub(crate) fn is_reserved_direct_fn_name(name: &str) -> bool {
     const RESERVED: &str = " table openDirect break case catch class const continue debugger \
         default delete do else enum export extends false finally for function if import in \
         instanceof new null return super switch this throw true try typeof var void while with \
@@ -311,7 +408,7 @@ fn scalar_of(ty: &TypeExpr) -> Option<(TableScalar, bool, Vec<String>)> {
     }
 }
 
-fn return_record_of(schema: &TableSchema) -> Option<Vec<ReturnField>> {
+pub(crate) fn return_record_of(schema: &TableSchema) -> Option<Vec<ReturnField>> {
     schema
         .columns
         .iter()
@@ -331,26 +428,108 @@ fn return_record_of(schema: &TableSchema) -> Option<Vec<ReturnField>> {
 
 pub fn inspect(app: &Path) -> Result<AppDirectSurface, String> {
     let shapes = contract_shapes(app)?;
-    let Some((lang, file)) = crate::detect(app)? else {
+    let langs = crate::detect_all(app)?;
+    if langs.is_empty() {
         return Ok(AppDirectSurface {
             tables: shapes.tables,
             ..Default::default()
         });
-    };
-    if lang != crate::Language::Rust {
+    }
+    let any_direct_capable = langs.iter().any(|(l, _)| l.supports_direct());
+    if !any_direct_capable {
         if crate::ts_imports_direct(app)? {
-            return Err(crate::refuse_non_rust_direct(lang));
+            return Err(crate::refuse_non_direct_lang(langs[0].0));
         }
         return Ok(AppDirectSurface {
             tables: shapes.tables,
             ..Default::default()
         });
     }
-    let rs_text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    inspect_sources_with_shapes(&shapes, &rs_text)
+
+    let mut merged = AppDirectSurface {
+        tables: shapes.tables.clone(),
+        ..Default::default()
+    };
+    let mut seen: BTreeMap<String, crate::Language> = BTreeMap::new();
+    for (lang, file) in &langs {
+        if !lang.supports_direct() {
+            continue;
+        }
+        let surface = inspect_file_with_shapes(&shapes, *lang, file)?;
+        let owned_iter = surface
+            .owned_table_params
+            .into_iter()
+            .chain(std::iter::repeat_with(Vec::new));
+        for (((func, fall), owner), owned_params) in surface
+            .functions
+            .into_iter()
+            .zip(surface.fallible)
+            .zip(surface.owners)
+            .zip(owned_iter)
+        {
+            if let Some(prev) = seen.insert(func.name.clone(), owner) {
+                return Err(format!(
+                    "{} and {} both export direct function `{}`. Remove it from one of them.",
+                    prev.file_name(),
+                    owner.file_name(),
+                    func.name
+                ));
+            }
+            merged.functions.push(func);
+            merged.fallible.push(fall);
+            merged.owners.push(owner);
+            merged.owned_table_params.push(owned_params);
+        }
+    }
+    Ok(merged)
 }
 
-fn sig_err(name: &str, detail: &str) -> String {
+pub(crate) fn inspect_lang(app: &Path, lang: crate::Language) -> Result<AppDirectSurface, String> {
+    let shapes = contract_shapes(app)?;
+    let file = app.join(lang.file_name());
+    inspect_file_with_shapes(&shapes, lang, &file)
+}
+
+fn inspect_file_with_shapes(
+    shapes: &ContractShapes,
+    lang: crate::Language,
+    file: &Path,
+) -> Result<AppDirectSurface, String> {
+    let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match lang {
+        crate::Language::Rust => inspect_sources_with_shapes(shapes, &text),
+        crate::Language::C => {
+            let decl = crate::direct_c::parse_c_export_header(&text)?;
+            crate::direct_c::inspect_c_direct(shapes, &text, &decl)
+        }
+        crate::Language::Cpp => {
+            let decl = crate::direct_cpp::parse_cpp_export_header(&text)?;
+            crate::direct_cpp::inspect_cpp_direct(&text, &decl, shapes)
+        }
+        crate::Language::Zig => {
+            let decl = crate::direct_zig::parse_zig_export_header(&text)?;
+            crate::direct_zig::inspect_zig_direct(&text, &decl, shapes)
+        }
+        crate::Language::Laser => {
+            let decl = crate::direct_laser::parse_laser_export_header(&text)?;
+            crate::direct_laser::inspect_laser_direct(&text, &decl, shapes)
+        }
+        crate::Language::Blood => {
+            let decl = crate::direct_blood::parse_blood_export_header(&text)?;
+            crate::direct_blood::inspect_blood_direct(&text, &decl, shapes)
+        }
+        crate::Language::Swift => {
+            let decl = crate::direct_swift::parse_swift_export_header(&text)?;
+            Ok(crate::direct_swift::inspect_swift_direct(&text, &decl, shapes)?.0)
+        }
+        crate::Language::Kotlin => {
+            let decl = crate::direct_kotlin::parse_kotlin_export_header(&text)?;
+            crate::direct_kotlin::inspect_kotlin_direct(&text, &decl, shapes)
+        }
+    }
+}
+
+pub(crate) fn sig_err(name: &str, detail: &str) -> String {
     format!("Direct function `{name}` {detail}")
 }
 
@@ -400,8 +579,8 @@ fn inspect_sources_with_shapes(
         })
         .collect();
     let table_map: BTreeMap<_, _> = shapes.tables.iter().map(|t| (t.name.as_str(), t)).collect();
-    let (mut functions, mut fallible, mut owned_table_params) =
-        (Vec::new(), Vec::new(), Vec::new());
+    let (mut functions, mut fallible, mut owners, mut owned_table_params) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     for name in &decl.direct {
         if is_reserved_direct_fn_name(name) {
@@ -446,12 +625,14 @@ fn inspect_sources_with_shapes(
             ret,
         });
         fallible.push(is_fallible);
+        owners.push(crate::Language::Rust);
         owned_table_params.push(owned_flags);
     }
     Ok(AppDirectSurface {
         tables: shapes.tables.clone(),
         functions,
         fallible,
+        owners,
         owned_table_params,
     })
 }
@@ -916,74 +1097,74 @@ fn sneaky() -> exact_types::Best {
     }
 
     #[test]
-    fn non_rust_direct_imports_refused_and_uses_direct_covers_direct_only_and_unused_sources() {
-        let cases = [
+    fn direct_accepted_for_rust_c_swift_and_kotlin() {
+        // Rust, C, Swift, and Kotlin all support direct-only and unused-source + direct headers.
+        for (file, header) in [
+            (
+                "app.rs",
+                "exact_app::export!(direct: best);\nfn best() -> f64 { 1.0 }\n",
+            ),
+            (
+                "app.rs",
+                "exact_app::export!(App: desktopOnly; best);\nfn best() -> f64 { 1.0 }\n",
+            ),
             (
                 "app.c",
-                crate::Language::C,
-                "EXACT_EXPORT(a, b, c, d, \"greeting\");\n",
+                "EXACT_EXPORT_DIRECT(best);\nstatic double best(void) { return 1.0; }\n",
+            ),
+            (
+                "app.c",
+                "EXACT_EXPORT(App, desktopOnly);\nEXACT_EXPORT_DIRECT(best);\nstatic double best(void) { return 1.0; }\n",
             ),
             (
                 "app.swift",
-                crate::Language::Swift,
-                "let exactApp = exactExport(App.self, \"greeting\")\n",
+                "let exactApp = exactExport(direct: \"best\")\nfunc best() -> Double { 1.0 }\n",
+            ),
+            (
+                "app.swift",
+                "let exactApp = exactExport(App.self, \"desktopOnly\", direct: \"best\")\nfunc best() -> Double { 1.0 }\n",
             ),
             (
                 "app.kt",
-                crate::Language::Kotlin,
-                "val exactApp = exactExport(::App, \"greeting\")\n",
+                "val exactApp = exactExport(direct = listOf(\"best\"))\nfun best(): Double = 1.0\n",
             ),
-        ];
-        for (file, lang, body) in cases {
-            for import in [
-                "import { best } from \"exact:app\";\nexport function score() { return best(); }\n",
-                "import { table } from \"exact:table\";\nexport function score() { return table; }\n",
-            ] {
-                let dir = tempfile::tempdir().unwrap();
-                fs::write(dir.path().join(file), body).unwrap();
-                fs::write(dir.path().join("app.ts"), import).unwrap();
-                let err1 = crate::check_sources(dir.path(), lang, &["score".into()]).unwrap_err();
-                assert!(
-                    err1.contains(file) && err1.contains("exact:app") && err1.contains("app.rs"),
-                    "{file}: {err1}"
-                );
-                let err2 = inspect(dir.path()).unwrap_err();
-                assert_eq!(err1, err2);
-            }
-
-            let dir = tempfile::tempdir().unwrap();
-            fs::write(dir.path().join(file), body).unwrap();
-            fs::write(
-                dir.path().join("app.ts"),
-                "export function score() { return 1; }\n",
-            )
-            .unwrap();
-            assert_eq!(
-                crate::check_sources(dir.path(), lang, &["score".into()]).unwrap(),
-                vec!["greeting"]
-            );
-            assert!(inspect(dir.path()).unwrap().functions.is_empty());
-            assert!(!crate::uses_direct(dir.path()));
-        }
-
-        for header in [
-            "exact_app::export!(direct: best);\nfn best() -> f64 { 1.0 }\n",
-            "exact_app::export!(App: desktopOnly; best);\nfn best() -> f64 { 1.0 }\n",
+            (
+                "app.kt",
+                "val exactApp = exactExport(::App, \"desktopOnly\", direct = listOf(\"best\"))\nfun best(): Double = 1.0\n",
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            fs::write(dir.path().join("app.rs"), header).unwrap();
+            fs::write(dir.path().join(file), header).unwrap();
             fs::write(
                 dir.path().join("app.ts"),
                 "export function score() { return 1; }\n",
             )
             .unwrap();
-            assert!(!crate::uses_direct(dir.path()));
+            assert!(!crate::uses_direct(dir.path()), "{file}");
             fs::write(
                 dir.path().join("app.ts"),
                 "import { best } from \"exact:app\";\nexport function score() { return best(); }\n",
             )
             .unwrap();
-            assert!(crate::uses_direct(dir.path()));
+            assert!(crate::uses_direct(dir.path()), "{file}");
         }
+
+        // Duplicate direct function across app.rs and app.c is refused naming both files.
+        let dup = tempfile::tempdir().unwrap();
+        fs::write(
+            dup.path().join("app.rs"),
+            "exact_app::export!(direct: best);\nfn best() -> f64 { 1.0 }\n",
+        )
+        .unwrap();
+        fs::write(
+            dup.path().join("app.c"),
+            "EXACT_EXPORT_DIRECT(best);\nstatic double best(void) { return 2.0; }\n",
+        )
+        .unwrap();
+        let dup_err = inspect(dup.path()).unwrap_err();
+        assert!(
+            dup_err.contains("app.rs") && dup_err.contains("app.c") && dup_err.contains("best"),
+            "{dup_err}"
+        );
     }
 }

@@ -29,7 +29,8 @@ final class Observe: XCTestCase {
     let edited = "7" + note
     expect(edited)
     app.typeKey(.upArrow, modifierFlags: .command)
-    app.typeKey("f", modifierFlags: .command)
+    app.textViews["Other"].tap()
+    app.buttons["Find note"].tap()
     let query = app.searchFields.firstMatch
     XCTAssertTrue(query.waitForExistence(timeout: 5), app.debugDescription)
     app.typeText("needle")

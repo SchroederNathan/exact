@@ -21,7 +21,7 @@ private func refreshPageTurn(_: some UIView) {}
 private func pagePressCompletion(_: some UIView, _: ExactSceneTarget) -> ((Bool) -> Void)? { nil }
 private func settlePageTurn(_: some UIView, _: Bool) {}
 private func refreshListActions(_: some UIView, _: Revision?) {}
-private func settleListAction(_: some UIView) {}
+private func settleListAction(_: some UIView, _: Bool) {}
 private func refreshAccessActions(_: some UIView, _: Revision) {}
 private func refreshAccessDetails(_: some UIView, _: Revision) {}
 private func refreshSpokenText(_: some UIView, _: Revision?) {}
@@ -392,7 +392,7 @@ extension SessionView {
       setViewportAck(self, nil)
       settleSheetReturn(self, accepted)
       settlePageTurn(self, accepted)
-      if accepted { settleListAction(self) }
+      settleListAction(self, accepted)
       if accepted {
         // UIKit can ask for the resized page inside animateChanges. Its measured
         // layout needs the previous revision's acknowledgement to be clear.

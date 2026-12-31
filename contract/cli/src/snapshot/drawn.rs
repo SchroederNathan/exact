@@ -76,8 +76,8 @@ fn content<'a>(tag: &str, attrs: &[&'a Attr], first: Option<&'a Expr>) -> Option
         {
             Some("give the image a `width` and a `height`")
         }
-        "progress" if value("value").is_none() => {
-            Some("give it a `value`; the iPhone widget draws no moving progress")
+        "progress" if value("value").is_none() && value("start").is_none() => {
+            Some("give it a `value` or both `start` and `end`")
         }
         _ => None,
     }
@@ -115,6 +115,10 @@ fn beyond_android(tag: &str, attrs: &[&Attr], slanted: bool) -> Option<&'static 
     let still =
         |e: &Expr| matches!(e, Expr::Str(s, _) if !matches!(s.as_str(), "timer" | "countdown"));
     match tag {
+        "progress" if value("start").is_some() || value("end").is_some() => {
+            Some("the Android widget cannot animate `progress start=… end=…`. Instead, give it a `value` with each update")
+        }
+        "progress" if value("value").is_none() => Some("give it a `value` for the Android widget"),
         "time" if !value("format").is_none_or(|e| values::choices(e, &ticks)) => {
             Some("Android has no `relative` time that ticks; write `timer` or `countdown`")
         }
@@ -142,8 +146,10 @@ fn style(tag: &str, row: StyleId, value: &Expr, android: bool) -> Option<&'stati
         {
             Some("put it on a `view` around the image")
         }
-        "accent_color" => Some("the iPhone widget draws `progress` in the system's colour; a `view` with a width and a `background-color` takes your own"),
+        "accent_color" if android => Some("the Android widget draws `progress` in the system's colour. Remove `accent-color`"),
         "symbol_rendering" | "symbol_palette" => Some("the iPhone widget draws a symbol in one colour; remove it"),
+        "symbol_variable_value_mode" => Some("omit `-exact-symbol-variable-value-mode` from the widget"),
+        "symbol_color_rendering_mode" => Some("omit `-exact-symbol-color-rendering-mode` from the widget"),
         "symbol_scale" => Some("the iPhone widget draws a symbol at the scale of its font; remove it"),
         "font_family" => (!values::words(value, &FONTS)).then_some(
             "the iPhone widget has only the system's fonts: write system-ui, ui-serif, ui-rounded or ui-monospace",
@@ -490,6 +496,9 @@ component Card:
             "link href=`/trains/${title}` aria-label=\"Train\"\n  image \"symbol:sf/train\" width=20 height=20 color=\"red\"\n  image (at > 0 ? \"assets/a.png\" : `assets/${title}.png`) width=20 height=20",
             "image \"assets/a.png\" width=20 height=20 border-radius=\"50%\"",
             "progress value=at max=2",
+            r##"progress start=at end=(at + 60000) width=58 height=58 border-radius="50%" accent-color=(at > 0 ? "#66d17a" : "#9ccc65") aria-label="Fast""##,
+            r#"progress start=0 end=at format="countdown" width=90 height=4"#,
+            r#"progress value=1 max=2 accent-color="red""#,
             r#"view background-image="linear-gradient(to right, red 0%, blue 30%)""#,
             r#"view height=12 border-radius=6 background-image="linear-gradient(to right, #52afff, #f2c49e)""#,
             "text title font-family=(at > 0 ? \"system-ui\" : \"ui-rounded\")",
@@ -531,11 +540,6 @@ component Card:
                 r#"view background-image="linear-gradient(red, blue), linear-gradient(red, blue)""#,
                 6,
                 "one linear gradient",
-            ),
-            (
-                "progress value=1 max=2 accent-color=\"red\"",
-                6,
-                "in the system's colour",
             ),
             (
                 "image \"assets/a.svg\" width=20 height=20",
@@ -604,6 +608,11 @@ component Card:
                 6,
                 "does not cut a box",
             ),
+            (
+                "view -exact-view-that-fits=\"horizontal\"\n  text title\n  text \"b\"",
+                6,
+                "`-exact-view-that-fits`: remove this row",
+            ),
         ] {
             let found = refusals(view);
             assert!(
@@ -635,7 +644,13 @@ component Card:
                 "`video` has no snapshot drawing",
             ),
             ("column\n  hr", 7, "the Android widget does not draw `hr`"),
-            ("column\n  progress", 7, "give it a `value`"),
+            ("progress start=0 end=at", 6, "cannot animate"),
+            (
+                "progress value=1 max=2 accent-color=\"red\"",
+                6,
+                "in the system's colour",
+            ),
+            ("column\n  progress", 7, "`progress`: give it a `value`"),
             (
                 "column\n  view background-image=\"conic-gradient(red, blue)\" height=20",
                 7,

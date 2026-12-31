@@ -898,7 +898,7 @@ fn a_guard_asks_for_its_answer_again_after_a_reset() {
         press(&mut engine, "private");
         assert_eq!(find(&mut engine, "ask"), None, "the page waits after {out}");
         let asked = engine.take_work();
-        assert_eq!(targets(&asked), ["session"], "{out}");
+        assert_eq!(targets(&asked), ["other", "session"], "{out}");
         signed(&mut engine, asked, true);
         assert_eq!(engine.url(), "/private", "{out}");
         assert!(find(&mut engine, "ask").is_some(), "{out}");
@@ -913,6 +913,7 @@ fn a_guard_keeps_the_readings_of_the_host_after_a_reset() {
     assert!(find(&mut engine, "ask").is_some());
     engine.take_work();
     press(&mut engine, "out");
+    assert_eq!(targets(&engine.take_work()), ["other", "session"]);
     press(&mut engine, "screen");
     assert_eq!(engine.url(), "/screen");
     assert!(find(&mut engine, "ask").is_some());
@@ -927,7 +928,8 @@ fn a_guard_asks_again_when_the_call_that_signs_out_has_ended() {
         let early = engine.take_work();
         press(&mut engine, "tell");
         let mut call = engine.take_work();
-        assert_eq!(targets(&call), ["left"]);
+        assert_eq!(targets(&call), ["left", "other"]);
+        call.retain(|ask| ask.target == "left");
         // The server can have answered this one before it heard of the sign-out.
         signed(&mut engine, early, true);
         press(&mut engine, "private");
@@ -963,7 +965,7 @@ fn a_guard_asks_again_after_the_reset_that_it_started() {
     signed(&mut engine, asked, false);
     assert_eq!(engine.url(), "/login");
     let asked = engine.take_work();
-    assert_eq!(targets(&asked), ["session"]);
+    assert_eq!(targets(&asked), ["other", "session"]);
     signed(&mut engine, asked, false);
     assert!(engine.take_work().is_empty());
     press(&mut engine, "screen");

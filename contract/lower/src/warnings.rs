@@ -26,6 +26,7 @@ mod counts;
 pub(crate) mod described;
 pub(crate) mod first_page;
 mod fixed_beside;
+mod fixed_height;
 mod fixed_text;
 mod geometry;
 mod header_bar;
@@ -51,7 +52,6 @@ mod screens;
 mod scroll_bound;
 mod shared_then;
 mod shared_twice;
-mod signed_out_answer;
 mod sounds;
 mod stale_answer;
 mod states;
@@ -64,6 +64,7 @@ mod transform;
 mod transform_drag;
 mod unheard_failure;
 mod unshown_app;
+pub use unshown_app::unshown_app;
 pub(crate) mod visits;
 mod width;
 use required_header::Spot;
@@ -90,7 +91,7 @@ pub(crate) fn refusals_view(
     refused.extend(crate::grouped::count::refusals(
         expanded,
         file,
-        cx.shortcut_platform,
+        cx.named_host.or(cx.shortcut_platform),
     ));
     (refused, described)
 }
@@ -289,13 +290,13 @@ pub(crate) fn with_text_styles(
         // The web publisher refuses such a record.
         surfaces::unknown(checked, &mut out);
     }
-    signed_out_answer::check(checked, &mut out);
     first_page::check(checked, &mut out);
     saved_size::check(checked, &mut out);
     row_motion::check(&root.view, &checked.file.styles, &mut out);
     unheard_failure::check(checked, &mut out);
-    unshown_app::check(checked, &mut out);
+    out.extend(unshown_app(checked.file));
     byte_bound::check(checked, &mut out);
+    fixed_height::check(checked, cx.named_host, &mut out);
     fixed_text::check(checked, cx.named_host, &mut out);
     shared_then::check(checked, &mut out);
     shared_twice::check(&root.view, &checked.file.styles, &mut out);
@@ -717,6 +718,15 @@ impl Leaves<'_> {
             .map(|(name, value)| (name.as_str(), *value))
     }
 
+    /// The literal colours in `text`. A colour's name that the theme declares too (`linen`) is
+    /// refused at its declaration, so a use of it says no more.
+    fn literals(&self, text: &str, out: &mut Vec<String>) {
+        let mut found = Vec::new();
+        literal_colours(text, &mut found);
+        found.retain(|c| self.entry_named(c).is_none() && !out.contains(c));
+        out.append(&mut found);
+    }
+
     /// The literal colours `e` may be: its string leaves, through `?:`,
     /// `match`, a template's text, a `fn`'s body and a derive. A name the
     /// view binds, a state, a field or a call of the stdlib is given the
@@ -724,7 +734,7 @@ impl Leaves<'_> {
     fn colours(&self, e: &Expr, locals: &[String], depth: u32, out: &mut Vec<String>) {
         match e {
             Expr::Str(text, _) => {
-                literal_colours(text, out);
+                self.literals(text, out);
                 // A token's colours are its declaration's (LLP 1121 D3).
                 for word in text.split(|c: char| c.is_whitespace() || c == ',') {
                     if let Some((name, _)) = self.entry_named(word) {
@@ -738,7 +748,7 @@ impl Leaves<'_> {
             Expr::Template(parts, _) => {
                 for p in parts {
                     if let TemplatePart::Text(text) = p {
-                        literal_colours(text, out);
+                        self.literals(text, out);
                     }
                 }
             }

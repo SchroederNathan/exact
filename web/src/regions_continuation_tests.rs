@@ -203,10 +203,11 @@ component App:
   derive panes = viewport.arrangementAvailable
   view:
     main:
-      if panes:
-        text "Arrangement"
-      else:
-        text "Authored"
+      column:
+        if panes:
+          text "Arrangement"
+        else:
+          text "Authored"
       if viewport.prefersReducedMotion:
         text "Still"
 "#;
@@ -223,6 +224,12 @@ component App:
         for (&region, &choice) in arms {
             assert_eq!(choice, 1);
             let region = compiled.region(region);
+            plan.facts.flat_view.set(true);
+            let rows = |parent, arm| {
+                resource::view(&plan, parent, arm, &mut Census::default(), false).unwrap()
+            };
+            let chosen = region.arms.iter().nth(choice).unwrap();
+            assert_eq!(rows(region.parent, region.arm), rows(None, Some(chosen)));
             for arm in region.arms.iter() {
                 assert!(!crate::rust_snapshot::excludes_arm(&compiled, arm));
             }

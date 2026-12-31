@@ -194,7 +194,7 @@ impl BalancedLines {
         let Poll::Ready((line, _)) = job.poll(p.as_ref(), shaper, budget) else {
             return Poll::Pending;
         };
-        self.block = self.block.add(line.height);
+        self.block = self.block.add(line.height).add(p.as_ref().line_room());
         self.start = p.flow.index(b.byte());
         self.paint = None;
         self.chosen = None;

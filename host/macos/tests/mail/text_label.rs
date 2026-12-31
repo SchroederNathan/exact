@@ -41,3 +41,27 @@ fn exercise_labels(worker: bool, name: &str, shaped: &str) {
     );
     super::exercise_list_fixture(worker, name, &source, include_str!("TextLabelWindow.swift"));
 }
+
+#[test]
+#[ignore = "checks the pixels of a caption in an AppKit window"]
+fn caption_shadow_on_appkit() {
+    let source = r##"component App:
+  state lit = true
+  action clear:
+    lit = false
+  view:
+    column background-color="white" width=160 height=410 testId="sheet" box-shadow="0 2px 4px black":
+      text "78" font-size=32 width=160 height=80 color="black" background-color="white" text-shadow=(lit ? "70px 28px 6px red" : "none") testId="caption"
+      text "78" font-size=32 width=160 height=80 color="black" text-box="trim-end text alphabetic" text-shadow="70px 28px 6px red" testId="trim"
+      text "78" font-size=32 width=160 height=80 color="black" user-select="text" text-shadow="70px 28px 6px red" testId="reader"
+      text "78" font-size=32 width=54 height=80 color="black" background-color="white" border-radius="8px 0 8px 0" text-shadow="70px 28px 6px red" testId="corners"
+      text "78" font-size=32 width=160 height=40 color="black" text-shadow="0 1px 3px black" testId="reuse"
+      button "Clear" press=clear testId="clear"
+"##;
+    super::exercise_list_fixture(
+        false,
+        "CaptionShadow",
+        source,
+        include_str!("CaptionShadow.swift"),
+    );
+}

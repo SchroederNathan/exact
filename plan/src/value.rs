@@ -73,6 +73,8 @@ impl core::fmt::Debug for Value {
 
 /// Structural equality; text by its bytes, whichever variant holds it.
 impl PartialEq for Value {
+    // Isolate recursion so list searches can inline the scalar comparisons.
+    #[inline]
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
             // Inline bytes are canonical (unused space is zeroed). Comparing
@@ -82,6 +84,14 @@ impl PartialEq for Value {
             (Value::Number(a), Value::Number(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Unit, Value::Unit) => true,
+            _ => self.eq_nested_or_mixed(other),
+        }
+    }
+}
+
+impl Value {
+    fn eq_nested_or_mixed(&self, other: &Value) -> bool {
+        match (self, other) {
             (Value::Option(a), Value::Option(b)) => a == b,
             (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => a == b,
             (a, b) => matches!((a.str_bytes(), b.str_bytes()), (Some(x), Some(y)) if x == y),
@@ -334,48 +344,7 @@ impl Value {
 
     /// Canonical encoding into `w`: a tag byte then the payload.
     pub fn encode(&self, w: &mut Writer) {
-        w.extend_with(|buf| self.encode_into(buf));
-    }
-
-    fn encode_into(&self, buf: &mut Vec<u8>) {
-        match self {
-            Value::Number(n) => {
-                let b = n.to_le_bytes();
-                buf.extend_from_slice(&[0, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-            }
-            Value::Bool(b) => {
-                buf.extend_from_slice(&[1, *b as u8]);
-            }
-            Value::HeapStr(_) | Value::InlineStr(_) => {
-                let bytes = self.str_bytes().unwrap_or_default();
-                let len = (bytes.len() as u32).to_le_bytes();
-                buf.reserve(5 + bytes.len());
-                buf.extend_from_slice(&[2, len[0], len[1], len[2], len[3]]);
-                buf.extend_from_slice(bytes);
-            }
-            Value::Unit => buf.push(3),
-            Value::Option(None) => buf.push(4),
-            Value::Option(Some(v)) => {
-                buf.push(5);
-                v.encode_into(buf);
-            }
-            Value::List(items) => {
-                let len = (items.len() as u32).to_le_bytes();
-                buf.reserve(5 + items.len());
-                buf.extend_from_slice(&[6, len[0], len[1], len[2], len[3]]);
-                for v in items.iter() {
-                    v.encode_into(buf);
-                }
-            }
-            Value::Record(fields) => {
-                let len = (fields.len() as u32).to_le_bytes();
-                buf.reserve(5 + fields.len());
-                buf.extend_from_slice(&[7, len[0], len[1], len[2], len[3]]);
-                for v in fields.iter() {
-                    v.encode_into(buf);
-                }
-            }
-        }
+        w.extend_with(|buf| self.write_value(buf));
     }
 
     /// Bounded byte-capacity estimate for [`Value::to_bytes`].
@@ -583,6 +552,118 @@ impl Value {
             Value::List(items)
         })
     }
+}
+
+/// A value that can write its canonical bytes without building a [`Value`] tree.
+/// The Contract compiler implements this for typed source records.
+pub trait EncodeValue {
+    /// Append one value to the buffer.
+    fn write_value(&self, out: &mut Vec<u8>);
+
+    /// The complete value, for a source reply.
+    fn value_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_value(&mut out);
+        out
+    }
+}
+
+impl EncodeValue for Value {
+    fn write_value(&self, out: &mut Vec<u8>) {
+        match self {
+            Value::Number(n) => n.write_value(out),
+            Value::Bool(b) => b.write_value(out),
+            Value::HeapStr(_) | Value::InlineStr(_) => {
+                write_text(self.str_bytes().unwrap_or_default(), out)
+            }
+            Value::Unit => ().write_value(out),
+            Value::Option(v) => write_option(v.as_deref(), out),
+            Value::List(items) => write_list(items, out),
+            Value::Record(fields) => {
+                record_header(fields.len(), out);
+                for field in fields.iter() {
+                    field.write_value(out);
+                }
+            }
+        }
+    }
+}
+
+// Inlining each field speeds native dispatch but expands and slows the Wasm loop.
+impl EncodeValue for f64 {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn write_value(&self, out: &mut Vec<u8>) {
+        let b = self.to_le_bytes();
+        out.extend_from_slice(&[0, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    }
+}
+
+impl EncodeValue for bool {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn write_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[1, *self as u8]);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+fn header(tag: u8, count: usize, out: &mut Vec<u8>) {
+    let len = (count as u32).to_le_bytes();
+    out.reserve(5 + count);
+    out.extend_from_slice(&[tag, len[0], len[1], len[2], len[3]]);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+fn write_text(bytes: &[u8], out: &mut Vec<u8>) {
+    header(2, bytes.len(), out);
+    out.extend_from_slice(bytes);
+}
+
+impl EncodeValue for String {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn write_value(&self, out: &mut Vec<u8>) {
+        write_text(self.as_bytes(), out);
+    }
+}
+
+impl EncodeValue for () {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn write_value(&self, out: &mut Vec<u8>) {
+        out.push(3);
+    }
+}
+
+fn write_option<T: EncodeValue>(v: Option<&T>, out: &mut Vec<u8>) {
+    if let Some(inner) = v {
+        out.push(5);
+        inner.write_value(out);
+    } else {
+        out.push(4);
+    }
+}
+
+impl<T: EncodeValue> EncodeValue for Option<T> {
+    fn write_value(&self, out: &mut Vec<u8>) {
+        write_option(self.as_ref(), out);
+    }
+}
+
+fn write_list<T: EncodeValue>(items: &[T], out: &mut Vec<u8>) {
+    header(6, items.len(), out);
+    for item in items {
+        item.write_value(out);
+    }
+}
+
+impl<T: EncodeValue> EncodeValue for Vec<T> {
+    fn write_value(&self, out: &mut Vec<u8>) {
+        write_list(self, out);
+    }
+}
+
+/// Begin a record. Follow it with exactly `count` fields in declaration order.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub fn record_header(count: usize, out: &mut Vec<u8>) {
+    header(7, count, out);
 }
 
 mod records;

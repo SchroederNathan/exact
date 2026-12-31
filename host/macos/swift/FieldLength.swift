@@ -99,6 +99,12 @@ extension MacTextDraft {
   if let editor = field.activeEditor { _ = field.cutCommittedText(in: editor) }
 }
 
+/// What `maxlength` keeps of a text that replaces the whole value of a field.
+@MainActor func limitedText(_ field: NSView?, _ text: String) -> String {
+  let draft = ((field as? NSScrollView)?.documentView ?? field) as? any MacTextDraft
+  return draft.map { fittingText($0, text, "", NSRange()) } ?? text
+}
+
 /// Whether a whole edit fits. Half of a Markdown command's edit could leave half a marker.
 @MainActor func fitsLength(
   _ area: SceneTextAreaView, _ text: NSAttributedString, _ range: NSRange

@@ -6,6 +6,8 @@ import exact.android.images.ImageStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -131,6 +133,18 @@ class KnownPicturesTest {
         val held = names.take(12).filter { known.has(url(it), SIDE) }
         assertTrue("$held", held.size * SIDE * SIDE * 4L <= room && held.last() == "11")
         assertEquals("Each was asked for once", 12, asked.size)
+    }
+
+    @Test fun theStoreLetsGoOfPixelsThatTheRendererHas() {
+        fun pixels(): Bitmap? {
+            var pixels: Bitmap? = null
+            store.looking { pixels = store.getUnlessGiven(url("a"), SIDE, SIDE, 0, asks = false) }
+            return pixels
+        }
+        show("a")
+        assertNotNull(pixels())
+        store.give(url("a"))
+        assertNull(pixels())
     }
 
     private companion object {

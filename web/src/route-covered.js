@@ -1,6 +1,6 @@
 function coveredVisits(){
   const stack=nav.stack,out=/*tabs{*/nav.tabs.flatMap(([tab,rows])=>tab===nav.tab?[]:rows.map(v=>v[0]))/*}else{*/[]/*}tabs*/;
-  /*asks{*/const asked=new Map([...r.querySelectorAll('[data-exact-visit][navigationpresentation]')]/*leaving{*/.filter(n=>!isLeaving(n))/*}else{*//*}leaving*/.map(n=>[n.dataset.exactVisit,n.getAttribute('navigationpresentation')]));
+  /*panes{*//*asks{*/const asked=new Map([...r.querySelectorAll('[data-exact-visit][navigationpresentation]')]/*leaving{*/.filter(n=>!isLeaving(n))/*}else{*//*}leaving*/.map(n=>[n.dataset.exactVisit,n.getAttribute('navigationpresentation')]));
   /*}else{*//*}asks*/const kinds=stack.map(([id,name],i)=>{
     /*asks{*/const own=asked.get(String(id));
     if(own==='fullscreen')return own;
@@ -14,14 +14,17 @@ function coveredVisits(){
   /*split{*/const {cols}=routeSplitColumns(stack,routeSplitWidth(),routeSplitFold());
   /*}else{*//*}split*//*beside{*/const beside=routeSplitPane?.isConnected&&getComputedStyle(routeSplitPane).visibility!=='hidden'&&routeSplitPane.dataset.exactVisit;
   /*}else{*//*}beside*/const pushed=new Set(),hidden=[];
-  let full=false;
+  let full=false,group=stack.length;
   for(let i=stack.length;i--;){
-    const group=kinds.findLastIndex((kind,at)=>kind&&at<=i),place=group<0?/*split{*/cols[i]??0/*}else{*/0/*}split*/:'m'+group;
+    while(group>=0&&(group>i||!kinds[group]))group--;
+    const place=group<0?/*split{*/cols[i]??0/*}else{*/0/*}split*/:'m'+group;
     if(full/*split{*/||routeSplitNodes.get(stack[i][0])?.hasAttribute('data-route-split-fold-hide')/*}else{*//*}split*/||pushed.has(place)/*beside{*/&&beside!==String(stack[i][0])/*}else{*//*}beside*/)hidden.push(stack[i][0]);
     if(kinds[i]==='fullscreen')full=true;
     else if(!kinds[i])pushed.add(place);
   }
   return out.concat(hidden.reverse());
+  /*}else{*/for(let i=0;i<stack.length-1;i++)out.push(stack[i][0]);
+  return out;/*}panes*/
 }
 const coveredEqual=(a,b)=>a.length===b.length&&a.every((id,i)=>id===b[i]);
 function coverVisits(){
@@ -32,7 +35,7 @@ function coverVisits(){
   }else /*}else{*//*}late*/next=coveredVisits();
   if(!coveredEqual(next,$covered))$covered=next;
 }
-let coverTried;
+/*late{*/let coverTried;
 function coverCheck(){
   const next=coveredVisits(),key=String(next);
   if(coveredEqual(next,$covered))coverTried=undefined;
@@ -41,4 +44,4 @@ function coverCheck(){
     queueMicrotask(()=>turn(()=>{}));
   }
 }
-/*beside{*/routeSplitMedia.addEventListener('change',coverCheck);/*}else{*//*}beside*/
+/*beside{*/routeSplitMedia.addEventListener('change',coverCheck);/*}else{*//*}beside*//*}else{*//*}late*/

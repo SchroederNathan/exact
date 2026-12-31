@@ -3,7 +3,34 @@
 //! relayout boundaries and transactional rollback to a per-session `LayoutDriver`.
 use super::{Constraints, LayoutKind, OwnedTextRun, Rect, TextSource};
 use crate::{style_ir::ComputedStyle, CoreFault, SlotId};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
+use core::ops::Range;
+
+/// The part of a run on one line, in CSS pixels from the top left corner of its paragraph's
+/// border box. Its height is that of the run's own font, whatever the line's is, and white space
+/// that hangs past the end of a line is not in it.
+///
+/// Not yet: padding, borders and pictures take no room on the line, and the words that an ellipsis
+/// replaces still count in the width. A right-to-left line that ends in one and is centred or
+/// aligned to the left can stand up to a letter beside its words. A text with `text-fit`, and a
+/// line with its ellipsis in the middle, have no parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunFragment {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Whether the run's start or end is on this part (`box-decoration-break: slice`). By the
+    /// run's own `direction`, a run from left to right starts at the left of its leftmost part on
+    /// its first line and ends at the right of its rightmost part on its last. One from right to
+    /// left starts at the right and ends at the left (CSS 2.2 §8.6).
+    pub start: bool,
+    pub end: bool,
+}
+
+/// Runs in tree order, each with its parts line by line and from left to right. Text in two
+/// directions can give a run several parts on one line.
+pub type PlacedRuns = Vec<(SlotId, Vec<RunFragment>)>;
 
 /// Margins, corner-adapted margins, readable content and its corner variant
 /// in target coordinates. Each group of four bits selects physical edges.
@@ -91,6 +118,17 @@ impl PaddingPath {
         self.resolve(outer)
             .map(|(local, left, top)| local.overlap(left, top, w, h))
             .or_else(|| owner.map(|_| [0; 4]))
+    }
+
+    /// The most that the bands of `resolve` can become, wherever the layout puts these boxes.
+    pub fn most(&self, outer: Option<(OwnerBlock, i64, i64)>) -> [i32; 4] {
+        let mut most = outer.map_or([0; 4], |(owner, ..)| owner.band);
+        for (_, _, edges) in self.0.iter().rev() {
+            for (depth, edge) in most.iter_mut().zip(edges) {
+                *depth = depth.saturating_add(*edge).max(0);
+            }
+        }
+        most
     }
 
     /// Project incoming bands into each box before adding its own reservation.
@@ -254,16 +292,11 @@ pub enum LayoutRefusalKey {
     /// A font size outside its range, or an `em` length past the coordinates.
     FontRange,
     ReverseScroll,
+    /// It refuses nothing: development builds warn of a box whose own insets move it.
     #[cfg(exact_layout_diagnostics)]
     UnstableInsets,
 }
 impl LayoutRefusalKey {
-    // Mobile release builds keep the same rollback without linking the diagnostic.
-    #[cfg(exact_layout_diagnostics)]
-    pub const UNSTABLE_INSETS: CoreFault = CoreFault::LayoutRefused(Self::UnstableInsets);
-    #[cfg(not(exact_layout_diagnostics))]
-    pub const UNSTABLE_INSETS: CoreFault = CoreFault::InvalidPlan;
-
     /// What the author does about the refusal.
     pub fn fix(self) -> &'static str {
         match self {
@@ -453,8 +486,8 @@ pub type LayoutFlush<'a> =
 /// A closing host keeps polling this queue until it reports that storage is empty.
 pub type LayoutRetirement = Box<dyn FnMut() -> bool>;
 
-/// A reader that changed its computed layout on the final pass. Depths are
-/// top, right, bottom, left and keyboard clearance in layout units.
+/// A reader, the edge it reads, the clearance it has there and the smaller one that it measures with
+/// it, in layout units. The edges are top, right, bottom, left and the keyboard.
 pub type InsetChange = (SlotId, usize, i32, i32);
 
 /// The box whose solver refused last, its refusal, and the solver's words if it has any.
@@ -713,6 +746,16 @@ pub trait LayoutDriver: core::any::Any {
         _default_decorations: u8,
     ) -> Option<alloc::string::String> {
         self.glyph_lines(id)
+    }
+
+    /// Where runs of a paragraph stand on the lines of the inline engine. Each comes with the
+    /// numbers of its texts among those of `set_text_runs`.
+    fn run_fragments(
+        &self,
+        _paragraph: SlotId,
+        _runs: &[(SlotId, Range<usize>)],
+    ) -> Option<PlacedRuns> {
+        None
     }
 
     /// Whether a line limit or an ellipsis leaves out part of this text in its settled box.

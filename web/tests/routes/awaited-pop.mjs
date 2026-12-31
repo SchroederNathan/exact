@@ -695,8 +695,8 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
     'if(target)routePop(pending?navigation.entries()[historyEntry().index-1]:target);',
     'a burst submits one initial traversal'));
   check('superseded scalar draft',supersededDraft,{fixture:'scalar-pop'});
-  check('superseded scalar draft seed',supersededDraft,mutation(/routeRestore\(\);\s*\}\);/,
-    'turn(()=>write(0,0));routeRestore();});','the root edit survives a superseded traversal','scalar-pop'));
+  check('superseded scalar draft seed',supersededDraft,mutation(/routeRestore\((request)?\);\s*\}\);/,
+    'turn(()=>write(0,0));routeRestore($1);});','the root edit survives a superseded traversal','scalar-pop'));
   const compound = html => once(html,'function turn(body){',
     'function turn(body){if(matrix.changeArray){matrix.changeArray=false;read().find(Array.isArray)[0]=7;}');
   check('compound stamp',compoundStamp,{fixture:'scalar-object',seed:compound});

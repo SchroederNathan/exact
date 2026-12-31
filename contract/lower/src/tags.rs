@@ -417,10 +417,10 @@ pub fn style(name: &str) -> bool {
     )
 }
 mod host_transforms;
-pub(crate) use host_transforms::host_transform_recipients;
+pub(crate) use host_transforms::{has_context_target, host_transform_recipients};
 mod valued;
-pub(crate) use valued::requires_authored_value;
 pub use valued::{attr_valued, prop_ty, rows, PropTy};
+pub(crate) use valued::{requires_authored_value, style_rows};
 
 // Keep the literal arms that the vocabulary reads. Index them once, as for styles.
 macro_rules! indexed {
@@ -628,6 +628,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "loop" => Prop(Loop),
         "muted" => Prop(Muted),
         "preload" => Prop(Preload),
+        "-exact-video-cuts" => Prop(VideoCuts),
         "-exact-video-start" => Prop(VideoStart),
         "playsinline" => Prop(Playsinline),
         "crossorigin" => Prop(Crossorigin),
@@ -735,6 +736,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "-exact-accessibility-action" => Prop(AccessibilityAction),
         "-exact-rotor" => Prop(ListRotor),
         "-exact-input-labels" => Prop(AccessibilityInputLabels),
+        "-exact-accessibility-drag-points" => Prop(AccessibilityDragPoints),
+        "-exact-accessibility-drop-points" => Prop(AccessibilityDropPoints),
         "-exact-accessibility-activation-point" => Prop(AccessibilityActivationPoint),
         "-exact-accessibility-value" => Prop(AccessibilityValue),
         "action" => Prop(Action),
@@ -751,6 +754,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "-exact-visibility-priority" => Prop(VisibilityPriority),
         "-exact-bar-axis" => Prop(BarAxis),
         "-exact-button-role" => Prop(ButtonRole),
+        "-exact-prevents-app-termination" => Prop(PreventsAppTermination),
         "-exact-severity" => Prop(Severity),
         "aria-keyshortcuts" => Prop(AccessibilityKeyShortcuts),
         "aria-description" => Prop(AccessibilityHint),
@@ -772,6 +776,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "autocapitalize" => Prop(Autocapitalize),
         "autocorrect" => Prop(Autocorrect),
         "spellcheck" => Prop(Spellcheck),
+        "-exact-writing-tools" => Prop(WritingTools),
         "writingsuggestions" => Prop(WritingSuggestions),
         "-exact-smart-quotes" => Prop(SmartQuotes),
         "-exact-text-axis" => Prop(TextAxis),
@@ -846,6 +851,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // @ref LLP 1020.002 D1, §9 — a top-level guest's own storage, and
         // `WKWebView`'s words under the platform's key (`frames.rs`).
         "partition" => Prop(Partition),
+        "-exact-navigation" => Prop(FrameNavigation),
         "messageOrigins" => Prop(MessageOrigins),
         "apple.allowsBackForwardNavigationGestures" =>
             Prop(AppleAllowsBackForwardNavigationGestures),
@@ -1078,6 +1084,12 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         "accessibilityDefaultFocus" => "-exact-accessibility-default-focus",
         "accessibilityInputLabels" | "accessibilityUserInputLabels" => "-exact-input-labels",
         "accessibilityActivationPoint" => "-exact-accessibility-activation-point",
+        "accessibilityDragPoints" | "accessibilityDragSourceDescriptors" => {
+            "-exact-accessibility-drag-points"
+        }
+        "accessibilityDropPoints" | "accessibilityDropPointDescriptors" => {
+            "-exact-accessibility-drop-points"
+        }
         "accessibilityValue" => "-exact-accessibility-value",
         "listOnly" => "-exact-list-only",
         "neutralValue" => "-exact-neutral-value",
@@ -1129,12 +1141,14 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         // LLP 1081 D2: the names Exact invents are spelled `-exact-`.
         "tint-color" => "-exact-tint-color",
         "exit-animation" => "-exact-exit-animation",
+        "animation-start-time" => "-exact-animation-start-time",
         "layout-transition" => "-exact-layout-transition",
         "-exact-press-scale" | "press-scale" => ":active scale",
         "symbol-rendering" => "-exact-symbol-rendering",
         "symbol-palette" => "-exact-symbol-palette",
         "symbol-scale" | "imageScale" => "-exact-symbol-scale",
         "symbol-variant" => "-exact-symbol-variant",
+        "view-that-fits" | "viewThatFits" | "ViewThatFits" => "-exact-view-that-fits",
         "symbol-value" => "-exact-symbol-value",
         "symbol-effect" => "-exact-symbol-effect",
         "press-haptic" => "-exact-press-haptic",

@@ -23,9 +23,10 @@ internal fun ExactCanvasView.drawNodeBody(
     hasVideoDescendant: Boolean = videoAncestorCheck?.invoke(node.id) == true,
     suppressVideoPunch: Boolean = false,
 ) {
-    if (UNIFORM && scene.uniform.body(this, canvas, node)) return
+    if (UNIFORM && scene.uniform.body(this, canvas, node, wPx, hPx)) return
     if (canvas.isSharePicture && (node.kind == KIND_FIELD || node.kind == KIND_VIDEO || node.kind == KIND_FRAME ||
-            node.kind == KIND_NATIVE_VIEW || NATIVE_CONTROLS && node.nativeControl)) {
+            node.kind == KIND_NATIVE_VIEW || NATIVE_CONTROLS && node.nativeControl ||
+            APP_SURFACES && node.kind == KIND_SURFACE)) {
         canvas.missingShareContent(wPx, hPx)
         return
     }
@@ -115,7 +116,9 @@ internal fun ExactCanvasView.drawNodeBody(
     }
 
     if (EXIT_MOTION && node.isEditable && scene.exits.recording) scene.exits.drawField(fieldHost, canvas, node)
-    if (node.isScrollable) {
+    if (UNIFORM && APP_SURFACES && scene.uniform.inside(this, canvas, node)) {
+        // The renderer has drawn it.
+    } else if (node.isScrollable) {
         // Clip the stretched viewport on the parent canvas so its corners stay fixed.
         val clipSave = if (hasRadius && (node.clipEnabled || EXIT_MOTION && scene.exits.cuts(node))) {
             canvas.save().also { primitives.clipChildren(canvas, node, wPx, hPx, hasRadius) }
@@ -129,20 +132,29 @@ internal fun ExactCanvasView.drawNodeBody(
             target.clipRect(-pastX, -pastY, wPx + pastX, hPx + pastY)
             val scrollX = if (LIST_STRIP) scene.shownScrollX(node) else node.scrollX
             val scrollY = scene.shownScrollY(node)
-            target.translate(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())
             val margin = if (BOX_SHADOWS) maxOf(64f, scene.shadowOutset) else 64f
             val visLeft = scrollX - margin
             val visRight = scrollX + node.shownWidth + margin
             val visTop = scrollY - margin
             val visBottom = scrollY + hPx / density + margin
-            drawChildren(
-                target, node.children, canCache = !node.zooms && !(EXIT_MOTION && scene.exits.recording), cacheDepth = 0,
-                clipLeftDp = visLeft, clipRightDp = visRight,
-                clipTopDp = visTop, clipBottomDp = visBottom,
-                suppressVideoPunch = suppressVideoPunch, skipCovered = true,
-            )
-            if (drawsFields(target)) (parent as? FieldScrollLayout)?.drawFields(target, node.id)
-            if (EXIT_MOTION) scene.exits.draw(scene, target, node.id, primitives)
+            primitives.grid.scrolled(node, scrollX, scrollY, density) { dx, dy ->
+                target.translate(dx, dy)
+                drawChildren(
+                    target, node.children, canCache = !node.zooms && !(EXIT_MOTION && scene.exits.recording), cacheDepth = 0,
+                    clipLeftDp = visLeft, clipRightDp = visRight,
+                    clipTopDp = visTop, clipBottomDp = visBottom,
+                    suppressVideoPunch = suppressVideoPunch, skipCovered = true,
+                )
+                if (drawsFields(target)) {
+                    // FieldPlacement rounds the entire scroll offset for the native input.
+                    val x = -(scrollX * density).roundToInt() - dx
+                    val y = -(scrollY * density).roundToInt() - dy
+                    target.translate(x, y)
+                    (parent as? FieldScrollLayout)?.drawFields(target, node.id)
+                    target.translate(-x, -y)
+                }
+                if (EXIT_MOTION) scene.exits.draw(scene, target, node.id, primitives, dx, dy)
+            }
             target.restoreToCount(scSave)
         }
         if (PULL_REFRESH && !scene.backdrops.stopped && scene.drawRefresh(this, canvas, node, wPx, hPx)) postInvalidateOnAnimation()
@@ -170,4 +182,30 @@ internal fun ExactCanvasView.drawNodeBody(
     if (NATIVE_CONTROLS) buttons?.draw(canvas, node, wPx, hPx)
 
     if (alphaSave >= 0) canvas.restoreToCount(alphaSave)
+}
+
+/** The page and its exit overlay must rebuild the same grid inside each viewport. */
+internal inline fun PixelGrid.scrolled(
+    node: SceneNode, scrollX: Float, scrollY: Float, density: Float, draw: (Float, Float) -> Unit,
+) {
+    val motion = node.inputToken?.scroll
+    if (motion != null) {
+        if (scrollX == 0f) motion.x = 0.0
+        if (scrollY == 0f) motion.y = 0.0
+    }
+    if (!whole) {
+        // A native view and its hole share the same whole-pixel scroll.
+        draw(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())
+        return
+    }
+    // Round placement with the viewport origin. Local input moves the entire recording.
+    val movedX = motion?.x ?: 0.0
+    val movedY = motion?.y ?: 0.0
+    val left = x - (scrollX - movedX) * density
+    val top = y - (scrollY - movedY) * density
+    val px = left.roundToInt()
+    val py = top.roundToInt()
+    within((left - px).toFloat(), (top - py).toFloat(), whole = true) {
+        draw(px.toFloat() - (movedX * density).roundToInt(), py.toFloat() - (movedY * density).roundToInt())
+    }
 }

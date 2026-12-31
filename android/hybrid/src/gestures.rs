@@ -12,7 +12,31 @@ use exact_motion::{
     Change, Engine, Property, TimingFunction, Transition, TransitionProperty, Transitions, Value,
 };
 
-pub(crate) use exact_motion::native::transition as android_transition;
+pub(crate) fn android_transition(
+    property: TransitionProperty,
+    curve: i32,
+    duration: f64,
+    delay: f64,
+    parameters: [f64; 4],
+) -> Option<Transition> {
+    // The canvas widens f32 seconds to f64. Recover a whole millisecond only
+    // when it encodes to exactly the same word, so 600ms ends at 0.6s.
+    let seconds = |value: f64| {
+        let whole = (value * 1000.).round() / 1000.;
+        if f64::from(whole as f32) == value {
+            whole
+        } else {
+            value
+        }
+    };
+    exact_motion::native::transition(
+        property,
+        curve,
+        seconds(duration),
+        seconds(delay),
+        parameters,
+    )
+}
 
 /// The properties of a gesture that an authored `transition` can time, in the order of their rows.
 const CLOCKED: [Property; 3] = [Property::Translate, Property::Scale, Property::Rotate];
@@ -42,6 +66,8 @@ pub const PRESS_WAITS: u32 = 1 << 3;
 pub struct HybridGestureSession {
     #[cfg(any(test, exact_list_transitions))]
     transitions: std::collections::BTreeMap<u64, (exact_motion::engine::TransformTrack, String)>,
+    #[cfg(any(test, exact_android_animation_start))]
+    starts: std::collections::BTreeMap<u64, i32>,
     engine: Engine,
     runtime: GestureRuntime,
     press: KneePress,
@@ -71,6 +97,8 @@ impl HybridGestureSession {
         Self {
             #[cfg(any(test, exact_list_transitions))]
             transitions: Default::default(),
+            #[cfg(any(test, exact_android_animation_start))]
+            starts: Default::default(),
             engine: Engine::new(),
             runtime,
             press: KneePress::default(),
@@ -267,9 +295,30 @@ impl HybridGestureSession {
         node: u64,
         list: &exact_motion::Animations,
         now: f64,
+        #[cfg(any(test, exact_android_animation_start))] start: Option<(i32, i32)>,
     ) -> bool {
-        (now <= self.engine.now() || self.engine.advance(now).is_ok())
-            && self.engine.set_animations(node, list).is_ok()
+        if now > self.engine.now() && self.engine.advance(now).is_err() {
+            return false;
+        }
+        #[cfg(any(test, exact_android_animation_start))]
+        if let Some((start, age)) = start {
+            let restart = self.starts.get(&node) != Some(&start);
+            if self
+                .engine
+                .set_animations_at(node, list, f64::from(age) / 1000., restart)
+                .is_err()
+            {
+                return false;
+            }
+            self.starts.insert(node, start);
+            return true;
+        }
+        if self.engine.set_animations(node, list).is_err() {
+            return false;
+        }
+        #[cfg(any(test, exact_android_animation_start))]
+        self.starts.remove(&node);
+        true
     }
 
     /// Bind `node`'s keyframes to a drag, or return them to the clock.
@@ -405,6 +454,8 @@ impl HybridGestureSession {
             .runtime
             .unregister_host(&mut self.engine, node, replacing);
         self.height_handles.remove(&node);
+        #[cfg(any(test, exact_android_animation_start))]
+        self.starts.remove(&node);
         #[cfg(any(test, exact_android_drag_timelines))]
         self.follows.remove(&node);
         #[cfg(any(test, all(exact_box_transforms, exact_android_keyframes)))]

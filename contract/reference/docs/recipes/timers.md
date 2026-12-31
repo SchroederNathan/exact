@@ -3,7 +3,8 @@
 Declare a `task` in the root or in [a child component](timer-in-a-component.md).
 `every(ms, action)` repeats and `after(ms, action)` fires once. Use `when cond` to run
 the timer only while a condition holds. This countdown puts the readout and button in
-the list's first row.
+the list's first row. The status is a no-break space, `"\u{a0}"`, while it says nothing: plain
+spaces collapse, as in a browser, and leave no line.
 
 **Targets** iOS, Android
 
@@ -50,7 +51,7 @@ component Tea:
             section:
               column align-items="center" gap=12 padding=16:
                 text mmss(left) font-size="4.5rem" font-variant-numeric="tabular-nums" testId="left"
-                text (finished ? "Ready" : running ? "Steeping" : " ") testId="status"
+                text (finished ? "Ready" : running ? "Steeping" : "\u{a0}") testId="status"
                 button press=toggle buttonStyle="bordered-prominent" testId="start-stop":
                   text (running ? "Stop" : "Start")
             section:

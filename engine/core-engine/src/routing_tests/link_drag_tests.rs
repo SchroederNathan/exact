@@ -101,7 +101,7 @@ component App:
       button "Clear" press=clear testId="clear"
       link href="/place" draggable=true dataTransfer=DataTransfer(text="Peak", html=`<p>Peak</p><img src="assets/z.jpg">`, pictures=pictures, type="x-exact/place", data="42") testId="place":
         text "Place"
-      link href="/album" draggable=true dataTransfer=DataTransfer(files=photos, names=names) testId="album":
+      link href="/album" draggable=true dataTransfer=DataTransfer(url="https://example.org", files=photos, names=names) testId="album":
         text "Album"
 "#;
     let plan = contract::compile(source).unwrap();
@@ -110,12 +110,18 @@ component App:
         "names=names",
         "pictures=photos, names=names",
         "text=\"Peak\", pictures=photos",
-        "files=photos, names=names, text=\"x\"",
+        "files=photos, names=names, text=\"x\", url=\"https://example.org\"",
+        "files=photos, names=names, html=\"x\"",
+        "url=\"https://example.org\"",
         "files=photos, names=[42]",
         "files=\"z.jpg\", names=names",
     ] {
         assert!(
-            contract::compile(&source.replace("files=photos, names=names", bad)).is_err(),
+            contract::compile(&source.replace(
+                r#"url="https://example.org", files=photos, names=names"#,
+                bad
+            ))
+            .is_err(),
             "{bad}"
         );
     }
@@ -139,7 +145,8 @@ component App:
         assert_eq!(source.assets_end as usize, card.len());
         assert_eq!(source.has_pictures, 1);
         if let Some((offer, payload)) = h.scene.row::<exact_scene::DragOffer>(album) {
-            assert_eq!(offer.data_end, 0);
+            assert_eq!(&payload[..offer.plain_end as usize], "https://example.org");
+            assert_eq!(offer.data_end, offer.plain_end);
             assert_eq!(
                 &payload[offer.assets_end as usize..],
                 if next == "remove" {
@@ -164,7 +171,7 @@ component App:
         assert_eq!(
             h.scene
                 .row::<exact_scene::DragOffer>(album)
-                .map(|(_, s)| s.as_str()),
+                .map(|(offer, s)| &s.as_str()[offer.data_end as usize..]),
             files
         );
         if !next.is_empty() {

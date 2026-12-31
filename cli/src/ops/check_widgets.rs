@@ -88,7 +88,7 @@ pub(super) fn no_android_widgets(app_dir: &Path, installed: bool) -> Option<&'st
         );
     }
     // An app has one of these files, which can be for its iOS build.
-    let updates = std::fs::read_to_string(app_dir.join("delivery.json")).ok()?;
+    let updates = std::fs::read_to_string(contract::delivery_file(app_dir)).ok()?;
     let updates: serde_json::Value = serde_json::from_str(&updates).unwrap_or_default();
     let target = updates["target"].as_str().unwrap_or("android-arm64");
     (target == "android-arm64").then_some(

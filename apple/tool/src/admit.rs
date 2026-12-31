@@ -56,6 +56,8 @@ const ROTATION_HINT: &str = "Use one `rotate` declaration with a finite number o
 
 const ROTATION_CONDITION_HINT: &str = "The angles are fine, but this host cannot follow the condition that chooses between them. It follows a state, a field of `exactViewport()`, `trim()`, `isEmpty()`, comparisons of these and a `derive` of them. It does not follow another call such as `includes()`, a `length`, or a prop or an injected value of a component that is used outside a keyed `for`. Write `if` and `else` around two elements, each with a literal `rotate`.";
 
+const VISIBILITY_HINT: &str = "Set `visibility` on a page box or a whole button, link or paragraph. Keep fields, scrollers, separate surfaces, native bars and menu commands outside the box. Use an `if` to remove one text run.";
+
 const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, you can choose among literal lists with the same properties and delay per property. Vary only duration and supported easing, such as `linear` or `ease-out`.";
 
 const SCALE_ORIGIN_HINT: &str = "Remove `transform-origin` from this node. For a scale pivot on iOS or macOS, put `scale` and a literal `transform-origin` on a wrapper. Keep rotation, translation, gestures and layout transitions on the child.";
@@ -80,10 +82,13 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("style.view_timeline_inset", VIEW_TIMELINE_HINT),
         ("style.timeline_scope", TIMELINE_HINT),
         ("style.drag_timeline", TIMELINE_HINT),
+        ("value.style.animation", "Use a named keyframes rule. On Android, remove `visibility` from the stops. On iOS and macOS, animate visibility once from visible to hidden on a page box, as in `fadeAway 600ms both`. Remove other animations, `visibility`, `transition` and any `motion(..., then=...)` wait on that box."),
+        ("value.style.visibility", VISIBILITY_HINT),
         ("value.style.transition", TRANSITION_HINT),
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
+        ("value.style.transform", "Put the `transform` of an `svg` on a `box` around it. On a `g` or a shape inside the `svg`, write a literal `transform`."),
         ("value.style.control_size", CONTROL_SIZE_HINT),
         ("value.style.shadow_pair", "UIKit draws one alpha shadow per element. To combine filter and text-shadow, put the shadow on an element around it."),
         ("value.style.shadow_clip", "UIKit clips drop-shadow() and text-shadow when overflow is hidden or clip. Keep overflow visible or put the shadow on an element around it."),
@@ -169,6 +174,12 @@ fn transition_guidance(plan: &Plan, bindings: impl Iterator<Item = BindingsRow>)
     let names: BTreeSet<_> = bindings
         .flat_map(|b| exact_core_plan::presentation::refused_transitions(plan, &b))
         .collect();
+    if names.len() == 1 && names.contains("visibility") {
+        if exact_core_plan::uses_motion_results(plan) {
+            return "Set visibility on the same box and choose between visible and hidden. A motion(..., then=...) action cannot wait for a visibility deadline. Remove the wait or target a separate layer by its literal id.".into();
+        }
+        return "Set visibility on the same box and choose between visible and hidden. Use a literal transition list or a choice of lists. For example, use visibility 0s 600ms to delay a change.".into();
+    }
     if names.is_empty() {
         return TRANSITION_HINT.into();
     }
@@ -425,7 +436,7 @@ pub(crate) enum Unlinked {
     AccountCollection,
 }
 
-fn links_incoming_calls(plan: &Plan) -> bool {
+pub(crate) fn links_incoming_calls(plan: &Plan) -> bool {
     local::calls(plan)
         .any(|row| modules::provider_interface(plan.str(row.package)) == modules::calls::PACKAGE_ID)
 }
@@ -468,10 +479,10 @@ fn unlinked_providers(
     let calls = local::calls(plan).filter(|row| {
         let id = modules::provider_interface(plan.str(row.package));
         match session {
-            Unlinked::AccountCollection => false,
+            Unlinked::AccountCollection if transport.is_none() => false,
             Unlinked::Drawers => true,
             Unlinked::Collection if unresolved => false,
-            Unlinked::Collection => transport
+            Unlinked::Collection | Unlinked::AccountCollection => transport
                 .is_none_or(|transport| id != modules::calls::PACKAGE_ID && id != transport),
         }
     });
@@ -547,6 +558,7 @@ pub struct Playback {
     pub video_policy: bool,
     /// A video plays the part of its file between `startTime` and `endTime`.
     pub part: bool,
+    pub video_cuts: bool,
     pub video_start: bool,
     pub poster: bool,
     /// A video can float above other apps, for the app's command or the system's own button.
@@ -573,6 +585,7 @@ impl Playback {
         self.audio
             || self.video_policy
             || self.part
+            || self.video_cuts
             || self.video_start
             || self.poster
             || self.picture
@@ -638,6 +651,7 @@ pub(crate) fn playback(
         .or(video_seek)
         .or(events)
         .or(part)
+        .or(exact_apple_stamp::classify::unlinked_video_cuts(plan))
         .or(exact_apple_stamp::classify::unlinked_video_start(plan))
         .or(exact_apple_stamp::classify::unlinked_video_poster(plan))
         .or(picture);
@@ -673,10 +687,11 @@ pub(crate) fn playback(
             && players().any(|n| last_prop(plan, &n, PropId::CurrentTime).is_some()),
         audio_level,
         video_seek: video_seek.is_some(),
-        video_reports: events.is_some(),
+        video_reports: events.is_some() || exact_core_plan::native_tables::video_cuts(plan),
         video_seeked: video_handles(plan, exact_plan::EventKind::Seeked),
         video_ticks: video_handles(plan, exact_plan::EventKind::Timeupdate),
         video_policy: policy.is_some(),
+        video_cuts: exact_core_plan::native_tables::video_cuts(plan),
         video_start: exact_core_plan::native_tables::video_start(plan),
         poster: exact_core_plan::native_tables::video_poster(plan),
         part: part.is_some(),
@@ -1162,6 +1177,7 @@ pub(crate) fn check_product(
     app_dir: &Path,
     canvas: bool,
     has_world: bool,
+    intents: bool,
     unlinked: Option<(&contract::Manifest, Unlinked)>,
     other: Vec<String>,
     fix: &[&str],
@@ -1173,6 +1189,11 @@ pub(crate) fn check_product(
     }
     let mut scene = inspect_scene(plan, canvas, has_world);
     scene.refusals.extend(paste_refusals(plan, canvas, false));
+    if has_world && unlinked.is_none() {
+        scene
+            .refusals
+            .extend(unlinked_drawing(plan, DRAWING_LINKS, intents, false));
+    }
     let packages = ios_packages(plan, app_dir);
     if let Some((manifest, session)) = unlinked {
         let transport = packages

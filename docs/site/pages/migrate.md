@@ -47,7 +47,7 @@ pads.contract: `exact check` refuses its sounds on Linux, Windows. To ship there
   - The rest of an app can also rule sounds out. On iOS and macOS, omit collections, `surfaces` and `worlds`. On iOS, omit Canvas drawers too.
   - `exact dev ios` plays sounds. If the app uses a Swift or Rust provider, including one from a standard package, run it with a CLI [built from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
   - To [build an iOS app with sounds](platforms/ios.md#build-the-app), use that CLI on a Mac with Xcode. Run `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` and sign the device app separately. Leave out `--host-pack` and `--profile app-drop`. Both options and the installed toolchain require a prebuilt host that lacks the sound player.
-  - For Android, build from a source checkout on a Mac or Linux computer.
+  - For Android, build from a source checkout on macOS or Linux, or on Windows for a plain Contract development APK.
 
 ## Check Siri and Shortcuts metadata on iOS
 
@@ -100,16 +100,16 @@ Then check the app for each platform you ship. A check without a host covers onl
 cargo run --locked -p exact-cli --bin exact -- check ios ../my-app/app.contract
 ```
 
-Exact 3 has 31 `@exact/*` packages: `app-icon`, `auth-session`, `background`, `barcode-scanner`, `bluetooth`, `calls`, `clipboard`, `contacts`, `device`, `dictionary`, `in-app-browser`, `keyboard`, `language-model`, `local-auth`, `local-network`, `local-server`, `location`, `login-item`, `maps`, `media`, `notifications`, `oauth`, `passkeys`, `pencil`, `photos`, `sensors`, `shader`, `sign-in`, `translation`, `vision` and `webview`. For a Convex backend, import [`@exact/convex`](typescript.md#use-convex) in `app.ts`.
+Exact 3 has 32 `@exact/*` packages: `age-range`, `app-icon`, `auth-session`, `background`, `barcode-scanner`, `bluetooth`, `calls`, `clipboard`, `contacts`, `device`, `dictionary`, `in-app-browser`, `keyboard`, `language-model`, `local-auth`, `local-network`, `local-server`, `location`, `login-item`, `maps`, `media`, `notifications`, `oauth`, `passkeys`, `pencil`, `photos`, `sensors`, `shader`, `sign-in`, `translation`, `vision` and `webview`. For a Convex backend, import [`@exact/convex`](typescript.md#use-convex) in `app.ts`.
 
 Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. Adding a grant cannot enable a missing operation. On a web page with account sign-in, `writeText` and `writeHtml` are the only package operations you can call.
 
-- **Copy text.** The web, iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. Check the [clipboard limits by host](../../@main/modules/PACKAGES.md#clipboard-limits-by-host), especially for web pages with account sign-in.
-- **Read copied text.** Call `readText` from a button press on web pages without account sign-in, or in standalone iOS, macOS and Android apps without collections. Linux supports it in apps with or without a collection.
+- **Copy text.** All six hosts support `writeText` from `@exact/clipboard` as a statement. Check the [clipboard limits by host](../../@main/modules/PACKAGES.md#clipboard-limits-by-host), especially for web pages with account sign-in.
+- **Read copied text.** Call `readText` from a button press on web pages without account sign-in, or in standalone iOS, macOS and Android apps without collections. Linux supports it in apps with or without a collection. On Windows, call it from a press in Contract.
 - **Read a copied picture.** The same web pages and iOS, macOS and Android apps can [paste a picture](../../@main/modules/PACKAGES.md#paste-a-picture) with `readImage`. So can Linux apps without account sign-in and Windows apps. On Windows, call `readImage` from a button press in Contract.
-- **Copy other content.** The web and the same iOS, macOS, Android and Linux apps support `writeHtml`. Web pages without account sign-in and the same iOS, macOS and Linux apps support `writeUrl`. Those iOS, macOS and Linux apps can also read `clipboardKinds`. Web pages without account sign-in, the same iOS, macOS, Android and Linux apps, and Windows apps can [copy a picture by its address](../../@main/modules/PACKAGES.md#copy-a-picture-by-its-address) with `writeImage`. On Windows, call it from a Contract action only. On web pages without account sign-in and in the same iOS, macOS, Android and Linux apps, `app.ts` can [call `writePng`](../../@main/modules/PACKAGES.md#exactclipboard).
-- **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. Linux supports both with or without a [device-local collection](data.md#check-which-hosts-run-it), subject to the [Linux notification requirements](../../@main/modules/PACKAGES.md#exactnotifications). Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
-- **App badges.** The iOS and macOS apps that can call `scheduleLocal` can also [show a number on the app's icon](../../@main/modules/PACKAGES.md#show-a-number-on-the-apps-icon) with `setAppBadge` and `clearAppBadge`. Linux apps can too, as can installed web apps where the browser has the Badging API. `exact check` refuses both calls on Android and Windows.
+- **Copy other content.** The web, Windows and the same iOS, macOS, Android and Linux apps support `writeHtml`. Web pages without account sign-in and the same iOS, macOS, Android, Linux and Windows apps support `writeUrl`. Those iOS, macOS, Android, Linux and Windows apps can also read `clipboardKinds`. Web pages without account sign-in, the same iOS, macOS, Android and Linux apps, and Windows apps can [copy a picture by its address](../../@main/modules/PACKAGES.md#copy-a-picture-by-its-address) with `writeImage`. On Windows, call it from a Contract action only. On web pages without account sign-in and in the same iOS, macOS, Android and Linux apps, `app.ts` can [call `writePng`](../../@main/modules/PACKAGES.md#exactclipboard).
+- **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. Linux supports both with or without a [device-local collection](data.md#check-which-hosts-run-it), subject to the [Linux notification requirements](../../@main/modules/PACKAGES.md#exactnotifications). [Windows](platforms/windows.md#show-a-reminder) supports both while the app runs. Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
+- **App badges.** The iOS and macOS apps that can call `scheduleLocal` can also [show a number on the app's icon](../../@main/modules/PACKAGES.md#show-a-number-on-the-apps-icon) with `setAppBadge` and `clearAppBadge`. Linux and Windows apps can do both, but only from a Contract action. Installed web apps can do both where the browser has the Badging API. `exact check` refuses both calls on Android.
 - **Record audio.** Use `@exact/media` on the web or in standalone iOS, macOS and Android apps without collections.
 
 To read the clipboard, copy HTML, links or PNGs, use `clipboardKinds`, schedule or cancel reminders, or record audio on iOS, leave out Canvas drawers in `data/`. To do any of these with `surfaces` or `worlds` on iOS or macOS, build the app [from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
@@ -233,7 +233,7 @@ action follow(url: string):
 
 ## Move app logic and data
 
-On every host, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. Standalone iOS and macOS account apps can display images. The iOS app can also run TypeScript. On macOS, a single-window account app can run `app.ts` in a development build if `app.json` declares [`dataActor`](sign-in.md#keep-records-per-account). Every other macOS build with a collection refuses `app.ts`. Keep private records in the account collection.
+On every host, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. Standalone iOS and macOS account apps can display images. The iOS app can also run TypeScript. On macOS, an account app can run `app.ts` in a development build if `app.json` declares [`dataActor`](sign-in.md#keep-records-per-account). Each window keeps its own actor under the shared login. Every other macOS build with a collection refuses `app.ts`. Keep private records in the account collection.
 
 | Exact 2 feature | What to use in Exact 3 |
 | --- | --- |
@@ -260,6 +260,8 @@ No host performs an in-place Exact 2 upgrade for you. Test with a copy of the ap
 | Over-the-air updates | Transfer trust through a store binary and retire the old update directory after a successful launch. Keep the two update streams separate today. |
 
 Ship a new mobile binary for Exact 3. For [signed Exact 3 updates](../../@main/toolchain/guides/app.md#opt-a-build-into-signed-updates), source builds on iOS, macOS and Android can bundle `delivery.json`. The prebuilt iOS development host refuses it, and an installed toolchain leaves it out of an APK. Linux requires `host.linux.updates`. A full web page can stage updates but still runs the embedded build.
+
+The [`variants`](../../@main/contract/reference/APP-JSON.md#install-a-development-build-beside-the-app) of an Exact 2 app keep their members, except `host.macos.icon`: a Mac app takes its icon from `icons`. In Exact 3, the app's own schemes in `protocol_handlers` also take the suffix, so add the variant's sign-in callback to your login server.
 
 ## Read the host kind in TypeScript
 

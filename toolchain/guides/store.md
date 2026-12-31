@@ -51,7 +51,9 @@ python3 -B toolchain/mobile_worker.py android apps/shop \
 Shop uses an example ID. For a real app choose a registered ID in app.json,
 replace `--rehearsal` with `--icon /path/to/icon.png` and review the app's
 network endpoints and requested permissions. A rehearsal cannot enter the
-Submit recipe. Keep source files unchanged until export. The worker
+Submit recipe. Keep every file in the app folder unchanged until export,
+also a script or a note that the app does not use. The worker names a file
+that changed during its build, and stops. When it succeeds, it
 prints JSON with `expect`, the SHA-256 of its input manifest. Save this
 value with the approved job. Verify the requested app, source, compiler
 revision, plan, version, build and symbol identity before approving.

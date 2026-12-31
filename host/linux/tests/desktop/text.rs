@@ -134,6 +134,11 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
     check(&request, true);
     request.width = AxisOffer::Definite(45.);
     check(&request, false);
+    check(&request, true);
+    request.width = AxisOffer::Definite(45.25);
+    check(&request, false);
+    check(&request, true);
+    request.width = AxisOffer::Definite(45.);
     check(&request, false);
     request.width = AxisOffer::MaxContent;
     check(&request, true);

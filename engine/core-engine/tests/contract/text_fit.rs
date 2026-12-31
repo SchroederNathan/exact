@@ -209,6 +209,20 @@ fn a_line_height_in_pixels_keeps_its_length() {
     }
 }
 
+/// `Even` reports this letter as 10 - 45 px wide.
+#[test]
+fn a_letter_narrower_than_its_spacing_takes_no_width_and_the_page_is_laid_out() {
+    let (mut engine, scene) = open(
+        r#"  view:
+    column align-items="start":
+      text "a" testId="letter" font-size=20 letter-spacing="-45px"
+      text "after" testId="after" font-size=20
+"#,
+    );
+    assert_eq!(drawn(&mut engine, &scene, "letter"), (20., [0., 25.]));
+    assert_eq!(drawn(&mut engine, &scene, "after"), (20., [50., 25.]));
+}
+
 #[test]
 fn a_live_time_shrinks_for_the_words_it_shows() {
     // Its box is as wide as the longest words it may show, which do not fit in the row.
@@ -413,6 +427,20 @@ fn a_text_that_wraps_follows_its_words_its_box_and_its_runs() {
     // Six characters of 13.33 fit 40 px.
     check("run", shrunk, [13.328125, 13.328125, 13.328125]);
     check("run", shrunk, [10., 10., 20.]);
+}
+
+/// Any other property of its text makes a plan measure typography.
+#[test]
+fn a_text_shrinks_where_text_fit_is_the_only_property_of_its_text() {
+    for other in ["", " white-space=\"normal\""] {
+        let (mut engine, scene) = open_ios(&format!(
+            "component App:\n  view:\n    text \"abcdefghi-abcdefghi-abcdefghij\" testId=\"card\" width=100 max-height=40 font-size=20 text-fit=\"shrink 50%\"{other}\n"
+        ))
+        .unwrap();
+        // 30 characters at half their size fit two lines of 100 px at 13.33.
+        let (font, [width, _]) = drawn(&mut engine, &scene, "card");
+        assert_eq!((font, width), (13.328125, 100.), "{other:?}");
+    }
 }
 
 #[test]

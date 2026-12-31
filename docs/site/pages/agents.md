@@ -23,7 +23,7 @@ Write each part of an app in the first layer that can express it:
 
 ## Look up the language
 
-`contract vocab` prints the [Contract lookup card](../../@main/contract/reference/CARD.md) with functions, tags, parts, common test steps, session commands and short how-tos. The [authored test reference](../../@main/contract/reference/docs/contract-grammar.md#authored-tests) lists every step and the commands that run it. Run `contract vocab <name>` for one function, tag, style or recipe, and `contract vocab --all` for every table. From the checkout, run it as `cargo run --locked -p contract -- vocab`.
+`contract vocab` prints the [Contract lookup card](../../@main/contract/reference/CARD.md) with functions, tags, parts, common test steps, session commands and short how-tos. The [authored test reference](../../@main/contract/reference/docs/contract-grammar.md#authored-tests) lists every step and the commands that run it. Run `contract vocab <name>` for one function, tag, style or recipe. It names the hosts among iOS, macOS and Android that refuse it. Run `contract vocab --all` for every table. From the checkout, run it as `cargo run --locked -p contract -- vocab`.
 
 ## Drive the app
 
@@ -53,7 +53,7 @@ While a person has the app open from `exact dev ios`, `show`, `inspect`, `style`
 
 Other commands that name `ios`, such as `open`, `clock`, `answer` and `record`, are refused even with input on. [Look inside the app you have open](testing.md#look-inside-the-app-you-have-open) shows how to open a copy for them. `exact close` also lets go of the person's app and leaves it open. The person presses `i` in that terminal to share it again.
 
-From `exact dev macos`, name `macos`. `show`, `inspect` and `requests` read the Mac app, and `press` and `type` need the same permission.
+From `exact dev macos`, name `macos`. `show`, `inspect` and `requests` read the Mac app, and `press` and `type` need the same permission. [Look inside the Mac app](testing.md#look-inside-the-mac-app) lists what these commands refuse.
 
 To drive the files of one platform without its host, open with `--target`, as in `exact open / --target macos`. [Run the tests as another platform](testing.md#run-the-tests-as-another-platform) lists the platforms and what the option decides.
 
@@ -61,7 +61,7 @@ To drive the files of one platform without its host, open with `--target`, as in
 
 Write tests in `app.test.contract` and run them with `exact test`. `exact verify` walks the app's screens, URLs and requests on its own. See [Test and verify an app](testing.md).
 
-Before you report a change as done, `exact check` reports no errors, `exact test` reports 0 failed, and `exact verify` reports `verified (hostless)` or every unknown claim is explained. Then run the app on each host it ships to. `exact dev` runs it on the web, iOS, macOS, Android, Linux and Windows. To press, type and take a picture of a Mac app from a command, [try it from a script](platforms/macos.md#try-the-app-from-a-script).
+Before you report a change as done, `exact check` reports no errors, `exact test` reports 0 failed, and `exact verify` reports `verified (hostless)` or every unknown claim is explained. Then run the app on each host it ships to. `exact dev` runs it on the web, iOS, macOS, Linux and Windows. With a CLI built from an Exact checkout on macOS or Linux, `exact dev android` runs it on [Android](platforms/android.md). To press, type and take a picture of a Mac app from a command, [try it from a script](platforms/macos.md#try-the-app-from-a-script).
 
 If an app builds but looks or acts wrong, find what you see in [Pitfalls](pitfalls.md) or [Game pitfalls](game-pitfalls.md).
 
@@ -134,7 +134,9 @@ component App:
     let refused = name.trim() == ""
     lastFailed = refused
     if !refused:
-      items = items.concat([`${quantity} × ${name.trim()} (${aisle})`])
+      appendItem(`${quantity} × ${name.trim()} (${aisle})`)
+  action appendItem(label: string):
+    items = items.concat([label])
   action clearList:
     items = []
   view:
@@ -147,7 +149,7 @@ component App:
 - After the name, write `reads`, `writes` or `destroys`. Only `writes` takes `additive` (a write that never overwrites). Use `idempotent` if repeating the call changes nothing and `closed` if the tool touches only the app's data.
 - `returns` is the answer to the caller. `fails when` is true after the action if it failed. `available when` is false while the tool cannot be called. Write them in this order.
 
-Give each tool a title under `intents.tools` in `app.json`. Here is the complete file for the shopping list.
+Give each tool a title under `intents.tools` in `app.json`. The keys under `parameters` match the arguments of the action exposed as a tool. For example, an agent calls `addItem` with `{"name":"Milk","aisle":"dairy","quantity":2}`. Only `addItem` needs to know that `appendItem` takes a single `label`.
 
 ```json app.json
 {
@@ -159,7 +161,7 @@ Give each tool a title under `intents.tools` in `app.json`. Here is the complete
       "addItem": {
         "title": "Add Item",
         "parameters": {
-          "name": { "title": "Name", "description": "The item to buy." },
+          "name": { "title": "Name", "description": "The item to buy.", "prompt": "What should we buy?" },
           "aisle": { "title": "Aisle" },
           "quantity": { "title": "Quantity", "type": "integer" }
         }

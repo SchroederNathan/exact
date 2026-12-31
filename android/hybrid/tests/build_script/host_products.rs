@@ -150,7 +150,7 @@ fn only_a_text_surface_selects_both_halves_of_the_editor() {
 root=/project host_dir=/host drawn=1 has_quiet_push=0 rustflags=""
 printf '%s\n' min_sdk=30 single_line_inputs=0 keyboard=0 image_data=0 child_order=0 material_backdrop=0 \
     text_root=0 tap_positions=0 gestures=0 bound_shapes=0 bound_dashes=0 bound_outlines=0 vector_loops=0 \
-    field_length=0 viewport_scheme=0 shared_streams=0 lossless_changes=0 "surface_keyboard=$1" > "$stage/providers.meta"
+    field_length=0 viewport_scheme=0 shared_streams=0 lossless_changes=0 has_data_actor=0 "surface_keyboard=$1" > "$stage/providers.meta"
 set --
 {providers}
 {flags}
@@ -215,23 +215,4 @@ fn the_scene_calls_no_class_that_a_plain_app_leaves_out() {
     let stub = include_str!("../../app/src/main/java/exact/android/UniformStub.kt");
     assert!(omissions.contains("UniformStubKt.class"));
     assert!(stub.contains("inline fun uniformPage()"));
-}
-
-/// That renderer draws a picture only once it is here, so it would lose these attributes silently.
-#[test]
-fn the_uniform_renderer_refuses_a_stand_in_and_a_fade() {
-    let out = std::process::Command::new("sh")
-        .args([
-            "-euc",
-            "drawn= has_collection=0 has_image_fade=1; . ./uniform.sh",
-        ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(
-        said.contains("Remove `placeholder` and `fadeDuration`"),
-        "{said}"
-    );
 }

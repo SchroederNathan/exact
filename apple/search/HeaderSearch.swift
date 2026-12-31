@@ -307,8 +307,12 @@ private func placeSearch(_ controller: UIViewController, _ row: ExactSceneChrome
   guard search?.isActive != true else { return }
   search?.applyBarVisibility(row.flags)
   guard #available(iOS 16.0, *) else { return }
-  let stacked = row.flags & (1 << 16) != 0
-  let placement: UINavigationItem.SearchBarPlacement = stacked ? .stacked : .automatic
+  let placement: UINavigationItem.SearchBarPlacement
+  if #available(iOS 26.0, *), row.flags & (1 << 28) != 0 {
+    placement = .integratedButton
+  } else {
+    placement = row.flags & (1 << 16) != 0 ? .stacked : .automatic
+  }
   guard item.preferredSearchBarPlacement != placement else { return }
   item.preferredSearchBarPlacement = placement
   // UIKit moves a search out of the toolbar, or back, only when this setting changes.

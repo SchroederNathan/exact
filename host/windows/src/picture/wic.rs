@@ -73,7 +73,20 @@ unsafe fn frame(bytes: &[u8], limit: u16, format: &GUID) -> Result<(Raster, u32,
         height,
         rgba,
     };
-    Ok((raster, w, h))
+    let profile = profile(&factory, &frame).ok();
+    Ok((raster.in_srgb(profile.as_deref()), w, h))
+}
+
+/// The colour profile of the frame.
+unsafe fn profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Result<Vec<u8>> {
+    let context = factory.CreateColorContext()?;
+    let (mut count, mut length) = (0, 0);
+    frame.GetColorContexts(&mut [Some(context.clone())], &mut count)?;
+    // A context that holds no profile fails here.
+    let _ = context.GetProfileBytes(&mut [], &mut length);
+    let mut profile = vec![0; length as usize];
+    context.GetProfileBytes(&mut profile, &mut length)?;
+    Ok(profile)
 }
 
 #[cfg(all(test, feature = "local-photos"))]

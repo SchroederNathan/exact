@@ -71,7 +71,7 @@ pub fn library(
     let flags = crate::build::world::world_audit::merged_encoded_rustflags(
         std::env::var("CARGO_ENCODED_RUSTFLAGS").ok().as_deref(),
         std::env::var("RUSTFLAGS").ok().as_deref(),
-        &["--cfg=exact_baked_shaders"],
+        surface_flags(cfg!(windows)),
     );
     let output = cargo(root)?
         .args(["build", "--release"])
@@ -94,4 +94,21 @@ pub fn library(
     let inputs = fs::read_to_string(library.with_extension("d"))?;
     let inputs = sources(&inputs).filter(|file| !file.starts_with(out));
     Ok((library, inputs.collect()))
+}
+
+fn surface_flags(windows: bool) -> &'static [&'static str] {
+    if windows {
+        &["--cfg=exact_baked_shaders", "-Ctarget-feature=+crt-static"]
+    } else {
+        &["--cfg=exact_baked_shaders"]
+    }
+}
+
+#[test]
+fn only_windows_surfaces_link_the_static_runtime() {
+    assert_eq!(surface_flags(false), ["--cfg=exact_baked_shaders"]);
+    assert_eq!(
+        surface_flags(true),
+        ["--cfg=exact_baked_shaders", "-Ctarget-feature=+crt-static"]
+    );
 }

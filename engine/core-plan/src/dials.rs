@@ -143,6 +143,8 @@ pub(crate) fn has_colour(field: F) -> bool {
         F::ObjectFit
         | F::SymbolRendering
         | F::SymbolScale
+        | F::SymbolColorRenderingMode
+        | F::SymbolVariableValueMode
         | F::SymbolEffect
         | F::SymbolValue
         | F::ZIndex
@@ -168,6 +170,7 @@ pub(crate) fn has_colour(field: F) -> bool {
         | F::ExitAnimation
         | F::AnimationTimeline
         | F::AnimationRange
+        | F::AnimationStart
         | F::TimelineScope
         | F::ScrollTimelineName
         | F::ScrollTimelineAxis

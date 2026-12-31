@@ -92,6 +92,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::Graphemes => Lowered("$segments({0})"),
         F::IsIdeographic => Lowered("/\\p{Ideographic}/u.test({0})"),
         F::FoldAccents => Lowered("$foldAccents({0})"),
+        F::FoldLatinAccents => Lowered("$foldLatinAccents({0})"),
         F::FirstGraphemes => Lowered("$graphemes({0},{1})"),
         F::CanonicalLocale => Lowered("$locale({0})"),
         F::EncodeURIComponent => Lowered("encodeURIComponent({0})"),
@@ -178,7 +179,7 @@ pub(crate) const fn check(function: Stdlib) -> CallCheck {
         // Handled by `stdlib_checks_string_extent` / `stdlib_list_stepped` above.
         Join | Concat | Flat | Sum | Split | Graphemes | Range | Slice | Includes | IndexOf
         | EncodeRouteSegment | EncodeURIComponent | ReplaceAll | EscapeHtml | ToLowerCase
-        | ToUpperCase | Normalize | FoldAccents | T => {
+        | ToUpperCase | Normalize | FoldAccents | FoldLatinAccents | T => {
             unreachable!()
         }
     }

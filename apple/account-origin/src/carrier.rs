@@ -22,6 +22,8 @@ pub struct Request {
     pub picture: Option<exact_core_engine::Picture>,
     #[cfg(feature = "account-actor")]
     pub peer: Option<std::net::SocketAddr>,
+    #[cfg(feature = "account-actor")]
+    pub stream: Option<(exact_auth_door::ActorBody, Box<dyn Send>)>,
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -322,6 +324,8 @@ impl TokenTransport for HostTransport {
             picture: None,
             #[cfg(feature = "account-actor")]
             peer: None,
+            #[cfg(feature = "account-actor")]
+            stream: None,
             method: "POST".into(),
             url: url.into(),
             headers,
@@ -344,6 +348,8 @@ impl TokenTransport for HostTransport {
                 picture: None,
                 #[cfg(feature = "account-actor")]
                 peer: None,
+                #[cfg(feature = "account-actor")]
+                stream: None,
                 method: "GET".into(),
                 url: profile.to_string(),
                 headers: vec![

@@ -9,7 +9,7 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
     let writes = LocalWrites::<u32>::default();
     let mut subs = Subscriptions::<u32>::new(BTreeSet::new(), None);
     let mut sib = subs.candidate(&BTreeSet::new(), &writes);
-    sib.occurrences(&paths, &items, |a, b| a == b);
+    sib.occurrences(&paths, &items, |a, b| a == b, |_, _| false);
 
     let mut reads = BTreeSet::new();
     for (i, path) in paths.iter().enumerate() {
@@ -35,7 +35,7 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
     // Reuse turn must still reconstruct the exact union of all rows' reads.
     subs = Subscriptions::new(reads, Some(sib));
     let mut sib2 = subs.candidate(&BTreeSet::from([123]), &writes);
-    sib2.occurrences(&paths, &items, |a, b| a == b);
+    sib2.occurrences(&paths, &items, |a, b| a == b, |_, _| false);
     let mut reused_reads = BTreeSet::new();
     for (i, path) in paths.iter().enumerate() {
         if i == 1 {

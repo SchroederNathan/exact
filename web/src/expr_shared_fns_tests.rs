@@ -4,7 +4,32 @@ use contract_difftest::gen::{case, Size};
 use serde_json::json;
 use std::{cell::Cell, collections::BTreeMap};
 
+// Count copies even when the caller discards the text and uses only its length.
+pub(super) struct Definition(String);
+
+impl From<String> for Definition {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl std::ops::Deref for Definition {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl Clone for Definition {
+    fn clone(&self) -> Self {
+        COPIES.set(COPIES.get() + 1);
+        Self(self.0.clone())
+    }
+}
+
 thread_local! {
+    static COPIES: Cell<usize> = const { Cell::new(0) };
     /// Whether this test's builds print every call in place.
     pub(super) static IN_PLACE: Cell<bool> = const { Cell::new(false) };
 }
@@ -380,9 +405,12 @@ component App:
 "#
     );
     let html = build(&source).unwrap();
-    assert_eq!(shared(&html).len(), 1);
+    let functions = shared(&html);
+    assert_eq!(functions.len(), 1);
     let (_, script) = html.split_once("<script").unwrap();
     assert_eq!(script.matches("fallback").count(), 1);
+    let name = functions[0].split_once('=').unwrap().0;
+    assert_eq!(printed(&html, &format!("{name}(l")), 0);
 }
 
 #[test]
@@ -406,7 +434,9 @@ component App:
 "#;
     let count = |html: &str| printed(html, "more than ten items");
     assert_eq!(count(&in_place(source).unwrap()), 3);
+    COPIES.set(0);
     let html = build(source).unwrap();
+    assert_eq!(COPIES.get(), 0, "shared definitions copied");
     assert_eq!(count(&html), 1);
     assert_eq!(shared(&html).len(), 1);
 }
@@ -422,7 +452,7 @@ fn known_arguments_that_decide_nothing_leave_a_function_shared() {
 component App:
   state text = ""
   derive one = label("north", text.length)
-  derive two = label("south", text.length + 1)
+  derive two = label("south", text.length + 1) + label("west", text.length + 2)
   derive three = label("east", text.length * 2)
   view:
     column:
@@ -505,6 +535,26 @@ fn a_shared_route_builder_checks_each_segment() {
     assert_eq!(shared(&html).len(), 1);
     assert!(html.contains("PathParameter:"));
     assert!(html.contains("$cc($step,"));
+}
+
+#[test]
+fn a_mounted_dialog_keeps_the_route_builder_shared() {
+    let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_mounted_references":true}"#;
+    let source = ROUTE_BUILDER
+        .replace("seen.concat([", "seen.concat([`count ${seen.length}`, ")
+        .replace("nav = push(nav, address(photo, id))", "showModal(id)")
+        .replace(
+            "text top(nav).url testId=\"url\"",
+            "dialog id=\"1\" aria-label=\"Details\":\n        text id",
+        );
+    let (dir, result) = crate::tests::build_app(manifest, &source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    let functions = shared(&html);
+    assert_eq!(functions.len(), 1);
+    let name = functions[0].split_once('=').unwrap().0;
+    assert_eq!(printed(&html, &format!("{name}(")), 2);
+    assert_eq!(printed(&html, "PathParameter:"), 1);
 }
 
 const ITEM_ROUTES: &str = r#"routes nav:
@@ -689,6 +739,7 @@ component App:
     )
     .unwrap();
     assert_eq!(html.matches("7919").count(), 1);
+    assert_eq!(html.matches("function $map(").count(), 1);
     let press = |index| {
         format!("{html}<script>document.currentScript.parentElement.children[0].children[{index}].onclick({{stopPropagation(){{}}}})</script>")
     };
@@ -893,6 +944,34 @@ component App:
     let html = build(&source).unwrap();
     assert_eq!(printed(&html, "PathParameter:"), 1);
     assert!(html.len() < in_place(&source).unwrap().len());
+}
+
+#[test]
+fn an_inline_wrapper_can_start_with_a_shared_address() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+fn address(id: string) -> string = path("item", id)
+fn pair(id: string, other: string) -> string = address(id) + path("item", other)
+
+component App:
+  state id = "book"
+  state n = 1e21
+  state label = ""
+  action show:
+    label = address(id) + address(id) + pair(id, id) + pair(id, id) + pair(id, `${{n}}`)
+    n = n + 1
+  action edit(value: string):
+    id = value
+  view:
+    column:
+      input value=id input=edit aria-label="Id"
+      button "Show" press=show
+      text label testId="label"
+"#
+    );
+    let html = build(&source).unwrap();
+    assert!(html.contains(".replace('+','%2B')"));
+    assert_eq!(printed(&html, "PathParameter:"), 2);
 }
 
 #[test]
@@ -1258,4 +1337,164 @@ fn boot_places_move_with_written_literals() {
     let (written, expected, _) = parts(&text);
     assert_eq!(script, written);
     assert_eq!(places(boot), places(expected));
+}
+
+#[test]
+fn list_calls_share_their_code_and_charge_the_callers_counter() {
+    let source = r#"component App:
+  state tags: string[] = []
+  state total = 0
+  action north:
+    total = total + tags.concat(tags).length
+    tags = tags.includes("north") ? tags.slice(0, 1) : tags
+  action south:
+    total = total + tags.concat(tags).length
+    tags = tags.includes("south") ? tags : tags.slice(0, 1)
+  view:
+    column:
+      button "North" press=north
+      button "South" press=south
+      text `${tags.length}:${total}`
+"#;
+    let html = build(source).unwrap();
+    for name in ["$ci", "$cs", "$cc"] {
+        assert_eq!(html.matches(&format!("function {name}(")).count(), 1);
+        let calls = html.replace(&format!("function {name}("), "");
+        assert_eq!(calls.matches(&format!("{name}($step,")).count(), 2);
+    }
+
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let scope = crate::expr::Scope {
+        turns: true,
+        ..Default::default()
+    };
+    let [north, south] =
+        [0, 1].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(&plan, false, true)
+        .unwrap();
+    crate::tests::run_js(&format!(
+        r#"{helpers}
+const assert = require('node:assert/strict');
+const north = () => {{ {north} }}, south = () => {{ {south} }};
+const writes = [], write = (i, v) => writes.push([i, v]);
+// Concatenation leaves two steps. The first match costs one, the slice one more.
+const s0 = Array(32767).fill('east'), s1 = 0, finite = x => x;
+s0[0] = 'north';
+north();
+assert.deepEqual(writes, [[1, 65534], [0, ['north']]]);
+writes.length = 0;
+s0[0] = 'east';
+s0[1] = 'north';
+s0[2] = 'south';
+assert.throws(north, /IterationLimit/);
+assert.deepEqual(writes, []);
+assert.throws(south, /IterationLimit/);
+assert.deepEqual(writes, []);"#
+    ));
+}
+
+#[test]
+fn a_route_builder_used_by_a_granted_command_is_shared() {
+    let source = ROUTE_BUILDER.replace(
+        "seen = seen.concat([address(photo, id), address(!photo, id)])",
+        "seen = seen.concat([`item ${seen.length}`])\n    copyText(address(!photo, id))",
+    );
+    assert!(build(&source).unwrap_err().contains("clipboard.write"));
+    let manifest =
+        r#"{"app":{"id":"dev.exact.books","name":"Books"},"grants":["clipboard.write"]}"#;
+    let (dir, result) = crate::tests::build_app(manifest, &source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    assert_eq!(shared(&html).len(), 1);
+    assert!(html.contains("PathParameter:"));
+}
+
+#[test]
+fn share_a_route_change_before_a_checked_push() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+type Choice = {{ resetFirst: bool, id: number }}
+fn address(id: string) -> string = path("item", id)
+fn visit(history: Router, choice: Choice, clear: bool) -> Router =
+  let start = clear ? reset(history, "/") : history
+  push(start, address(`${{choice.id}}`))
+
+component App:
+  state book = Choice(resetFirst=true, id=3)
+  state card = Choice(resetFirst=false, id=4)
+  action open:
+    nav = visit(nav, book, book.resetFirst)
+  action next:
+    nav = visit(nav, book, book.resetFirst)
+    book = card
+  view:
+    column:
+      button "Open" press=open
+      button "Next" press=next
+      text top(nav).url
+"#
+    );
+    let html = build(&source).unwrap();
+    assert_eq!(printed(&html, "PathParameter:"), 1);
+    assert_eq!(printed(&html, "routeNext(\"push\","), 1);
+    assert!(html.len() < in_place(&source).unwrap().len());
+}
+
+#[test]
+fn a_label_of_the_given_stack_is_shared() {
+    let source = r#"routes nav:
+  home "/"
+    item "/item"
+  notfound render=build
+fn label(history: Router, name: string) -> string =
+  let active = top(history)
+  let parent = stack(history).at(-2) ?? active
+  `${name}: ${parent.name} / ${active.name} (${stack(history).length})`
+
+component App:
+  state saved = nav
+  action open:
+    nav = push(nav, "/item")
+  view:
+    column:
+      button "Open" press=open
+      text label(nav, "Now") testId="now"
+      text label(saved, "Start") testId="start"
+      text label(nav, "End") testId="end"
+"#;
+    let html = build(source).unwrap();
+    assert_eq!(shared(&html).len(), 1);
+    let plain = in_place(source).unwrap();
+    assert!(html.len() < plain.len());
+    let ids = ["now", "start", "end"].map(str::to_owned);
+    let [shared, plain] = pages(&[html, plain], &ids).try_into().unwrap();
+    assert_eq!(shared, plain);
+    assert_eq!(shared["now"], "Now: home / home (1)", "{shared:?}");
+}
+
+#[test]
+fn shared_strings_in_view_and_action_are_counted_together() {
+    use super::fns::{definitions, intern_const_table};
+
+    let compiled = contract::compile("component App\n  view\n    text \"x\"\n").unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let once = intern_const_table(&plan, r#""a long string only used once in an action""#);
+    let both = intern_const_table(
+        &plan,
+        r#""a long string shared by the action and the view that pays for a binding""#,
+    );
+    let mut script =
+        format!("const view=()=>render({both});function action(){{write({once},{both},{both})}}");
+    let defs = definitions(&plan, &mut script, |_| {});
+    assert!(
+        defs.starts_with("const $k0=\"a long string shared"),
+        "{defs}"
+    );
+    assert!(!defs.contains("only used once"), "{defs}");
+    assert!(script.contains("only used once"));
 }

@@ -1,6 +1,6 @@
 //! Read the members and the cell positions of toolbars and grids from a Linux presentation.
 use super::*;
-use crate::focus_group::{boundary, Place};
+use crate::focus_group::{boundary, radio_button, Place};
 use exact_core_engine::recovery::recovery_order;
 use exact_scene::Role;
 use std::collections::HashSet;
@@ -24,11 +24,10 @@ pub(super) fn keyed(
     companion: &exact_core_engine::TerminalCompanion,
 ) -> HashSet<u32> {
     let role = |id: u32| {
-        let tag = companion.node(id).and_then(|m| m.semantic_tag.as_deref());
-        match tag {
-            Some("dialog") => Role::Dialog,
-            _ => scene.role(id).unwrap_or(Role::None),
+        if companion.modal_box(id) {
+            return Role::Dialog;
         }
+        scene.role(id).unwrap_or(Role::None)
     };
     let listens = |id: &u32| {
         let kind = scene.item(*id).and_then(|item| Kind::of(item.node.kind));
@@ -54,6 +53,16 @@ pub(super) fn member(kind: Kind) -> bool {
     )
 }
 
+pub(super) fn selected(c: &Control) -> bool {
+    use exact_scene::state;
+    let mask = if c.written == Role::Radio {
+        state::CHECKED
+    } else {
+        state::SELECTED
+    };
+    c.state & mask != 0
+}
+
 fn eligible(c: &Control) -> bool {
     c.enabled && !c.hidden && member(c.kind)
 }
@@ -62,6 +71,14 @@ fn eligible(c: &Control) -> bool {
 pub(super) type Group = crate::focus_group::Group<Target>;
 
 impl Group {
+    fn accepts(&self, role: Role, kind: Kind) -> bool {
+        if self.radio() {
+            radio_button(role, kind)
+        } else {
+            member(kind)
+        }
+    }
+
     fn candidates(
         self,
         focused: Target,
@@ -98,7 +115,7 @@ pub(super) fn read(
     selected: impl Fn(Target) -> bool,
     sides: impl Fn(Target, &Widget) -> (f64, f64),
 ) -> Group {
-    let mut group = Group::new(owner.written == Role::Grid);
+    let mut group = Group::new(owner.written);
     let mut stack = vec![(owner.widget.clone(), Place::default(), false)];
     while let Some((widget, mut place, mut hidden)) = stack.pop() {
         if widget != owner.widget {
@@ -107,10 +124,13 @@ pub(super) fn read(
                     continue;
                 }
                 hidden |= native.hidden();
-                place = place.child(target.node, native.written, selected(target), || {
-                    sides(target, &widget)
-                });
-                if member(native.kind) {
+                place = place.child(
+                    target.node,
+                    native.written,
+                    (!group.radio() || native.written == Role::Radio) && selected(target),
+                    || sides(target, &widget),
+                );
+                if group.accepts(native.written, native.kind) {
                     group.add(place, target.node, target, hidden);
                 }
             }
@@ -132,7 +152,7 @@ pub(super) fn replacements(
     }
     let owner = std::iter::successors(current.parent, |p| old.get(p)?.parent)
         .find_map(|p| old.get(&p).filter(|n| boundary(n.written)))?;
-    if !matches!(owner.written, Role::Grid | Role::Toolbar)
+    if !matches!(owner.written, Role::Grid | Role::Toolbar | Role::Radiogroup)
         || controls.iter().any(|c| c.target == focused && eligible(c))
     {
         return None;
@@ -146,20 +166,24 @@ pub(super) fn replacements(
     read(owner, &mounted(old), |_| false, sides).candidates(focused, controls)
 }
 
-/// The toolbar or grid around a control of the direct presenter.
+/// The keyboard group around a control of the direct presenter.
 #[cfg(feature = "wayland-desktop")]
 pub(super) fn owner(controls: &[Control], member_of: Target) -> Option<&Control> {
     let find = |t: Target| controls.iter().find(|c| c.target == t);
     let current = find(member_of).filter(|c| member(c.kind))?;
     std::iter::successors(current.parent, |p| find(*p)?.parent)
         .find_map(|p| find(p).filter(|c| boundary(c.written)))
-        .filter(|c| matches!(c.written, Role::Grid | Role::Toolbar))
+        .filter(|c| match c.written {
+            Role::Radiogroup => radio_button(current.written, current.kind),
+            Role::Grid | Role::Toolbar => true,
+            _ => false,
+        })
 }
 
 #[cfg(feature = "wayland-desktop")]
 pub(super) fn read_direct(controls: &[Control], owner: &Control) -> Group {
     let mut places = HashMap::from([(owner.target, (Place::default(), 0))]);
-    let mut group = Group::new(owner.written == Role::Grid);
+    let mut group = Group::new(owner.written);
     for c in controls {
         let Some((parent, origin)) = c.parent.as_ref().and_then(|p| places.get(p)) else {
             continue;
@@ -168,11 +192,11 @@ pub(super) fn read_direct(controls: &[Control], owner: &Control) -> Group {
             continue;
         }
         let x = origin + c.rect.x;
-        let selected = c.state & exact_scene::state::SELECTED != 0;
+        let selected = (!group.radio() || c.written == Role::Radio) && selected(c);
         let place = parent.child(c.target.node, c.written, selected, || {
             (x as f64, x as f64 + c.rect.w as f64)
         });
-        if member(c.kind) {
+        if group.accepts(c.written, c.kind) {
             group.add(place, c.target.node, c.target, c.hidden);
         }
         places.insert(c.target, (place, c.content_left(x)));
@@ -309,13 +333,18 @@ fn focus_outside_a_group_on_gtk() {
     let source = r#"routes nav:
   home "/":
     note "/note"
+    other "/other"
 
 component App:
   state swapped = false
+  state left = false
   state unread = false
   action hide:
     unread = true
     nav = push(nav, "/note")
+  action leave:
+    left = true
+    nav = push(nav, "/other")
   action swap:
     swapped = true
     focus("off")
@@ -325,6 +354,9 @@ component App:
       if !swapped:
         button "Swap" press=swap
       button "Off" id="off" disabled=true
+      if !left:
+        button "Leave" press=leave
+      button "Below"
 "#;
     let name = "recovery::focus_outside_a_group_on_gtk";
     in_window(name, contract::compile(source).unwrap(), async {
@@ -341,8 +373,15 @@ component App:
         press("Hide").await;
         hand.shows("Back").await;
         hand.focused("Hide").await;
-        press("Swap").await;
+        // Another page gives the focus to Back. On the same page Tab goes on from the place.
+        press("Leave").await;
         hand.focused("Back").await;
+        press("Swap").await;
+        while labelled(hand.0.upcast_ref(), "Swap").is_some() {
+            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+        }
+        hand.key("Tab").await;
+        hand.focused("Below").await;
         hand.0.close();
     });
 }

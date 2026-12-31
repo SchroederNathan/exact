@@ -50,12 +50,14 @@ fn buttons_that_dim_alike_share_one_rule() {
             .iter()
             .map(|before| {
                 let selector = before.rsplit(['}', '>']).next().unwrap();
-                let Some((_, control)) = selector.split_once(":disabled[data-exact-control=")
+                let Some((_, control)) = selector.split_once(":disabled[data-exact-control-")
                 else {
                     return 0;
                 };
                 let number = control.split_once(']').unwrap().0;
-                html.matches(&format!(" data-exact-control={number}"))
+                html.split(" data-exact-control-")
+                    .skip(1)
+                    .filter(|tail| tail.split_once([' ', '>']).unwrap().0 == number)
                     .count()
             })
             .collect();

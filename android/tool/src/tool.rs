@@ -20,6 +20,7 @@ mod build;
 mod canvas_capture;
 pub use canvas_capture::canvas_capture;
 mod show_file;
+pub(crate) use show_file::{lends_files, shares_files};
 pub use show_file::{show_file, SHOW_FILE};
 pub mod command;
 mod delivery;

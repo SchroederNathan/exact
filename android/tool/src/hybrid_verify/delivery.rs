@@ -107,7 +107,7 @@ pub(crate) fn check(apk: &Apk<'_>, tools: &dyn HybridTools) -> Result<()> {
     reject_if!(bootstrap.embedded_bundle_id != Some(id) =>
         "{BOOTSTRAP} does not identify the packaged APK; rebuild it");
     if let Some(app) = apk.app_dir {
-        let mut source = read(&app.join("delivery.json"))?;
+        let mut source = read(&contract::delivery_file(app))?;
         reject_if!(!source.linked_capabilities.is_subset(linked) =>
             "{BOOTSTRAP} lacks a capability that the app's delivery.json declares; rebuild the APK");
         source.linked_capabilities.clone_from(linked);

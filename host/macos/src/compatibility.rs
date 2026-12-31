@@ -18,7 +18,7 @@ pub(super) fn requirements(
 ) -> (bool, Value) {
     let plan = &app.plan;
     let mut required = app.select_modules(config, false).capabilities();
-    let delivery = dir.join("delivery.json").is_file();
+    let delivery = contract::delivery_file(dir).is_file();
     for (selected, binding) in [
         (app.packages.selected(), "packages"),
         (app.packages.mac_widgets.is_some(), "widgets"),

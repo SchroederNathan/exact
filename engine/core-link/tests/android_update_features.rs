@@ -180,3 +180,35 @@ fn an_unrelated_listener_does_not_link_tab_keys() {
         .replace("role=\"tab\"", "role=\"tab\" keydown=hear");
     assert!(features_of(&member).iter().any(|f| f == "--has-key-routes"));
 }
+
+#[test]
+fn only_an_inline_frame_with_navigation_needs_the_form_observer() {
+    for (view, needed) in [
+        (r#"iframe "https://example.com/""#, false),
+        (r#"iframe "https://example.com/" navigate=went"#, false),
+        (r#"iframe "data:text/html,Hello""#, false),
+        (r#"iframe "data:text/html,Hello" navigate=went"#, true),
+        (r#"iframe src=last navigate=went"#, true),
+    ] {
+        let source = format!(
+            "component App\n  state last = \"data:text/html,Hello\"\n  action went(e: FrameNavigation)\n    last = e.destination\n  view\n    {view}\n"
+        );
+        let linked = features_of(&source);
+        assert_eq!(
+            linked.iter().any(|f| f == "--has-frame-forms"),
+            needed,
+            "{view}"
+        );
+    }
+}
+
+#[test]
+fn only_a_list_that_keeps_keys_needs_pins() {
+    let list = "list virtualized=true height=40:\n        for i in range(90) key=i:\n          box height=40";
+    let plain = features(list);
+    let mut kept = features(&list.replace("height=40:", "height=40 keep-mounted=[80]:"));
+    assert!(!plain.iter().any(|q| q == "--has-list-pins"));
+    assert!(kept.iter().any(|q| q == "--has-list-pins"));
+    kept.retain(|q| q != "--has-list-pins");
+    assert_eq!(kept, plain);
+}

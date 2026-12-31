@@ -4,14 +4,20 @@ use exact_windows_api::{admit, decode, describe, encode, keeps, App, Art, Runner
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+#[path = "admit/effects.rs"]
+mod effects;
 #[path = "admit/events.rs"]
 mod events;
 #[path = "admit/fields.rs"]
 mod fields;
 #[path = "admit/iframes.rs"]
 mod iframes;
+#[path = "admit/menus.rs"]
+mod menus;
 #[path = "admit/motion.rs"]
 mod motion;
+#[path = "admit/panes.rs"]
+mod panes;
 
 fn plan(source: &str) -> Plan {
     contract::compile(source).unwrap_or_else(|e| panic!("{e}\n{source}"))
@@ -94,7 +100,7 @@ fn styled_radios_keep_their_group() {
           text label
 "#,
     );
-    assert_eq!(admit(&palette, &App::default()).unwrap(), Runner::Plain);
+    assert_eq!(admit(&palette, &App::default()).unwrap(), Runner::Standard);
 
     for row in [
         r#"row role="group" appearance="none""#,
@@ -243,6 +249,48 @@ fn a_list_of_each_style_is_accepted() {
     }
 }
 
+/// `listStyle="none"` lowers to `appearance: none`.
+#[test]
+fn a_list_can_leave_its_rows_to_the_author() {
+    for list in [
+        "list listStyle=\"none\" gap=8 height=90",
+        "list listStyle=\"none\" virtualized=true estimated-item-height=20 height=90",
+        "list listStyle=\"none\" virtualized=true keep-mounted=[4] display=\"flex\" estimated-item-width=20 height=90",
+        "list listStyle=\"none\" virtualized=true display=\"flex\" estimated-item-width=20 height=90",
+    ] {
+        let rows = "for i in range(9) key=i:\n          text `${i}` width=20 height=20";
+        let page = view(&format!("{list}:\n        {rows}"));
+        assert_eq!(refused(&page), "", "{list}");
+        assert_eq!(
+            admit(&page, &App::default()).unwrap(),
+            Runner::Plain,
+            "{list}"
+        );
+    }
+    for other in ["column appearance=\"none\"", "row appearance=\"none\""] {
+        let refusals = admit(&view(other), &App::default()).unwrap_err();
+        assert!(refusals[0].message.contains("does not draw `appearance`"));
+        assert_eq!(refusals[0].sites.len(), 1, "{other}");
+    }
+}
+
+#[test]
+fn a_list_that_keeps_the_edited_row_uses_the_field_runner() {
+    let page = plan(
+        r#"component App:
+  state editing = -1
+  action write(id: number, value: string):
+    editing = id
+  view:
+    list virtualized=true keep-mounted=[editing] height=320:
+      for id in range(100) key=id:
+        row height=40:
+          input input=write(id) aria-label=`Field ${id + 1}` placeholder="Note"
+"#,
+    );
+    assert_eq!(admit(&page, &App::default()).unwrap(), Runner::Standard);
+}
+
 #[test]
 fn only_a_slider_takes_suggestions() {
     let input = |attributes: &str| {
@@ -384,6 +432,18 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
             r#"image "symbol:star" -exact-symbol-scale="small""#,
             "Remove `-exact-symbol-scale`",
         ),
+        (
+            "box -exact-animation-start-time=500",
+            "Remove `-exact-animation-start-time`",
+        ),
+        (
+            r#"image "symbol:star" -exact-symbol-variable-value-mode="draw""#,
+            "Remove `-exact-symbol-variable-value-mode`",
+        ),
+        (
+            r#"image "symbol:star" -exact-symbol-color-rendering-mode="gradient""#,
+            "Remove `-exact-symbol-color-rendering-mode`",
+        ),
         (r#"box translate="1px 2px 3px""#, "Remove the third length"),
         ("text \"Photo\" rotate=\"x 5deg\"", "Remove `rotate`"),
         (
@@ -522,21 +582,6 @@ fn seeded_hover_press_and_links_work_inside_a_paragraph() {
         ));
         admit(&page, &App::default()).unwrap();
     }
-}
-
-#[test]
-fn decimal_binding_names_the_missing_blur_and_a_working_draft() {
-    let source = r#"component App:
-  state speed = 1.25
-  view:
-    input bind=speed inputmode="decimal" aria-label="Speed"
-"#;
-    let why = refused(&plan(source));
-    for word in ["`blur`", "`bind`", "decimal", "string", "`parseNumber`"] {
-        assert!(why.contains(word), "{why}");
-    }
-    let draft = plan(&source.replace("1.25", r#""1.25""#));
-    admit(&draft, &App::default()).unwrap();
 }
 
 #[test]
@@ -732,6 +777,21 @@ fn seeded_an_app_name_is_always_a_safe_file_name() {
 }
 
 #[test]
+fn split_width_belongs_to_the_keyed_pane_of_a_split_route() {
+    let source = include_str!("../../../linux/tests/split-live.contract");
+    assert_eq!(refused(&plan(source)), "");
+    let fixed = source.replace("navigationSplit=pane", "navigationSplit=280");
+    assert_eq!(refused(&plan(&fixed)), "");
+    let single = fixed.replace(" split width=320 minWidth=600", "");
+    assert!(refused(&plan(&single)).contains("Without a split route"));
+    let misplaced = fixed.replace(
+        "main navigationKey",
+        "main navigationSplit=280 navigationKey",
+    );
+    assert!(refused(&plan(&misplaced)).contains("keyed pane"));
+}
+
+#[test]
 fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
     let using = |call: &str| {
         refused(&plan(&format!(
@@ -745,6 +805,7 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
         admit(&plan(&page), &App::default()).unwrap()
     };
     for call in [
+        "haptic(\"success\")",
         "focus(\"a\")",
         "scrollBy(0, 40)",
         "scrollBy(\"a\", 0, 40)",
@@ -761,11 +822,21 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
     ] {
         assert_eq!(runner(call), Runner::Standard, "{call}");
     }
-    let row = using("scrollIntoView(\"rows\", 4, block=\"nearest\")");
-    assert_eq!(
-        row,
-        "Windows does not run `scrollIntoView` with these arguments yet."
-    );
+    // Only the standard program looks up a row by its key.
+    for (call, runner) in [
+        ("scrollIntoView(\"rows\")", Runner::Plain),
+        ("scrollIntoView(\"rows\", 4)", Runner::Standard),
+    ] {
+        let page = format!("component App:\n  action go:\n    {call}\n  view:\n    column:\n      button press=go:\n        text \"Go\"\n      list virtualized=true id=\"rows\" height=80:\n        for i in range(9) key=i:\n          text `${{i}}` height=20\n");
+        let page = plan(&page);
+        assert_eq!(admit(&page, &App::default()).unwrap(), runner, "{call}");
+    }
+    for call in [
+        "scrollIntoView(\"rows\", 4)",
+        "scrollIntoView(\"rows\", 4, block=\"nearest\", offset=8)",
+    ] {
+        assert_eq!(using(call), "", "{call}");
+    }
     let then = "scrollIntoView(\"a\", then=seen)\n  action seen(result: string):\n    focus(\"a\")";
     assert_eq!(
         using(then),
@@ -776,8 +847,7 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
         element,
         "Windows does not run `requestFullscreen` with these arguments yet."
     );
-    let motion = using("motion(transition=\"none\")");
-    assert!(motion.contains("bind `transition` to a state"), "{motion}");
+    assert_eq!(using("motion(transition=\"none\")"), "");
     let ended = using("motion(\"a\", then=seen)\n  action seen:\n    focus(\"a\")");
     assert_eq!(ended, "");
     // Nobody could bring back the window of an app that does not keep running.
@@ -789,19 +859,42 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
         app,
         "Windows does not run `reload` with these arguments yet."
     );
-    let picker = refused(&plan(
-        r#"component App:
-  action choose:
-    showPicker("docs")
-  view:
-    column:
-      button "Import" press=choose
-      input id="docs" type="file" aria-label="Documents"
-"#,
-    ));
-    assert!(picker.contains("command.showPicker"), "{picker}");
     let zoom = using("setPageZoom(1.5)");
     assert_eq!(zoom, "Windows does not run the command `setPageZoom` yet.");
+}
+
+#[test]
+fn show_picker_opens_a_file_input_a_shown_colour_or_a_shown_select() {
+    let page = |id: &str, hidden: &str| {
+        plan(&format!(
+            r##"component App:
+  action choose:
+    showPicker("{id}")
+  view:
+    column:
+      button "Choose" press=choose
+      input id="docs" type="file" {hidden} aria-label="Documents"
+      input id="tint" type="color" value="#123456" {hidden} aria-label="Tint"
+      select id="kind" value="a" {hidden} aria-label="Kind":
+        option "A" value="a"
+"##
+        ))
+    };
+    for id in ["docs", "tint", "kind"] {
+        let runner = admit(&page(id, ""), &App::default());
+        assert_eq!(runner.unwrap(), Runner::Standard, "{id}");
+        let hidden = page(id, "display=\"none\"");
+        if id == "docs" {
+            let runner = admit(&hidden, &App::default());
+            assert_eq!(runner.unwrap(), Runner::Standard);
+        } else {
+            let message = refused(&hidden);
+            assert!(message.contains("`display=\"none\"`"), "{message}");
+        }
+    }
+    // A computed id needs a control on the page that opens.
+    let hidden = plan("component App:\n  state more = false\n  action choose:\n    showPicker(more ? \"a\" : \"b\")\n  view:\n    column:\n      button \"Choose\" press=choose\n      input id=\"a\" type=\"color\" value=\"#123456\" display=\"none\" aria-label=\"A\"\n      input id=\"b\" type=\"color\" value=\"#123456\" display=\"none\" aria-label=\"B\"\n");
+    assert!(refused(&hidden).contains("`display=\"none\"`"));
 }
 
 /// The plain program names few of the characters that a person types.
@@ -1067,7 +1160,9 @@ fn a_canvas_needs_its_own_drawer() {
     let app = r#"{"app": {"id": "a.b"}, "surfaces": {"meter": "meter_view::Meter"}}"#;
     std::fs::write(dir.path().join("app.json"), app).unwrap();
     let app = describe(dir.path(), false).unwrap();
-    let canvas = view(r#"canvas surface=meter() width=320 height=200 aria-label="Surface""#);
+    let canvas = view(
+        r#"canvas surface=meter(ink=color("AccentColor")) width=320 height=200 aria-label="Surface""#,
+    );
     assert_eq!(admit(&canvas, &app).unwrap(), Runner::Standard);
     assert!(refused(&canvas).contains("meter"));
     let keyboard = |mode| {
@@ -1130,11 +1225,11 @@ fn seeded_a_hint_is_text_that_a_button_names() {
         (&format!("{text} tabindex=0"), "`tabindex`"),
         (
             &format!("{text}\n      text \"Other\" id=\"other\" popover=\"hint\""),
-            "a popover only as a menu",
+            "give a panel an `id`",
         ),
         (
             &format!("{text}\n      button \"Icon\" -exact-menu=\"status\" popovertarget=\"tip\""),
-            "a popover only as a menu",
+            "give a panel an `id`",
         ),
     ] {
         let refused = refused(&page(hint));
@@ -1222,208 +1317,6 @@ fn seeded_only_a_get_or_a_post_loads_a_page() {
         admit(&source(patch, write), &app).unwrap(),
         Runner::Standard
     );
-}
-
-/// A placed button opens its menu from the notification area.
-#[test]
-fn seeded_a_status_item_is_accepted_with_its_menu_alone() {
-    const PAGE: &str = r#"component App:
-  action hide:
-    hideWindow()
-  view:
-    column -exact-menu-remove="status-quit":
-      button -exact-menu="status" aria-label="Tools" title="Tools" popovertarget="tools" press=hide:
-        image "symbol:star"
-      column id="tools" popover="auto" role="menu":
-        button press=hide popovertarget="tools" popovertargetaction="hide":
-          text "Hide"
-        hr
-"#;
-    let app = App::default();
-    let accepted = plan(PAGE);
-    assert_eq!(admit(&accepted, &app).unwrap(), Runner::Standard);
-    // A second start has to find the hidden window.
-    assert!(keeps(&app, &accepted));
-    for (from, to, reason) in [
-        ("\"status\" aria", "\"file\" aria", "only for a button with"),
-        ("-exact-menu=\"status\" ", "", "only for a button with"),
-        (
-            "popovertarget=\"tools\" press",
-            "press",
-            "opens a popover only as a menu",
-        ),
-        (
-            "role=\"menu\"",
-            "role=\"dialog\"",
-            "opens a popover only as a menu",
-        ),
-        (
-            "popovertarget=\"tools\" popovertargetaction=\"hide\"",
-            "popovertarget=\"tools\"",
-            "opens a popover only as a menu",
-        ),
-    ] {
-        assert!(PAGE.contains(from), "{from}");
-        let message = refused(&plan(&PAGE.replace(from, to)));
-        assert!(message.contains(reason), "{to}: {message}");
-    }
-}
-
-/// A button in the page opens a menu of buttons and lines at the button or at a named box.
-#[test]
-fn seeded_a_button_in_the_page_opens_a_menu_of_the_system() {
-    const PAGE: &str = r#"component App:
-  state result = "ready"
-  state low = true
-  action save:
-    result = "saved"
-  view:
-    column gap=12:
-      row anchor-name="--field" gap=8:
-        text "Report.pdf"
-        button "Actions" popovertarget="actions"
-      column id="actions" popover="auto" role="menu" position-anchor="--field" position-area="block-end span-inline-end":
-        button "Save" press=save popovertarget="actions" popovertargetaction="hide"
-        hr
-        button "Pin" role="menuitemcheckbox" press=save aria-checked=low disabled=low
-      text result
-"#;
-    assert_eq!(
-        admit(&plan(PAGE), &App::default()).unwrap(),
-        Runner::Standard
-    );
-    let row = "button \"Save\" press=save";
-    for (from, to, reason) in [
-        (
-            "role=\"menu\"",
-            "role=\"dialog\"",
-            "opens a popover only as a menu",
-        ),
-        (
-            "popover=\"auto\"",
-            "popover=\"manual\"",
-            "opens a popover only as a menu",
-        ),
-        (
-            "hr",
-            "input aria-label=\"Name\"",
-            "only buttons and `hr` lines",
-        ),
-        ("hr", "text \"Recent\"", "only buttons and `hr` lines"),
-        (
-            "hr",
-            "link \"Help\" href=\"https://example.test\"",
-            "only buttons and `hr` lines",
-        ),
-        (
-            row,
-            "button \"Save\" press=save:\n          image \"symbol:star\"\n        button \"More\"",
-            "only buttons and `hr` lines",
-        ),
-        (
-            "popovertargetaction=\"hide\"",
-            "popovertargetaction=\"show\"",
-            "opens a popover only as a menu",
-        ),
-        (
-            "\"block-end span-inline-end\"",
-            "(low ? \"top\" : \"bottom\")",
-            "a literal `position-area`",
-        ),
-        (
-            "button \"Actions\"",
-            "button \"Actions\" -exact-menu=\"status\"",
-            "Remove `position-anchor`",
-        ),
-        (
-            "text result",
-            "button \"Icon\" -exact-menu=\"status\" popovertarget=\"actions\"",
-            "of its own",
-        ),
-    ] {
-        assert!(PAGE.contains(from), "{from}");
-        let message = refused(&plan(&PAGE.replacen(from, to, 1)));
-        assert!(message.contains(reason), "{to}: {message}");
-    }
-}
-
-/// A menu inside another menu would add its rows to the outer one.
-#[test]
-fn seeded_a_menu_inside_a_menu_is_refused() {
-    let page = |icon: &str, inner: &str| {
-        plan(&format!(
-            r#"component App:
-  view:
-    column:
-      button "Actions" popovertarget="outer"{icon}
-      button "More" popovertarget="inner"
-      column id="outer" popover="auto" role="menu":
-        button "Save"
-{inner}"#
-        ))
-    };
-    let menu = "column id=\"inner\" popover=\"auto\" role=\"menu\":\n";
-    let beside = format!("      {menu}        button \"Rename\"\n");
-    let inside = format!("        {menu}          button \"Rename\"\n");
-    for icon in ["", " -exact-menu=\"status\""] {
-        let result = admit(&page(icon, &beside), &App::default());
-        assert_eq!(result.unwrap(), Runner::Standard);
-        let message = refused(&page(icon, &inside));
-        assert!(
-            message.contains("a menu inside a menu"),
-            "{icon}: {message}"
-        );
-    }
-}
-
-/// A literal name can be the one that a menu computes.
-#[test]
-fn seeded_a_button_can_name_a_menu_with_a_computed_id() {
-    let page = |id: &str| {
-        plan(&format!(
-            r#"component App:
-  state name = "actions"
-  view:
-    column:
-      button "Actions" popovertarget="actions"
-      column id={id} popover="auto" role="menu":
-        button "Save"
-"#
-        ))
-    };
-    let result = admit(&page("name"), &App::default());
-    assert_eq!(result.unwrap(), Runner::Standard);
-    assert!(refused(&page("\"other\"")).contains("a popover only as a menu"));
-}
-
-/// The plain program has no menu bar, and no program receives the Windows key.
-#[test]
-fn seeded_a_menu_bar_needs_the_standard_program_and_keys_that_windows_sends() {
-    let app = App::default();
-    let page = |attributes: &str| {
-        let source = format!(
-            "component App:\n  state n = 0\n  action go:\n    n = 1\n  view:\n    column -exact-menu-keys=\"close-window=none\":\n      button \"Go\" {attributes} press=go\n"
-        );
-        plan(&source)
-    };
-    for (attributes, runner) in [
-        ("", Runner::Plain),
-        ("-exact-menu=\"file separator\"", Runner::Standard),
-        ("-exact-menu=\"menu(Tools)\"", Runner::Standard),
-        ("aria-keyshortcuts=\"Meta+S Control+S\"", Runner::Standard),
-        ("aria-keyshortcuts=\"Alt+ArrowLeft\"", Runner::Standard),
-    ] {
-        assert_eq!(admit(&page(attributes), &app).unwrap(), runner);
-    }
-    for keys in [
-        "\"Meta+S\"",
-        "\"Alt+S\"",
-        "\"F10\"",
-        "(n == 0 ? \"Control+S\" : \"Meta+S\")",
-    ] {
-        let message = refused(&page(&format!("aria-keyshortcuts={keys}")));
-        assert!(message.contains("Write `Mod`"), "{message}");
-    }
 }
 
 #[test]
@@ -1526,20 +1419,28 @@ fn cursor_needs_a_window_target() {
         "text:\n        text \"run\" cursor=\"move\"",
     ];
     let reason = "pointer target for `cursor`";
+    assert_eq!(
+        targets.map(|body| refused(&view(body)).contains(reason)),
+        [true; 2]
+    );
     let mut app = App::default();
     app.uniform = true;
-    let uniform = admit(&view(r#"box cursor="move""#), &app)
-        .err()
-        .unwrap_or_default()
-        .iter()
-        .any(|r| r.message.contains(reason));
-    assert_eq!(
-        (
-            targets.map(|body| refused(&view(body)).contains(reason)),
-            uniform
-        ),
-        ([true; 2], true)
-    );
+    let uniform = admit(&view(r#"button "Go" cursor="move""#), &app);
+    assert_eq!(uniform.unwrap(), Runner::Standard);
+}
+
+#[test]
+fn only_the_pointer_form_of_hover_needs_the_standard_program() {
+    for (arg, runner) in [
+        ("", Runner::Plain),
+        (", e: HoverEvent", Runner::Plain),
+        (", e: PointerEvent", Runner::Standard),
+    ] {
+        let page = plan(&format!(
+            "component App:\n  state on = false\n  action over(inside: bool{arg}):\n    on = inside\n  view:\n    box width=80 height=80 hover=over\n"
+        ));
+        assert_eq!(admit(&page, &App::default()).unwrap(), runner);
+    }
 }
 
 #[test]
@@ -1553,4 +1454,23 @@ fn seeded_cursor_rejects_an_unknown_literal_or_choice_in_a_package() {
         p.strings.set(index, "bad");
         assert!(refused(&p).contains("cursor"), "{value}");
     }
+}
+
+#[test]
+fn seeded_only_a_virtualized_list_follows_its_end() {
+    let refused = |element: &str| {
+        refused(&view(&format!(
+            "{element} width=300 height=200:\n        for i in range(9) key=i:\n          text `Row ${{i}}` width=200"
+        )))
+    };
+    for element in [
+        r#"list virtualized=true estimated-item-height=20 scroll-start="end" scrollFollowEnd=true"#,
+        r#"list virtualized=true estimated-item-height=20 scrollFollowEnd=false"#,
+        r#"scroll overflow-x="scroll" overflow-y="hidden" scroll-start="end""#,
+        "scroll scrollFollowEnd=false",
+    ] {
+        assert_eq!(refused(element), "", "{element}");
+    }
+    let message = refused("scroll scrollFollowEnd=true");
+    assert!(message.contains("list virtualized=true"), "{message}");
 }

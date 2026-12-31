@@ -219,7 +219,7 @@ fn seeded_device_signing_is_explicit_and_private() {
         "--release",
         "--plan",
         "--sdk simulator",
-        "--profile app-drop",
+        "--profile enterprise",
         "--store-input archive",
         "--expect digest",
         "--sign-identity private-duplicate",

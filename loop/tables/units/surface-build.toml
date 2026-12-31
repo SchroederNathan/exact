@@ -4,7 +4,15 @@ gate = false
 
 package = "exact-surface-build"
 
-paths = ["apple/tool/src/build/surface.rs", "apple/tool/src/build/surface_tests.rs", "gpu/bake", "gpu/surface"]
+paths = [
+    "apple/tool/src/build/surface.rs",
+    "apple/tool/src/build/surface_tests.rs",
+    "apple/tool/tests/SurfaceColour.swift",
+    "apple/tool/tests/fixtures/surface_asset.rs",
+    "apple/tool/tests/fixtures/widget-bundle/ios/Widgets/Assets.xcassets",
+    "gpu/bake",
+    "gpu/surface",
+]
 
 builds = "The tests compile a shader baker against temporary app crates."
 exclusive = ["build-directory"]

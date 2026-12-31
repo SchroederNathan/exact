@@ -30,9 +30,204 @@ pub fn word(text: &str) -> Option<bool> {
     (hidden || ["visible", "initial"].iter().any(is)).then_some(!hidden)
 }
 
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn timing(value: &exact_plan::Value) -> Option<[f64; 2]> {
+    let text = crate::presentation::transition_text(value)?;
+    let list = exact_motion::Transitions::parse(text).ok()?;
+    let t = list.matching(exact_motion::Property::Visibility)?;
+    t.starts().then_some([ms(t.delay), ms(t.duration)])
+}
+
+#[cfg(not(exact_core_no_std))]
+fn ms(seconds: f64) -> f64 {
+    // Undo the parser's seconds conversion without moving a whole-millisecond
+    // deadline one floating-point step past the corresponding clock tick.
+
+    let value = seconds * 1000.;
+    let nearest = value.round();
+    if (value - nearest).abs() <= 2. * f64::EPSILON * value.abs() {
+        nearest
+    } else {
+        value
+    }
+}
+
+#[cfg(exact_core_no_std)]
+pub(crate) fn timed_binding(_: &Plan, _: &BindingsRow) -> bool {
+    false
+}
+
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn timed_binding(p: &Plan, b: &BindingsRow) -> bool {
+    b.is_style(StyleId::Transition)
+        && crate::binding_closed_values(p, b, |v| timing(&v).is_none().then_some(())).is_none()
+}
+
+pub(crate) fn timed_list(p: &Plan, node: &NodesRow) -> Option<BindingsRow> {
+    node_bindings(p, node)
+        .rfind(|b| b.is_style(StyleId::Transition))
+        .filter(|b| timed_binding(p, b))
+}
+
+#[cfg(not(exact_core_no_std))]
+/// Delay and duration in milliseconds for a single filled hide from mount.
+pub fn fade(p: &Plan, b: &BindingsRow) -> Option<f64> {
+    use exact_motion::{Direction, Easing, FillMode, Property};
+    if !cfg!(exact_visibility_keyframes) || !b.is_style(StyleId::Animation) {
+        return None;
+    }
+    let value = crate::literal_value(p, b)?;
+    let list = crate::named_animations(p, value.as_str()?)?;
+    let [a] = list.0.as_slice() else { return None };
+    let [start, end] = &*a.keyframes.0 else {
+        return None;
+    };
+    let shows = |f: &exact_motion::animation::Keyframe| {
+        f.values
+            .iter()
+            .find(|(k, _)| *k == Property::Visibility)
+            .map(|(_, v)| v.x > 0.)
+    };
+    if a.paused
+        || a.iterations != 1.
+        || a.direction != Direction::Normal
+        || a.fill != FillMode::Both
+        || a.duration <= 0.
+        || a.delay < 0.
+        || !matches!(
+            a.easing,
+            Easing::Linear | Easing::Ease | Easing::EaseIn | Easing::EaseOut | Easing::EaseInOut
+        )
+        || start.offset != 0.
+        || end.offset != 1.
+        || start.easing.is_some()
+        || shows(start) != Some(true)
+        || shows(end) != Some(false)
+        || a.keyframes.0.iter().any(|f| {
+            f.transform.is_some()
+                || f.values
+                    .iter()
+                    .any(|(k, _)| !matches!(k, Property::Opacity | Property::Visibility))
+        })
+    {
+        return None;
+    }
+    Some(ms(a.delay) + ms(a.duration))
+}
+
+#[cfg(exact_core_no_std)]
+pub fn fade(_: &Plan, _: &BindingsRow) -> Option<f64> {
+    None
+}
+
+pub fn fades(p: &Plan) -> bool {
+    cfg!(exact_visibility_keyframes)
+        && !p.keyframes.is_empty()
+        && p.bindings.unique_iter().any(|b| fade(p, &b).is_some())
+}
+
+pub(crate) fn owns_fade(p: &Plan, node: &NodesRow) -> bool {
+    !awaited(p, node)
+        && node_bindings(p, node).all(|b| {
+            !b.is_style(StyleId::AnimationTimeline)
+                && !b.is_style(StyleId::AnimationStartTime)
+                && !b.is_style(StyleId::ExitAnimation)
+                && !b.is_style(StyleId::Transition)
+                && !declaration(&b)
+        })
+        && node_bindings(p, node)
+            .filter(|b| b.is_style(StyleId::Animation))
+            .count()
+            == 1
+}
+
+pub fn timed(p: &Plan) -> bool {
+    fades(p) || p.nodes.iter().any(|n| timed_list(p, &n).is_some())
+}
+
+pub(crate) fn changing_panel(p: &Plan, node: &NodesRow) -> Option<BindingsRow> {
+    node_bindings(p, node)
+        .any(|b| declaration(&b) && crate::literal_value(p, &b).is_none())
+        .then(|| timed_list(p, node))?
+}
+
+pub fn has_changing_panel(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| changing_panel(p, &n).is_some())
+}
+
+/// A hidden layer keeps the transform from which its next transition starts.
+pub fn keeps_transform(p: &Plan, declaration: u32) -> bool {
+    cfg!(exact_visibility_motion) && timed_list(p, &p.node(NodesId(declaration))).is_some()
+}
+
+#[cfg(exact_core_no_std)]
+fn awaited(_: &Plan, _: &NodesRow) -> bool {
+    false
+}
+
+// Apple completion groups watch layer animations. A scene deadline cannot
+// complete a ticket, so allow only waits known to name a different element.
+#[cfg(not(exact_core_no_std))]
+fn awaited(p: &Plan, node: &NodesRow) -> bool {
+    let Some(id) = node_bindings(p, node).rfind(|b| b.is_prop(PropId::Id)) else {
+        return false;
+    };
+    if !crate::uses_motion_results(p) {
+        return false;
+    }
+    let name = id.direct_text(p);
+    let mut waits = false;
+    p.each_code(&mut |code| {
+        use exact_plan::{Opcode, StrId};
+        let mut literal = None;
+        let mut joins = alloc::collections::BTreeSet::new();
+        for op in exact_plan::bytecode::instructions(&p.code_at(code)).flatten() {
+            if matches!(
+                op.op,
+                Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone
+            ) {
+                joins.insert(op.args[0] as usize);
+            }
+            if op.op == Opcode::Command
+                && p.str(StrId(op.args[0] as u32))
+                    .starts_with(exact_plan::MOTION_THEN)
+            {
+                waits |= op.args[1] != 1
+                    || joins.contains(&op.pc)
+                    || literal.is_none()
+                    || name.is_none()
+                    || literal == name;
+            }
+            literal = (op.op == Opcode::Str).then(|| p.str(StrId(op.args[0] as u32)));
+        }
+    });
+    waits
+}
+
+/// A timed change needs one known target on a box the scene can hide.
+pub fn apple_transition(
+    p: &Plan,
+    node: &NodesRow,
+    binding: &BindingsRow,
+    projected: impl FnOnce() -> bool,
+) -> bool {
+    if !cfg!(exact_visibility_motion)
+        || !binding.is_style(StyleId::Transition)
+        || timed_list(p, node).is_none_or(|b| b.expr != binding.expr)
+    {
+        return true;
+    }
+    let mut own = node_bindings(p, node).filter(declaration);
+    own.next().is_some_and(|v| {
+        crate::binding_closed_values(p, &v, |value| word(value.as_str()?).map(|_| ())).is_some()
+    }) && own.next().is_none()
+        && projected()
+        && !awaited(p, node)
+}
+
 /// Whether any binding of the plan sets it.
 pub fn declared(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| declaration(&b))
+    p.bindings.unique_iter().any(|b| declaration(&b))
 }
 
 /// Scene projection of an admitted declaration. Admission checked the value and its owner.
@@ -150,6 +345,70 @@ pub fn passive_hidden_text(p: &Plan, n: &NodesRow) -> bool {
 }
 
 impl<'p, const SELECT: u32> crate::Mounts<'p, SELECT> {
+    /// A hidden box becomes an empty scene box. A platform surface that owns
+    /// content outside the box must stay mounted under its own presenter's rules.
+    pub fn apple_visibility(&self, uikit: bool) -> impl Fn(NodesId) -> bool + use<'_, 'p, SELECT> {
+        let p = self.plan;
+        let ancestors =
+            |node: &NodesRow| self.ancestors_until(node.parent, node.arm, None, |_, _, _| false);
+        let bar = |b: &BindingsRow| {
+            b.is_prop(PropId::ToolbarPlacement)
+                || b.is_prop(PropId::SemanticTag) && b.direct_text(p) == Some("header")
+        };
+        let outside = move |n: &NodesRow| {
+            !crate::sites::button(p, n)
+                && !matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::View | NodeType::Text | NodeType::Pressable | NodeType::Image)
+                )
+                || node_bindings(p, n).any(|b| {
+                    b.is_prop(PropId::Popover)
+                        || b.is_prop(PropId::NavigationKey)
+                        || b.is_prop(PropId::NavigationScroll)
+                        || b.is_prop(PropId::MenuPlacement)
+                        || b.is_prop(PropId::SemanticTag) && b.direct_text(p) == Some("dialog")
+                })
+        };
+        #[derive(Clone, Default)]
+        struct Surface {
+            bar: bool,
+            contains_native: bool,
+        }
+        let surfaces = LazyCell::new(move || {
+            let mut sites = vec![Surface::default(); p.nodes.len()];
+            // AppKit only replaces sidebar tabs, already covered by toolbarPlacement.
+            if uikit && SELECT & crate::TABS != 0 {
+                crate::visit_native_tab_bars(
+                    p,
+                    true,
+                    |_| true,
+                    |id, _| sites[id.0 as usize].bar = true,
+                );
+            }
+            for (i, n) in p.nodes.iter().enumerate() {
+                sites[i].bar |= node_bindings(p, &n).any(|b| bar(&b));
+                if sites[i].bar || outside(&n) {
+                    sites[i].contains_native = true;
+                    for id in ancestors(&n) {
+                        sites[id.0 as usize].contains_native = true;
+                    }
+                }
+            }
+            sites
+        });
+        move |id| {
+            let node = p.node(id);
+            !surfaces[id.0 as usize].contains_native
+                && self.independent(&node)
+                && ancestors(&node).into_iter().all(|parent| {
+                    let n = p.node(parent);
+                    !surfaces[parent.0 as usize].bar
+                        && !crate::sites::button(p, &n)
+                        && n.node_type != NodeType::Pressable as u8
+                })
+        }
+    }
+
     /// A native caption or paragraph may draw its descendants as a single string.
     /// `leaf` answers whether an element holds nothing.
     pub fn hidden_content<'a>(

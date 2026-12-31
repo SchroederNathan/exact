@@ -283,7 +283,8 @@ export function signOutCases({backend, openTab, install, until, text, pressed, h
         headers: {'Exact-Login': 'none', 'Cache-Control': 'no-store'}, json: {state, subject: '', error},
       }), {times: 1});
       await tab.evaluate(() => notices.length = 0);
-      await pressed(tab, 'sign-out');
+      // The observer cancels any attempted navigation. Wait for the session notice.
+      await tab.getByTestId('sign-out').click({noWaitAfter: true});
       await tab.waitForFunction(() => notices.includes(true));
       await stayed(tab, 'continued without explicit sign-out');
     }

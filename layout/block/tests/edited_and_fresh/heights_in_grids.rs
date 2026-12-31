@@ -205,7 +205,8 @@ fn what_follows_the_height_of_an_item_is_laid_out_at_the_height_of_its_row() {
 }
 
 /// Each further grid adds as much to the first layout and to a resize as it does where nothing in
-/// the item has a percentage. A percentage in the item refers to a box in it.
+/// the item has a percentage. A percentage in the item refers to a box in it. The general solver
+/// takes the resize in both, as each grid has more than four items and no columns of its own.
 #[test]
 fn an_item_as_high_as_its_row_is_laid_out_once() {
     let work = |around: Display, height: LengthValue, depth: usize| {
@@ -213,7 +214,9 @@ fn an_item_as_high_as_its_row_is_laid_out_once() {
         let item = node(style(Display::Block), vec![part]);
         let mut inside = node(style(around), vec![item, fixed(px(20.), 60.)]);
         for _ in 0..depth {
-            inside = node(style(Display::Grid), vec![node(column(), vec![inside])]);
+            let mut items = vec![node(column(), vec![inside])];
+            items.extend((0..4).map(|_| high(0.)));
+            inside = node(style(Display::Grid), items);
         }
         let narrower = [Edit::Style(0, page(290.))];
         assert_fresh(node(page(300.), vec![inside]), &narrower)[0].clone()
@@ -265,7 +268,7 @@ fn an_item_that_stands_is_found_when_its_grid_is_laid_out_again() {
 
 /// An edit in a card after a resize costs as much for each further card as where no box in the
 /// cards has a percentage height. Here the percentage refers to a box in the card. The general
-/// solver takes the edit, as the grid has no columns of its own.
+/// solver takes the edit, as the grid has more than four cards and no columns of its own.
 #[test]
 fn an_edit_after_a_resize_lays_out_no_other_card() {
     let work = |height: LengthValue, cards: usize| {
@@ -283,7 +286,7 @@ fn an_edit_after_a_resize_lays_out_no_other_card() {
         assert_fresh(root, &edits)[0].clone()
     };
     let added = |height: LengthValue| {
-        let [more, less] = [8, 4].map(|cards| work(height.clone(), cards));
+        let [more, less] = [12, 8].map(|cards| work(height.clone(), cards));
         more[2] - less[2]
     };
     assert_eq!(added(HALF), added(LengthValue::Auto));

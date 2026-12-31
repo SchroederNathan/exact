@@ -3,6 +3,9 @@
 use exact_macos::build::{emit_links, SelectedPlan};
 use std::{fs, process::Command};
 
+#[path = "../../../apple/tool/tests/fixtures/surface_asset.rs"]
+mod surface_asset;
+
 /// A function that the host's build writes.
 fn hook<'a>(links: &'a str, name: &str) -> &'a str {
     let from = &links[links.find(&format!("@MainActor func {name}")).unwrap()..];
@@ -14,6 +17,7 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
     let mut plan = SelectedPlan::default();
     (plan.worlds, plan.surfaces, plan.shaders) = (true, true, true);
     plan.surface_colours = true;
+    plan.surface_platform = true;
     plan.scene_admission = true;
     let links = emit_links(&plan).1;
     let (_, members) = links
@@ -43,13 +47,20 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
     .concat();
     let start = links.find("extension SurfaceView {").unwrap();
     let appearance_hook = &links[start..][..links[start..].find("\n}\n").unwrap() + 3];
+    let (panes, platform) = include_str!("SurfacePanes.swift")
+        .split_once("// Platform colours")
+        .unwrap();
     let source = [
         appearance_hook,
         include_str!("../../../apple/surface/swift/SurfaceView.swift"),
         include_str!("../../../apple/surface/swift/MouseReader.swift"),
         &hooks.map(|name| hook(&links, name)).concat(),
-        include_str!("SurfacePanes.swift"),
+        panes,
         "extension SessionView {",
+        between(
+            "  func answerMotion",
+            "}\n\nextension SessionView {\n  override func flagsChanged",
+        ),
         picture,
         "}",
     ]
@@ -66,6 +77,11 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
     let variants = [
         ("Whole", "", ""),
         ("NoAppearance", appearance_hook, ""),
+        (
+            "NoNotification",
+            "center.addObserver(self,",
+            "// center.addObserver(self,",
+        ),
         (
             "LightOnly",
             "let dark = macAppearanceIsDark(drawing)",
@@ -96,6 +112,17 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
             "wv.sendCommand(msg)",
             "wv.sendCommand(msg); break",
         ),
+        (
+            "AnswersOneAsk",
+            "while exact_session_motion_target",
+            "if exact_session_motion_target",
+        ),
+        (
+            "AnswersUnready",
+            "ready = exact_world_gamepad_ready(handle, &enabled)",
+            "ready = true",
+        ),
+        ("KeepsTheAnswer", "self?.take()", "_ = self"),
         (
             "AnyNumber",
             "running < Self.most",
@@ -157,6 +184,9 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
     for (name, from, to) in variants {
         assert!(source.contains(from), "{from}");
         let mut seeded = source.replacen(from, to, 1);
+        if matches!(name, "Whole" | "NoNotification") {
+            seeded.push_str(platform);
+        }
         // UIKit relies on ancestor clipping alone. Exercise it without AppKit's visibleRect.
         if name == "DrawOutside" {
             seeded = seeded.replace("view.bounds.intersects(view.visibleRect)", "true");
@@ -168,10 +198,17 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
             "SessionView",
             "MacWorldView",
         ];
-        for word in own.into_iter().chain(hooks).chain(["panesAreApart"]) {
+        for word in own
+            .into_iter()
+            .chain(hooks)
+            .chain(["panesAreApart", "platformInPane"])
+        {
             seeded = seeded.replace(word, &format!("{word}{name}"));
         }
         add(name, &seeded);
+        if name == "NoNotification" {
+            continue;
+        }
         let right = matches!(name, "Whole" | "UIKitClipping");
         runs += &format!("  precondition(panesAreApart{name}() == {right}, \"{name}\")\n");
     }
@@ -182,10 +219,19 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
         "SurfacePanesC",
         &format!("{}\n{appearance}", include_str!("SurfacePanesC.swift")),
     );
-    add("main", &(runs + "}\n"));
-    let binary = dir.path().join("panes");
+    runs += "  precondition(platformInPaneWhole())\n";
+    runs += "  precondition(!platformInPaneNoNotification())\n}\n";
+    add("main", &runs);
+    surface_asset::compile(dir.path(), "macosx", "14.0");
+    let binary = dir.path().join("probe");
     assert!(compiler.arg("-o").arg(&binary).status().unwrap().success());
-    assert!(Command::new(binary).status().unwrap().success());
+    for contrast in ["NO", "YES"] {
+        assert!(Command::new(&binary)
+            .args(["-increaseContrast", contrast])
+            .status()
+            .unwrap()
+            .success());
+    }
 }
 
 #[test]

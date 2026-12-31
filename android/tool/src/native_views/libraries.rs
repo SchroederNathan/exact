@@ -645,7 +645,9 @@ impl Libraries {
         if local::records_location(app, schema)? {
             self.approvals.recorder = Some(id);
         }
-        local::android_permissions(app, schema, &requests)
+        let names = local::android_permissions(app, schema, &requests)?;
+        manifest::check_prompts(module, schema, &names)?;
+        Ok(names)
     }
 
     fn reviewed(&mut self, xml: &str, allowed: &mut Requests) -> Approvals {

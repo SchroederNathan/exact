@@ -74,6 +74,9 @@ fn command(args: Vec<OsString>) -> Result<()> {
                         Baker::Assets => "assets",
                         Baker::Standalone => "standalone",
                     };
+                    if gen.spec.gles_fallback {
+                        println!("vulkan_optional=1");
+                    }
                     println!("world_baker={mode}");
                     println!(
                         "world_manifest={}",
@@ -106,10 +109,26 @@ fn command(args: Vec<OsString>) -> Result<()> {
             println!("needs_ts={}", u8::from(info.needs_ts));
             println!("sends_http={}", u8::from(info.sends_http));
             println!("plain_http={}", u8::from(info.plain_http));
+            println!("uses_timers={}", u8::from(info.services.timers));
+            println!("uses_life={}", u8::from(info.services.life));
+            println!("keeps_secrets={}", u8::from(info.services.secrets));
+            println!("uses_files={}", u8::from(info.services.files));
+            println!("has_background={}", u8::from(info.services.background));
+            println!("uses_packages={}", u8::from(info.services.packages));
+            println!("uses_platform={}", u8::from(info.services.platform));
+            println!("uses_streams={}", u8::from(info.services.streams));
+            println!("uses_refresh={}", u8::from(info.services.refresh));
+            println!("uses_sockets={}", u8::from(info.services.sockets));
+            println!("uses_transfers={}", u8::from(info.services.transfers));
         }
-        [command, app_dir, work_dir, target, api_level, mode, out_so]
+        [command, app_dir, work_dir, target, api_level, mode, out_so, rest @ ..]
             if command == "build-app-code" =>
         {
+            let unstripped = match rest {
+                [] => None,
+                [flag, path] if flag == "--unstripped" => Some(Path::new(path)),
+                _ => return Err(USAGE.into()),
+            };
             let target = target.to_str().ok_or(USAGE)?;
             let api_level: u32 = api_level
                 .to_str()
@@ -121,13 +140,14 @@ fn command(args: Vec<OsString>) -> Result<()> {
                 Some("release") => true,
                 _ => return Err(USAGE.into()),
             };
-            host::app_code::build(
+            host::app_code::build_unstripped(
                 Path::new(app_dir),
                 Path::new(work_dir),
                 target,
                 api_level,
                 release,
                 Path::new(out_so),
+                unstripped,
             )?;
         }
         [command, file] if command == "ibex-links" => {
@@ -267,6 +287,8 @@ fn command(args: Vec<OsString>) -> Result<()> {
             );
             flag("lossless_changes", exact_core_plan::lossless_changes(&plan));
             flag("shared_streams", shares_streams(&plan));
+            let manifest = host::hybrid_verify::app_manifest(Path::new(app_dir))?;
+            flag("has_data_actor", !manifest.data_actor().is_empty());
         }
         [command, app, stage, target, profile, features @ ..] if command == "build-queries" => {
             host::queries::build(

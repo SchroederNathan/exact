@@ -297,9 +297,131 @@ pub fn f32_row(
     })
 }
 
+/// The cold transform row. SVG and keyframes only admit affine lists.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Transform {
+    /// A list of two-dimensional functions.
+    Affine(crate::svg::TransformList),
+    /// A box turned about Y, optionally projected onto the screen.
+    Tilt {
+        /// Distance in CSS pixels.
+        perspective: Option<f32>,
+        /// Rotation in degrees.
+        degrees: f32,
+    },
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::Affine(Default::default())
+    }
+}
+
+impl Transform {
+    /// Parse the CSS wire value.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::tilt(text).or_else(|| crate::svg::TransformList::parse(text).map(Self::Affine))
+    }
+
+    /// CSS Transforms 2, perspective followed by a turn about Y, or the turn alone.
+    pub fn tilt(text: &str) -> Option<Self> {
+        let (name, args) = text.trim_ascii().split_once('(')?;
+        let (perspective, angle) = if name.eq_ignore_ascii_case("perspective") {
+            let (px, rest) = args.split_once(')')?;
+            let distance = parse_pixel_length(px.trim_ascii())?;
+            let (turn, angle) = rest.trim_ascii_start().split_once('(')?;
+            if distance < 0.0 || !turn.eq_ignore_ascii_case("rotateY") {
+                return None;
+            }
+            (Some(distance), angle)
+        } else if name.eq_ignore_ascii_case("rotateY") {
+            (None, args)
+        } else {
+            return None;
+        };
+        let angle = angle.strip_suffix(')')?.trim_ascii();
+        if angle.contains(char::is_whitespace)
+            || angle.eq_ignore_ascii_case("none")
+            || exact_num::css_f32(angle).is_some_and(|n| n != 0.0)
+        {
+            return None;
+        }
+        let degrees = exact_schema::rotation::angle(angle)?;
+        Some(Self::Tilt {
+            perspective,
+            degrees,
+        })
+    }
+
+    /// Canonical CSS for the style wire and browser.
+    pub fn css(&self) -> String {
+        let n = exact_num::Shortest32;
+        match self {
+            Self::Affine(list) => list.css(),
+            Self::Tilt {
+                perspective: Some(px),
+                degrees,
+            } => format!("perspective({}px) rotateY({}deg)", n(*px), n(*degrees)),
+            Self::Tilt {
+                perspective: None,
+                degrees,
+            } => format!("rotateY({}deg)", n(*degrees)),
+        }
+    }
+
+    /// Only an empty affine list spells `none`.
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::Affine(list) if list.0.is_empty())
+    }
+
+    /// Check every component before writing the row.
+    pub fn is_finite(&self) -> bool {
+        match self {
+            Self::Affine(list) => list.is_finite(),
+            Self::Tilt {
+                perspective,
+                degrees,
+            } => degrees.is_finite() && perspective.is_none_or(f32::is_finite),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_turns_round_trip_and_keep_zero_distinct_from_none() {
+        for (input, css) in [
+            ("perspective(0)rotateY(0)", "perspective(0px) rotateY(0deg)"),
+            (
+                "perspective(0px) rotateY(6deg)",
+                "perspective(0px) rotateY(6deg)",
+            ),
+            ("rotateY(-0.25turn)", "rotateY(-90deg)"),
+        ] {
+            let turn = Transform::tilt(input).unwrap();
+            assert!(turn.is_finite() && !turn.is_none());
+            assert_eq!(turn.css(), css);
+            assert_eq!(Transform::parse(css), Some(turn));
+        }
+        assert!(Transform::parse("none").unwrap().is_none());
+        assert!(
+            matches!(Transform::parse("rotateY(6rad)"), Some(Transform::Tilt { degrees, .. }) if (degrees - 6f32.to_degrees()).abs() < 0.001)
+        );
+        for input in [
+            "rotateY(1e39deg)",
+            "perspective(1e39px) rotateY(6deg)",
+            "perspective(1) rotateY(6deg)",
+        ] {
+            assert_eq!(Transform::parse(input), None);
+        }
+        assert!(!Transform::Tilt {
+            perspective: Some(f32::INFINITY),
+            degrees: 1.0
+        }
+        .is_finite());
+    }
 
     #[test]
     fn velocity_and_axis_require_css_numbers() {

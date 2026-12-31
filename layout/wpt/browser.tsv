@@ -94,6 +94,14 @@ css/css-align/blocks/safe-justify-self-htb.html	pass	24	1
 css/css-align/blocks/safe-justify-self-vlr.html	pass	24	1
 css/css-align/blocks/safe-justify-self-vrl.html	pass	24	1
 css/css-align/content-distribution/default-overflow-alignment-single-axis-scroll-container.html	pass	4	1
+css/css-anchor-position/anchor-name-001.html	pass	3	1
+css/css-anchor-position/anchor-name-002.html	pass	6	1
+css/css-anchor-position/anchor-name-003.html	pass	39	1
+css/css-anchor-position/anchor-name-004.html	pass	3	1
+css/css-anchor-position/anchor-size-001.html	pass	28	1
+css/css-anchor-position/anchor-size-minmax-001.html	pass	4	1
+css/css-anchor-position/anchor-size-replaced-001.html	pass	12	1
+css/css-anchor-position/anchor-size-writing-modes-001.html	pass	24	1
 css/css-box/margin-trim/block-container-block-end-last-child-with-border.html	pass	2	1
 css/css-box/margin-trim/block-container-block-end-nested-last-child-with-border.html	pass	3	1
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html	pass	7	1

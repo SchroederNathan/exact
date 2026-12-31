@@ -28,7 +28,7 @@ pub(super) fn configured(
     let mut config = MacosAppConfig::load_mapped(app_dir, None).map_err(refused)?;
     if app_store(options) {
         config.mcp_relay = false;
-        reject_if!(app_dir.join("delivery.json").exists() => BuildError::Admission(
+        reject_if!(contract::delivery_file(app_dir).exists() => BuildError::Admission(
             "Remove delivery.json or use --profile direct. The Mac App Store supplies updates.".into()));
         let manifest = contract::Manifest::read(app_dir).map_err(BuildError::Admission)?;
         if let Some(reason) = store_grant_refusal(&manifest.json) {
@@ -53,14 +53,6 @@ pub(super) fn configured(
 
 pub(super) fn app_store(options: &MacosBuildOptions) -> bool {
     options.profile == Some(exact_toolchain_api::DistributionProfile::AppStore)
-}
-
-pub(super) fn app_http(
-    config: &MacosAppConfig,
-    manifest: &contract::Manifest,
-    ibc: Option<&[u8]>,
-) -> bool {
-    exact_apple_tool::build::app_http(ibc) || (config.app_code && app_code::sends(&manifest.json))
 }
 
 /// Selected providers already contribute device permissions, including camera and microphone.
@@ -305,12 +297,17 @@ pub fn record_signing_plan(
     if missing_profile {
         blockers.push(STORE_SIGNING.into());
     }
-    if app_store(options) || packages.needs_profile() || !groups.is_empty() {
-        result["entitlements"] = crate::plist::module_entitlements(
+    if app_store(options)
+        || packages.needs_profile()
+        || !groups.is_empty()
+        || !config.swift_entitlements.is_empty()
+    {
+        result["entitlements"] = crate::plist::module_entitlements_with_extra(
             &packages,
             &config.bundle_id,
             !options.release,
             &groups,
+            &config.swift_entitlements,
         )
         .into();
     }

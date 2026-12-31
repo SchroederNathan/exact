@@ -23,7 +23,8 @@ func mapColor(_ hex: String) -> Paint? {
 
 private struct Path: Equatable {
   let id: String
-  var key: String { (fill == nil ? "line:" : "area:") + id }
+  var key: Data { Data(title.utf8) }
+  var title: String { (fill == nil ? "line:" : "area:") + id }
   let coordinates: [MapCenter]
   let stroke: String
   let fill: String?
@@ -44,7 +45,7 @@ private struct Path: Equatable {
     } else {
       result = MKPolylineRenderer(polyline: MKPolyline(coordinates: points, count: points.count))
     }
-    (result.overlay as? MKShape)?.title = key
+    (result.overlay as? MKShape)?.title = title
     result.strokeColor = stroke
     result.lineWidth = width
     return result
@@ -98,8 +99,8 @@ private final class Pin: MKPointAnnotation {
 }
 
 class MapLayers: MapCamera {
-  private var paths: [String: (Path, MKOverlayPathRenderer)] = [:]
-  private var pins: [String: Pin] = [:]
+  private var paths: [Data: (Path, MKOverlayPathRenderer)] = [:]
+  private var pins: [Data: Pin] = [:]
   private var pictures: [String: Picture] = [:]
   /// The offset at which the point of a system pin is on its place.
   private var pinOffset = CGPoint.zero
@@ -124,8 +125,8 @@ class MapLayers: MapCamera {
       )
     }
     let ordered = (areas + lines).sorted { $0.0 < $1.0 }.map(\.1)
-    var next: [String: (Path, MKOverlayPathRenderer)] = [:]
-    var markers: [String: Pin] = [:]
+    var next: [Data: (Path, MKOverlayPathRenderer)] = [:]
+    var markers: [Data: Pin] = [:]
     for item in ordered {
       guard !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         next[item.key] == nil
@@ -142,8 +143,9 @@ class MapLayers: MapCamera {
     }
     var pictures = self.pictures
     for item in props.markers ?? [] {
+      let key = Data(item.id.utf8)
       guard !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        markers[item.id] == nil,
+        markers[key] == nil,
         CLLocationCoordinate2DIsValid(item.coordinate.point)
       else {
         return try reject("markers", "Give each marker a unique ID and valid coordinates.")
@@ -159,7 +161,7 @@ class MapLayers: MapCamera {
         }
         pictures[name] = image
       }
-      markers[item.id] = pins[item.id] ?? Pin(item)
+      markers[key] = pins[key] ?? Pin(item)
     }
 
     guard let commit = try preparePoints(props) else { return }
@@ -179,8 +181,9 @@ class MapLayers: MapCamera {
     }
     for (id, pin) in pins where markers[id] == nil { map.removeAnnotation(pin) }
     for item in props.markers ?? [] {
-      let pin = markers[item.id]!
-      if pins[item.id] == nil {
+      let key = Data(item.id.utf8)
+      let pin = markers[key]!
+      if pins[key] == nil {
         map.addAnnotation(pin)
       } else {
         if pin.coordinate.latitude != item.coordinate.latitude
@@ -207,7 +210,8 @@ class MapLayers: MapCamera {
   }
 
   @objc func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-    guard let key = (overlay as? MKShape)?.title, let path = paths[key], path.1.overlay === overlay
+    guard let key = (overlay as? MKShape)?.title, let path = paths[Data(key.utf8)],
+      path.1.overlay === overlay
     else { return MKOverlayRenderer(overlay: overlay) }
     return path.1
   }
@@ -252,7 +256,7 @@ class MapLayers: MapCamera {
   }
 
   @objc func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-    guard let pin = view.annotation as? Pin, pins[pin.id] === pin else { return }
+    guard let pin = view.annotation as? Pin, pins[Data(pin.id.utf8)] === pin else { return }
     mapView.deselectAnnotation(pin, animated: false)
     do { try owner?.emitMarkerpress(pin.id) } catch {
       NSLog("Cannot encode marker press: %@", String(describing: error))

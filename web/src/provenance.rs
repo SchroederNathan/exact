@@ -519,6 +519,19 @@ pub(crate) fn selection_expression(
     } else {
         projected.facts.app_module = page.facts.app_module.clone();
     }
+    // Both plans start from the compiled plan's derives, and the page's own come after them. A
+    // selection can therefore call the page's function for a derive by the same id. These facts
+    // decide which arguments that function takes. The record evaluates conditions that the page
+    // skips, so its own text leaves `development` off and counts no list steps.
+    projected.facts.test_hooks = true;
+    projected.facts.joined = crate::routes::joined(page).into();
+    projected
+        .facts
+        .derive_cache
+        .set(page.facts.derive_cache.get());
+    let derives = crate::derive::Pending::default();
+    let mut scope = scope.clone();
+    scope.pending_derives = Some(derives.clone());
     let lower = |code: &serde_json::Value| {
         let pair: [u32; 2] = serde_json::from_value(code.clone()).map_err(|e| e.to_string())?;
         crate::expr::lower(
@@ -527,7 +540,7 @@ pub(crate) fn selection_expression(
                 offset: pair[0],
                 len: pair[1],
             },
-            scope,
+            &scope,
         )
     };
     let mut rows = vec![];
@@ -572,8 +585,25 @@ pub(crate) fn selection_expression(
             guards.join(",")
         ));
     }
+    let helpers = &page.facts.expr_helpers;
+    helpers.set(helpers.get().union(projected.facts.expr_helpers.get()));
     selections.module = projected.facts.app_module;
     selections.transactional = projected.facts.transactional;
     selections.reached = projected.facts.reached;
-    Ok(Some(format!("JSON.stringify({{{}}})", rows.join(","))))
+    let mut js = format!("JSON.stringify({{{}}})", rows.join(","));
+    let calls = crate::derive::flush_pending_in_js(page, &derives, &js)?;
+    // Only calls into the page can charge the inspector for list steps.
+    // Workers do not inherit the helper flags of the outlet or other arms.
+    let counts_steps = if crate::component_factories::may_split_view(page) {
+        calls
+            .into_iter()
+            .any(|id| crate::derive::list_steps(page, page.derives[id as usize].body))
+    } else {
+        crate::expr::Helper::ListSteps.needed(page)
+    };
+    if counts_steps {
+        helpers.set(helpers.get().with_uncounted_steps());
+        js = format!("$uncounted(()=>{js})");
+    }
+    Ok(Some(js))
 }

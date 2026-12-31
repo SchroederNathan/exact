@@ -49,6 +49,66 @@ extension ExactMacAppDelegate {
     let panel = view("panel")!
     let pane = panel.superview!
     let native = NSSplitViewItem(inspectorWithViewController: NSViewController())
+    if checksWidths {
+      let split = (pane as! AppRoutePane).split!
+      let sidebar = view("home")!.bounds.width
+      precondition(abs(pane.bounds.width - 320) < 1)
+      for (requested, expected): (CGFloat, CGFloat) in [(500, 420), (200, 260), (285, 285)] {
+        let available = split.arrangedSubviews.reduce(CGFloat.zero) { $0 + $1.bounds.width }
+        split.setPosition(available - requested, ofDividerAt: 0)
+        window.layoutIfNeeded()
+        until("inspector width \(pane.bounds.width), expected \(expected)") {
+          abs(pane.bounds.width - expected) < 1 && view("home")?.bounds.width == sidebar
+        }
+      }
+      resize(900)
+      until("resize displaced inspector") {
+        pane.convert(pane.bounds, to: host).maxX == host.bounds.maxX && pane.bounds.width == 285
+      }
+      resize(sidebar + 280)
+      until("narrowing the window displaced the detail") {
+        attached() && pane.bounds.width >= 260 && pane.bounds.width < 280
+          && view("home")?.bounds.width == sidebar
+      }
+      press("close-panel")
+      until("detail lost on close") { view("panel") == nil && view("detail")?.window === window }
+      resize(900)
+      press("inspect")
+      until("inspector did not restore 285 points") {
+        attached() && view("panel")?.superview?.bounds.width == 285
+          && view("home")?.bounds.width == sidebar
+      }
+      resize(sidebar + 360)
+      let reopened = view("panel")!.superview as! AppRoutePane
+      let divider = reopened.split!
+      until("detail did not narrow") { divider.bounds.width == 360 }
+      divider.setPosition(1, ofDividerAt: 0)
+      window.layoutIfNeeded()
+      let dragged = reopened.bounds.width
+      precondition(dragged >= 358 && dragged <= 359)
+      press("close-panel")
+      until("panel stayed open") { view("panel") == nil }
+      resize(900)
+      press("inspect")
+      until("lost drag to the detail minimum") {
+        attached() && view("panel")?.superview?.bounds.width == dragged
+      }
+      resize(sidebar + 261 + divider.dividerThickness)
+      until("inspector left no space for detail") {
+        host.routeSheets.front != nil && !host.routeSheets.transitioning
+      }
+      resize(900)
+      until("lost width after sheet fallback") {
+        attached() && view("panel")?.superview?.bounds.width == dragged
+      }
+      resize(390, 430)
+      until("compact inspector did not use the large sheet") {
+        guard let sheet = host.routeSheets.front?.contentView else { return false }
+        return abs(sheet.bounds.width - host.bounds.width) < 1
+          && view("panel")?.window === sheet.window
+      }
+      return
+    }
     precondition(abs(pane.bounds.width - native.minimumThickness) < 1)
     pane.additionalSafeAreaInsets = NSEdgeInsets(top: 13, left: 7, bottom: 17, right: 11)
     func checkArea(_ owner: NSView) {

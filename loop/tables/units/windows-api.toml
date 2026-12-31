@@ -1,5 +1,5 @@
 check = "cargo test -p exact-windows-api --features video"
 gate = false
 package = "exact-windows-api"
-paths = ["host/windows/api", "host/windows/tests/player/lines.mp4"]
+paths = ["host/windows/api", "host/linux/tests/split-live.contract", "host/windows/tests/player/lines.mp4"]
 reason = "Check video admission and MP4 packaging independently. The packaged Windows runner unit covers the API without video."

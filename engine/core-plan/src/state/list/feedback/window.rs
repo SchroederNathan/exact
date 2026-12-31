@@ -251,7 +251,7 @@ impl List {
         })
     }
 
-    fn window_mounts(&self) -> &[Mounted] {
+    pub(super) fn window_mounts(&self) -> &[Mounted] {
         #[cfg(exact_list_pins)]
         if let Some(pins) = self.options.policy.as_ref().and_then(|r| r.pins.as_ref()) {
             let ordinary =

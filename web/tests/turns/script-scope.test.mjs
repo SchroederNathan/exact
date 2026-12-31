@@ -20,14 +20,16 @@ test('a free reference in an emitted script fails the document scope check', () 
 
 test('optional names need their emitted guards', () => {
   const guards = [
+    ["if(typeof persistChange==='function')for(const row of PERSIST_SLOTS){}",
+      [["typeof persistChange==='function'", 'true'], ['if(', 'function persistChange(){}if(']], 'PERSIST_SLOTS'],
     ["if(typeof kept==='function'){const old=kept;kept=old;}", [['if(typeof kept===\'function\')', 'if(true)']], 'kept'],
     ["const row=typeof windowResolve==='function'?windowResolve(null,1):1;", [["typeof windowResolve==='function'", '1']], 'windowResolve'],
     ["const prefix=typeof embedKey==='string'&&embedKey?embedKey+':':'';",
       [["typeof embedKey==='string'&&", ''], ["'string'", "'undefined'"]], 'embedKey'],
     ["const clean=typeof leafPaint==='undefined'||!leafPaint.size;", [["typeof leafPaint==='undefined'||", '']], 'leafPaint'],
     ["if(typeof deriveCache!=='undefined')deriveCache.clear();", [["if(typeof deriveCache!=='undefined')", '']], 'deriveCache'],
-    ["function scopeUse(kind,id){}scopeUse('b','a');scopeUse('r','z');function retire(k){return k[0]==='b'?1:k[0]==='r'?2:deriveCache;}",
-      [["k[0]==='r'", "k[0]==='d'"], ["scopeUse('r','z')", "scopeUse('d','z')"]], 'deriveCache'],
+    ["function scopeUse(id){}scopeUse('b|'+'a');scopeUse('r|'+'z');function retire(k){return k[0]==='b'?1:k[0]==='r'?2:deriveCache;}",
+      [["k[0]==='r'", "k[0]==='d'"], ["scopeUse('r|'+'z')", "scopeUse('d|'+'z')"]], 'deriveCache'],
     ['function region(id,key,visible,version,compute,members){return members?scopeCovered():null}region(1,2,3,4,5);',
       [['members?scopeCovered()', 'true?scopeCovered()'], ['region(1,2,3,4,5)', 'region(1,2,3,4,5,()=>[])']], 'scopeCovered'],
     ['const writes=[-1];function applyWrite(i){if(writes[i]>=0)ended.add(i);}',
@@ -736,16 +738,23 @@ test('cold slot handoff preserves the committed count on first navigation', asyn
     await page.getByTestId('add').click();
     expect(await page.getByTestId('one').textContent(), mode).toBe('One');
     if (mode === 'release') {
-      const refuse = route => route.fulfill({status: 503});
+      const refused = [];
+      const refuse = route => {
+        refused.push(new URL(route.request().url()).pathname);
+        return route.fulfill({status: 503});
+      };
       await page.route('**/regions/*.js', refuse);
       const refusal = await page.evaluate(async () => {
         try { await navigation.navigate('/shop').finished; }
         catch (error) { return error.message; }
       });
-      // A refused chunk fails its module load, and the refusal names the chunk's address.
-      expect(refusal).toMatch(/\/regions\/[\w-]+\.js/);
+      expect(refused.length).toBeGreaterThan(0);
+      for (const path of refused) expect(path).toMatch(/^\/regions\/[\w-]+\.js$/);
+      // WebKit reports the failed import without the request URL.
+      if (engine === 'webkit') expect(refusal).toBe('Importing a module script failed.');
+      else expect(refused.some(path => refusal.includes(path))).toBe(true);
       await page.unroute('**/regions/*.js', refuse);
-      expect(new URL(page.url()).pathname).toBe('/');
+      await page.waitForURL(url => url.pathname === '/');
       expect(await page.getByTestId('one').textContent()).toBe('One');
       let received, release;
       const requested = new Promise(resolve => { received = resolve; });
@@ -810,7 +819,7 @@ test('the cold form encodes a segment after the shop href is pruned', async () =
       await seedPublishedDocument(page, '/', 'const urlEncode=', 'const omittedEncoder=');
       await page.getByTestId('email').fill('b');
       expect(await page.getByTestId('encoded').textContent()).toBe('x');
-      return ['urlEncode is not defined'];
+      return [engine === 'webkit' ? "Can't find variable: urlEncode" : 'urlEncode is not defined'];
     }
   });
 }, 120000);

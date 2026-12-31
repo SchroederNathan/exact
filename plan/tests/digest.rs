@@ -173,7 +173,7 @@ fn the_archive_and_the_plan_reader_agree_on_each_optional_feature() {
     }
     for bits in (0..524288).chain([
         524288, 1048576, 1572864, 2097152, 4194304, 8388608, 16777216, 33554432, 67108864,
-        134217728,
+        134217728, 268435456, 536870912,
     ]) {
         let code = Archive {
             paged: bits & 1 != 0,
@@ -193,6 +193,7 @@ fn the_archive_and_the_plan_reader_agree_on_each_optional_feature() {
             shared_answers: bits & 32768 != 0,
             send_keys: bits & 16384 != 0,
             run_room: bits & 65536 != 0,
+            font_leading: bits & 536870912 != 0,
             text_language: bits & 131072 != 0,
             accent_roles: bits & 262144 != 0,
             theme_modes: bits & 524288 != 0,
@@ -200,6 +201,7 @@ fn the_archive_and_the_plan_reader_agree_on_each_optional_feature() {
             visit_visible: bits & 33554432 != 0,
             swipe_groups: bits & 67108864 != 0,
             action_calls: bits & 134217728 != 0,
+            bottom_bar: bits & 268435456 != 0,
             dials: bits & 1048576 != 0,
             text_size_limit: bits & 2097152 != 0,
             decoration_ink: bits & 4194304 != 0,
@@ -565,4 +567,53 @@ fn sheet_placements_require_ordered_modal_routes_and_logical_positions() {
     let mut inspector = PlanBuilder::from_plan(plan);
     inspector.route_inspector(first);
     assert!(inspector.finish().is_err());
+}
+
+#[test]
+fn inspector_widths_require_ordered_inspectors_and_positive_bounds() {
+    use exact_plan::{builder::PlanBuilder, table_id, Plan, PlanError, RoutePresentation};
+    let mut builder = PlanBuilder::new(12, 34);
+    let home = builder.route("home", "/", None, false, false);
+    for name in ["first", "second"] {
+        let route = builder.route(name, &format!("/{name}"), Some(home), false, false);
+        builder.set_route_presentation(route, RoutePresentation::Sheet, "");
+        builder.route_inspector(route);
+        builder.route_inspector_width(route, 320, 260, 420);
+    }
+    let mut plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::ROUTE_INSPECTORS,
+            ..
+        })
+    ));
+    let reject = |p: &Plan| {
+        assert!(matches!(
+            Plan::decode(&p.encode()),
+            Err(PlanError::BadReference {
+                table: "route_inspector_widths",
+                ..
+            })
+        ));
+    };
+    plan.route_inspector_widths.reverse();
+    reject(&plan);
+    plan.route_inspector_widths.reverse();
+    plan.route_inspector_widths[0].min_pane = 0;
+    reject(&plan);
+    plan.route_inspector_widths[0].min_pane = 260;
+    plan.route_inspector_widths[0].route = plan.route_inspector_widths[1].route;
+    reject(&plan);
+    plan.route_inspector_widths[0].route = home;
+    reject(&plan);
+    const INSPECTORS: u128 = table_id::BASE_MASK | (1 << table_id::ROUTE_INSPECTORS);
+    assert!(matches!(
+        Plan::decode_admitted::<INSPECTORS>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::ROUTE_INSPECTOR_WIDTHS,
+            ..
+        })
+    ));
 }

@@ -94,13 +94,11 @@ pub(super) fn stage(
     let uniform = uniform(root)?;
     let queries = queries(root, plan, app)?;
     let custom_sidebar = exact_core_link::plan_uses_custom_sidebar(plan);
-    // A page can link a module's view and call none of its functions.
-    let modules = !plan.modules.is_empty() || !plan.views.is_empty();
+    let modules = api::needs_modules(plan);
     let app_code_host = app.app_code.is_some()
         && (portable || exact_core_link::reader::selected(plan) || !app.streams.is_empty());
-    if uniform {
-        drawn(plan)?;
-    } else if !custom_sidebar
+    if !uniform
+        && !custom_sidebar
         && !testing
         && !modules
         && plan.surfaces.is_empty()
@@ -118,12 +116,7 @@ pub(super) fn stage(
                 schema.validate().map_err(|errors| errors[0].to_string())?;
                 stage.app_icon(&schema, "exact_windows_app::modules")?;
             } else if local::provider_interface(id) == local::login_item::PACKAGE_ID {
-                let mut schema = local::login_item::provider(plan, id)?;
-                // A press in a tray menu belongs to the person even with the main window hidden.
-                for op in &mut schema.operations {
-                    op.affinity = exact_module_schema::ExecutionAffinity::Pool;
-                    op.requires_foreground = false;
-                }
+                let schema = local::login_item::desktop_provider(plan, id)?;
                 schema.validate().map_err(|errors| errors[0].to_string())?;
                 let mut bindings = schema.clone();
                 bindings.streams = local::login_item::schema().streams;
@@ -145,6 +138,8 @@ pub(super) fn stage(
                     stage.files.insert(format!("src/login_item/{file}"), bytes);
                 }
                 stage.packages.push("login_item".into());
+            } else if local::provider_interface(id) == exact_pkg_notifications::PACKAGE_ID {
+                reminders(&mut stage, (root, plan, id), app)?;
             } else if local::provider_interface(id) == local::clipboard::PACKAGE_ID {
                 let schema = local::clipboard_provider(
                     plan,
@@ -153,6 +148,17 @@ pub(super) fn stage(
                     Target::Windows,
                 )?;
                 schema.validate().map_err(|errors| errors[0].to_string())?;
+                stage.clipboard_kinds = schema.slice(local::clipboard::KINDS).is_some();
+                stage.clipboard_read_text = schema
+                    .operations
+                    .iter()
+                    .any(|op| op.name == local::clipboard::READ_TEXT);
+                stage.clipboard_rich = schema.operations.iter().any(|op| {
+                    matches!(
+                        op.name.as_str(),
+                        local::clipboard::WRITE_HTML | local::clipboard::WRITE_URL
+                    )
+                });
                 stage.clipboard_read_image = schema.slice(local::clipboard::PASTE).is_some();
                 stage.clipboard_write_image = schema.slice(local::clipboard::IMAGE).is_some();
                 stage.files.insert(
@@ -165,6 +171,21 @@ pub(super) fn stage(
         for (id, digest) in &release.implementations {
             let schema = local::load(root, id, Target::Windows)?;
             let host = "exact_windows_app::modules";
+            if testing && schema.package_id == "local/screen-capture" {
+                local::install::check_display_fixture(&schema)?;
+                stage.place(
+                    &schema,
+                    vec![
+                        ("mod.rs", PACKAGE.as_bytes().to_vec()),
+                        ("api.rs", codegen::generate_windows(&schema)?.into_bytes()),
+                        (
+                            "implementation.rs",
+                            include_bytes!("display_fixture.rs").to_vec(),
+                        ),
+                    ],
+                )?;
+                continue;
+            }
             if stage.load(&schema, Target::Windows, digest, host)? {
                 continue;
             }
@@ -201,7 +222,14 @@ pub(super) fn stage(
     }
     let mut identity = app.id.clone();
     if let Some(selected) = queries {
-        let names = exact_core_plan::app_sources(plan);
+        let names: Vec<String> = exact_core_plan::app_sources(plan)
+            .into_iter()
+            .filter(|name| {
+                !app.app_code
+                    .as_ref()
+                    .is_some_and(|c| c.sources.iter().any(|s| s == name))
+            })
+            .collect();
         // An edit to the data crate replaces the program even when the plan stays the same.
         let hash = if selected.supply == exact_engine_carrier::Supply::Sdk {
             let mut hash = Sha256::new();
@@ -247,13 +275,102 @@ pub(super) fn stage(
     Ok(Some(stage))
 }
 
+/// Link only the parts of the notification package the app calls.
+fn reminders(
+    stage: &mut Stage,
+    (root, plan, id): (&Path, &Plan, &str),
+    app: &api::App,
+) -> Result<(), String> {
+    let mut schema = local::reminder_provider(plan, id, exact_pkg_notifications::schema())?;
+    local::finish_selection(id, &mut schema)?;
+    stage.taskbar_badge = schema.slices.iter().any(|s| s.name == "badge");
+    let asks = local::asks_permission(&schema);
+    let posts = schema
+        .slices
+        .iter()
+        .any(|s| matches!(&*s.name, "local" | "dismiss"));
+    stage.toasts = asks || posts;
+    let mut source = String::from("use exact_windows_app::modules::Package;\n");
+    let mut provider = "None".to_owned();
+    let mut wraps = String::new();
+    if stage.toasts {
+        // Development sends its toasts apart from the built app's. An AppUserModelID has at most
+        // 128 characters, as an app.id has.
+        let sender = match app.dev {
+            true => format!("{:.124}-dev", app.id),
+            false => app.id.clone(),
+        };
+        source.push_str(&format!("const ID: &str = {sender:?};\n"));
+    }
+    if posts {
+        source.push_str(&toasts(stage, root, app)?);
+        provider = "Box::new(Reminders(Toasts::new(ID, NAME, ICON)))".into();
+        if stage.taskbar_badge {
+            provider = format!("Some({provider})");
+        }
+        if local::timed_reminders(plan) {
+            source.push_str("use exact_windows_app::modules::reminders::{Ahead, LocalTime};\n");
+            wraps.push_str(
+                ".map(|package| package.with_times(Ahead(Toasts::new(ID, NAME, ICON)), LocalTime))",
+            );
+        }
+    }
+    if asks {
+        source.push_str("use exact_windows_app::modules::reminders::allowed;\n");
+        wraps.push_str(".map(|package| package.with_permission(|_| allowed(ID)))");
+    }
+    if stage.taskbar_badge {
+        source.push_str("use exact_windows_app::modules::badge;\n");
+        provider = format!("Box::new(badge::Badges(badge::set, {provider}))");
+    } else if !posts {
+        // The permission read answers every call, so this provider hears none.
+        source.push_str("use exact_windows_app::modules::badge;\n");
+        provider = "Box::new(badge::Badges(|_: u32| Ok(()), None))".into();
+    }
+    source.push_str(&format!(
+        r#"pub fn package() -> Result<Package, String> {{
+    Package::linked(include_bytes!("schema.json"), || {provider}){wraps}
+}}
+"#
+    ));
+    let schema = serde_json::to_vec(&schema).map_err(|e| e.to_string())?;
+    for (file, bytes) in [("mod.rs", source.into_bytes()), ("schema.json", schema)] {
+        stage.files.insert(format!("src/reminders/{file}"), bytes);
+    }
+    stage.packages.push("reminders".into());
+    Ok(())
+}
+
+fn toasts(stage: &mut Stage, root: &Path, app: &api::App) -> Result<String, String> {
+    let icon = contract::Manifest::read(root)?.square_png_icon(root)?;
+    let picture = match icon {
+        Some((_, bytes)) => {
+            stage.files.insert("src/reminders/icon.png".into(), bytes);
+            "Some(include_bytes!(\"icon.png\"))"
+        }
+        None => "None",
+    };
+    Ok(format!(
+        "use exact_windows_app::modules::reminders::{{Reminders, Toasts}};\nconst NAME: &str = {:?};\nconst ICON: Option<&[u8]> = {picture};\n",
+        app.name
+    ))
+}
+
 fn queries(
     root: &Path,
     plan: &Plan,
     app: &mut api::App,
 ) -> Result<Option<exact_engine_carrier::live::Selection>, String> {
     use exact_engine_carrier::live;
-    if !exact_core_plan::has_app_sources(plan) || !live::unanswered(root) {
+    let remaining: Vec<String> = exact_core_plan::app_sources(plan)
+        .into_iter()
+        .filter(|name| {
+            !app.app_code
+                .as_ref()
+                .is_some_and(|c| c.sources.iter().any(|s| s == name))
+        })
+        .collect();
+    if remaining.is_empty() || !live::unanswered(root) {
         return Ok(None);
     }
     let manifest = contract::Manifest::read(root)?;
@@ -267,7 +384,7 @@ fn queries(
     // Admission still checks the rest of the plan if this provider fails.
     // The author chose Rust, so a missing app.ts export is no further error.
     app.providers = Some("queries:".into());
-    let names = exact_core_plan::app_sources(plan).join(", ");
+    let names = remaining.join(", ");
     if !manifest.data_actor().is_empty() {
         return Err(format!(
             "Remove dataActor for rust.module.package `{package}` or export {names} from app.ts."
@@ -278,24 +395,6 @@ fn queries(
         .map_err(|why| format!("Windows cannot answer {names}. {why}"))?;
     selected.grants = grants;
     Ok(Some(selected))
-}
-
-/// Refuses what the uniform renderer does not draw on Windows yet (LLP 1172.023.007 D19).
-fn drawn(plan: &Plan) -> Result<(), String> {
-    let what = if !plan.surfaces.is_empty() {
-        "a canvas"
-    } else if plan
-        .nodes
-        .iter()
-        .any(|n| exact_core_plan::presentation::transforms_box(plan, &n))
-    {
-        "a box with `scale`, `rotate`, `translate` or `transform`"
-    } else {
-        return Ok(());
-    };
-    Err(format!(
-        "The uniform renderer does not draw {what} on Windows yet. Remove it, or remove `renderer` from app.json."
-    ))
 }
 
 /// Cargo, once everything that compiles a program of this kind is here.
@@ -445,7 +544,7 @@ pub(super) fn link(
     let (builds, _lease) = module_builds(root, local.as_deref())
         .map_err(|e| format!("Windows module build directory: {e}"))?;
     let mut libraries = Vec::new();
-    for library in &stage.libraries {
+    for (_, library) in &stage.libraries {
         let cache = builds.join("rust");
         library.build(root, &cache, exact_toolchain_api::TARGET, folder)?;
         let file = library.file();
@@ -471,6 +570,9 @@ pub(super) fn link(
             read,
             digest: Some(digest),
         };
+    }
+    if release {
+        super::image::check_libraries(folder)?;
     }
     let uniform = uniform(root)?;
     let app_code = app.app_code.as_ref().map(|code| (app.script, code.http));
@@ -522,15 +624,15 @@ pub(super) fn link(
         },
     )?;
     if stage.queries.is_some() || !stage.libraries.is_empty() {
-        verify_providers(root, plan, app)?;
+        verify_providers(root, plan, app, testing)?;
     }
     Ok(built_surface)
 }
 
-fn verify_providers(root: &Path, plan: &Plan, app: &api::App) -> Result<(), String> {
+fn verify_providers(root: &Path, plan: &Plan, app: &api::App, testing: bool) -> Result<(), String> {
     let mut now = app.clone();
     now.providers = None;
-    collect(root, plan, &mut now)?;
+    stage(root, plan, &mut now, testing, false)?;
     if now.providers != app.providers {
         return Err("A Rust provider changed during the build. Build again.".into());
     }
@@ -665,6 +767,11 @@ fn program_for(
         }
     }
     let decoders: Vec<_> = libraries.iter().filter_map(|(_, _, slug)| *slug).collect();
+    if let Some(name) = &stage.decoder_for {
+        if decoders.is_empty() {
+            return Err(format!("Windows needs a decoder for `{name}`. Set IMAGE_DECODER in a Rust provider or package a PNG, JPEG or WebP."));
+        }
+    }
     if stage.provider_images && !decoders.is_empty() {
         feature.push_str(r#", "provider-images""#);
         extra_args.push_str(&format!(", &{decoders:?}"));
@@ -704,10 +811,25 @@ fn program_for(
     if stage.files.contains_key("src/login_item/mod.rs") {
         feature.push_str(r#", "login-item""#);
     }
+    if stage.taskbar_badge {
+        feature.push_str(r#", "taskbar-badge""#);
+    }
+    if stage.toasts {
+        feature.push_str(r#", "reminders""#);
+    }
     if stage.clipboard_rgba {
         feature.push_str(r#", "clipboard-rgba""#);
     }
     if stage.files.contains_key(IMAGE) {
+        if stage.clipboard_kinds {
+            feature.push_str(r#", "clipboard-kinds""#);
+        }
+        if stage.clipboard_read_text {
+            feature.push_str(r#", "clipboard-read-text""#);
+        }
+        if stage.clipboard_rich {
+            feature.push_str(r#", "clipboard-rich""#);
+        }
         if stage.clipboard_read_image {
             feature.push_str(r#", "clipboard-read-image""#);
         }

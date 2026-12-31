@@ -276,6 +276,7 @@ fn only_audible_players_continue_and_a_system_pause_survives_foregrounding() {
         video_seeked: false,
         video_policy: true,
         part: false,
+        video_cuts: false,
         video_start: false,
         poster: false,
         audio_part: true,

@@ -1,7 +1,7 @@
 //! One frame that shows a page and the boxes in it that have pages of their own, each in its place
 //! among what the page draws (LLP 1172.023.007 D17).
 use crate::{
-    RasterKey,
+    Page, Posed, RasterKey,
     again::Again,
     copy::{Copier, Pull},
     lower::{Placed, base, placed_in},
@@ -23,7 +23,8 @@ struct Drawn {
 pub struct Whole {
     size: Size,
     frame: Frame,
-    clear: [u8; 3],
+    /// Red, green, blue and alpha, premultiplied.
+    clear: [u8; 4],
     /// What is drawn in each box of the frame: in all of it, or in those around what is copied.
     drawn: Vec<([i32; 4], Drawn)>,
     /// The scroller that is stretched, what is drawn of it, and how much of `drawn` is under it.
@@ -38,11 +39,20 @@ pub struct Whole {
 
 impl Whole {
     /// A frame of a size over `background`, in the memory that `page` has for one.
-    pub fn new(size: Size, background: [u8; 3], page: &mut Tiles) -> Self {
+    pub fn new(size: Size, [red, green, blue]: [u8; 3], page: &mut Tiles) -> Self {
+        let clear = [red, green, blue, 255];
+        Self {
+            clear,
+            ..Self::clear(size, page.renderer.memory())
+        }
+    }
+
+    /// A frame of a size over nothing, which is drawn after what `frame` has.
+    pub fn clear(size: Size, frame: Frame) -> Self {
         Self {
             size,
-            frame: page.renderer.memory(),
-            clear: background,
+            frame,
+            clear: [0; 4],
             drawn: vec![(all(size), Drawn::default())],
             pull: None,
             again: None,
@@ -50,6 +60,11 @@ impl Whole {
             under: 0,
             holds: false,
         }
+    }
+
+    /// What is done before anything of it is drawn.
+    pub fn frame(&mut self) -> &mut Frame {
+        &mut self.frame
     }
 
     /// Stretches the content of a scroller that is pulled past its end.
@@ -86,6 +101,14 @@ impl Whole {
         renderer.add(draws, None, commands, reads);
     }
 
+    /// The frame that draws it all into `target`, where it copies nothing.
+    fn end(mut self, target: Handle<TextureView>) -> Frame {
+        let (_, drawn) = self.drawn.remove(0);
+        let clear = self.clear.map(|part| f32::from(part) / 255.);
+        pass(&mut self.frame, target, clear, drawn);
+        self.frame
+    }
+
     /// The frame that draws it all into `target`.
     pub fn finish(self, target: Handle<TextureView>, copier: &mut Copier) -> Frame {
         let mut frame = self.frame;
@@ -115,8 +138,8 @@ impl Whole {
             drawn.commands.extend(copy);
             drawn.reads.push(from);
         }
-        let [red, green, blue] = self.clear.map(|part| f32::from(part) / 255.);
-        pass(&mut frame, target, [red, green, blue, 1.], drawn);
+        let clear = self.clear.map(|part| f32::from(part) / 255.);
+        pass(&mut frame, target, clear, drawn);
         frame
     }
 }
@@ -183,6 +206,26 @@ impl Spans {
     }
 }
 
+impl Page {
+    /// How far a turned box of the page is moved, and what of the screen it can show in, when the page is
+    /// placed as [`Tiles::places`] says.
+    pub fn place(
+        &self,
+        posed: &Posed,
+        at: [i32; 2],
+        clip: [i32; 4],
+        scrolled: impl Fn(u32) -> [i32; 2],
+    ) -> ([i32; 2], [i32; 4]) {
+        let placed = placed_in(&self.groups, base(at, clip), scrolled);
+        let Placed { offset, clip, .. } = placed[self.images[posed.image].group as usize];
+        let clip = std::array::from_fn(|edge| match edge {
+            0 | 1 => clip[edge].floor() as i32,
+            _ => clip[edge].ceil() as i32,
+        });
+        (offset.map(|by| by as i32), clip)
+    }
+}
+
 impl Tiles {
     /// Where the page's parts are when it is moved by `at` and shows only in `clip`, both on the
     /// screen. `scrolled` is as for [`Self::plan`].
@@ -220,6 +263,19 @@ impl Tiles {
         groups.position(|group| group.scrolls && group.node == node)
     }
 
+    /// The pictures that [`Self::whole`] wants for a frame of this size.
+    pub fn wanted(
+        &self,
+        size: Size,
+        at: [i32; 2],
+        clip: [i32; 4],
+        scrolled: impl Fn(u32) -> [i32; 2],
+    ) -> Vec<RasterKey> {
+        let placed = placed_in(&self.renderer.groups, base(at, clip), scrolled);
+        let screen = [size.width as f32, size.height as f32];
+        self.renderer.wanted_in(screen, &placed)
+    }
+
     /// Adds to a frame what drawing the page needs, and gives the draws, which are to be added in their
     /// order with [`Self::draw`]. Also the pictures that it wants. No tile changes.
     pub fn whole(
@@ -241,6 +297,7 @@ impl Tiles {
                 self.renderer.wanted_in(screen, &placed)
             }
         };
+        self.renderer.make_shown(screen, &placed);
         self.renderer.prepare(&mut whole.frame);
         self.renderer.upload(&mut whole.frame);
         let pulled = whole.pull.and_then(|pull| self.scroller(pull.node));
@@ -300,6 +357,22 @@ impl Tiles {
         (start..end, before..before + count(held))
     }
 
+    /// The frame that draws the page into `target` over nothing, without the parts that views of
+    /// their own show. For a picture of it: no tile changes.
+    pub fn still(
+        &mut self,
+        target: Handle<TextureView>,
+        size: Size,
+        scrolled: impl Fn(u32) -> [i32; 2],
+    ) -> Frame {
+        let mut whole = Whole::clear(size, self.renderer.memory());
+        let (mut spans, _) = self.whole(&mut whole, [0; 2], all(size), scrolled);
+        for over in 0..=self.apart.len() {
+            self.draw(&mut whole, &mut spans, over);
+        }
+        whole.end(target)
+    }
+
     /// Adds the draws that are over `over` of the page's parts and under the others.
     pub fn draw(&self, whole: &mut Whole, spans: &mut Spans, over: usize) {
         if let Some((_, colour)) = spans.cover.take_if(|(at, _)| *at == over) {
@@ -307,7 +380,8 @@ impl Tiles {
                 *drawn = Drawn::default();
             }
             whole.held = Drawn::default();
-            whole.clear = colour;
+            let [red, green, blue] = colour;
+            whole.clear = [red, green, blue, 255];
         }
         for shown in spans.draws.extract_if(.., |shown| shown.over == over) {
             whole.add(&self.renderer, &shown.draws, shown.held);

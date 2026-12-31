@@ -1262,7 +1262,7 @@ component App:
 }
 
 #[test]
-fn a_reset_fails_actor_pages_and_asks_for_members_again() {
+fn a_reset_asks_for_actor_pages_and_members_again() {
     let script = with_globals(
         r#"
 async function batch(cursor) {
@@ -1312,7 +1312,7 @@ component App:
   expect text "parts" == ",/true/false"
   tap "reset"
   clock +10
-  expect text "page" == "0/false/true"
+  expect text "page" == "1/false/false"
   expect text "parts" == "a,b/false/false"
 "#,
         ),

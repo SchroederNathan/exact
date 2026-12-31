@@ -1,0 +1,17 @@
+[package]
+name = "exact-service-timers"
+description = "Engine-free clock, monotonic/driven timer queue, high-resolution OS timer scheduler, and secure random bytes shared by app.ts and compiled app code (LLP 1279.000 D4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+bench = false
+
+[dependencies]
+getrandom = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -98,7 +98,7 @@ component App:
   view:
     column:
       text "Rows" testId=`rows-${{pending(rows)}}`
-      outlet(nav)
+      outlet
 component Home:
   view:
     text "Home"

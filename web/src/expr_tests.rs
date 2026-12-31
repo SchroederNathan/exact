@@ -1456,3 +1456,22 @@ fn literal_comparisons_fold_outside_timer_gates() {
         ["false", "true"]
     );
 }
+
+#[test]
+fn a_function_cannot_turn_an_svg_shape_about_y() {
+    let error = build(
+        r#"fn turn(on: bool) -> string = on ? "rotateY(5deg)" : "none"
+component App:
+  state on = false
+  action show:
+    on = true
+  view:
+    column:
+      button "Turn" press=show
+      svg width=100 height=100 viewBox="0 0 100 100":
+        rect width=10 height=10 transform=turn(on)
+"#,
+    )
+    .unwrap_err();
+    assert!(error.contains("affine"), "{error}");
+}

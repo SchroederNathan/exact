@@ -45,13 +45,17 @@ sha2 = "0.10"
 tempfile = "3"
 toml = "1"
 
-contract = { path = "../../contract/cli", default-features = false }
+contract = { path = "../../contract/cli", default-features = false, features = ["exact-delivery"] }
 
 [dev-dependencies]
 # An app with an app.ts compiles only with this feature.
 contract = { path = "../../contract/cli", features = ["ts-imports"] }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
+exact-trust = { path = "../../trust" }
 ring = "0.17"
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"

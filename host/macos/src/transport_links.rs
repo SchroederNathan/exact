@@ -1,5 +1,5 @@
 use super::{optional, swift_sources, SelectedPlan};
-use exact_apple_tool::build::{carrier_bindings, link_wall_clock};
+use exact_apple_tool::build::{carrier_bindings, link_wall_clock, wall_clock};
 
 pub(super) fn emit_transport_and_clock_links(
     selected: &SelectedPlan,
@@ -40,6 +40,14 @@ func closeAppTransport(_ host: SessionView) {{
             "(host.transportStorage as? MacTransportHost)?.probeMetrics()", "nil";
     }
     swift.push_str("func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ url: String) -> Bool {\n");
+    if selected.origin
+        && selected.account.is_none()
+        && selected.multi_window
+        && selected.window_name
+    {
+        header.push_str("void exact_origin_view_unnamed(void *);\n");
+        swift.push_str("  if !host.isPrimaryWindow { exact_origin_view_unnamed(session) }\n");
+    }
     swift_sources!(swift; selected.transport => ["  if (host.transportStorage as? MacTransportHost)?.open(location: url) == true { return true }\n"]);
     swift.push_str("  return Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }\n}\n");
 
@@ -63,9 +71,15 @@ public func exactMacLocale(
         );
     }
     let observer = if selected.archive_plan.wall_clock {
-        link_wall_clock(header, swift, selected.worker_engine, selected.origin);
+        if selected.account.is_some() {
+            wall_clock::account(header, swift);
+        } else {
+            link_wall_clock(header, swift, selected.worker_engine, selected.origin);
+        }
         swift.push_str(include_str!("../swift/WallClock.swift"));
-        if selected.archive_plan.localized {
+        if selected.archive_plan.localized
+            || selected.account.as_ref().is_some_and(|a| a.observes_locale)
+        {
             r#"observeWallClock(host)
   NotificationCenter.default.addObserver(
     host, selector: #selector(SessionView.wallClockChanged(_:)),
@@ -76,6 +90,38 @@ public func exactMacLocale(
     } else {
         ""
     };
+    let mut observer = observer.to_owned();
+    if selected.fades {
+        if selected.animation_start {
+            let prefix = selected.view_prefix();
+            header.push_str(&format!("double {prefix}clock_origin(void *);\n"));
+            swift.push_str(&format!("let macAnimationOrigin = {prefix}clock_origin\n"));
+            swift.push_str(include_str!("../swift/AnimationStart.swift"));
+            observer.push_str(
+                r#"
+  NSWorkspace.shared.notificationCenter.addObserver(
+    host, selector: #selector(SessionView.resumeTimedAnimations),
+    name: NSWorkspace.didWakeNotification, object: nil)"#,
+            );
+        } else {
+            swift.push_str(
+                r#"
+struct MacAnimationStart {
+  init(_: ExactSceneKeyframeAnim) {}
+  var ms: UInt32? { nil }
+  func elapsed(_: SessionView) -> Double? { nil }
+}
+"#,
+            );
+        }
+    }
+    let retire_observer = optional(
+        selected.fades && selected.animation_start,
+        r#"if host.retired {
+    NSWorkspace.shared.notificationCenter.removeObserver(
+      host, name: NSWorkspace.didWakeNotification, object: nil)
+  }"#,
+    );
     let frame_paced = selected.frame_timers;
     swift_sources!(swift; selected.clock => [&format!(r#"@MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
   {observer}
@@ -85,7 +131,8 @@ public func exactMacLocale(
 func rearmAppClock(_ host: SessionView) {{
   (host.wakeStorage as? MacWakeHost)?.rearm(host)
 }}
-func cancelAppClock(_ host: SessionView) {{
+@MainActor func cancelAppClock(_ host: SessionView) {{
+  {retire_observer}
   (host.wakeStorage as? MacWakeHost)?.cancel()
   host.wakeStorage = nil
 }}

@@ -6,9 +6,9 @@
 use crate::sharing::FnvBuildHasher;
 use code::{Cached, Evaluation, Frame, Scope};
 use exact_plan::{
-    ActionsId, ArmsId, BindingsRange, ComponentUsesRow, DerivesId, DerivesRow, FieldsRow,
-    HandlersId, MutationsId, NodesId, Plan, RegionKind, RegionsId, ResourcesId, SequencesId,
-    SlotsId, SlotsRow, StrId, TimersId, TypeKind, TypesId,
+    ActionsId, ArmsId, BindingsRange, ComponentUsesId, ComponentUsesRow, DerivesId, DerivesRow,
+    FieldsRow, HandlersId, MutationsId, NodesId, Plan, RegionKind, RegionsId, ResourcesId,
+    SequencesId, SlotsId, SlotsRow, StrId, TimersId, TypeKind, TypesId,
 };
 use std::collections::{HashMap, HashSet};
 pub use values::Inputs;
@@ -97,6 +97,8 @@ pub enum Site {
     Action(ActionsId),
     /// A derive body.
     Derive(DerivesId),
+    /// The value that one use passes for a prop of a component that is compiled once.
+    Argument(ComponentUsesId, DerivesId),
     /// A state initializer.
     State(SlotsId),
     /// Authored arguments for an event handler.
@@ -519,7 +521,8 @@ impl<'a> Pass<'a> {
         let scope = self.owner(row.owner);
         let evaluation = if let Some((def, prop)) = self.plan.component_prop(id.0) {
             let mut joined: Option<Evaluation> = None;
-            for u in self.plan.component_uses.iter().filter(|u| u.def == def) {
+            let uses = self.plan.component_uses.iter().enumerate();
+            for (at, u) in uses.filter(|(_, u)| u.def == def) {
                 let arg = exact_plan::ArgsId(u.args.start + prop);
                 self.visit_body(Kind::Argument, arg.0);
                 let s = self.use_scope(u);
@@ -530,6 +533,8 @@ impl<'a> Pass<'a> {
                         ..Scope::default()
                     },
                 );
+                let site = Site::Argument(ComponentUsesId(at as u32), id);
+                self.sites.push((site, eval.steps, s.instances));
                 joined = Some(match joined {
                     None => eval,
                     Some(p) => Evaluation {
@@ -566,8 +571,11 @@ impl<'a> Pass<'a> {
         );
         self.graph
             .link(placeholder.steps, evaluation.steps, Input::PlanValue);
-        self.sites
-            .push((Site::Derive(id), evaluation.steps, scope.instances));
+        // Each use of a component reports what it passes.
+        if self.plan.component_prop(id.0).is_none() {
+            self.sites
+                .push((Site::Derive(id), evaluation.steps, scope.instances));
+        }
     }
 
     fn empty_scope() -> RenderScope {

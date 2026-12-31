@@ -49,7 +49,7 @@ export async function lookup():Promise<
 "#,
     )
     .unwrap();
-    let plan = contract::compile_path(&root.join("app.contract")).unwrap();
+    let (plan, source_map) = contract::compile_path_mapped(&root.join("app.contract")).unwrap();
     let (_, m) = prepare_with_direct(
         &root,
         &app,
@@ -57,6 +57,7 @@ export async function lookup():Promise<
         &["lookup".into()],
         None,
         &plan,
+        &source_map,
         &mut |p| p.canonicalize(),
         None,
         None,
@@ -71,6 +72,7 @@ export async function lookup():Promise<
         &["lookup".into()],
         None,
         &plan,
+        &source_map,
         &mut |p| p.canonicalize(),
         Some(&mut maps),
         None,
@@ -113,17 +115,21 @@ assert.equal(entry.originalColumn, source.split('\n')[4].indexOf('"begin"'));
     bound.facts.app_module = m.clone();
     let loader = runtime(&bound).replace(
         &format!("import({})", quote(&format!("/{}", m.asset_path))),
-        "Promise.resolve({bind})",
+        "(++imports,Promise.resolve({bind}))",
     );
     let check = r#"
+let imports=0;
 function session(prefix) {
     const $modReady=Promise.resolve({
         call(pkg,op,[{label}]) { return label + "/" + prefix + "/" + pkg + "/" + op; }
     });
     LOAD
-    return $appLoad();
+    return Promise.all([$appLoad(),$appLoad()]);
 }
-const [a,b]=await Promise.all([session("a"),session("b")]);
+const sessions=[session("a"),session("b")];
+if(imports)throw Error("Import started on the session stack");
+const [[a,again],[b]]=await Promise.all(sessions);
+if(imports!==2||a===again)throw Error("Share one import per session and bind each call separately");
 if(await a.lookup() !== "begin/a/local/one/read/a/local/two/read" ||
    await b.lookup() !== "begin/b/local/one/read/b/local/two/read") throw Error("incorrect provider");
 let finish,started,observed;
@@ -145,6 +151,25 @@ await Bun.sleep(1);
 if(!observed?.aborted||calls.length!==1)throw Error("retired resource called a provider again");
 "#.replace("LOAD",&loader);
     crate::tests::run_js(&format!("{text}\n{check}"));
+    // A session whose app.ts imports no package loads it as late, and so does its data actor.
+    bound.facts.app_module.local_imports = false;
+    let actor = serde_json::json!({"dataActor": {"sources": ["other"]}});
+    for client in [None, Client::read(&actor, &root).unwrap()] {
+        bound.facts.app_module.client = client;
+        let loader = runtime(&bound).replace(
+            &format!("import({})", quote(&format!("/{}", m.asset_path))),
+            "(++imports,Promise.resolve({create:()=>({})}))",
+        );
+        crate::tests::run_js(&format!(
+            r#"let imports=0;
+const r=new EventTarget(),addEventListener=()=>{{}};
+{loader}
+const loads=[$appLoad('lookup'),$appLoad('lookup')];
+if(imports)throw Error('Import started on the session stack');
+await Promise.all(loads);
+if(imports!==1)throw Error('Share one import: '+imports);"#
+        ));
+    }
     let wrong = source.replace("\"begin\"", "123");
     fs::write(&app, &wrong).unwrap();
     let Err(Refused::App(why)) = prepare_with_direct(
@@ -154,6 +179,7 @@ if(!observed?.aborted||calls.length!==1)throw Error("retired resource called a p
         &["lookup".into()],
         None,
         &plan,
+        &source_map,
         &mut |p| p.canonicalize(),
         None,
         None,
@@ -184,7 +210,7 @@ export async function lookup(): Promise<string> {
     ] {
         std::fs::write(root.join(name), text).unwrap();
     }
-    let plan = contract::compile_path(&root.join("app.contract")).unwrap();
+    let (plan, source_map) = contract::compile_path_mapped(&root.join("app.contract")).unwrap();
     let (_, module) = prepare_with_direct(
         &root,
         &root.join("app.ts"),
@@ -192,6 +218,7 @@ export async function lookup(): Promise<string> {
         &["lookup".into()],
         None,
         &plan,
+        &source_map,
         &mut |p| p.canonicalize(),
         None,
         None,
@@ -235,7 +262,7 @@ export async function near():Promise<string> {
     text "Demo"
 "#,
     );
-    let plan = contract::compile_path(&root.join("app.contract")).unwrap();
+    let (plan, source_map) = contract::compile_path_mapped(&root.join("app.contract")).unwrap();
     let (_, m) = prepare_with_direct(
         &root,
         &root.join("app.ts"),
@@ -243,6 +270,7 @@ export async function near():Promise<string> {
         &["near".into()],
         None,
         &plan,
+        &source_map,
         &mut |p| p.canonicalize(),
         None,
         None,
@@ -379,7 +407,7 @@ fn seeded_grants_take_the_same_expressions_as_every_other_host() {
         "app.contract",
         "component App:\n  resource at = now() as shape number\n  view:\n    text \"Demo\"\n",
     );
-    let plan = contract::compile_path(&root.join("app.contract")).unwrap();
+    let (plan, source_map) = contract::compile_path_mapped(&root.join("app.contract")).unwrap();
     let admit = |constants: &str| {
         let source =
             format!("{constants}\nexport function now(): number {{ return Date.now(); }}\n");
@@ -391,6 +419,7 @@ fn seeded_grants_take_the_same_expressions_as_every_other_host() {
             &["now".into()],
             None,
             &plan,
+            &source_map,
             &mut |p| p.canonicalize(),
             None,
             None,
@@ -465,4 +494,64 @@ if(!appEsmSync())throw Error('lost the read after reopening');
         "const r=new EventTarget(),resources=[{source}];{}{check}",
         runtime(&plan)
     ));
+}
+
+#[test]
+fn keyed_sources_copy_lists_only_for_new_inputs_or_refreshes() {
+    let compiled = contract::compile(
+        r#"component App:
+  state names = ["elm", "ash"]
+  resource labels = describe(name, names) for name in names key=name as shape string
+  view:
+    text labels.join(",")
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.app_module = AppModule::owned(vec!["describe".into()], None);
+    let row = resource_row(&plan, &plan.resources[0]).unwrap();
+    let template = crate::mutation::plan_transaction(&plan);
+    let wired =
+        crate::resource::sources::wire(&plan, template, &Default::default(), false, false).unwrap();
+    let gates = &wired
+        [wired.find("function resourceKey(").unwrap()..wired.find("function commitView(").unwrap()];
+    let equal = crate::bindings::EQUALITY;
+    let check = r#"
+const forced=new Set(),$appPending=[];
+let $appSeq=0,s0=['elm','ash'],copies=0;
+const count=function(){copies++;return [...this]};
+s0.slice=count;
+gates();
+if(copies!==2||$appPending.length!==2)throw Error('duplicate copies');
+$appPending[0][3][1].reverse();
+gates();
+s0=[...s0];s0.slice=count;
+gates();
+if(copies!==2)throw Error('copied an unchanged list');
+forced.add(0);
+gates();
+if(copies!==4||$appPending[2][3][1][0]!=='elm')throw Error('lost a refresh');
+s0=['elm','oak'];
+gates();
+if($appPending.length!==6||$appPending[4][3][1][1]!=='oak')throw Error('missed edit');
+s0=['oak','elm','oak'];
+gates();
+const [oak,elm,again]=resources[0].members;
+if(oak!==again||oak===elm||$appPending.length!==8)throw Error('reordered keys');
+resources[0].gate=()=>false;
+gates();
+s0=[...s0];s0.slice=count;
+copies=0;
+gates();
+forced.add(0);
+gates();
+if(copies||$appPending.length!==8)throw Error('copied a list for a closed gate');
+resources[0].gate=()=>true;
+gates();
+if(copies!==2||$appPending.length!==10)throw Error('missed reopening');
+s0=[];
+gates();
+if(resources[0].members.length||$appPending.length!==10)throw Error('empty list');
+"#;
+    crate::tests::run_js(&format!("const resources=[{row}];{equal}{gates}{check}"));
 }

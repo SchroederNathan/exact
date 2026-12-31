@@ -51,6 +51,7 @@ pub(crate) fn run_seeds(
             || from.starts_with("(touched != nil")
             || from.starts_with("projectNativeNavigationItem")
             || from.starts_with("applyBarProminence")
+            || failure == "stale bottom prominence"
             || from.starts_with(", item.customView")
             || from.starts_with("dimTop")
             || from.starts_with("large, index")

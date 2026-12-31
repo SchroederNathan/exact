@@ -478,10 +478,67 @@ fn navigate_handlers<'a>(
         .filter(|h| h.event == exact_plan::EventKind::Navigate)
 }
 
-/// Whether `handler`, or an action that it calls, writes the router.
-fn moves(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
-    let body = plan.action(handler.action).body;
-    plan.any_instruction(vec![body], |op| writes_router(plan, op))
+/// A document already has each state's initial value. Skipping the action is safe only
+/// if it forwards the link and nothing else it does can fail or outlive the page.
+fn native_navigation(plan: &Plan, hints: &mut BTreeSet<String>) -> bool {
+    use Opcode::*;
+    use Option::Some;
+    let scope = Plan::new(plan);
+    let mut forwards = true;
+    let mut bodies = Vec::new();
+    for handler in navigate_handlers(plan) {
+        let body = plan.action(handler.action).body;
+        forwards &= crate::expr::navigation_hints(&scope, body, handler.args.len, hints);
+        bodies.push(body);
+    }
+    if !forwards || bodies.is_empty() {
+        return forwards;
+    }
+    let router = plan.router.map(|r| u64::from(r.0));
+    let mut safe = true;
+    // Visit each direct action and derive once. Jump targets belong to one body.
+    active::visit(plan, bodies, |ops, pending| {
+        let mut targets = BTreeSet::new();
+        safe = ops.iter().enumerate().all(|(at, op)| {
+            let id = op.args[0];
+            match op.op {
+                Number | Bool | Str | LoadParam | LoadLocal | LoadSlot | LoadDerive | Field
+                | Eq | Ne | Lt | Le | Gt | Ge | Not | BindLocal | DropLocal | Return => true,
+                Jump | JumpIfFalse => {
+                    targets.insert(id as usize);
+                    true
+                }
+                CallActionProp => plan.direct_call(op).is_some(),
+                CallFn => {
+                    pending.push(plan.functions[id as usize].body);
+                    true
+                }
+                Call if id == Stdlib::Top as u64 => true,
+                Call if id == Stdlib::Push as u64 || id == Stdlib::Go as u64 => {
+                    matches!(&ops[..at], [.., nav, url]
+                        if nav.op == LoadSlot && Some(nav.args[0]) == router
+                        && matches!(url.op, LoadParam | LoadLocal)
+                        && !targets.contains(&url.pc) && !targets.contains(&op.pc))
+                }
+                StoreSlot if Some(id) == router => true,
+                StoreSlot => {
+                    let slot = &plan.slots[id as usize];
+                    !slot.persist
+                        && !targets.contains(&op.pc)
+                        && ops[..at].last().is_some_and(|value| {
+                            matches!(value.op, Number | Bool | Str)
+                                && crate::plan::direct(plan, slot.init)
+                                    == Some(exact_plan::bytecode::Instruction { pc: 0, ..*value })
+                        })
+                }
+                _ => false,
+            }
+        });
+        if !safe {
+            pending.clear();
+        }
+    });
+    safe
 }
 
 pub(crate) fn forwards_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
@@ -493,20 +550,10 @@ pub(crate) fn forwards_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> b
     )
 }
 
-fn navigation(plan: &Plan, hints: &mut BTreeSet<String>) -> bool {
-    let scope = Plan::new(plan);
-    let mut redirects = false;
-    for handler in navigate_handlers(plan) {
-        if moves(plan, handler) {
-            let body = plan.action(handler.action).body;
-            redirects |= !crate::expr::navigation_hints(&scope, body, handler.args.len, hints);
-        }
-    }
-    redirects
-}
-
+/// Even a forwarding action can fail before it commits. The browser has already
+/// changed the address, so the page needs the same recovery as a redirect.
 pub(crate) fn redirects(plan: &Plan) -> bool {
-    navigation(plan, &mut BTreeSet::new())
+    !native_navigation(plan, &mut BTreeSet::new())
 }
 
 pub(crate) fn continues(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, String> {
@@ -597,16 +644,6 @@ fn route_name(runner: &DevStyleSnapshot) -> Result<String, String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| "region name".into())
-}
-
-pub(crate) fn evaluate(
-    _plan: &Plan,
-    runner: &DevStyleSnapshot,
-    code: Code,
-) -> Result<Value, String> {
-    runner
-        .eval_root(code)
-        .map_err(|e| format!("Region evaluation: {e}"))
 }
 
 // A pattern document knows its route name even when its parameters and query
@@ -773,6 +810,7 @@ fn pruned(plan: &Plan) -> bool {
 
 fn selected_arm(plan: &Plan, id: ArmsId, region: RegionsId) -> bool {
     plan.baked_arm(id)
+        && !crate::bindings::dead_length_arms(plan).contains(&id)
         && plan
             .route_arm(region.0)
             .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
@@ -788,11 +826,10 @@ fn excluded_def_arms(plan: &Plan) -> BTreeSet<ArmsId> {
     let fills = plan.component_use_frames.iter().filter_map(|f| f.slot_arm);
     let mut calls: BTreeMap<_, Vec<_>> = bodies.chain(fills).map(|arm| (arm, Vec::new())).collect();
     let mut pending = Vec::new();
-    let dead = crate::bindings::dead_length_arms(plan);
     let mut link = |site, target| {
         let mut root = None;
         for (arm, region) in plan.arm_path(plan.caller_arm(site)) {
-            if dead.contains(&arm) || !selected_arm(plan, arm, region) {
+            if !selected_arm(plan, arm, region) {
                 return;
             }
             root = Some(arm);
@@ -840,8 +877,7 @@ pub(crate) fn included(
 }
 
 pub(crate) fn emitted_node(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
-    !pruned(plan)
-        || included(plan, node.parent, node.arm) && !crate::bindings::dead_length_site(plan, node)
+    !pruned(plan) || included(plan, node.parent, node.arm)
 }
 
 pub(crate) fn emitted_handlers<'a>(

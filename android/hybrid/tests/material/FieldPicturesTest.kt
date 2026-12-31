@@ -4,13 +4,18 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RectF
+import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.View.MeasureSpec
+import android.view.accessibility.AccessibilityNodeInfo
 import exact.android.images.ImageStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -93,6 +98,51 @@ class FieldPicturesTest {
         val now = SystemClock.uptimeMillis()
         page.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 20f, 50f, 0))
         assertEquals("A finger is on the page", 40, editor.top)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun whatIsSelectedOfATextIsBesideItsWords() {
+        val words = node(3, port.id, KIND_TEXT).apply { flags = FLAG_SELECTABLE; text = "Ada Lovelace" }
+        port.children = intArrayOf(name.id, words.id)
+        fun apart() = scene.uniform.moves(canvas).toList().chunked(4).map { it[0] }
+        assertFalse(words.id in apart())
+        val some = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 3)
+        }
+        assertTrue(scene.selectByAction(canvas, words, AccessibilityNodeInfo.ACTION_SET_SELECTION, some))
+        assertTrue("The text has a picture of its own", words.id in apart())
+        val shown = Bitmap.createBitmap(200, 40, Bitmap.Config.ARGB_8888)
+        scene.highlightBox(canvas, Canvas(shown), words)
+        assertTrue("The start is selected", shown.getPixel(2, 5) != 0)
+        assertEquals("The end is not", 0, shown.getPixel(190, 5))
+    }
+
+    /** Before Android 12 the host cannot draw the glyphs, and has lines of its own. */
+    @Test fun whatIsSelectedIsMeasuredInTheLinesThatTheRendererShows() {
+        val words = node(3, port.id, KIND_TEXT).apply { flags = FLAG_SELECTABLE; text = "ab" }
+        val run = ExglWire.GlyphRun(
+            -1, 16f.toRawBits(), 0, 0, intArrayOf(1, 2), floatArrayOf(0f, 0f, 30f, 0f), floatArrayOf(30f, 30f), intArrayOf(0, 1), intArrayOf(1, 2),
+        )
+        val line = ExglWire.DecodedLine(0f, 0f, 15f, 60f, 20f, listOf(run))
+        val docs: HashMap<Int, ExglWire.DecodedDocument> = ReflectionHelpers.getField(scene.tier2, "nodeDocs")
+        docs[words.id] = ExglWire.DecodedDocument(3, listOf(line), "ab", false)
+        if (Build.VERSION.SDK_INT < 31) assertNull(scene.shapedLines(words, 1f))
+        ReflectionHelpers.setField(scene.uniform, "view", 1L)
+        val end = RectF()
+        scene.shapedLines(words, 1f)!!.caret(1, true, end)
+        ReflectionHelpers.setField(scene.uniform, "view", 0L)
+        assertEquals("The second letter", 30f, end.left)
+    }
+
+    @Test fun aPageOverAGameHasNoWholeFrames() {
+        val views = page.childCount
+        canvas.passThroughUnclaimedTouches = true
+        scene.uniform.beneath(canvas, page)
+        assertEquals(views, page.childCount)
+        canvas.passThroughUnclaimedTouches = false
+        scene.uniform.beneath(canvas, page)
+        assertEquals(views + 1, page.childCount)
     }
 
     @Test fun aTextThatChangesAfterAScrollMakesItsFieldStale() {

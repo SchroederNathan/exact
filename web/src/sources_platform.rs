@@ -1,5 +1,6 @@
 //! The resources a page answers from host observations, and their placeholders.
 use super::*;
+use crate::active::uses_resource;
 use exact_plan::bytecode::{instructions, instructions_of, DecodeError, Instruction};
 
 /// Host observations answered by the standalone document.
@@ -41,25 +42,42 @@ pub(crate) fn platforms(plan: &Plan) -> bool {
 
 /// The instructions of the bodies in use, placed by their offset in the pool. Lowering leaves unused
 /// bodies there, and their resource ids go stale when [`omit_unread_viewport`] drops a resource.
-pub(crate) fn steps_in_use(plan: &exact_plan::Plan) -> Result<Vec<Instruction>, DecodeError> {
+pub(crate) fn steps_in_use(
+    plan: &exact_plan::Plan,
+) -> impl Iterator<Item = Result<Instruction, DecodeError>> + '_ {
     let mut bodies = std::collections::BTreeSet::new();
     plan.each_code(&mut |body| {
         bodies.insert((body.offset, body.len));
     });
-    let steps = bodies.into_iter().flat_map(|(offset, len)| {
+    bodies.into_iter().flat_map(move |(offset, len)| {
         instructions_of(plan.code_at(Code { offset, len })).map(move |step| {
             let mut step = step?;
             step.pc += offset as usize;
             Ok(step)
         })
-    });
-    steps.collect()
+    })
+}
+
+pub(crate) fn resource_steps(plan: &exact_plan::Plan) -> Result<Vec<Instruction>, String> {
+    collect_resources(steps_in_use(plan))
+}
+
+// Keep only resource references, but report malformed code even after the last read.
+fn collect_resources(
+    steps: impl Iterator<Item = Result<Instruction, DecodeError>>,
+) -> Result<Vec<Instruction>, String> {
+    steps
+        .filter(|step| step.as_ref().map_or(true, |i| uses_resource(i.op)))
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("cannot read plan code ({error:?})"))
 }
 
 /// Native and browser names share the runner's field inventory. An unavailable
 /// browser fact is refused before publication rather than guessed.
-pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
-    use exact_plan::Operand;
+pub(crate) fn omit_unread_viewport(
+    plan: &mut exact_plan::Plan,
+    expansions: &mut std::borrow::Cow<'_, contract_lower::Expansions>,
+) {
     // Lowered comparisons remain in the bytecode pool after their bindings
     // become literals. Only a reachable read needs a viewport subscription.
     let viewport = exact_plan_analysis::viewport::SOURCE;
@@ -68,30 +86,15 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
         .iter()
         .any(|r| plan.str(r.source) == viewport)
     {
-        steps_in_use(plan)
+        resource_steps(plan)
     } else {
-        instructions(&plan.code_bytes()).collect()
+        collect_resources(instructions(&plan.code_bytes()))
     };
     let Ok(steps) = steps else {
         return;
     };
-    let mut read = std::collections::BTreeSet::new();
-    let mut references = Vec::new();
-    for i in steps {
-        let mut offset = i.pc + 1;
-        for (operand, arg) in i.op.operands().iter().zip(i.args) {
-            if *operand == Operand::Idx("resources") {
-                read.insert(arg as usize);
-                references.push((offset, arg as usize));
-            }
-            offset += match operand {
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::F64 => 8,
-                _ => 4,
-            };
-        }
-    }
+    let mut read: std::collections::BTreeSet<_> =
+        steps.iter().map(|i| i.args[0] as usize).collect();
     read.extend(
         plan.resources
             .iter()
@@ -118,8 +121,37 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
             }
         })
         .collect::<Vec<_>>();
-    for (offset, old) in references {
-        plan.code_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
+    let mut changed = steps;
+    changed.retain(|i| map[i.args[0] as usize] != Some(i.args[0] as u32));
+    // The lowerer keys call sites by the caller's bytes. Take all the old keys
+    // before a renumbered caller can take the place of another.
+    let mut moved = Vec::new();
+    if !changed.is_empty() && !expansions.is_empty() {
+        let notes = expansions.to_mut();
+        changed.sort_unstable_by_key(|i| i.pc);
+        plan.each_code(&mut |code| {
+            let start = code.offset as usize;
+            let next = changed.partition_point(|i| i.pc < start);
+            if changed
+                .get(next)
+                .is_some_and(|i| i.pc < start + code.len as usize)
+            {
+                moved.push((code, notes.remove(plan.code(code))));
+            }
+        });
+    }
+    for i in changed {
+        let mapped = map[i.args[0] as usize].unwrap();
+        plan.code_mut()[i.pc + 1..i.pc + 5].copy_from_slice(&mapped.to_le_bytes());
+    }
+    // Even a caller without notes can inherit a stale key from an unused body.
+    for &(code, _) in &moved {
+        expansions.to_mut().remove(plan.code(code));
+    }
+    for (code, calls) in moved {
+        if let Some(calls) = calls {
+            expansions.to_mut().insert(plan.code(code).to_vec(), calls);
+        }
     }
     for row in &mut plan.resources {
         if let Some(id) = &mut row.placeholder {
@@ -186,4 +218,23 @@ pub(super) fn viewport_size(name: &str) -> Option<&'static str> {
         "height" => Some("Math.round(innerHeight)"),
         _ => None,
     }
+}
+
+#[test]
+fn resource_scan_keeps_offsets_and_reports_truncated_operands() {
+    use exact_plan::{Opcode, Operand};
+
+    for &op in Opcode::ALL.iter() {
+        assert_eq!(
+            op.operands().contains(&Operand::Idx("resources")),
+            uses_resource(op),
+            "{op:?}"
+        );
+    }
+    let mut code = vec![Opcode::Return as u8, Opcode::LoadResource as u8, 7, 0, 0, 0];
+    let steps = collect_resources(instructions(&code)).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!((steps[0].pc, steps[0].args[0]), (1, 7));
+    code.push(Opcode::LoadResource as u8);
+    assert!(collect_resources(instructions(&code)).is_err());
 }

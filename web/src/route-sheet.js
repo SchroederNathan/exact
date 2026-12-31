@@ -1,12 +1,70 @@
-const sheetShown=new Set();
-function routeSheetSpec(visit/*compact{*/,asked/*}else{*//*}compact*/){
+/*stacked{*//*compact{*/const sheetAsked=new WeakMap();
+/*}else{*//*}compact*//*}else{*/const sheetShown=new Set();
+/*}stacked*//*stacked{*/function sheetPresenters(url){
+  const visits=nav.tabs?.flatMap(tab=>tab[1])??nav.stack;
+  const ids=visits.map(e=>e[0]).filter(id=>sheetShown.has(id));
+  /*sheet-scroll{*/if(traversing)sheetPlaces.delete(routeTop()[0]);
+  if(url&&published){
+    const live=new Set(ids);
+    for(const id of sheetPlaces.keys())if(!live.has(id))sheetPlaces.delete(id);
+    const saved=!traversing&&current().scroll;
+    if(saved&&live.has(saved.visit)&&saved.visit===published.stack.at(-1)[0])sheetPlaces.set(saved.visit,saved);
+  }
+  /*}else{*//*}sheet-scroll*/return ids;
+}
+function restoreSheets(ids){
+  // A cold address can have the same ancestors without ever having shown them.
+  for(const id of ids)sheetShown.add(id);
+  /*sheet-scroll{*/const here=historyEntry().index;
+  for(const entry of navigation.entries()){
+    if(entry.index>=here)break;
+    const state=entry.getState(),saved=state?.scroll;
+    if(state?.scope===routeScope&&saved&&sheetShown.has(saved.visit))sheetPlaces.set(saved.visit,saved);
+  }
+  /*}else{*//*}sheet-scroll*/
+}
+/*sheet-scroll{*/function restorePresenters(place){
+  let waiting=false,first=true;
+  for(const [id] of nav.stack){
+    const saved=sheetPlaces.get(id);
+    if(!saved||!routeSheetBelow(id))continue;
+    if(first){
+      first=false;
+      const [left,top]=saved.window;
+      place(window,left,top);
+      if(Math.abs(scrollX-left)>=1||Math.abs(scrollY-top)>=1)waiting=true;
+    }
+    // A presenter's path still names its own visit. Rebasing it would scroll the top sheet.
+    for(const [path,left,top] of saved.nodes){
+      const box=routeNode(path);
+      if(!box&&!left&&!top)continue;
+      if(box&&!box.closest('[inert]'))continue;
+      if(box)place(box,left,top);
+      if(!box||Math.abs(box.scrollLeft-left)>=1||Math.abs(box.scrollTop-top)>=1)waiting=true;
+    }
+  }
+  return waiting;
+}
+/*}else{*//*}sheet-scroll*/function routeSheetBelow(id){
+  const stack=nav.stack;
+  for(let i=stack.length-1;i>0;i--){
+    if(!routeSheetAt(stack[i],stack[i-1]/*compact{*/,sheetAsked.get(stack[i])??($asksAt)/*}else{*//*}compact*/))break;
+    if(stack[i-1][0]===id)return true;
+  }
+  return false;
+}
+/*}else{*//*}stacked*/function routeSheetSpec(visit/*compact{*/,asked/*}else{*//*}compact*/){
   const stack=[nav.stack,...(nav.tabs||[]).map(tab=>tab[1])].find(stack=>stack.some(e=>e[0]===visit?.[0]));
   const under=stack?.[stack.findIndex(e=>e[0]===visit[0])-1];
-  const spec=under&&sheetShown.has(under[0])&&routeSheets['$'+visit[1]];
+  /*stacked{*/return routeSheetAt(visit,under/*compact{*/,asked/*}else{*//*}compact*/);
+}
+function routeSheetAt(visit,under/*compact{*/,asked/*}else{*//*}compact*/){
+  /*}else{*//*}stacked*/const spec=under&&sheetShown.has(under[0])&&routeSheets['$'+visit[1]];
   return /*compact{*/spec&&spec[3]&&!asked&&!routeCompact()?undefined:/*}else{*//*}compact*/spec;
 }
 /*under{*/function routeUnder(visit){
-  return nav.stack.at(-2)?.[0]===visit[0]&&!!routeSheetSpec(routeTop()/*asks{*/,$asksOnTop/*}else{*//*}asks*/);
+  /*stacked{*/if(routeSheetBelow(visit[0]))return true;
+  /*}else{*//*}stacked*/return nav.stack.at(-2)?.[0]===visit[0]&&!!routeSheetSpec(routeTop()/*asks{*/,$asksOnTop/*}else{*//*}asks*/);
 }
 /*}else{*//*}under*//*compact{*//*compact-split{*/function routeCompact(){return routeSplitWidth()<600;}
 /*}else{*/const routeCompactMedia=matchMedia('(width < 600px)');
@@ -15,7 +73,7 @@ routeCompactMedia.addEventListener('change',routeCompactChanged);
 /*}compact-split*/function routeCompactChanged(){
   if(nav.stack.some(visit=>routeSheets['$'+visit[1]]?.[3]))turn(()=>{});
 }
-function routeSheetWas(node,row){
+/*}else{*//*}compact*//*changes{*/function routeSheetWas(node,row){
   return node&&node.localName!==row.tag&&(row.sheet||node.dataset.routeSheet)?node:null;
 }
 function routeSheetMove(was,node,cursor){
@@ -40,8 +98,9 @@ function routeSheetMove(was,node,cursor){
   page._held=true;
   return [page,cursor];
 }
-/*}else{*//*}compact*/function routeSheet(visit,row/*limit{*/,limit/*}else{*//*}limit*/){
-  const spec=routeSheetSpec(visit/*compact{*/,row.attrs.navigationpresentation==='modal'/*}else{*//*}compact*/);
+/*}else{*//*}changes*/function routeSheet(visit,row/*limit{*/,limit/*}else{*//*}limit*/){
+  /*stacked{*//*compact{*/if(visit)sheetAsked.set(visit,row.attrs.navigationpresentation==='modal');
+  /*}else{*//*}compact*//*}else{*//*}stacked*/const spec=routeSheetSpec(visit/*compact{*/,row.attrs.navigationpresentation==='modal'/*}else{*//*}compact*/);
   if(!spec)return row;
   const [stops,width]=spec;
   /*submit{*/if(row.tag==='form'){
@@ -80,7 +139,8 @@ function routeSheetMove(was,node,cursor){
 }
 function routeSheetMount(node,{sheet:stops,attrs/*limit{*/,left/*}else{*//*}limit*/}){
   /*limit{*/if(stops.length&&node.open)routeLimit(node,stops,left);/*}else{*/if(stops.length&&!node.hasAttribute('navigationdetent'))node.setAttribute('navigationdetent',stops[0]);/*}limit*/
-  if(node.inert){
+  /*stacked{*/const below=node.inert&&routeSheetBelow(attrs['data-route-sheet']);
+  /*}else{*//*}stacked*/if(node.inert/*stacked{*/&&!below/*}else{*//*}stacked*/){
     if(node.open)node.close();
     return;
   }
@@ -91,7 +151,23 @@ function routeSheetMount(node,{sheet:stops,attrs/*limit{*/,left/*}else{*//*}limi
   }else if(!attrs['aria-labelledby'])node.removeAttribute('aria-labelledby');
   if(node.open)return;
   queueMicrotask(()=>{
-    /*limit{*/// Contents have a height only once the page is in the document.
+    /*stacked{*/if(below){
+      if(node.isConnected&&!node.open&&routeSheetBelow(attrs['data-route-sheet'])){
+        /*limit{*/if(stops.length)routeLimit(node,stops,left);
+        /*}else{*//*}limit*//*compact{*/// A width change can insert a dialog below one already in the top layer.
+        const focus=node.getRootNode().activeElement;
+        /*}else{*//*}compact*/node.showModal();
+        /*compact{*/for(let next=node.nextElementSibling;next;next=next.nextElementSibling){
+          if(!next.matches('dialog[data-route-sheet]:modal'))continue;
+          next.close();
+          next.showModal();
+          if(next.contains(focus))focus.focus({preventScroll:true});
+        }
+        /*}else{*//*}compact*/
+      }
+      return;
+    }
+    /*}else{*//*}stacked*//*limit{*/// Contents have a height only once the page is in the document.
     if(stops.length&&node.isConnected&&!node.inert)routeLimit(node,stops,left);
     /*}else{*//*}limit*//*focus-claim{*/if(!node.isConnected||node.inert||node.open)return;
     const held=(/*compact{*/node._held||/*}else{*//*}compact*/r._claim)&&r.getRootNode().activeElement;

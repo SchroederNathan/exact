@@ -508,10 +508,7 @@ impl Prepared {
             run_payload_bytes = run_payload_bytes
                 .saturating_add(cached.glyphs.len() * core::mem::size_of::<Glyph>())
                 .saturating_add(cached.clusters.as_ref().map_or(0, |c| c.len() * 4))
-                .saturating_add(match &cached.safe {
-                    shaping::SafeBits::Heap(w) => w.len() * 8,
-                    _ => 0,
-                });
+                .saturating_add(cached.safe.heap_bytes() + cached.cuts.heap_bytes());
             runs.push(cached);
         }
         if has_letter_spacing {
@@ -746,7 +743,6 @@ impl Prepared {
             && !flow.has_place;
         let simple_header = flow.cells.is_empty()
             || (shaper_caps.unsafe_to_break
-                && shaper_caps.unsafe_to_concat
                 && owned_styles.len() == 1
                 && !flow.has_non_text
                 && all_at_base

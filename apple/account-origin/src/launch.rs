@@ -40,7 +40,7 @@ type Provider = (
     Option<(String, String)>,
 );
 
-fn read_provider(record: &str) -> Result<Provider, String> {
+pub(crate) fn read_provider(record: &str) -> Result<Provider, String> {
     if record.contains('\r') || record.contains('\0') {
         return Err("the sign-in record contains forbidden control bytes; rebuild the app from its manifest".into());
     }

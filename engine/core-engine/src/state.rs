@@ -244,7 +244,7 @@ pub(super) struct HostConfig {
     ))]
     pub(super) display_scale: f32,
     #[cfg(exact_tier2_text)]
-    pub(super) tier2_driver: Option<viewport::Tier2DriverHook>,
+    pub(super) tier2_driver: Option<viewport::Tier2Driver>,
     #[cfg(exact_tier2_text)]
     pub(super) tier2_handle: Option<Box<dyn core::any::Any>>,
     /// The kernel text-style table column the host selected.
@@ -335,6 +335,8 @@ impl HostConfig {
             native_button_sizing: self.native_button_sizing,
             grouped_card_floor: self.grouped_card_floor,
             border_grid: self.border_grid,
+            #[cfg(exact_tier2_text)]
+            tier2_driver: self.tier2_driver.clone(),
             ..host
         }
     }
@@ -399,12 +401,12 @@ impl HostConfig {
             inputs.pixels = Some(pixels);
         }
         #[cfg(exact_tier2_text)]
-        if let Some(hook) = self.tier2_driver.as_mut() {
+        if let Some(hook) = &self.tier2_driver {
             #[cfg(all(exact_markdown_runs, not(exact_inline_atoms)))]
             {
                 inputs.markdown_runs = Some(crate::carried::markdown::runs);
             }
-            hook.apply(&mut inputs);
+            hook.borrow_mut().apply(&mut inputs);
         }
         inputs
     }
@@ -444,6 +446,9 @@ pub(super) struct TurnLog {
     /// The lines of `next_limit` that a device host has logged.
     #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     pub(super) limits: alloc::collections::BTreeSet<String>,
+    /// The answers that `keep` could not store, one line for each source and header.
+    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+    pub(super) unkept: alloc::collections::BTreeSet<String>,
     /// Whether a `scrollBy(x, y)` that `next_limit` has not reported found no scroller.
     #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     pub(super) no_page: bool,
@@ -588,6 +593,7 @@ pub struct ShownLayer {
 
 /// What a host reports for actions to measure, made by its first report.
 #[cfg(any(
+    exact_visible_visits,
     exact_scroll_metrics,
     exact_point_reads,
     not(exact_core_product),
@@ -595,6 +601,8 @@ pub struct ShownLayer {
 ))]
 #[derive(Default)]
 pub(super) struct Measured {
+    #[cfg(exact_visible_visits)]
+    pub(super) presented: Option<presented::Presented>,
     /// How far the host's own bars reach over each scroller: top, right, bottom, left.
     #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
     pub(super) insets: BTreeMap<SlotId, (u32, [f32; 4])>,
@@ -609,6 +617,8 @@ pub(super) struct Measured {
     /// The dialogs, popovers and menus that the host shows, from the back.
     #[cfg(any(exact_point_reads, not(exact_core_product)))]
     pub(super) layers: Vec<ShownLayer>,
+    #[cfg(feature = "painted-motion")]
+    pub(super) target_poses: Option<Box<BTreeMap<(u32, u32), [f64; 6]>>>,
     /// The last element that heard a press, and what was under it, for an app that reads the target.
     #[cfg(feature = "contact-input")]
     pub(super) pressed: Option<(u32, Option<SlotId>)>,
@@ -634,6 +644,7 @@ pub(super) struct PublicationState<const SELECT: u32> {
     #[cfg(not(exact_core_no_std))]
     pub(super) frame_epoch: Option<(u64, Option<SlotId>, bool)>,
     #[cfg(any(
+        exact_visible_visits,
         exact_scroll_metrics,
         exact_point_reads,
         not(exact_core_product),
@@ -703,13 +714,23 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             last: None,
             #[cfg(not(exact_core_no_std))]
             frame_epoch: None,
-            #[cfg(any(
-                exact_scroll_metrics,
-                exact_point_reads,
-                not(exact_core_product),
-                all(exact_range_frames, not(exact_core_no_std))
+            #[cfg(all(
+                not(exact_visible_visits),
+                any(
+                    exact_scroll_metrics,
+                    exact_point_reads,
+                    not(exact_core_product),
+                    all(exact_range_frames, not(exact_core_no_std))
+                )
             ))]
             measured: None,
+            #[cfg(exact_visible_visits)]
+            measured: exact_core_plan::host_facts::reads_visible_visits(_plan).then(|| {
+                Box::new(Measured {
+                    presented: Some(Default::default()),
+                    ..Default::default()
+                })
+            }),
             entries: Default::default(),
             covered: Default::default(),
             #[cfg(exact_native)]
@@ -776,19 +797,29 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         matches(entry).then_some(entry.route)
     }
 
+    #[cfg(not(exact_core_no_std))]
     pub(super) fn is_active_modal_slot(&self, reader: &ReaderProjection, slot: SlotId) -> bool {
-        use exact_core::scene_delta::StringProperty::NavigationKey;
+        self.active_modal(slot, || {
+            reader
+                .with_row(slot, |r| r.properties.navigation_key())
+                .flatten()
+        })
+    }
+
+    // A sheet stops input both before its first publication and until its dismissal is shown.
+    pub(super) fn active_modal(&self, slot: SlotId, live: impl FnOnce() -> Option<u64>) -> bool {
         let modal = |e: &Entry| e.modal_group != 0 || e.presentation == Presentation::Sheet as u32;
         if let (Some(node), Some(last)) = (self.numbers.held(slot), &self.last) {
-            let entries = &last.tables.sides.entries;
-            if entries.values().any(|(e, _)| e.node == node && modal(e)) {
+            let entry = last
+                .keyed
+                .nodes
+                .get(&node)
+                .and_then(|(visit, _)| last.tables.sides.entries.get(visit));
+            if entry.is_some_and(|(e, _)| e.node == node && modal(e)) {
                 return true;
             }
         }
-        reader
-            .get(slot)
-            .and_then(|row| row.properties.owned(NavigationKey).ok().flatten())
-            .and_then(|key| key.parse::<u64>().ok())
+        live()
             .and_then(|visit| self.entries.rows.get(&visit))
             .is_some_and(|(e, _)| modal(e))
     }
@@ -799,8 +830,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         }
         let disabled = PropId::Disabled as u16;
         reader
-            .get(slot)
-            .is_some_and(|r| r.properties.flag(disabled) == Some(true))
+            .with_row(slot, |r| r.properties.flag(disabled) == Some(true))
+            .unwrap_or(false)
     }
 
     /// Classify the pending core delta for both native and non-native revision builders.
@@ -845,10 +876,21 @@ impl<const SELECT: u32> PublicationState<SELECT> {
                     .add_offsets(core, numbers, last, &mut change.updated);
             }
         }
+        #[cfg(all(exact_native, exact_bottom_bar))]
+        if self.sites.bottom_bar {
+            if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
+                publication::bottom_bar::refresh(&core.reader(), numbers, last, change);
+            }
+        }
         #[cfg(all(exact_native, exact_window_rotors))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
                 publication::rotors::refresh(core, numbers, last, &mut change.updated);
+            }
+        }
+        if self.sites.projects_visibility() {
+            if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
+                publication::visibility::inherit(core, last, &mut change.updated);
             }
         }
         let keyed = |row: &exact_core::scene_delta::TextNode| {
@@ -1029,8 +1071,7 @@ pub(super) fn back_control<T>(
                 return Some(control);
             }
         }
-        let order = reader.child_order(slot);
-        stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
+        reader.append_children(slot, &mut stack).reverse();
     }
     None
 }

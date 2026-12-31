@@ -2,7 +2,8 @@ check = """cargo test -p exact-apple-tool --test images --test orientationlock -
     bytes::feature_bytes_follow_the_image_plan bytes::image_lists_link_placement_answers_to_their_publisher \
     orientationlock_is_absent_from_hello_and_wake_only_products"""
 
-exclusive = ["target/skelios/device-hello-release"]
+builds = "Compile the generated core links of each release app in its product directory."
+exclusive = ["target/skelios/device-hello-release", "build:apple-session"]
 prebuilt = ["cache:apple-device"]
 
 gate = false

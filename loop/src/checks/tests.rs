@@ -66,6 +66,57 @@ fn admission_leaves_line_counts_to_main() {
 }
 
 #[test]
+fn a_landing_answers_only_for_the_findings_it_adds() {
+    let reference = ["See issue ", "#37.\n"].concat();
+    let found = |admission, change: &dyn Fn(&Repo)| {
+        let repo = Repo::new();
+        repo.write("leaf/notes.md", &reference);
+        repo.commit();
+        let failures = format::refusals_at(&repo, change, admission, Default::default());
+        let ours = |f: &&crate::Finding| f.unit == "revision:issue-reference";
+        failures.iter().filter(ours).map(|f| f.reason.clone()).collect::<Vec<_>>()
+    };
+    let elsewhere = |repo: &Repo| repo.write("app/notes.md", "Nothing to report.\n");
+    assert_eq!(found(false, &elsewhere).len(), 1);
+    assert!(found(true, &elsewhere).is_empty());
+    // The old line moves, and keeps its place among the faults of main.
+    let moved = |repo: &Repo| repo.write("leaf/notes.md", &format!("First.\n{reference}"));
+    assert!(found(true, &moved).is_empty());
+    let again = |repo: &Repo| repo.write("leaf/notes.md", &reference.repeat(2));
+    assert_eq!(found(true, &again).len(), 1);
+    let replaced = |repo: &Repo| repo.write("leaf/notes.md", &reference.replace("37", "38"));
+    assert_eq!(found(true, &replaced).len(), 1);
+    let new = |repo: &Repo| repo.write("app/notes.md", &reference);
+    let added = found(true, &new);
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert!(added[0].contains("app/notes.md"), "{added:?}");
+}
+
+#[test]
+fn a_landing_answers_for_the_declarations_it_changes() {
+    let unit = |paths: &str| {
+        format!("check = 'cargo test -p leaf'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = [{paths}]\n")
+    };
+    let undeclared = |declared: &str, change: &dyn Fn(&Repo)| {
+        let repo = Repo::new();
+        repo.write_units("");
+        repo.write("spare/data.txt", "data\n");
+        repo.write(
+            "leaf/src/lib.rs",
+            "pub const DATA: &str = include_str!(\"../../spare/data.txt\");\n",
+        );
+        repo.write("loop/tables/units/leaf.toml", &unit(declared));
+        repo.commit();
+        let failures = format::refusals_at(&repo, change, true, Default::default());
+        failures.iter().filter(|f| f.unit == "revision:undeclared-input").count()
+    };
+    let withdraw = |repo: &Repo| repo.write("loop/tables/units/leaf.toml", &unit(""));
+    assert_eq!(undeclared("'spare/data.txt'", &withdraw), 1);
+    let elsewhere = |repo: &Repo| repo.write("app/notes.md", "Nothing to report.\n");
+    assert_eq!(undeclared("", &elsewhere), 0, "main already lacks the declaration");
+}
+
+#[test]
 fn missing_list_is_explicit_and_invalid_pattern_is_not_echoed() {
     let repo = Repo::new();
     let mut opts = options(&repo);

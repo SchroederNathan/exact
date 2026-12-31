@@ -67,14 +67,14 @@ required-features = ["app-code-direct-http"]
 
 [features]
 # Compiled app code (`app.rs`, `app.c`) loaded as a DLL (LLP 1279), without HTTP or a JS engine.
-app-code = ["display/app-code"]
+app-code = ["display/app-code", "windows-sys/Win32_Graphics_Dwm"]
 # Pooled WinHTTP outbound HTTP for compiled app code under `net.fetch` grants, without a JS engine.
 app-code-http = ["app-code", "display/app-code-http"]
 # Direct functions (`exact:app` and `exact:table`) called from `app.ts` into `app.rs`.
 app-code-direct = ["app-code", "script-http", "display/app-code-direct"]
 app-code-direct-http = ["app-code-direct", "app-code-http"]
-authored-tests = ["semantics", "display/surface-rest", "dep:serde_json"]
-surfaces = ["pointers", "display/app-surfaces", "exact-core-link/desktop"]
+authored-tests = ["semantics", "display/surface-rest", "display/test-receipts", "dep:serde_json"]
+surfaces = ["windows-sys/Win32_UI_Input_Ime", "pointers", "display/app-surfaces", "exact-core-link/desktop"]
 canvas-capture = ["surfaces", "display/surface-snapshots", "dep:exact-grants", "dep:exact-fs", "dep:png"]
 koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "baked", "file-picker"]
 custom-sidebar = ["appearance", "shell", "display/custom-sidebar"]
@@ -125,7 +125,9 @@ socket-streams = ["event-streams", "display/socket-streams"]
 # the switches of the scene that it reads.
 uniform = [
     "artwork",
+    "dialog-blur",
     "forms",
+    "motion",
     "display/drawn-elsewhere",
     "dep:exact-core-engine",
     "dep:exact-core-layout",
@@ -168,13 +170,16 @@ modules = [
     "windows-sys/Win32_UI_Input",
     "windows-sys/Win32_UI_Shell",
 ]
+taskbar-badge = ["modules", "tray", "display/reminders", "windows/Win32_UI_Shell", "windows/Win32_UI_WindowsAndMessaging"]
+# Local reminders as toasts (LLP 1271.008 D14).
+reminders = ["modules", "tray", "display/reminder-clicks", "dep:sha2", "windows-sys/Win32_System_RemoteDesktop", "windows-sys/Win32_System_SystemInformation", "windows-sys/Win32_System_Time", "windows/Data_Xml_Dom", "windows/Foundation_Collections", "windows/UI_Notifications"]
 # Pictures that an app's own module saved (LLP 1271.003 D1).
 provider-images = ["modules", "own-pictures", "display/provider-images", "dep:exact-core-engine", "exact-uniform?/reduced-pictures"]
 own-pictures = ["artwork", "dep:exact-fs"]
 # Boxes with a `scale` (LLP 1271.005 D5).
-scales = ["display/poses"]
+scales = ["display/poses", "exact-core-engine/placed-boxes"]
 # Transitions, and the actions that wait for their end.
-motion = ["scales", "appearance", "dep:exact-schema", "display/motion-ends", "windows-sys/Win32_Graphics_Dwm"]
+motion = ["dep:exact-linux-api", "scales", "appearance", "dep:exact-schema", "display/motion-ends", "windows-sys/Win32_Graphics_Dwm"]
 # The date, zone and locale (LLP 1271.004 D2).
 place = ["display/place", "windows/Globalization", "windows/Foundation_Collections", "windows/System_UserProfile", "windows-sys/Win32_System_SystemInformation", "windows-sys/Win32_System_Time"]
 # Give the embedding the app's writes, sample rows and saved values to store.
@@ -218,6 +223,7 @@ field-drop = [
     "windows/Win32_System_Com_StructuredStorage",
     "windows/Win32_System_SystemServices",
 ]
+field-decorations = ["forms", "exact-core-engine/field-decorations", "exact-core-link/field-decorations", "exact-windows-editor/decorations"]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
 new-document = ["file-picker", "dep:windows-core"]
 file-picker = [
@@ -234,6 +240,11 @@ button-access = [
 ]
 full-screen = []
 titlebar = ["button-access", "directwrite", "windows-sys/Win32_UI_Accessibility", "windows-sys/Win32_Graphics_Dwm", "windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_Shell"]
+video-feed = [
+    "player", "artwork", "display/video-feed", "dep:windows-future",
+    "windows/Media_Streaming_Adaptive", "windows/Web_Http",
+    "windows/Networking_Connectivity", "windows/Foundation_Collections",
+]
 player = [
     "full-screen",
     "button-access",
@@ -266,6 +277,9 @@ player = [
 ]
 clipboard-write = ["windows/Win32_System_DataExchange", "windows/Win32_System_Memory", "windows/Win32_System_Ole"]
 clipboard-rgba = ["modules", "clipboard-write", "dep:png", "windows/Win32_Graphics_Gdi"]
+clipboard-kinds = ["modules", "clipboard-write", "dep:serde_json"]
+clipboard-read-text = ["modules", "clipboard-paste", "dep:serde_json"]
+clipboard-rich = ["modules", "clipboard-write", "dep:exact-pkg-clipboard"]
 clipboard-read-image = ["modules", "own-pictures", "clipboard-write", "exact-linux-api/photos", "exact-linux-api/pasted", "dep:exact-pkg-clipboard", "dep:serde_json", "image/bmp", "image/png"]
 clipboard-image = ["modules", "own-pictures", "clipboard-write", "exact-linux-api/photos", "windows/Win32_Graphics_Gdi"]
 clipboard-paste = ["clipboard-write"]
@@ -379,10 +393,11 @@ exact-windows-editor = { path = "editor", optional = true }
 exact-windows-raster = { path = "raster", optional = true }
 exact-vector = { path = "../../vector", optional = true }
 serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
 exact-fs = { path = "../../fs", optional = true }
 exact-grants = { path = "../../grants", optional = true }
 getrandom = { version = "0.4", optional = true }
-display = { package = "exact-linux", path = "../linux" }
+display = { package = "exact-linux", path = "../linux", features = ["text-cuts"] }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }
 exact-schema = { path = "../../kernel/schema", optional = true }
@@ -402,6 +417,7 @@ windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Dir
 base64 = "0.23"
 
 [target.'cfg(windows)'.dependencies]
+windows-future = { version = "0.3.2", optional = true }
 exact-pkg-screen-capture = { path = "../../modules/packages/screen-capture", optional = true }
 webview2-com = { version = "0.39.1", optional = true }
 exact-uniform-windows = { path = "../../uniform/windows", optional = true }
@@ -430,8 +446,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+exact-engine-api = { path = "../../engine/api" }
 exact-gpu-surface = { path = "../../gpu/surface", features = ["test-files"] }
-windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_SystemServices", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_SystemServices", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse"] }
 display = { package = "exact-linux", path = "../linux", features = ["bitmap-wrap"] }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-library-build = { path = "../../app-library/build" }
@@ -444,7 +461,9 @@ serde_json = "1"
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
+flate2 = "1"
 exact-grants = { path = "../../grants" }
+exact-layout = { path = "../../layout/api" }
 exact-windows-editor = { path = "editor" }
 exact-windows-password = { path = "password" }
 windows-core = "0.62.2"

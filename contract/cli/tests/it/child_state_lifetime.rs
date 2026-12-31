@@ -1440,6 +1440,7 @@ component Clock(active: bool, step: number):
 }
 
 mod tasks;
+mod view_bindings;
 
 #[test]
 fn a_childs_task_cannot_run_outside_its_owner() {

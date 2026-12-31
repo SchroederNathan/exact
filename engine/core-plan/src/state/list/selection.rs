@@ -20,6 +20,29 @@ impl List {
         Ok(())
     }
 
+    fn primary(&self, plan: &Plan) -> Option<ActionsId> {
+        if !cfg!(exact_list_primary) {
+            return None;
+        }
+        let parent = plan.regions[self.site.region as usize].parent?;
+        plan.node(parent)
+            .handlers
+            .iter()
+            .map(|i| plan.handler(i))
+            .find(|h| plan.is_list_press(h))
+            .map(|h| h.action)
+    }
+
+    fn primary_args(&self, plan: &Plan, rows: Vec<usize>) -> [Value; 2] {
+        let arm = plan.regions[self.site.region as usize].arms.start;
+        [self.action_event(rows), Value::Number(arm.into())]
+    }
+
+    fn action_event(&self, rows: Vec<usize>) -> Value {
+        let keys = rows.into_iter().map(|i| self.row(i).key.clone()).collect();
+        Value::record(vec![Value::list(keys)])
+    }
+
     fn selected_positions(&self, values: &[Value]) -> BTreeSet<usize> {
         let index = self.index.borrow();
         values
@@ -79,7 +102,9 @@ impl List {
             .iter_mut()
             .find(|(field, _)| matches!(field, Field::Column(key, _) if *key == id))
             .ok_or(Trap::Malformed { pc: 0 })?;
-        *value = bound.is_some().then_some(Value::Bool(selected));
+        let selectable =
+            bound.is_some() || (cfg!(target_os = "macos") && self.primary(p).is_some());
+        *value = selectable.then_some(Value::Bool(selected));
         Ok(())
     }
 }
@@ -165,6 +190,7 @@ pub(in crate::state) struct ListSelection<'a> {
 pub(in crate::state) struct RowSelection<'a> {
     list: ListSelection<'a>,
     row: usize,
+    primary: Option<ActionsId>,
 }
 
 /// The bits of a key that a focused list answers. `ListKeys.swift` writes the same ones.
@@ -179,6 +205,7 @@ pub(super) mod keys {
     pub const ALL: u8 = 8;
     /// Delete, which the list's `delete` answers.
     pub const DELETE: u8 = 16;
+    pub const OPEN: u8 = 32;
 }
 
 /// What a click or a key does to the selected rows.
@@ -228,7 +255,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         selected: bool,
         now: Option<f64>,
     ) -> Option<Result<Vec<SlotsId>, ActionError>> {
-        let RowSelection { list, row } = self.row_selection(target)?;
+        let RowSelection { list, row, .. } = self.row_selection(target)?;
         let held = list.binding.held(&list.value).unwrap_or_default();
         let toggles = list.list.selected_positions(held).contains(&row) != selected;
         let step = toggles.then_some(Step::Toggle(row));
@@ -258,6 +285,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if !selection.editing() {
             return Some((Ok(Vec::new()), None));
         }
+        if cfg!(exact_list_primary) && key == keys::OPEN {
+            let action = selection.list.primary(&self.plan)?;
+            let held = selection.binding.held(&selection.value)?;
+            let refuses = self.refusals(selection.list);
+            let rows = selection
+                .list
+                .selected_positions(held)
+                .into_iter()
+                .filter(|&i| !refuses(i))
+                .collect::<Vec<_>>();
+            drop(refuses);
+            if rows.is_empty() {
+                return Some((Ok(Vec::new()), None));
+            }
+            let args = selection.list.primary_args(&self.plan, rows);
+            let context = selection.list.site.context.clone();
+            let missing = ActionError::Event(EventError::UnknownTarget(list));
+            let changed = self.sampled(now, missing, |s| s.invoke_input(action, &args, context));
+            return Some((changed, None));
+        }
         let step = Some(Step::Key(key));
         let (action, args, reached) = selection.change(step, &self.refusals(selection.list));
         let context = selection.list.site.context.clone();
@@ -266,28 +313,90 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some((changed, reached.filter(|_| key != keys::ALL)))
     }
 
-    pub(in crate::state) fn press_row(
-        &self,
-        row: &RowSelection<'_>,
-        mouse: Option<Value>,
-    ) -> (ActionsId, Vec<Value>, Context<Value>) {
+    pub(in crate::state) fn press_row<const IOS: bool>(
+        &mut self,
+        target: SlotId,
+        mouse: impl FnOnce(&Self) -> Option<Value>,
+    ) -> Option<Result<Vec<SlotsId>, ActionError>> {
+        let selection = self
+            .row_selection(target)
+            .filter(|row| row.handles_press())?;
+        let mouse = mouse(self);
         let flag = |i: usize| match &mouse {
             Some(Value::Record(fields)) => fields.get(i) == Some(&Value::Bool(true)),
             _ => false,
         };
-        let RowSelection { list, row } = row;
+        let RowSelection { list, row, primary } = &selection;
+        let context = list.list.site.context.clone();
+        if let Some(action) = primary.filter(|_| cfg!(exact_list_primary) && !flag(0) && !flag(3)) {
+            // Assistive activation carries no pointer or a keyboard record with zero clicks.
+            let activate = match &mouse {
+                Some(Value::Record(fields)) => {
+                    matches!(fields.get(6), Some(Value::Number(0. | 2.)))
+                }
+                _ => true,
+            };
+            let open = if IOS {
+                list.binding.single || !list.editing()
+            } else {
+                activate
+            };
+            let group = (!IOS)
+                .then(|| self.selected_with(list.list, *row))
+                .flatten();
+            if open {
+                let select = if IOS {
+                    list.binding.single
+                } else {
+                    group.is_none()
+                };
+                let refuses = self.refusals(list.list);
+                if refuses(*row) {
+                    return Some(Ok(Vec::new()));
+                }
+                let mut rows = group.unwrap_or_else(|| vec![*row]);
+                rows.retain(|&i| i == *row || !refuses(i));
+                let args = list.list.primary_args(&self.plan, rows);
+                if select {
+                    let (change, keys, _) = list.change(Some(Step::Only(*row)), &refuses);
+                    drop(refuses);
+                    // Publish the selection and action together, even if the action removes a row.
+                    return Some(self.settle(
+                        &context,
+                        |plan, state| {
+                            let snapshot = BTreeMap::new();
+                            let mut scope = Image::<DATA, SELECT>::new(state, &snapshot);
+                            scope.context = context.clone();
+                            scope.evaluate(plan, actions::Call::new(plan, change, &keys)?)?;
+                            scope.evaluate(plan, actions::Call::new(plan, action, &args)?)?;
+                            #[cfg(exact_confirm_leave)]
+                            {
+                                scope.turn.user_move = true;
+                            }
+                            scope.intents()
+                        },
+                        |_, _| Ok(()),
+                    ));
+                }
+                drop(refuses);
+                return Some(self.invoke_input(action, &args, context));
+            }
+            if group.is_some() {
+                return Some(Ok(Vec::new()));
+            }
+        }
         // A second tap on iOS takes a row out of several, and keeps the only one.
         let step = if flag(3) {
             Step::Toggle(*row)
         } else if flag(0) {
             Step::Range(*row)
-        } else if cfg!(target_os = "ios") && !list.binding.single {
+        } else if IOS && !list.binding.single {
             Step::Toggle(*row)
         } else {
             Step::Only(*row)
         };
         let (action, args, _) = list.change(Some(step), &self.refusals(list.list));
-        (action, args, list.list.site.context.clone())
+        Some(self.invoke_input(action, &args, context))
     }
 
     fn refusals<'s>(&'s self, list: &'s List) -> impl Fn(usize) -> bool + 's {
@@ -357,7 +466,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         };
         let list = self.list_selection(list)?;
-        Some(RowSelection { list, row })
+        let primary = list.list.primary(&self.plan);
+        Some(RowSelection { list, row, primary })
     }
 
     /// The keys that a menu takes when it opens on a row or on the list, in collection order. An
@@ -369,22 +479,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let rows = list.selected_positions(held).into_iter().collect();
             (target, list, rows)
         } else {
-            let RowSelection { list, row } = self.row_selection(target)?;
+            let RowSelection { list, row, .. } = self.row_selection(target)?;
             let wrapper = self.core.layout_output(target)?.parent?;
             let id = self.core.layout_output(wrapper)?.parent?;
             let rows = self.selected_with(list.list, row);
             (id, list.list, rows.unwrap_or_else(|| vec![row]))
         };
-        let keys = rows.into_iter().map(|i| list.row(i).key.clone()).collect();
         Some(Value::record(vec![
-            Value::record(vec![Value::list(keys)]),
+            list.action_event(rows),
             Value::Number(id.slot.into()),
             Value::Number(id.generation.into()),
         ]))
     }
 
-    /// The arm of the rows, if the list is still mounted and takes every captured key.
-    pub(in crate::state) fn menu_arm(&self, snapshot: &Value) -> Option<Value> {
+    /// Keep opening order across moves. A disabled row still vetoes the whole command.
+    pub(in crate::state) fn menu_press(&self, snapshot: &Value) -> Option<(Value, Value)> {
         let Value::Record(fields) = snapshot else {
             return None;
         };
@@ -399,22 +508,32 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             slot: *slot as u32,
             generation: *generation as u32,
         })?;
-        if keys.is_empty() {
-            return None;
-        }
         let refuses = self.refusals(list);
-        for key in keys.iter() {
-            let at = list.index.borrow().position(&key_identity(key)?)?;
+        let mut remaining = None;
+        for (i, key) in keys.iter().enumerate() {
+            let Some(at) = list.index.borrow().position(&key_identity(key)?) else {
+                remaining.get_or_insert_with(|| keys[..i].to_vec());
+                continue;
+            };
             if refuses(at) {
                 return None;
             }
+            if let Some(kept) = &mut remaining {
+                kept.push(key.clone());
+            }
         }
-        Some(Value::Number(
+        let event = match remaining {
+            Some(kept) if !kept.is_empty() => Value::record(vec![Value::list(kept)]),
+            None if !keys.is_empty() => fields[0].clone(),
+            _ => return None,
+        };
+        let arm = Value::Number(
             self.plan.regions[list.site.region as usize]
                 .arms
                 .start
                 .into(),
-        ))
+        );
+        Some((event, arm))
     }
 
     /// The rows that move with the row `at`: all the selected ones, if it is one of them.
@@ -454,8 +573,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 }
 
 impl RowSelection<'_> {
-    pub(in crate::state) fn editing(&self) -> bool {
-        self.list.editing()
+    pub(in crate::state) fn handles_press(&self) -> bool {
+        self.list.editing() || (cfg!(exact_list_primary) && self.primary.is_some())
     }
 }
 

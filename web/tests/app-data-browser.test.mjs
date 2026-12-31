@@ -1360,10 +1360,26 @@ component App:
     await page.evaluate(() => document.getSelection().removeAllRanges());
     await page.getByText('Selected:', {exact:true}).waitFor();
     const report = record => page.evaluate(value => exact.surfaceRecord('selection', value), record);
+    await report('{"words":"east"}');
+    const east = page.getByText('Selected: east', {exact:true});
+    await east.waitFor();
+    // A turn compares the attributes of the page with its view.
+    const reads = record => page.evaluate(value => {
+      const read = Element.prototype.getAttribute;
+      let count = 0;
+      Element.prototype.getAttribute = function(name) { count++; return read.call(this, name); };
+      try { exact.surfaceRecord('selection', value); }
+      finally { Element.prototype.getAttribute = read; }
+      return count;
+    }, record);
+    expect(await reads('{"unused":1,"words":"east"}')).toBe(0);
+    expect(await reads('{"words":"west"}')).toBeGreaterThan(0);
+    await page.getByText('Selected: west', {exact:true}).waitFor();
+    await report('{"words":"east"}');
+    await east.waitFor();
     await report('{"words":42}');
     await page.getByText('Unreadable selection').waitFor();
     await report('{"words":"east"}');
-    const east = page.getByText('Selected: east', {exact:true});
     await east.waitFor();
     await page.evaluate(() => {
       exact.surfaceRecord('selection', JSON.stringify({words:'too large', extra:'é'.repeat(8 << 20)}));

@@ -837,11 +837,45 @@ mod android {
         pub(crate) id: SurfaceId,
         visible: bool,
         surface: Ptr,
+        #[cfg(feature = "frame-pacing")]
+        owner: Option<exact_gpu_vulkan::AndroidWindow>,
     }
 
     impl GlesDevice {
+        pub fn is_lost(&self) -> bool {
+            self.lost || self.cx.lost.get()
+        }
+
+        #[cfg(feature = "frame-pacing")]
+        pub fn attach_window(
+            &mut self,
+            id: SurfaceId,
+            window: exact_gpu_vulkan::AndroidWindow,
+        ) -> Result<(), String> {
+            // SAFETY: Window drops the reference after destroying its EGL surface.
+            unsafe { self.attach_android_surface(id, window.as_ptr())? };
+            self.window.as_mut().unwrap().owner = Some(window);
+            Ok(())
+        }
+
+        /// Some drivers keep the old EGL buffer extent across a holder resize.
+        /// Reconnect the same native window without replacing the context.
+        #[cfg(feature = "frame-pacing")]
+        pub fn resize_window(&mut self, id: SurfaceId) -> Result<(), String> {
+            self.require_live()?;
+            let (owner, visible) = self
+                .window
+                .as_mut()
+                .filter(|w| w.id == id)
+                .and_then(|w| Some((w.owner.take()?, w.visible)))
+                .ok_or("OpenGL ES resize needs a window attached with attach_window")?;
+            self.detach_android_surface(id)?;
+            self.attach_window(id, owner)?;
+            self.set_android_visible(visible)
+        }
+
         pub(crate) fn require_live(&self) -> Result<(), String> {
-            if self.lost || self.cx.lost.get() {
+            if self.is_lost() {
                 return Err("OpenGL ES device lost; fix: open another".into());
             }
             Ok(())
@@ -867,12 +901,14 @@ mod android {
             let surface =
                 unsafe { (cx.egl.eglCreateWindowSurface)(cx.display, cx.config, window, null()) };
             if surface.is_null() {
-                return Err(cx.egl.failed("eglCreateWindowSurface"));
+                return Err(cx.egl.failure("eglCreateWindowSurface", Some(&cx.lost)));
             }
             let attached = Window {
                 cx: cx.clone(),
                 surface,
                 visible: true,
+                #[cfg(feature = "frame-pacing")]
+                owner: None,
                 id,
             };
             attached.bind(surface)?;

@@ -1,17 +1,30 @@
 <title>Chapter</title>
 <meta http-equiv="refresh" content="0;url=https://pages.test/two?refresh">
 <a href="https://pages.test/two">Same</a> <a href="https://pages.test/two?window" target="_blank">Window</a>
-<button onclick="note.textContent = 'Page two'">Turn</button>
+<button onclick="turn()">Turn</button>
 <button onclick="document.links[0].click()">Script</button>
-<form action="https://pages.test/two"><button>Send</button></form>
+<form action="https://pages.test/two?draft"><input type="hidden" name="reply" value="secret"><button>Send</button></form>
+<form hidden method="dialog" action="https://pages.test/dialog"></form>
 <p id="note">Page one</p>
 <script>
+  function turn() {
+    const dialog = document.forms[1];
+    dialog.requestSubmit();
+    new FormData(dialog);
+    note.textContent = "Page two";
+  }
+  document.addEventListener("submit", event => {
+    const button = event.submitter;
+    if (button && !button.hasAttribute("formaction")) button.formAction = "https://pages.test/two?send";
+    event.stopImmediatePropagation();
+  });
   // Each way out that a script has by itself, before and after the window measures the document.
   let tries = 0;
   const leave = () => {
     document.links[0].click();
     document.links[1].click();
     document.forms[0].submit();
+    document.forms[0].requestSubmit();
     open("https://pages.test/two?open");
     location = "https://pages.test/two?location";
     if (++tries < 10) setTimeout(leave, 100);

@@ -27,7 +27,12 @@ fn page_of(boxes: &[u32], parts: &[(usize, usize)]) -> Page {
         .zip(0..)
         .map(|(group, at)| quad(*group, at as f32 * 8.))
         .collect();
-    let part = |(node, &(group, over)): (u32, &(usize, usize))| Apart { node, group, over };
+    let part = |(node, &(group, over)): (u32, &(usize, usize))| Apart {
+        node,
+        group,
+        over,
+        edges: [0.; 4],
+    };
     Page {
         items: (0..quads.len() as u32).map(Item::Quad).collect(),
         quads,

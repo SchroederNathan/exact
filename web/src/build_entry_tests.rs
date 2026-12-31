@@ -236,6 +236,45 @@ fn only_a_build_to_publish_installs_the_offline_worker() {
     assert!(!installs("dev"));
 }
 
+#[test]
+fn a_client_shell_records_only_a_published_source_worker() {
+    let (_temp, mut build) = crate::regressions_tests::fixture(
+        r#"routes nav:
+  home "/"
+    note "/notes/:id"
+component App:
+  resource title = load() as shape string
+  action visit(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=visit:
+      text title
+"#,
+    );
+    build.development = false;
+    let modules = build.app.join("modules/web");
+    fs::create_dir_all(&modules).unwrap();
+    fs::write(
+        modules.join("index.mjs"),
+        "export function implementation(){return {load:()=>\"Hello\"}}",
+    )
+    .unwrap();
+    let manifest = json!({"app":{"id":"test.notes","name":"Notes"}, "modules":["app-sources"],
+        "web_routes":{"client_shell":true}, "web_source_worker":"notes.mjs"});
+    fs::write(build.app.join("app.json"), manifest.to_string()).unwrap();
+    fs::write(modules.join("notes.mjs"), "postMessage('ready')").unwrap();
+    let published = build_unmeasured(&build);
+    assert_eq!(published.exit_code, 0, "{:?}", published.findings);
+    assert_eq!(published.result["reader_worker"], "notes.mjs");
+    let policy = &published.result["reader_policies"]["index.html"];
+    assert!(policy.as_str().unwrap().contains("worker-src 'self'"));
+
+    fs::remove_file(modules.join("notes.mjs")).unwrap();
+    let refused = build_unmeasured(&build);
+    assert_ne!(refused.exit_code, 0);
+    assert!(refused.findings[0].message.contains("web_source_worker"));
+}
+
 /// A client shell without a large view is prepared a second time.
 #[test]
 fn a_small_client_shell_keeps_the_offline_worker() {

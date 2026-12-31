@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { cdpBrowser, suiteBrowser } from '../../../tools/browser/launch.mjs';
 
 const publication = process.env.EXACT_CALTRAIN_SITE;
+// Opening a second tab in the shared browser can cancel the first tab's prerender.
+const prerenderTest = publication ? test.serial : test.skip;
 const settleFrames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const nativeBrowser = () => suiteBrowser('chromium', {needs: ['bfcache'], ignoreDefaultArgs: ['--disable-back-forward-cache']});
 
@@ -13,7 +15,7 @@ function seedOnce(text, anchor, replacement) {
 }
 
 function lifecycleSite(path, prerender = false, seed) {
-  const preview = Promise.withResolvers();
+  const activated = Promise.withResolvers();
   const site = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -24,7 +26,10 @@ function lifecycleSite(path, prerender = false, seed) {
         const rules = prerender ? '<script type="speculationrules">{"prerender":[{"source":"list","urls":["/"]}]}</script><script>setTimeout(()=>document.querySelector("a").click(),1600);</script>' : '';
         return new Response(`<!doctype html>${rules}<a href="/">Open page</a>`, {headers});
       }
-      if (pathname === '/' && request.headers.get('sec-purpose')?.includes('prerender')) preview.resolve();
+      if (pathname === '/activated') {
+        activated.resolve();
+        return new Response(null, {status: 204});
+      }
       const file = pathname === '/' ? 'index.html' : pathname === '/detail'
         ? 'detail/index.html' : /^\/regions\/[\w-]{43}\.js$/.test(pathname) ? pathname.slice(1) : null;
       if (!file) return new Response(null, {status: 404});
@@ -33,11 +38,18 @@ function lifecycleSite(path, prerender = false, seed) {
       if (pathname !== '/' || (!prerender && !seed)) return new Response(asset, {headers});
       let body = await asset.text();
       if (seed) body = seed(body);
-      if (prerender) body = seedOnce(body, '</head>', '<script>document.addEventListener("prerenderingchange",()=>{self.previewElapsed=Number(document.querySelector("[data-testid=elapsed]").textContent);},{once:true});</script></head>');
+      if (prerender && request.headers.get('sec-purpose')?.includes('prerender')) {
+        body = seedOnce(body, '</head>', `<script>
+          document.addEventListener('prerenderingchange', () => {
+            self.previewElapsed = Number(document.querySelector('[data-testid=elapsed]').textContent);
+            fetch('/activated');
+          }, {once:true});
+        </script></head>`);
+      }
       return new Response(body, {headers});
     },
   });
-  return {site, preview: preview.promise};
+  return {site, activated: activated.promise};
 }
 
 for (const mode of ['release', 'development']) {
@@ -100,22 +112,21 @@ for (const mode of ['release', 'development']) {
     }
   }, 20_000);
 
-  test.skipIf(!publication)(`${mode} starts the elapsed clock at real prerender activation`, async () => {
+  prerenderTest(`${mode} starts the elapsed clock at real prerender activation`, async () => {
     const browser = await cdpBrowser({needs: ['perf']});
     const readings = [];
     try {
       for (const rows of [8, 64]) for (const fixture of ['clock-route', 'clock-detail']) for (const seeded of [false, true]) {
         const anchor = "if(document.prerendering)document.addEventListener('prerenderingchange',startClock,{once:true});else startClock();";
         const seed = seeded ? text => seedOnce(text, anchor, 'startClock();' + anchor) : undefined;
-        const {site, preview} = lifecycleSite(join(publication, `${fixture}-${mode}-${rows}`), true, seed);
+        const {site, activated} = lifecycleSite(join(publication, `${fixture}-${mode}-${rows}`), true, seed);
         try {
           // Attaching DevTools to the initial page disables prerendering in Chromium.
           const {targetId} = await browser.cdp.send('Target.createTarget', {
             url: new URL('outside', site.url).href, browserContextId: browser.browserContextId,
           });
           try {
-            await Promise.race([preview, Bun.sleep(5000).then(() => { throw Error('Chromium did not request a prerender'); })]);
-            await Bun.sleep(1700);
+            await Promise.race([activated, Bun.sleep(5000).then(() => { throw Error('Chromium did not activate the prerender'); })]);
             const {sessionId} = await browser.cdp.send('Target.attachToTarget', {targetId, flatten: true});
             const evaluate = async expression => {
               const {result, exceptionDetails} = await browser.cdp.send('Runtime.evaluate', {

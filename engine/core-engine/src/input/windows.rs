@@ -111,6 +111,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Keep the texts for canvases, before a display drains the commands of the turn.
     fn collect_surface_messages(&mut self) {
+        #[cfg(exact_world_models)]
+        self.collect_models();
         #[cfg(exact_world_motion)]
         self.collect_motion();
         let Some(session) = self

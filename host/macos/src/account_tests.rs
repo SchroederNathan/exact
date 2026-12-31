@@ -49,10 +49,13 @@ fn seeded_macos_account_selects_one_archive_and_its_own_startup() {
             };
             assert!(matches(&selected), "{name}, release={release}");
             if selected.origin {
+                selected.router = true;
                 selected.haptic_commands = true;
+                let (_, swift) = emit_links(&selected);
+                assert_eq!(swift.contains("let exact_session_back = "), local);
                 let owner = if expected { "account" } else { "origin" };
                 let drain = format!("let takeHapticCommands = exact_{owner}_view_take_haptics\n");
-                assert!(emit_links(&selected).1.contains(&drain), "{name}");
+                assert!(swift.contains(&drain), "{name}");
             }
             // Drop the hooks from the account build or leak them into another product.
             selected.account = if expected { None } else { account.clone() };
@@ -135,58 +138,154 @@ fn collection_windows_link_only_the_requested_screen_reader() {
 }
 
 #[test]
-fn a_macos_collection_keeps_the_fallback_of_its_container_margins_and_corners() {
+fn a_local_collection_samples_the_size_of_a_split_sidebar() {
     use super::{compile_presented_app, MacosAppConfig};
-    for name in ["fixtures/local", "release"] {
-        let app = tempfile::tempdir().unwrap();
-        let notes = super::root().join("apps/notes").join(name);
-        fs::copy(notes.join("app.json"), app.path().join("app.json")).unwrap();
-        let source = fs::read_to_string(notes.join("app.contract")).unwrap();
-        let view = "    column gap=8:\n";
-        assert!(source.contains(view), "{name}");
-        let path = app.path().join("app.contract");
-        let heading = format!(
-            r#"{view}      row border-radius=24 padding-inline-start="var(--exact-container-margins-inset-start, 16px)":
-        text "Notes" border-radius="-exact-concentric"
-      view height=80 border-radius="max(24px, -exact-concentric)"
+    let app = tempfile::tempdir().unwrap();
+    let local = super::root().join("apps/notes/fixtures/local");
+    fs::copy(local.join("app.json"), app.path().join("app.json")).unwrap();
+    let source = fs::read_to_string(local.join("app.contract")).unwrap();
+    let (_, notes) = source.split_once("type Note =").unwrap();
+    let view = "    column gap=8:";
+    assert!(notes.contains(view));
+    let notes = notes.replacen(view, &format!("{view}\n      outlet"), 1);
+    for (style, sidebar) in [("sidebar", true), ("inset-grouped", false)] {
+        let body = format!(
+            r#"routes nav:
+  notes "/" split Library width=320 minWidth=600:
+    note "/notes/:id" Detail
+
+type Note ={notes}
+component Library:
+  view:
+    column navigationScroll="library":
+      list id="library" listStyle="{style}":
+        section:
+          text "Library"
+
+component Detail:
+  view:
+    text "Detail"
 "#
         );
-        fs::write(&path, source.replacen(view, &heading, 1)).unwrap();
-        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
-        crate::admit::admit_collection(&compiled).unwrap();
+        fs::write(app.path().join("app.contract"), body).unwrap();
         let presented = compile_presented_app(app.path(), None, false).unwrap();
         let mut config = MacosAppConfig::load(app.path()).unwrap();
         let selected = presented.select(&mut config, true);
         assert!(selected.origin);
-        let (_, swift) = super::emit_links(&selected);
-        assert!(!swift.contains("class WindowCorners"));
-        assert!(
-            !selected.viewport && !selected.window_corners && !selected.archive_plan.mac_margins,
-            "{name}"
-        );
+        assert_eq!(selected.archive_plan.mac_sidebar_list, sidebar);
+        let (header, swift) = super::emit_links(&selected);
+        let entry = "exact_origin_view_resize_with_window_insets_and_preferences";
+        assert_eq!(header.contains(entry), sidebar);
+        assert_eq!(swift.contains("func sampleSidebarSize(_ view"), sidebar);
     }
 }
 
-/// Account windows sample the language at launch and use no local collection observer.
 #[test]
-fn a_macos_account_app_links_the_regional_settings_only_for_its_tables() {
+fn collection_windows_measure_only_the_margins_and_corners_they_use() {
+    use super::{compile_presented_app, MacosAppConfig};
+    for (name, owner) in [("release", "account"), ("fixtures/local", "origin")] {
+        let app = tempfile::tempdir().unwrap();
+        let notes = super::root().join("apps/notes").join(name);
+        fs::copy(notes.join("app.json"), app.path().join("app.json")).unwrap();
+        let source = fs::read_to_string(notes.join("app.contract")).unwrap();
+        let view = "    column gap=8:";
+        assert!(source.contains(view));
+        let inset = r#"padding-inline-start="var(--exact-container-margins-inset-start, 16px)""#;
+        let radius = r#"border-radius="max(4px, -exact-concentric)""#;
+        for (padding, corner, cover, split) in [
+            ("", "", false, false),
+            ("", "", true, false),
+            (inset, "", false, false),
+            ("", radius, false, false),
+            ("", "", false, true),
+            (inset, radius, true, true),
+        ] {
+            let margins = !padding.is_empty();
+            let corners = !corner.is_empty();
+            let mut body = source.replacen(
+                view,
+                &format!("{view}\n      view height=80 {padding} {corner}"),
+                1,
+            );
+            if split {
+                let (_, notes) = body.split_once("type Note =").unwrap();
+                body = format!(
+                    r#"routes nav:
+  notes "/" split width=320 minPane=240 maxPane=400 minWidth=600:
+    note "/notes/:id"
+
+type Note ={notes}"#
+                );
+            }
+            if cover {
+                body = body.replacen(view, r#"    column viewport-fit="cover":"#, 1);
+            }
+            fs::write(app.path().join("app.contract"), body).unwrap();
+            let presented = compile_presented_app(app.path(), None, false).unwrap();
+            let mut config = MacosAppConfig::load(app.path()).unwrap();
+            let selected = presented.select(&mut config, true);
+            let (header, swift) = super::emit_links(&selected);
+            let entry = |suffix| header.contains(&format!("exact_{owner}_view_{suffix}("));
+            let viewport = margins || corners || cover;
+            assert_eq!(selected.viewport, viewport, "{name}");
+            assert_eq!(entry("viewport_cover"), viewport);
+            assert_eq!(
+                selected.nav_chrome, split,
+                "{name} cover={cover} split={split}"
+            );
+            assert_eq!(selected.archive_plan.pane_choice, split);
+            assert_eq!(selected.archive_plan.mac_margins, margins);
+            assert_eq!(swift.contains("layoutMarginsGuide"), margins);
+            assert_eq!(entry("resize_with_window_insets"), margins);
+            assert_eq!(entry("resize_with_insets"), viewport && !margins);
+            assert_eq!(swift.contains("class WindowCorners"), corners);
+            assert_eq!(entry("window_corners"), corners);
+            assert_eq!(entry("set_split_width"), split);
+        }
+    }
+}
+
+#[test]
+fn macos_account_clock_links_follow_the_open_views_reads() {
     use super::{compile_presented_app, MacosAppConfig};
     let app = tempfile::tempdir().unwrap();
-    let path = editor_with(app.path(), "draftText = wall.formatLocale");
-    let source = fs::read_to_string(&path).unwrap();
-    let clock = "type Clock = {";
-    assert!(source.contains(clock));
-    fs::write(
-        &path,
-        source.replace(clock, "type Clock = { formatLocale: string,"),
-    )
-    .unwrap();
-    for tables in [false, true] {
-        if tables {
+    let path = editor_control(app.path(), "", "");
+    let plain = fs::read_to_string(&path)
+        .unwrap()
+        .replace("  resource wall = exactTime() as shape Clock\n", "")
+        .replace("wall.epochAtZero + ", "");
+    for (field, ty, regional) in [
+        ("", "", false),
+        ("epochAtZero", "number", false),
+        ("timeZone", "string", false),
+        ("utcOffset", "number", false),
+        ("resolvedLocale", "string", false),
+        ("locale", "string", false),
+        ("firstDayOfWeek", "number", true),
+        ("formatLocale", "string", true),
+        ("tables", "", true),
+    ] {
+        if field == "tables" {
             fs::create_dir(app.path().join("strings")).unwrap();
-            fs::write(app.path().join("strings/en.json"), "{}").unwrap();
-            fs::write(app.path().join("strings/de.json"), "{}").unwrap();
+            for lang in ["en", "de"] {
+                fs::write(app.path().join(format!("strings/{lang}.json")), "{}").unwrap();
+            }
         }
+        let mut source = plain.clone();
+        if !ty.is_empty() {
+            source = source
+                .replace("epochAtZero: number", &format!("{field}: {ty}"))
+                .replace(
+                    "  view:",
+                    "  resource wall = exactTime() as shape Clock\n  view:",
+                )
+                .replacen(
+                    "    column gap=8:",
+                    &format!("    column gap=8:\n      text `${{wall.{field}}}`"),
+                    1,
+                );
+        }
+        fs::write(&path, source).unwrap();
         let compiled = contract::compile_path_collection_mapped(&path).unwrap();
         crate::admit::admit_collection(&compiled).unwrap();
         let presented = compile_presented_app(app.path(), None, false).unwrap();
@@ -194,9 +293,23 @@ fn a_macos_account_app_links_the_regional_settings_only_for_its_tables() {
             let mut config = MacosAppConfig::load(app.path()).unwrap();
             let selected = presented.select(&mut config, release);
             assert!(selected.account.is_some());
-            assert_eq!(selected.archive_plan.localized, tables);
             let (header, swift) = super::emit_links(&selected);
-            assert_eq!(swift.contains("func exactMacLocale("), tables);
+            let clock = !field.is_empty();
+            assert!(selected.clock);
+            assert!(swift.contains("exact_session_live_clock(session, macHostNowMs)"));
+            assert_eq!(selected.archive_plan.localized, regional, "{field}");
+            assert_eq!(swift.contains("func exactMacLocale("), regional);
+            assert_eq!(
+                header.contains("exact_account_view_refresh_wall_clock"),
+                clock,
+                "{field}"
+            );
+            assert_eq!(swift.contains("observeWallClock(host)"), clock);
+            assert_eq!(
+                swift.contains("NSLocale.currentLocaleDidChangeNotification"),
+                regional || matches!(field, "locale" | "resolvedLocale"),
+                "{field}"
+            );
             assert!(!header.contains("exact_origin_view_refresh_wall_clock"));
         }
     }
@@ -859,7 +972,46 @@ const STARTUP: &str = "../../apple/account-origin/swift/AccountStartup.swift";
 #[test]
 fn seeded_macos_account_retires_the_view_before_another_login() {
     let dir = tempfile::tempdir().unwrap();
-    let probe = account_check(dir.path(), &[STARTUP.into()], "Mount");
+    let path = editor_control(dir.path(), "", "");
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        source
+            .replace(
+                "epochAtZero: number,",
+                "epochAtZero: number, firstDayOfWeek: number,",
+            )
+            .replace(
+                r#"notes "/":"#,
+                r#"notes "/" split width=320 minWidth=600:"#,
+            ),
+    )
+    .unwrap();
+    let mut config = super::MacosAppConfig::load(dir.path()).unwrap();
+    let app = super::compile_presented_app(dir.path(), None, false).unwrap();
+    let mut selected = app.select(&mut config, true);
+    // Isolate the observer from the wake host in the window double.
+    selected.clock = false;
+    let (_, links) = super::emit_links(&selected);
+    let start = links.find("@MainActor func placeMacPage(").unwrap();
+    let (place, _) = links[start..].split_once("\n}").unwrap();
+    let placement = dir.path().join("Placement.swift");
+    let start = links.find("func openAppSession(").unwrap();
+    let (_, clock) = links[start..].split_once("\n}\n").unwrap();
+    let (clock, _) = clock
+        .split_once("@inline(__always) func rearmAppClock(")
+        .unwrap();
+    fs::write(&placement, format!("import AppKit\n{place}\n}}\n{clock}\n")).unwrap();
+    let probe = account_check(
+        dir.path(),
+        &[
+            STARTUP.into(),
+            placement,
+            "swift/SidebarPage.swift".into(),
+            "swift/ToolbarFrame.swift".into(),
+        ],
+        "Mount",
+    );
     assert_eq!(exits(&probe, "unsigned"), Some(0));
     assert_eq!(exits(&probe, "swap"), Some(0));
     assert_eq!(exits(&probe, "keep-old-view"), Some(2));
@@ -1144,7 +1296,7 @@ fn only_a_live_read_links_the_protocol_of_a_reply() {
 }
 
 #[test]
-fn account_actor_requires_one_development_window() {
+fn account_actor_accepts_several_windows() {
     use super::compile_presented_app;
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
@@ -1171,12 +1323,33 @@ fn account_actor_requires_one_development_window() {
     assert!(!super::host_sources(&selected, dir, false)
         .iter()
         .any(|p| p.ends_with("ActorHTTP.swift")));
-    let manifest = contract::Manifest::read(dir).unwrap();
-    assert!(
-        super::admit_manifest(manifest, &compiled.plan, false, true, true)
-            .unwrap_err()
-            .contains("dataActor")
-    );
+    fs::write(
+        dir.join("app.ts"),
+        r#"import { fetch } from "exact:fetch"
+export const grants = "net.fetch https://chat.example.com"
+export async function visit(draft: string): Promise<number> {
+  const reply = await fetch("https://chat.example.com/chat", {})
+  await reply.body.cancel()
+  return reply.status
+}"#,
+    )
+    .unwrap();
+    for release in [false, true] {
+        let bytes = crate::calls::compile_mapped(
+            &compiled.plan,
+            dir,
+            Some(&compiled.map),
+            &config,
+            true,
+            release,
+            None,
+        )
+        .unwrap()
+        .ibc;
+        assert!(exact_apple_tool::build::app_http(bytes.as_deref()));
+        let manifest = contract::Manifest::read(dir).unwrap();
+        super::admit_manifest(manifest, &compiled.plan, false, true, release).unwrap();
+    }
     fs::write(
         path,
         source.replace(
@@ -1185,11 +1358,9 @@ fn account_actor_requires_one_development_window() {
         ),
     )
     .unwrap();
-    let error = compile_presented_app(dir, None, false)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(error.contains("single window"), "{error}");
+    for release in [false, true] {
+        compile_presented_app(dir, None, release).unwrap();
+    }
 }
 
 #[test]
@@ -1232,20 +1403,94 @@ fn check_collection_records(fixture: &str, prefix: &str) {
 }
 
 #[test]
-fn a_local_collection_explains_why_it_cannot_open_a_second_window() {
+fn a_local_macos_collection_shares_its_writer_only_for_unnamed_windows() {
+    use super::{compile_presented_app, emit_links, MacosAppConfig};
     let dir = tempfile::tempdir().unwrap();
     let notes = super::root().join("apps/notes/fixtures/local");
     fs::copy(notes.join("app.json"), dir.path().join("app.json")).unwrap();
     let path = dir.path().join("app.contract");
     let source = fs::read_to_string(notes.join("app.contract")).unwrap();
-    let library = source.replace(
-        "    column gap=8:",
-        r#"    column gap=8:
-      link href="/" target="_blank":
-        text "New window""#,
-    );
-    fs::write(&path, format!("routes nav:\n  library \"/\"\n{library}")).unwrap();
+    let mut config = MacosAppConfig::load(dir.path()).unwrap();
+    for (action, control, several) in [
+        ("", "", Some(false)),
+        ("", r#"link "New" href="/" target="_blank""#, Some(true)),
+        (
+            "  action newNote:\n    openWindow(path(\"library\"), reuse=false)\n",
+            r#"button "New" press=newNote"#,
+            Some(true),
+        ),
+        ("", r#"link "New" href="/" target="editor""#, None),
+    ] {
+        let library = source.replace(
+            "  view:\n    column gap=8:",
+            &format!("{action}  view:\n    column gap=8:\n      {control}"),
+        );
+        fs::write(&path, format!("routes nav:\n  library \"/\"\n{library}")).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        let admission = crate::admit::admit_collection(&compiled);
+        let Some(several) = several else {
+            let error = admission.unwrap_err();
+            assert!(
+                error.contains("notes") && error.contains("target=\"_blank\""),
+                "{error}"
+            );
+            continue;
+        };
+        admission.unwrap();
+        let presented = compile_presented_app(dir.path(), None, false).unwrap();
+        for release in [false, true] {
+            let selected = presented.select(&mut config, release);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.account_windows, several);
+            assert_eq!(header.contains("exact_origin_view_join"), several);
+            assert_eq!(header.contains("exact_origin_view_matches_target"), several);
+            assert!(!header.contains("exact_origin_view_unnamed"));
+            assert_eq!(swift.contains("MacOriginWindows"), several);
+            assert_eq!(
+                swift.contains("exact_origin_view_take_window_intent"),
+                several
+            );
+            assert!(!swift.contains("exact_account_origin_open_window"));
+        }
+    }
+}
+
+#[test]
+fn a_source_served_macos_collection_still_requires_one_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.contract");
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"org.example.products","name":"Products"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        r#"type Product = { id: number }
+source products() -> Product[]:
+  url "https://products.example/items"
+collection items: Product key id from products():
+  order (id)
+routes nav:
+  library "/"
+component Products:
+  view:
+    column:
+      link "New" href="/" target="_blank"
+      list virtualized=true height=240 estimated-item-height=48:
+        for item in items:
+          row height=48:
+            text item.id
+"#,
+    )
+    .unwrap();
     let compiled = contract::compile_path_collection_mapped(&path).unwrap();
     let error = crate::admit::admit_collection(&compiled).unwrap_err();
-    assert!(error.contains("target=\"_blank\""), "{error}");
+    assert!(
+        error.contains("items") && error.contains("one window"),
+        "{error}"
+    );
 }
+
+#[path = "../tests/account/controls.rs"]
+mod controls;

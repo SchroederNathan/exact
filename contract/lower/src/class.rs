@@ -29,6 +29,10 @@ impl Lowerer<'_> {
                 continue;
             }
             for a in &s.attrs {
+                if a.name == crate::dataset::HINT_SIZE {
+                    self.check_hint_size(a, false);
+                    continue;
+                }
                 // The expanded element supplies the owner for part validation.
                 let owned =
                     a.name.starts_with("::backdrop ") || crate::route_parts::declares(&a.name);
@@ -292,8 +296,20 @@ pub(crate) fn rows_mapped<'s>(
     let styles: Vec<&[Attr]> = sided
         .as_ref()
         .map_or(styles, |s| s.iter().map(Vec::as_slice).collect());
-    let all: Vec<&Attr> = styles.iter().flat_map(|s| s.iter()).collect();
-    let coloured = (attrs.iter().chain(all.iter().copied())).any(crate::shorthands::colours_lines);
+    let all = styles.iter().flat_map(|s| s.iter());
+    let coloured = attrs
+        .iter()
+        .chain(all.clone())
+        .any(crate::shorthands::colours_lines);
+    let all: Vec<_> = all
+        .map(|a| {
+            (
+                a.name.as_str(),
+                state_of(&a.name).map(|(s, _)| s),
+                crate::anatomy::rows_of(a),
+            )
+        })
+        .collect();
     let arms: Vec<Vec<Attr>> = (styles.iter())
         .map(|s| by_row(s, &all, unwritten, coloured))
         .collect();
@@ -414,7 +430,8 @@ fn absent(a: &Attr, unwritten: &[(StyleId, Expr)], span: Span) -> Option<Expr> {
         return Some(Expr::None(span));
     }
     let mut values = crate::anatomy::rows_of(a)
-        .into_iter()
+        .iter()
+        .copied()
         .map(|row| unwritten.iter().rfind(|(id, _)| *id == row).map(|(_, e)| e));
     let first = values.next().flatten();
     values
@@ -427,22 +444,19 @@ fn absent(a: &Attr, unwritten: &[(StyleId, Expr)], span: Span) -> Option<Expr> {
 /// A line's colour gets a row of its own only where the lines are `coloured`.
 fn by_row(
     style: &[Attr],
-    all: &[&Attr],
+    all: &[(&str, Option<&str>, &[StyleId])],
     unwritten: &[(StyleId, Expr)],
     coloured: bool,
 ) -> Vec<Attr> {
-    let layer = |a: &Attr| state_of(&a.name).map(|(s, _)| s.to_string());
     style
         .iter()
         .flat_map(|a| {
             let ids = crate::anatomy::rows_of(a);
-            let shared = all.iter().any(|o| {
-                o.name != a.name
-                    && layer(o) == layer(a)
-                    && crate::anatomy::rows_of(o).iter().any(|id| ids.contains(id))
+            let layer = state_of(&a.name).map(|(s, _)| s);
+            let shared = all.iter().any(|&(name, state, rows)| {
+                name != a.name && state == layer && rows.iter().any(|id| ids.contains(id))
             });
-            let mixed = absent(a, unwritten, a.span).is_none();
-            (shared || mixed)
+            (shared || absent(a, unwritten, a.span).is_none())
                 .then(|| longhands(a, false))
                 .flatten()
                 .unwrap_or_else(|| vec![a.clone()])

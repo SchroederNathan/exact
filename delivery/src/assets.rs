@@ -36,7 +36,10 @@ pub(crate) struct Transfer {
 
 impl Transfer {
     pub fn new(root: &Path) -> Result<Self> {
-        let _lock = record::transaction(root)?;
+        Self::new_locked(root, &record::transaction(root)?)
+    }
+
+    pub fn new_locked(root: &Path, _lock: &record::Lock) -> Result<Self> {
         let parent = Directory::open(root)?.ensure("tmp")?;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -242,6 +245,12 @@ impl Generation {
         Ok(Asset {
             reader: Cursor::new(snapshot(file, blob)?),
         })
+    }
+}
+
+impl AsRef<[u8]> for Asset {
+    fn as_ref(&self) -> &[u8] {
+        self.reader.get_ref()
     }
 }
 

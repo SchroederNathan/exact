@@ -49,7 +49,12 @@ extension ExactMacAppDelegate {
       return nil
     }
 
+    let notice = open("notice")
+    precondition(notice.window.preventsApplicationTerminationWhenModal)
+    close(notice, 0, kept: 0)
+
     let replace = open("replace")
+    precondition(!replace.window.preventsApplicationTerminationWhenModal)
     settle("the cover") { !showsApp(replace) }
     guard let cover = replace.icon, cover.accessibilityDescription == "Second edition",
       cover.size == NSSize(width: 64, height: 32), let place = slot(replace),
@@ -68,6 +73,12 @@ extension ExactMacAppDelegate {
     close(replace, 0, kept: 1)
 
     let rename = open("rename")
+    let standard = NSAlert()
+    standard.alertStyle = .informational
+    for button in rename.buttons { standard.addButton(withTitle: button.title) }
+    precondition(
+      rename.window.preventsApplicationTerminationWhenModal
+        == standard.window.preventsApplicationTerminationWhenModal)
     guard showsApp(rename) else { fatalError("the next alert kept the cover") }
     guard rename.buttons.map(\.keyEquivalent) == keys else { fatalError("the cover took a key") }
     close(rename, 1, kept: 1)

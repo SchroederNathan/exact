@@ -19,6 +19,9 @@ function windowAdopt(state,rows){
 /*lazy-items{*/    windowResolve(slot,raw);
 /*}else{*//*}lazy-items*/    slot.dataset.k='w:'+row.key;
     adopt(slot,[row]);
+    /*shares{*/// A page in the HTML is as long as the rail, which soon holds every page.
+    const {size='height'}=state;
+    if(state.share)slot.style[size]=getComputedStyle(slot)[size];/*}else{*//*}shares*/
     state.slots.set(i,slot);
     state.observer?.observe(slot);
   }

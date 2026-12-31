@@ -34,6 +34,13 @@ pub fn unlinked_list_selection(plan: &Plan) -> Option<(&'static str, &'static st
     ))
 }
 
+pub fn unlinked_visible_visits(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::host_facts::reads_visible_visits(plan).then_some((
+        "exact.navigation",
+        "To measure panes with `exact.navigation`, build a standalone UIKit app without a collection, a Canvas drawer or a GPU world.",
+    ))
+}
+
 pub fn unlinked_split_reader(plan: &Plan) -> Option<(&'static str, &'static str)> {
     if plan.reads_split() {
         return Some((
@@ -44,6 +51,13 @@ pub fn unlinked_split_reader(plan: &Plan) -> Option<(&'static str, &'static str)
     plan.visits_follow_split().then_some((
         "visitVisible",
         "To use visitVisible in an app with a split, build a standalone UIKit app with the split presenter.",
+    ))
+}
+
+pub fn unlinked_inspector_width(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    (!plan.route_splits.is_empty() && !plan.route_inspector_widths.is_empty()).then_some((
+        "table.route_inspector_widths",
+        "Build a standalone UIKit app for inspector widths or omit `width`, `minPane` and `maxPane` on the inspector.",
     ))
 }
 
@@ -123,6 +137,13 @@ pub fn unlinked_video_events(plan: &Plan) -> Option<(&'static str, &'static str)
     plan.nodes.iter().any(|n| hears(&n)).then_some((
         "handlers.player-unlinked",
         "Build a standalone UIKit app to receive playback events from a video.",
+    ))
+}
+
+pub fn unlinked_video_cuts(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::native_tables::video_cuts(plan).then_some((
+        "video.-exact-video-cuts",
+        "Remove `-exact-video-cuts` or build a standalone iOS app.",
     ))
 }
 
@@ -222,6 +243,14 @@ pub fn tier2_atom_faces(plan: &Plan) -> Option<(&'static str, &'static str)> {
     exact_core_plan::atom_faces(plan).then_some((
         "prop.atomFaces",
         "Tier-2 text cannot draw `atomFaces`. Remove them, or the styles that need Tier-2 text.",
+    ))
+}
+
+/// Shared hosts omit the document command stream even when the editor supports ⌘F.
+pub fn unlinked_editor_find(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    (exact_core_plan::opens_find(plan) && !exact_core_link::reader::selected(plan)).then_some((
+        "command.openFind",
+        "For `openFind`, build a standalone UIKit app from source without a collection, Canvas or world, or use ⌘F in the focused editor.",
     ))
 }
 

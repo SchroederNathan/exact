@@ -1,4 +1,5 @@
-//! The design's `AccentColor` on the web: the accent of controls, links and fills.
+//! `AccentColor` on the web, from the design or an `accent-color`: the accent of controls, links
+//! and fills.
 use crate::{census::Census, dial, mode, plan::Plan, projection::styles};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingKind, BindingsRow, Code, StrId, Value};
@@ -23,8 +24,12 @@ fn value(plan: &Plan) -> Option<StrId> {
     Some(row.value)
 }
 
+/// Whether an `accent-color` colours text and fills too: the design has an accent, or the app sets
+/// one and reads the role. Other apps pay no bytes for the variables.
 pub(crate) fn enabled(plan: &Plan) -> bool {
+    let sets = |b: BindingsRow| b.kind == BindingKind::Style && b.id == StyleId::AccentColor as u16;
     value(plan).is_some()
+        || plan.bindings.iter().any(sets) && plan.strings.iter().any(|s| s.contains("AccentColor"))
 }
 
 /// The document's rules, empty for a design without an accent. A link keeps the design's accent

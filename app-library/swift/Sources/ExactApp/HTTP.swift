@@ -1,4 +1,4 @@
-// HTTP requests executed by Exact on behalf of a call (LLP 1279.000 D3).
+// HTTP requests executed by Exact on behalf of a call or session (LLP 1279.000 D3).
 
 public enum HTTP {
   public struct Header: Equatable, Sendable {
@@ -47,12 +47,27 @@ public enum HTTP {
       return Request(method: method, url: url, headers: next, body: body, timeout: timeout)
     }
 
+    public func bearer(_ token: String) -> Request {
+      header("Authorization", "Bearer \(token)")
+    }
+
     public func body(_ body: [UInt8]) -> Request {
       Request(method: method, url: url, headers: headers, body: body, timeout: timeout)
     }
 
     public func body(_ body: String) -> Request {
       Request(method: method, url: url, headers: headers, body: Array(body.utf8), timeout: timeout)
+    }
+
+    /// Encodes `value` as strict RFC 8259 JSON without `Codable` and sets `Content-Type` if absent.
+    public func json<T: ExactJSONEncodable>(_ value: T) throws -> Request {
+      let encoded = try encodeJSON(value)
+      var nextHeaders = headers
+      if !nextHeaders.contains(where: { asciiCaseInsensitiveEquals($0.name, "content-type") }) {
+        nextHeaders.append(Header(name: "Content-Type", value: "application/json"))
+      }
+      return Request(
+        method: method, url: url, headers: nextHeaders, body: encoded, timeout: timeout)
     }
 
     public func timeout(milliseconds: UInt64) -> Request {
@@ -86,6 +101,20 @@ public enum HTTP {
     public func header(_ name: String) -> String? {
       headers.first { asciiCaseInsensitiveEquals($0.name, name) }?.value
     }
+
+    /// Validates and decodes the body as UTF-8 text.
+    public func text() throws -> String {
+      guard let decoded = decodeValidUTF8(body) else {
+        throw ExactError.code("E_TEXT", "reply body is not valid UTF-8")
+      }
+      return decoded
+    }
+
+    /// Decodes the reply body as strict RFC 8259 JSON without `Codable`, throwing `E_JSON` with
+    /// an RFC 6901 pointer path on mismatch.
+    public func json<T: ExactJSONDecodable>(_ type: T.Type = T.self) throws -> T {
+      try decodeJSON(type, from: body)
+    }
   }
 
   public static func request(_ method: String, _ url: String) -> Request {
@@ -96,12 +125,28 @@ public enum HTTP {
     Request(method: "GET", url: url)
   }
 
+  public static func post(_ url: String) -> Request {
+    Request(method: "POST", url: url)
+  }
+
   public static func post(_ url: String, body: [UInt8]) -> Request {
     Request(method: "POST", url: url, body: body)
   }
 
   public static func post(_ url: String, body: String) -> Request {
     Request(method: "POST", url: url, body: Array(body.utf8))
+  }
+
+  public static func put(_ url: String) -> Request {
+    Request(method: "PUT", url: url)
+  }
+
+  public static func patch(_ url: String) -> Request {
+    Request(method: "PATCH", url: url)
+  }
+
+  public static func delete(_ url: String) -> Request {
+    Request(method: "DELETE", url: url)
   }
 
   public static func send(
@@ -111,12 +156,18 @@ public enum HTTP {
     body: [UInt8]? = nil,
     timeout: Timeout = .idle
   ) async throws -> Reply {
-    guard let runtime = currentRuntimeOnTurnThread() else {
-      throw ExactError.code(
-        "E_CONTEXT", "only the code of a source can do this, on the library's thread")
+    if let runtime = currentRuntimeOnTurnThread() {
+      return try await runtime.send(
+        method: method, url: url, headers: headers, body: body, timeout: timeout)
     }
-    return try await runtime.send(
-      method: method, url: url, headers: headers, body: body, timeout: timeout)
+    // On macOS 14 / iOS 16–17, `withThrowingTaskGroup` child tasks start on the global pool
+    // without TaskExecutor preference; hop onto `TurnActor` so turn state stays single-threaded.
+    if let runtime = CurrentContext.runtime, let turnActor = runtime.serialActor {
+      return try await turnActor.send(
+        method: method, url: url, headers: headers, body: body, timeout: timeout)
+    }
+    throw ExactError.code(
+      "E_CONTEXT", "only the code of a source can do this, on the library's thread")
   }
 }
 

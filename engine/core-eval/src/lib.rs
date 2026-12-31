@@ -155,8 +155,12 @@ impl Trap {
             Self::ValueTooLarge { .. } => ": past the 16,777,216 nodes or 64 MiB a value may hold",
             Self::ValueTooDeep { .. } => ": past 64 levels",
             Self::IterationLimit { .. } => ": past the 65,536 list steps one evaluation may take",
-            Self::CallLimit { .. } => ": past the 65,536 derive calls one evaluation may take",
-            Self::CallDepth { .. } => ": past 64 derive call levels",
+            Self::CallLimit { .. } => {
+                ": past the 65,536 calls of derives and functions one evaluation may take"
+            }
+            Self::CallDepth { .. } => {
+                ": past 64 levels of derive calls, or 97 levels of derive and function calls"
+            }
             _ => "",
         }
     }
@@ -405,6 +409,18 @@ scope_methods! {
     send(&mut, index: usize, source: exact_plan::StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap>;
 }
 
+/// Marks the row of a function in the id that [`Scope::executable`] takes.
+pub const FUNCTION: u32 = 1 << 31;
+
+/// The code that [`Scope::executable`] answers for `id`.
+pub fn executable_code(plan: &Plan, id: u32) -> Option<exact_plan::Code> {
+    #[cfg(exact_functions)]
+    if id & FUNCTION != 0 {
+        return Some(plan.functions.get((id ^ FUNCTION) as usize)?.body);
+    }
+    Some(plan.derives.get(id as usize)?.body)
+}
+
 /// Committed sources and their settled changes, borrowed without subscribing.
 pub type SlotChanges<'a> = (
     &'a [exact_core::demand::bindings::Source<Value>],
@@ -471,7 +487,8 @@ pub trait Scope {
     fn resource(&mut self, _index: u32, _part: ResourcePart, pc: usize) -> Result<Value, Trap> {
         Err(Trap::Malformed { pc })
     }
-    /// A derive's lowered body, which the scope that owns the plan's derives holds.
+    /// The lowered body of a derive, or of a function when `id` has [`FUNCTION`] set. The
+    /// scope that owns the plan's derives holds both. [`executable_code`] finds the code.
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>>;
     /// Which expressions this session can share.
     #[cfg(exact_shared_derives)]
@@ -565,10 +582,8 @@ pub enum Demand {
     Retry,
     MoreOrRetry,
     Refresh,
-    /// Forget the answers of a keyed resource and ask for every member again.
+    /// Forget every answer, show the first value and ask again. The answers can be the last person's.
     Restart,
-    /// Close the resource and show its first value, whatever its gate says.
-    Close,
 }
 
 impl Demand {
@@ -776,15 +791,7 @@ impl Scratch {
         plan: &Plan,
         scope: &mut dyn Scope,
     ) -> Result<Value, Trap> {
-        let mut eval = Evaluation::default();
-        eval.fuel.sizes = core::mem::take(&mut self.sizes);
-        let result = execute(&mut Frame::new(steps, plan, scope, self, &mut eval));
-        self.stack.clear();
-        self.locals.clear();
-        if result.is_ok() {
-            self.sizes = eval.fuel.sizes;
-        }
-        result
+        self.evaluate::<false>(steps, plan, scope)
     }
 
     /// A computed region subject, normalized before retention (LLP 1190 C10).
@@ -794,8 +801,29 @@ impl Scratch {
         plan: &Plan,
         scope: &mut dyn Scope,
     ) -> Result<Value, Trap> {
-        let result = self.run(steps, plan, scope)?;
-        Ok(normalize(result, self.sizes.clean()))
+        self.evaluate::<true>(steps, plan, scope)
+    }
+
+    fn evaluate<const RETAIN: bool>(
+        &mut self,
+        steps: &[Step],
+        plan: &Plan,
+        scope: &mut dyn Scope,
+    ) -> Result<Value, Trap> {
+        let mut eval = Evaluation::default();
+        eval.fuel.sizes = core::mem::take(&mut self.sizes);
+        let result = execute(&mut Frame::new(steps, plan, scope, self, &mut eval));
+        self.stack.clear();
+        self.locals.clear();
+        let mut value = result?;
+        let sizes = eval.fuel.sizes;
+        if RETAIN {
+            value = normalize(value, sizes.clean());
+        }
+        if !sizes.provisional {
+            self.sizes = sizes;
+        }
+        Ok(value)
     }
 }
 
@@ -805,7 +833,7 @@ pub fn run(steps: &[Step], plan: &Plan, scope: &mut dyn Scope) -> Result<Value, 
 
 /// Maximum number of nested derive and component argument evaluations.
 pub const MAX_CALL_DEPTH: usize = 64;
-/// List steps and derive calls one evaluation may take.
+/// List steps, and calls of derives and functions, one evaluation may take.
 const MAX_LISTS: usize = exact_plan::bytecode::MAX_LIST_STEPS as usize;
 const MAX_CALLS: usize = 65_536;
 
@@ -880,7 +908,7 @@ struct Fuel {
     sizes: bounds::Sizes,
     lists: usize,
     calls: usize,
-    /// The deepest derive call since the innermost shared body began.
+    /// The deepest call since the innermost shared body began.
     #[cfg(exact_shared_derives)]
     deepest: usize,
     #[cfg(exact_shared_derives)]
@@ -1020,7 +1048,18 @@ pub mod op {
         }
     }
     fn derive_body(f: &mut Frame<'_>, derive: u32, cut: u16, pc: usize) -> Result<Value, Trap> {
-        if f.depth >= super::MAX_CALL_DEPTH {
+        let body = call_body(f, derive, super::MAX_CALL_DEPTH, pc)?;
+        let locals = f.locals.len();
+        enter(f, &body, locals, cut)
+    }
+    /// Count one call and find its body, for a caller above depth `deepest`.
+    fn call_body(
+        f: &mut Frame<'_>,
+        id: u32,
+        deepest: usize,
+        pc: usize,
+    ) -> Result<alloc::rc::Rc<[Step]>, Trap> {
+        if f.depth >= deepest {
             return Err(Trap::CallDepth { pc });
         }
         f.fuel.calls += 1;
@@ -1031,20 +1070,25 @@ pub mod op {
         {
             f.fuel.deepest = f.fuel.deepest.max(f.depth + 1);
         }
-        let body = f
-            .scope
-            .executable(derive)
-            .ok_or_else(|| Trap::Malformed { pc })?;
-        // A derive starts above the caller's values and suspended callbacks.
+        f.scope.executable(id).ok_or(Trap::Malformed { pc })
+    }
+    /// Run a body one call deeper, with the caller's locals from `locals_base` on as its own.
+    fn enter(
+        f: &mut Frame<'_>,
+        steps: &[Step],
+        locals_base: usize,
+        cut: u16,
+    ) -> Result<Value, Trap> {
+        // A body starts above the caller's values and suspended callbacks.
         // Whoever began the evaluation clears the storage, after a trap too.
         let mut child = Frame {
             stack_base: f.stack.len(),
-            locals_base: f.locals.len(),
+            locals_base,
             callback_base: f.callbacks.len(),
             stack: f.stack,
             locals: f.locals,
             callbacks: f.callbacks,
-            steps: &body,
+            steps,
             plan: f.plan,
             scope: f.scope,
             fuel: f.fuel,
@@ -1085,7 +1129,8 @@ pub mod op {
         failed_mutation => mutation(true),
     }
 
-    /// Keep arguments below a private stack floor. Arithmetic uses the caller's
+    /// A general body runs on its own steps, with the arguments as its first locals. For an
+    /// arithmetic one, keep the arguments below a private stack floor. Arithmetic uses the caller's
     /// existing storage and handlers without entering a derive or a callback.
     #[cfg(exact_functions)]
     pub fn call_fn(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
@@ -1093,6 +1138,24 @@ pub mod op {
         let row = &f.plan.functions[id as usize];
         let malformed = || Trap::Malformed { pc: s.pc };
         let at = f.arguments(usize::from(row.arity)).ok_or_else(malformed)?;
+        if row.form() != exact_plan::FunctionForm::Arithmetic {
+            // A function reads no derive, so its calls stack on the deepest derive.
+            let deepest = super::MAX_CALL_DEPTH + exact_plan::MAX_FUNCTION_DEPTH;
+            let body = call_body(f, FUNCTION | id, deepest, s.pc)?;
+            let locals = f.locals.len();
+            f.locals.extend(f.stack.drain(at..));
+            let result = enter(f, &body, locals, f.cut)?;
+            // Admission took the kind from the row.
+            if !matches!(
+                (row.form(), &result),
+                (exact_plan::FunctionForm::Number, Value::Number(_))
+                    | (exact_plan::FunctionForm::Bool, Value::Bool(_))
+            ) {
+                return Err(s.mismatch(Opcode::CallFn));
+            }
+            f.stack.push(result);
+            return Ok(());
+        }
         if !f.stack[at..].iter().all(|v| matches!(v, Value::Number(_))) {
             return Err(s.mismatch(Opcode::CallFn));
         }
@@ -1388,34 +1451,34 @@ pub fn one_nan(value: Value) -> Value {
 }
 
 fn normalize(value: Value, clean: Option<&exact_plan::Items>) -> Value {
-    fn other(value: &Value, clean: Option<&exact_plan::Items>) -> bool {
+    // Keep the scalar cases in the collection loop. Only containers recurse.
+    #[inline(always)]
+    fn changed(value: &Value, clean: Option<&exact_plan::Items>) -> Option<Value> {
         match value {
-            Value::Number(n) => n.is_nan() && n.to_bits() != ONE_NAN,
-            Value::List(items) | Value::Record(items) => {
-                !clean.is_some_and(|known| exact_plan::Items::ptr_eq(known, items))
-                    && items.iter().any(|v| other(v, clean))
+            Value::Number(n) if n.is_nan() && n.to_bits() != ONE_NAN => {
+                Some(Value::Number(f64::from_bits(ONE_NAN)))
             }
-            Value::Option(Some(inner)) => other(inner, clean),
-            _ => false,
+            Value::List(items) => update(items, clean).map(Value::list),
+            Value::Record(items) => update(items, clean).map(Value::record),
+            Value::Option(Some(inner)) => in_option(inner, clean),
+            _ => None,
         }
     }
-    /// `value`, which holds another NaN, with each made the one NaN.
-    fn held(value: &Value) -> Value {
-        let beside = |item: &Value| match other(item, None) {
-            true => held(item),
-            false => item.clone(),
-        };
-        match value {
-            Value::Number(n) => Value::Number(f64::from_bits(held_bits(*n))),
-            Value::List(items) => Value::list(items.iter().map(beside).collect()),
-            Value::Record(items) => Value::record(items.iter().map(beside).collect()),
-            Value::Option(Some(inner)) => Value::some(held(inner)),
-            other => other.clone(),
+    fn in_option(v: &Value, clean: Option<&exact_plan::Items>) -> Option<Value> {
+        changed(v, clean).map(Value::some)
+    }
+    fn update(items: &exact_plan::Items, clean: Option<&exact_plan::Items>) -> Option<Vec<Value>> {
+        if clean.is_some_and(|known| exact_plan::Items::ptr_eq(known, items)) {
+            return None;
         }
+        let mut rest = items.iter();
+        let first = rest.find_map(|item| changed(item, clean))?;
+        // No allocation until the first replacement. Keep the clean prefix intact.
+        let mut out = Vec::with_capacity(items.len());
+        out.extend_from_slice(&items[..items.len() - rest.len() - 1]);
+        out.push(first);
+        out.extend(rest.map(|item| changed(item, clean).unwrap_or_else(|| item.clone())));
+        Some(out)
     }
-    if other(&value, clean) {
-        held(&value)
-    } else {
-        value
-    }
+    changed(&value, clean).unwrap_or(value)
 }

@@ -342,6 +342,26 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .map(|k| Box::new(k.clone())),
         ..State::default()
     };
+    #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+    if let Some(columns) = links.selected_columns::<SELECT>().filter(|c| {
+        c.projects_visibility()
+            || c.visibility()
+                && links.admission_host().presenter() == crate::AdmissionHost::AndroidCanvas
+    }) {
+        if crate::visibility::selected(used)
+            && (crate::visibility::has_changing_panel(p)
+                || columns.projects_visibility() && crate::visibility::fades(p))
+        {
+            let times =
+                state.live_times.take().map(|t| *t).unwrap_or_else(|| {
+                    crate::live_time::LiveTimes::new(columns, host_facts.as_ref())
+                });
+            let rows = session.styles.as_ref().and_then(|s| s.paint());
+            let mut times = times.with_panels(p, order, rows)?;
+            times.preferences(viewport_sample.preferences);
+            state.live_times = Some(Box::new(times));
+        }
+    }
     // A slot initializer can read the locale before its row exists. The launch
     // sample is available here even when the plan has no host resources.
     let mut changes = BTreeMap::new();
@@ -746,10 +766,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             link = list::select(p, parent, link);
         }
         links.regions = Some(link);
+        // A direct window owns its rows even when it lists routes. Elsewhere a page
+        // renders by sites so a change can reach just one part of it.
         let mut keyed = link
             .kept
             .and_then(|k| (k.rows)(program.as_ref()))
-            .filter(|_| !windowed || direct);
+            .filter(|&region| direct || (!windowed && !rows::beside::pages(p, region)));
         let regions = if const { SELECT & crate::WINDOWS != 0 } && has_lists && !direct {
             crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
@@ -763,7 +785,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             keyed.is_none()
                 && !windowed
                 && regions.is_empty()
-                && crate::links::forest(program.as_ref()).is_ok()
+                && crate::links::forest(crate::lists::cells::authored(program.as_ref())).is_ok()
                 && rows::beside::has_lists(p)
         });
         if let Some((kept, fns)) = link.kept.as_mut().zip(beside) {
@@ -780,8 +802,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 && crate::lists::uses_selection(p));
         let mut image = Image::<DATA>::new(&state, &changes);
         image.questions = Some(&questions);
-        let positions =
-            (keyed.is_some() || !regions.is_empty()) && used.contains_key("opcode.LoadIndex");
+        let positions = used.contains_key("opcode.LoadIndex");
         let base = link.kept.map(|links| {
             rows::Program::new::<SELECT>(&state, links, program.as_ref(), positions, &publish_row)
         });

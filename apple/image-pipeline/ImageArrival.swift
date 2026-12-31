@@ -77,8 +77,9 @@ extension SceneImageView {
   view.arrivalLayer.removeAnimation(forKey: "transition")
 }
 
-@MainActor func standIn(_ view: SceneImageView) -> (ArrivalImage, CGSize)? {
-  view.arrival?.bitmap
+/// The picture that shows until the view's own is there, with its natural size and its source.
+@MainActor func standIn(_ view: SceneImageView) -> (ArrivalImage, CGSize, String)? {
+  view.arrival.flatMap { arrival in arrival.bitmap.map { ($0, $1, arrival.name) } }
 }
 
 @MainActor func wantsStandIn(_ view: SceneImageView) -> Bool { view.arrival?.name.isEmpty == false }
@@ -139,11 +140,15 @@ extension SceneImageView {
     let reduced = UIAccessibility.isReduceMotionEnabled
   #endif
   guard shouldFadeImage(after: CACurrentMediaTime() - start, reduced: reduced) else { return }
+  if fadesDrawing(view, state.fade / 1000) { return }
   let transition = CATransition()
   transition.type = .fade
   transition.duration = Double(state.fade) / 1000
   view.arrivalLayer.add(transition, forKey: "transition")
 }
+
+// An app that the uniform renderer draws links the concrete overload.
+@inline(__always) private func fadesDrawing<T>(_: T, _: Float) -> Bool { false }
 
 func shouldFadeImage(after elapsed: CFTimeInterval, reduced: Bool) -> Bool {
   !reduced && elapsed > 0.05

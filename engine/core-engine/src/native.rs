@@ -152,6 +152,33 @@ fn popover_default_closedby(popover: Option<&Value>) -> u32 {
     2 * u32::from(popover_mode(popover) != 0)
 }
 
+#[cfg(exact_dialogs)]
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    super::CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    /// Taking a revision consumes the pending edits even when the scene stays the same.
+    pub fn dialog_styles_pending(&self) -> bool {
+        self.view.status.dirty()
+    }
+
+    /// Android takes the shared radius of a dialog card from its two top corners.
+    pub fn dialog_radius_written(&self, node: u32) -> bool {
+        use exact_core_plan::vocab::StyleId::{BorderRadiusTopLeft, BorderRadiusTopRight};
+        let Some((session, slot)) = self.mounted_node(node) else {
+            return false;
+        };
+        [BorderRadiusTopLeft, BorderRadiusTopRight]
+            .into_iter()
+            .any(|corner| match session.mounted_style(slot, corner) {
+                None | Some(exact_plan::Value::Option(None)) => false,
+                Some(value) => value.as_str().is_none_or(|text| {
+                    let text = text.trim();
+                    !text.is_empty() && !text.eq_ignore_ascii_case("unset")
+                }),
+            })
+    }
+}
+
 #[cfg(any(exact_popovers, all(exact_android_canvas, not(exact_core_product))))]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     super::CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -309,19 +336,23 @@ impl<const SELECT: u32> super::publication::Sites<SELECT> {
                 .map_err(|e| format!("{e:?}"))?;
             // Keep named targets above even when the row contributes no dialog properties.
             let press = site.press;
-            if columns.is_some_and(|cols| {
-                press
-                    || entry.root.is_some()
-                    || cols.rows().iter().any(|&(id, _)| {
-                        dialog_prop(id)
-                            || [
-                                PropId::AlertPart as u16,
-                                PropId::Destructive as u16,
-                                PropId::ReturnPresses as u16,
-                            ]
-                            .contains(&id)
-                    })
-            }) {
+            // A plain menuitem can have a press handler and no carried attributes.
+            if columns.map_or_else(
+                || press && props.role() == Some(exact_scene::Role::Menuitem as u32),
+                |cols| {
+                    press
+                        || entry.root.is_some()
+                        || cols.rows().iter().any(|&(id, _)| {
+                            dialog_prop(id)
+                                || [
+                                    PropId::AlertPart as u16,
+                                    PropId::Destructive as u16,
+                                    PropId::ReturnPresses as u16,
+                                ]
+                                .contains(&id)
+                        })
+                },
+            ) {
                 entry.part = Some((props.clone(), press));
             }
         }
@@ -455,7 +486,7 @@ impl Dialogs {
         if self.names.get(&node) != next.and_then(|e| e.names.as_ref()) {
             return false;
         }
-        if UIKIT_BAR_MENUS
+        if (UIKIT_BAR_MENUS || self.ids.len() != self.targets.len())
             && next
                 .and_then(|e| e.part.as_ref())
                 .and_then(|(p, _)| menus::context_id(p))
@@ -505,7 +536,7 @@ impl Dialogs {
         node: u32,
         entry: &DialogEntry,
     ) -> Option<ContextMenu> {
-        if UIKIT_BAR_MENUS {
+        if UIKIT_BAR_MENUS || self.ids.len() != self.targets.len() {
             let props = &entry.part.as_ref()?.0;
             menus::context_id(props)?;
             let mut menu = scene.row::<ContextMenu>(node)?.0;
@@ -546,25 +577,23 @@ impl Dialogs {
                 .filter(|item| item.node.node == node)
                 .ok_or_else(|| format!("dialog node {node} has no matching published row"))
         };
-        let menus = if HOST_POPOVERS {
-            menus::Menus::default()
-        } else {
-            self.menus(reader, &tables.sides, item_at)?
-        };
-        #[cfg(exact_invokers)]
+        #[cfg(any(exact_invokers, exact_list_selection))]
         use exact_core_plan::native_tables::invocation_scope;
         #[cfg(exact_invokers)]
         let scope = |node| {
             let slot = numbers.id(node);
             slot.map_or_else(Vec::new, |slot| invocation_scope(_core, slot))
         };
-        #[cfg(exact_invokers)]
+        #[cfg(any(exact_invokers, exact_list_selection))]
         let find = {
-            let scopes = std::cell::RefCell::new(BTreeMap::new());
-            move |node, id: &str| {
+            let scopes = core::cell::RefCell::new(BTreeMap::new());
+            move |node, id: &str, local: bool| {
                 let slot = numbers.id(node)?;
                 let (name, nodes) = self.targets.get_key_value(id)?;
                 if nodes.len() == 1 {
+                    if local {
+                        return None;
+                    }
                     let target = *nodes.first()?;
                     return numbers.id(target).map(|_| target);
                 }
@@ -585,13 +614,36 @@ impl Dialogs {
                     matches
                 });
                 let path = invocation_scope(_core, slot);
-                let (_, target) = (0..=path.len()).rev().find_map(|i| named.get(&path[..i]))?;
+                let (_, target) = if local {
+                    if path.is_empty() {
+                        return None;
+                    }
+                    named.get(&path)?
+                } else {
+                    (0..=path.len()).rev().find_map(|i| named.get(&path[..i]))?
+                };
                 Some(*target)
             }
         };
+        // A loop mounts the same declaration more than once. Match its menu
+        // in the list's keyed frame before consulting page-wide names.
+        let list_menu = |_sides: &Sides, _node: u32, _name: &Text| -> Option<u32> {
+            #[cfg(any(exact_invokers, exact_list_selection))]
+            if _sides.roles.get(&u64::from(_node))?.0.role == exact_scene::Role::List as u32 {
+                return _name.with_str(|id| find(_node, id, true));
+            }
+            None
+        };
+        let menus = if HOST_POPOVERS {
+            menus::Menus::default()
+        } else {
+            self.menus(reader, &tables.sides, item_at, |node, name| {
+                list_menu(&tables.sides, node, name)
+            })?
+        };
         #[cfg(exact_invokers)]
         let resolve = |node, name: &Text, popover: bool| {
-            let target = name.with_str(|id| find(node, id))?;
+            let target = name.with_str(|id| find(node, id, false))?;
             let root = self.roots.get(&target)?;
             let valid = (popover && root.popover) || (!popover && root.accepts_modal);
             valid.then_some(target)
@@ -636,7 +688,7 @@ impl Dialogs {
                     let row = scope(node);
                     ids.with_str(|ids| {
                         ids.split_ascii_whitespace()
-                            .filter_map(|id| find(node, id))
+                            .filter_map(|id| find(node, id, false))
                             .filter(|&target| row.starts_with(&scope(target)))
                             .filter_map(read)
                             .collect::<Vec<_>>()
@@ -660,7 +712,14 @@ impl Dialogs {
             let context = if UIKIT_BAR_MENUS {
                 menus.resolve(reader, node, props)?
             } else {
-                self.context_menu(node, props)
+                self.context_menu(node, props).map(|mut menu| {
+                    if let Some(target) =
+                        menus::context_id(props).and_then(|id| list_menu(&tables.sides, node, &id))
+                    {
+                        menu.target = target;
+                    }
+                    menu
+                })
             };
             if let Some(menu) = context {
                 side(&mut tables.sides, menu);
@@ -940,7 +999,7 @@ fn close_id(props: &Properties) -> Option<Text> {
 }
 
 mod present;
-pub(super) use present::{field, present, press_feedback};
+pub(super) use present::{field, present, press_feedback, transform};
 
 fn record_gesture(
     sides: &mut Sides,

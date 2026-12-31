@@ -405,8 +405,8 @@ test('fixed quotes share keys and static attributes while the current text chang
             return keys(value);
           };
           Map.prototype.get = function(key) {
-            if (key === 0) lookups++;
-            if (typeof key === 'string' && key.startsWith('binding:')) bindings++;
+            if (key === 'd|0|') lookups++;
+            else if (typeof key === 'number' || typeof key === 'string' && /^[0-9]+\\|/.test(key)) bindings++;
             return get.call(this, key);
           };
           quote.getAttribute = function(name) {
@@ -428,8 +428,8 @@ test('fixed quotes share keys and static attributes while the current text chang
             update(1);
             update(2);
             const work = [reads, ranges, lookups, arrays, bindings];
-            new Map().get(0);
-            new Map().get('binding:extra|');
+            new Map().get('d|0|');
+            new Map().get(${rowCount} === 8 ? 1 : '1|extra');
             Object.keys(quote._row.attrs);
             quote.getAttribute('data-testid');
             Array.from({length:${rowCount}});
@@ -553,17 +553,19 @@ test('changing a second leaf input keeps the independent receipt calculation', a
       const get = Map.prototype.get;
       let reads = 0;
       Map.prototype.get = function(key) {
-        if (key === 0) reads++;
+        if (key === 'd|0|') reads++;
         return get.call(this, key);
       };
       try {
         node('mark').click();
-        return [receipt.textContent, receipt.getAttribute('aria-label'), reads];
+        const measured = reads;
+        new Map().get('d|0|');
+        return [receipt.textContent, receipt.getAttribute('aria-label'), measured, reads];
       } finally {
         Map.prototype.get = get;
       }
     })()`);
-    expect(result).toEqual(['12,1', 'Marks 1', 0]);
+    expect(result).toEqual(['12,1', 'Marks 1', 0, 1]);
   }, {transform: source => source.replace('testId="receipt"', 'testId="receipt" aria-label=`Marks ${clicks}`')});
 }, 30000);
 

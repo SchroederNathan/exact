@@ -53,3 +53,31 @@ fn an_app_that_shows_and_a_spare_part_are_quiet() {
         assert_eq!(warned(&src), [], "{src}");
     }
 }
+
+/// What only a root may have is refused in an app below it. The refusal names a repair that the
+/// app does not need, so the move stands beside it.
+#[test]
+fn a_refused_app_below_the_root_is_named_beside_its_refusals() {
+    let app = "component App:\n  state draft = \"\" persist\n";
+    let refused = |src: &str| {
+        let all = contract::compile_path_source_all("app.contract".as_ref(), src, false);
+        let ids = all.err().unwrap().into_iter();
+        ids.map(|e| (e.id, e.span.line)).collect::<Vec<_>>()
+    };
+    let persist = |line| ("type-persist-child".to_string(), line);
+    assert_eq!(
+        refused(&format!("{MASTHEAD}{app}{TODAY}")),
+        [persist(5), (ID.to_string(), 4)]
+    );
+    let routes = "routes nav:\n  home \"/\"\n  about \"/about\"\n";
+    let go = "  action go:\n    nav = push(nav, \"/about\")\n";
+    let found = refused(&format!("{routes}{MASTHEAD}component App:\n{go}{TODAY}"));
+    assert_eq!(found[0].0, "type-assign-not-state", "{found:?}");
+    assert_eq!(found.last(), Some(&(ID.to_string(), 7)), "{found:?}");
+    // The root draws this one, so the refusal alone is right.
+    let shell = "component Shell:\n  view:\n    App()\n";
+    assert_eq!(
+        refused(&format!("{shell}{MASTHEAD}{app}{TODAY}")),
+        [persist(8)]
+    );
+}

@@ -556,6 +556,10 @@ internal fun drawBoxBorders(
 // Core chooses the observed axis. A clipped child can overflow in both directions.
 internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
     val before = reportOffset
+    val token = inputIdentity()
+    val motion = token.scroll ?: ScrollMotion().also { token.scroll = it }
+    motion.x += x.toDouble() - scrollX
+    motion.y += y.toDouble() - scrollY
     scrollX = x
     scrollY = y
     return reportOffset != before

@@ -49,8 +49,7 @@ pub(super) fn check(app: &App, plan: &Plan) -> Result<bool, String> {
         Some(Payload::Activities(_)) => {}
         #[cfg(feature = "activity-queries")]
         Some(Payload::ActivityQueries(..)) => {}
-        None => return Ok(clock(app, plan)),
-        _ => return Ok(false),
+        _ => return Ok(clock(app, plan)),
     }
     #[cfg(feature = "app-code")]
     if app.app_code.is_some() {

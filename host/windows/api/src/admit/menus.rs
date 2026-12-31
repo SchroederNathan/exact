@@ -1,5 +1,5 @@
 //! The menus that buttons open (LLP 1271.005 D7 and D13).
-use super::{hint, literal, placed, Report};
+use super::{literal, Report};
 use exact_core_plan::{node_bindings, AdmissionSite, BindingKey};
 use exact_plan::{BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::{NodeType, PositionArea, PropId};
@@ -26,9 +26,11 @@ pub(super) struct Menus<'a> {
     icons: BTreeSet<&'a str>,
     /// Those that buttons in the page open.
     page: BTreeSet<&'a str>,
+    /// A menu row names this submenu.
+    submenus: BTreeSet<&'a str>,
     /// A button in the page computes the name, as each row of a list does.
     computed: bool,
-    /// The elements that are a menu of the page.
+    /// The menus and panels that buttons on the page can open.
     roots: BTreeSet<NodesId>,
 }
 
@@ -44,6 +46,20 @@ fn button(plan: &Plan, node: &NodesRow) -> bool {
     node.node_type == NodeType::Pressable as u8
         || node.node_type == NodeType::Control as u8
             && literal(plan, node, PropId::Type) == Some("button")
+}
+
+/// Whether the element is a hint that `interestfor` opens.
+pub(super) fn hint(plan: &Plan, node: &NodesRow, named: &BTreeSet<&str>) -> bool {
+    let text = |prop| literal(plan, node, prop);
+    text(PropId::Id).is_some_and(|id| named.contains(id))
+        && match text(PropId::Popover) {
+            Some("manual") => text(PropId::AccessibilityRole) == Some("tooltip"),
+            kind => kind == Some("hint"),
+        }
+}
+
+fn placed(plan: &Plan, node: &NodesRow) -> bool {
+    literal(plan, node, PropId::MenuPlacement) == Some("status")
 }
 
 fn menu(plan: &Plan, node: &NodesRow) -> bool {
@@ -62,17 +78,25 @@ impl<'a> Menus<'a> {
         let mut menus = Self::default();
         for node in plan.nodes.iter() {
             let names = bound(plan, &node, PropId::Popovertarget);
-            if !names || hides(plan, &node) || around(plan, &node).any(|n| menu(plan, &n)) {
+            if !names || hides(plan, &node) {
                 continue;
             }
             match literal(plan, &node, PropId::Popovertarget) {
                 Some(id) if placed(plan, &node) => drop(menus.icons.insert(id)),
+                Some(id) if around(plan, &node).any(|n| menu(plan, &n)) => {
+                    menus.submenus.insert(id);
+                }
                 Some(id) => drop(menus.page.insert(id)),
                 None => menus.computed = true,
             }
         }
         for (index, node) in plan.nodes.iter().enumerate() {
-            if menu(plan, &node) && !menus.icon(plan, &node) {
+            if matches!(
+                literal(plan, &node, PropId::Popover),
+                Some("auto" | "manual")
+            ) && literal(plan, &node, PropId::AccessibilityRole) != Some("tooltip")
+                && !menus.icon(plan, &node)
+            {
                 menus.roots.insert(NodesId(index as u32));
             }
         }
@@ -91,19 +115,27 @@ impl<'a> Menus<'a> {
     /// Whether a button opens the menu of this element.
     fn opens(&self, plan: &Plan, node: &NodesRow) -> bool {
         match literal(plan, node, PropId::Id) {
-            Some(id) => self.icons.contains(id) || self.page.contains(id) || self.computed,
+            Some(id) => {
+                self.icons.contains(id)
+                    || self.page.contains(id)
+                    || self.submenus.contains(id)
+                    || self.computed
+            }
             None => (self.computed || !self.page.is_empty()) && bound(plan, node, PropId::Id),
         }
     }
 
-    /// Whether some element is a menu that a button can name by `id`, or by a computed one. A
+    /// Whether some element is a popover that a button can name by `id`, or by a computed one. A
     /// computed `id` of a menu can be any name.
-    fn named(&self, plan: &Plan, id: Option<&str>) -> bool {
+    fn named(&self, plan: &Plan, id: Option<&str>, submenu: bool) -> bool {
         let mut roots = self.roots.iter().map(|&root| plan.node(root));
-        id.is_some_and(|id| self.icons.contains(id))
-            || roots.any(|menu| match literal(plan, &menu, PropId::Id) {
-                Some(own) => id.is_none_or(|id| id == own),
-                None => bound(plan, &menu, PropId::Id),
+        (!submenu && id.is_some_and(|id| self.icons.contains(id)))
+            || roots.any(|root| {
+                (!submenu || menu(plan, &root))
+                    && match literal(plan, &root, PropId::Id) {
+                        Some(own) => id.is_none_or(|id| id == own),
+                        None => bound(plan, &root, PropId::Id),
+                    }
             })
     }
 }
@@ -114,7 +146,7 @@ impl Report<'_> {
         !self.menus.roots.is_empty()
             && exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm)
                 .iter()
-                .any(|&id| self.menus.holds(id))
+                .any(|&id| self.menus.holds(id) && menu(self.plan, &self.plan.node(id)))
     }
 
     /// Whether the system's menu leaves out this element of a menu in the page.
@@ -138,7 +170,9 @@ impl Report<'_> {
         let icon = placed(plan, node);
         let tip = hint(plan, node, &self.hints);
         let shared = |id: Option<&str>| {
-            id.is_some_and(|id| menus.icons.contains(id) && menus.page.contains(id))
+            id.is_some_and(|id| {
+                menus.icons.contains(id) && (menus.page.contains(id) || menus.submenus.contains(id))
+            })
         };
         let refused = if has(PropId::MenuPlacement) {
             // The compiler accepts only a literal place that a system can have.
@@ -146,15 +180,22 @@ impl Report<'_> {
         } else if has(PropId::Title) {
             (!icon).then_some(TITLE)
         } else if has(PropId::Popover) {
-            let system = text(PropId::Popover) == Some("auto")
-                && text(PropId::AccessibilityRole) == Some("menu");
-            let nested = menu(plan, node) && around(plan, node).any(|n| menu(plan, &n));
-            match system && menus.opens(plan, node) {
-                _ if nested => Some(NESTED),
+            let id = text(PropId::Id);
+            let nested = around(plan, node).any(|n| menu(plan, &n));
+            let submenu = id.is_some_and(|id| menus.submenus.contains(id));
+            let system = menu(plan, node) && text(PropId::Popover) == Some("auto");
+            let panel = !menu(plan, node)
+                && text(PropId::AccessibilityRole) != Some("tooltip")
+                && matches!(text(PropId::Popover), Some("auto" | "manual"));
+            match () {
                 _ if tip && !menus.opens(plan, node) => None,
-                true if shared(text(PropId::Id)) => Some(SHARED),
-                true => None,
-                false => Some(POPOVER),
+                _ if shared(id) => Some(SHARED),
+                _ if nested && !submenu => Some(NESTED),
+                _ if system && menus.opens(plan, node) => None,
+                _ if panel && !submenu && !menus.icon(plan, node) && menus.opens(plan, node) => {
+                    None
+                }
+                _ => Some(POPOVER),
             }
         } else if has(PropId::PositionAnchor) {
             match tip {
@@ -166,19 +207,25 @@ impl Report<'_> {
             let menu = text(PropId::AccessibilityHasPopup) == Some("menu");
             (!opens || !menu).then_some(HAS_POPUP)
         } else {
-            // A row of the menu closes it, and opens no other.
-            let known = bound(plan, node, PropId::Popovertarget)
-                && menus.named(plan, text(PropId::Popovertarget));
-            let action = bound(plan, node, PropId::Popovertargetaction);
+            let target = text(PropId::Popovertarget);
             let closes = hides(plan, node);
-            let works = match closes {
-                true => !icon,
-                false => {
-                    let inside = around(plan, node).any(|n| menu(plan, &n));
-                    !action && !inside && (icon || button(plan, node))
-                }
-            };
-            (!known || !works).then_some(POPOVER)
+            let submenu = !closes && around(plan, node).any(|n| menu(plan, &n));
+            let known =
+                bound(plan, node, PropId::Popovertarget) && menus.named(plan, target, submenu);
+            let action = bound(plan, node, PropId::Popovertargetaction);
+            if submenu
+                && !action
+                && (!known || !self.in_menu(node) || target.is_none() || self.acts(node))
+            {
+                Some(SUBMENU)
+            } else {
+                let works = if closes {
+                    !icon
+                } else {
+                    !action && (icon || button(plan, node))
+                };
+                (!known || !works).then_some(POPOVER)
+            }
         };
         if let Some(message) = refused {
             self.refuse(message.into(), Some(site));
@@ -199,16 +246,19 @@ const TITLE: &str =
     "Windows shows a `title` only for a button with `-exact-menu=\"status\"`. Use `aria-label` to name an element.";
 
 const POPOVER: &str =
-    "Windows opens a popover only as a menu of the system, or as a hint. Give it an `id`, `popover=\"auto\"` and `role=\"menu\"`, and name it in the `popovertarget` of a button outside every menu. A row can have `popovertarget` only with `popovertargetaction=\"hide\"`. Show anything else in a `dialog`.";
+    "On Windows, give a panel an `id` and `popover=\"auto\"` or `popover=\"manual\"` and name it in a button's `popovertarget`. A system menu needs `popover=\"auto\"` and `role=\"menu\"`. To close one, use `popovertargetaction=\"hide\"`.";
+
+const SUBMENU: &str =
+    "On Windows, a submenu needs a button without a `press` in a page menu. Give its `popovertarget` the literal id of another `role=\"menu\"` popover. Keep the menu of a status icon flat.";
 
 const SHARED: &str =
     "On Windows give the menu of an icon in the notification area and the menu of a button in the page each an `id` and rows of its own.";
 
 const NESTED: &str =
-    "Windows does not show a menu inside a menu. Move its rows into the outer menu, or move it out and open it with a button in the page.";
+    "To open a menu inside a menu on Windows, name it in the `popovertarget` of a button in the outer menu. Keep the menu of a status icon flat.";
 
 pub(super) const PART: &str =
-    "Windows shows only buttons and `hr` lines in a menu. Write each row as a `button` with a text or an `aria-label`, or show a field, a picture or a link in a `dialog`.";
+    "Windows shows only buttons and `hr` lines in a menu. Write each row as a `button` with a text or an `aria-label`, or remove `role=\"menu\"` to show a panel with fields, pictures and links.";
 
 const HINT_ANCHOR: &str =
     "Windows opens a hint at the element with `interestfor`. Remove `position-anchor`.";
@@ -220,4 +270,4 @@ const HAS_POPUP: &str =
     "Windows needs a literal `aria-haspopup=\"menu\"` on the button whose `popovertarget` opens the menu. Remove it from other elements.";
 
 const PLACE: &str =
-    "Windows needs a literal `position-area` on a hint or a menu, such as `bottom` or `right`.";
+    "Windows needs a literal `position-area` on a hint, menu or panel, such as `bottom` or `right`.";

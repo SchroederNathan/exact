@@ -91,6 +91,59 @@ impl DirectArg {
 /// Calling convention of build-generated direct functions (`0` = ok, non-zero = exception).
 pub type DirectFn = unsafe extern "C" fn(*const DirectArg, *mut c_void) -> i32;
 
+/// Borrowed host handles lent to a [`MainFn`] callback running on the host's main thread.
+/// Every pointer is valid strictly for the duration of that callback.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PlatformHandles {
+    pub size: u32,
+    pub platform_kind: u32,
+    pub java_vm: *mut c_void,
+    pub class_loader: *mut c_void,
+    pub android_application: *mut c_void,
+    pub android_activity: *mut c_void,
+    pub ios_window_scene: *mut c_void,
+    pub ios_window: *mut c_void,
+    pub ios_view_controller: *mut c_void,
+    pub macos_window: *mut c_void,
+    pub windows_hwnd: *mut c_void,
+    pub linux_gtk_window: *mut c_void,
+}
+
+impl PlatformHandles {
+    pub const fn empty(kind: u8) -> Self {
+        Self {
+            size: core::mem::size_of::<Self>() as u32,
+            platform_kind: kind as u32,
+            java_vm: core::ptr::null_mut(),
+            class_loader: core::ptr::null_mut(),
+            android_application: core::ptr::null_mut(),
+            android_activity: core::ptr::null_mut(),
+            ios_window_scene: core::ptr::null_mut(),
+            ios_window: core::ptr::null_mut(),
+            ios_view_controller: core::ptr::null_mut(),
+            macos_window: core::ptr::null_mut(),
+            windows_hwnd: core::ptr::null_mut(),
+            linux_gtk_window: core::ptr::null_mut(),
+        }
+    }
+}
+
+/// Callback run on the host's main thread with borrowed handles valid only during the call.
+pub type MainFn = unsafe extern "C" fn(*mut c_void, *const PlatformHandles);
+
+/// Destructor run once if an `EXACT_PLATFORM_MAIN` request is cancelled or refused before running.
+pub type MainDropFn = unsafe extern "C" fn(*mut c_void);
+
+/// Raw closure payload carried in the view of an `EXACT_PLATFORM_MAIN` work record.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MainClosureRaw {
+    pub run: MainFn,
+    pub drop_ctx: MainDropFn,
+    pub user_data: *mut c_void,
+}
+
 // SAFETY: a library's table is constant (LLP 1279 D1).
 unsafe impl Sync for Library {}
 unsafe impl Send for Library {}

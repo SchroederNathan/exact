@@ -32,7 +32,7 @@ function instantiateHover() {
     'requestAnimationFrame',
     'cancelAnimationFrame',
     `${hoverJs}
-     return { queueHover, retireHover, releaseHover, restoreHover };`
+     return { attachHover, queueHover, retireHover, releaseHover, restoreHover };`
   );
   const env = fn(
     r,
@@ -48,7 +48,8 @@ function instantiateHover() {
     log,
     frames,
     send(node, type, pointerType = 'mouse') {
-      env.queueHover(node, event => log.push([node.id, event.type]), { type, pointerType });
+      node._hoverRun = event => log.push([node.id, event.type]);
+      env.queueHover({ currentTarget: node, type, pointerType });
     },
     flush() {
       while (frames.length) {
@@ -147,30 +148,51 @@ test('a touch leave can clear the parent after the child retires', () => {
   expect(log[3]).toEqual(['outer', 'pointerleave']);
 });
 
+test('hover shares listeners and reads the handler at delivery', () => {
+  const { attachHover, flush } = instantiateHover();
+  const log = [];
+  const targets = [new EventTarget(), new EventTarget()];
+  const listeners = [];
+  for (const node of targets) {
+    const spy = spyOn(node, 'addEventListener');
+    attachHover(node, { event: ['pointerenter'], press: () => log.push('old') });
+    node.dispatchEvent(new Event('pointerenter'));
+    attachHover(node, { event: ['pointerenter'], press() { log.push(this); } });
+    expect(spy.mock.calls.map(([type]) => type)).toEqual(['pointerenter', 'pointerleave']);
+    listeners.push(...spy.mock.calls.map(([, listener]) => listener));
+    spy.mockRestore();
+  }
+  expect(new Set(listeners).size).toBe(1);
+  flush();
+  expect(log).toHaveLength(2);
+  expect(log[0]).toBe(targets[0]);
+  expect(log[1]).toBe(targets[1]);
+});
+
 test('hover.js queueHover ignores touch pointerenter and unhovered touch pointerleave (REQ-L3-15.1)', () => {
   const { queueHover, flush } = instantiateHover();
   const node = { _retired: false };
   const delivered = [];
-  const deliver = (ev) => {
+  node._hoverRun = (ev) => {
     delivered.push([ev.type, ev.pointerType]);
     return 'Accepted';
   };
 
   // Touch tap sequence directly into queueHover must NOT emit hover true/false transitions.
-  queueHover(node, deliver, { type: 'pointerenter', pointerType: 'touch' });
+  queueHover({ currentTarget: node, type: 'pointerenter', pointerType: 'touch' });
   flush();
   expect(delivered).toEqual([]);
 
-  queueHover(node, deliver, { type: 'pointerleave', pointerType: 'touch' });
+  queueHover({ currentTarget: node, type: 'pointerleave', pointerType: 'touch' });
   flush();
   expect(delivered).toEqual([]);
 
   // Mouse enter works, and touch leave on an already-hovered mouse target still clears hover.
-  queueHover(node, deliver, { type: 'pointerenter', pointerType: 'mouse' });
+  queueHover({ currentTarget: node, type: 'pointerenter', pointerType: 'mouse' });
   flush();
   expect(delivered).toEqual([['pointerenter', 'mouse']]);
 
-  queueHover(node, deliver, { type: 'pointerleave', pointerType: 'touch' });
+  queueHover({ currentTarget: node, type: 'pointerleave', pointerType: 'touch' });
   flush();
   expect(delivered).toEqual([
     ['pointerenter', 'mouse'],
@@ -482,7 +504,7 @@ test('embedded routeArrive detects host top-layer dialog:modal blocking backgrou
       .replaceAll('/*native-pop{*/entry/*}else{*/const entry/*}native-pop*/', 'const entry')
       .replaceAll('/*native-pop{*/entry/*}else{*/entry/*}native-pop*/', 'entry')
       .replaceAll('/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/', 'r.getRootNode()')
-      .replace(/\/\*page-parts\{\*\/.*?\/\*\}else\{\*\/(.*?)\/\*\}page-parts\*\//gs, '$1')
+      .replace(/\/\*(page-parts|split-editor|editor-only)\{\*\/.*?\/\*\}else\{\*\/(.*?)\/\*\}\1\*\//gs, '$2')
       .replace('/*arrival.cover*/', '')
       .replace('/*arrival.overlay*/', embedModalGuard)
       .replace('/*arrival.pane*/', 'targetPane');

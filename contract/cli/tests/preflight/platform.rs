@@ -324,6 +324,8 @@ fn a_check_without_a_host_judges_the_file_of_each_listed_platform() {
     assert_eq!(refusals(&app, None), []);
     manifest["host"]["windows"] = json!({});
     app.manifest(&manifest);
+    assert_eq!(refusals(&app, None), []);
+    app.write("count.android.contract", badge);
     let refused = [(UNSUPPORTED.to_owned(), "@exact/notifications".to_owned())];
     assert_eq!(refusals(&app, None)[..1], refused);
 }
@@ -514,7 +516,7 @@ fn a_check_without_a_host_blames_only_the_hosts_that_run_the_call() {
     assert!(!refusals(&app, Some("tvos")).is_empty());
     assert_eq!(refusals(&app, None), []);
 
-    let body = "    if page.platform == \"ios\" || page.platform == \"windows\":\n      setAppBadge(count=left)";
+    let body = "    if page.platform == \"ios\" || page.platform == \"android\":\n      setAppBadge(count=left)";
     let app = counted(body, "");
     let errors = contract::preflight(&app.0, None).unwrap_err();
     let hosts: Vec<_> = HOSTS
@@ -525,7 +527,7 @@ fn a_check_without_a_host_blames_only_the_hosts_that_run_the_call() {
                 .any(|e| e.remedy.contains(&format!("`{host}`")))
         })
         .collect();
-    assert_eq!((errors.len(), hosts), (1, vec![&"windows"]), "{errors:?}");
+    assert_eq!((errors.len(), hosts), (1, vec![&"android"]), "{errors:?}");
 }
 
 /// A fragment mounts a component whose call the first pass over the files does not see.
@@ -709,18 +711,16 @@ component App:
     assert_eq!(plan.module_events.len(), 1);
     assert_eq!(refusals(&app, Some("web")), []);
     contract::check_plan_target(&plan, "web", Some(&map), &path).unwrap();
-    for target in ["windows", "tvos"] {
-        let errors = contract::check_plan_target(&plan, target, Some(&map), &path).unwrap_err();
-        assert_eq!(errors.len(), 2, "{target}: {errors:?}");
-        assert!(errors[0].message.contains("notificationshow"));
-        assert!(errors[1].message.contains("scheduleLocal"), "{errors:?}");
-    }
+    let errors = contract::check_plan_target(&plan, "tvos", Some(&map), &path).unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].message.contains("notificationshow"));
+    assert!(errors[1].message.contains("scheduleLocal"), "{errors:?}");
     for host in ["ios", "macos"] {
         assert_eq!(refusals(&app, Some(host)), []);
         contract::check_plan_target(&plan, host, Some(&map), &path).unwrap();
     }
     let does = "iOS, macOS and the web report when a reminder appears.";
-    for host in ["android", "linux"] {
+    for host in ["android", "linux", "windows"] {
         let remedy =
             format!("Remove `notificationshow` from `@exact/notifications` on `{host}`. {does}");
         let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
@@ -732,8 +732,6 @@ component App:
         let errors = contract::check_plan_target(&plan, host, Some(&map), &path).unwrap_err();
         assert!(errors[0].message.starts_with(&remedy), "{host}: {errors:?}");
     }
-    let errors = contract::preflight(&app.0, Some("windows")).unwrap_err();
-    assert!(errors[0].remedy.contains("notificationshow"), "{errors:?}");
 }
 
 #[test]
@@ -809,7 +807,9 @@ fn notification_permission_reads_need_no_android_prompt_and_refusals_name_the_ca
         ),
     ] {
         app.write("app.contract", &format!("use {name}, NotificationStatus from \"@exact/notifications\"\ncomponent App:\n{body}\n"));
-        let errors = contract::preflight(&app.0, Some("linux")).unwrap_err();
+        contract::preflight(&app.0, Some("linux")).unwrap();
+        contract::preflight(&app.0, Some("windows")).unwrap();
+        let errors = contract::preflight(&app.0, Some("tvos")).unwrap_err();
         assert!(
             errors.iter().any(|error| error.remedy.contains(name)),
             "{errors:?}"

@@ -369,6 +369,47 @@ fn a_shown_file_stages_its_provider_and_the_granted_folders() {
     }
 }
 
+/// `canShareFiles` is true only where the build finds `share-files`.
+#[test]
+#[ignore = "requires the Android SDK and aapt2"]
+fn an_app_shares_its_files_only_with_a_folder_to_read() {
+    if crate::link_fixture::ran_apart(
+        "native_views_tests::manifest_tests::an_app_shares_its_files_only_with_a_folder_to_read",
+        "dev.exact.plans",
+    ) {
+        return;
+    }
+    for (command, grants, shares) in [
+        (
+            r#"share(files=["app:/data/plan.pdf"])"#,
+            r#""fs.read app:/data""#,
+            true,
+        ),
+        (r#"share(files=["app:/data/plan.pdf"])"#, "", false),
+        (
+            r#"showFile("app:/data/plan.pdf")"#,
+            r#""fs.read app:/data""#,
+            false,
+        ),
+    ] {
+        let (dir, staged) = stage_shown_file(command, grants);
+        staged.unwrap();
+        let out = dir.path().join("out");
+        assert!(out.join("ShownFiles.kt").is_file());
+        assert_eq!(
+            out.join("share-files").is_file(),
+            shares,
+            "{command} {grants}"
+        );
+        let folders = std::fs::read_to_string(out.join("url/ShowFileGrants.kt")).unwrap();
+        assert_eq!(
+            folders.contains("app:/data"),
+            !grants.is_empty(),
+            "{folders}"
+        );
+    }
+}
+
 #[test]
 fn a_shown_file_needs_a_grant_that_covers_its_folder() {
     let [literal, computed] = SHOWN;

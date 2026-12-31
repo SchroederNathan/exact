@@ -1,9 +1,17 @@
 //! Shared desktop runtime for compiled app code (`app.rs`, `app.c`, LLP 1279), used by both Linux
 //! and Windows hosts over `exact_library_session::Libraries`.
-use crate::answer::{Answer, Mailbox};
+use crate::answer::{Answer, Mail, Mailbox};
 use crate::host::Calls;
-use exact_engine_api::{Call, Reply};
-use exact_library_session::{abi, AppLibraries, Libraries, Library, NoNetwork};
+use exact_engine_api::{Call, CallFailure, Reply};
+pub use exact_library_session::{
+    abi, PackageCallRequest, PackageEvent, PackageReply, PackageSubscribeRequest, Replies,
+    ServiceError, ServiceReply, Token,
+};
+use exact_library_session::{
+    services::{PackageBackend, PlatformMainBackend, ServiceBundle},
+    AppLibraries, Libraries, Library, MainClosure, NoNetwork, Services, StreamNotice,
+    StreamSampleData,
+};
 use exact_plan::{Plan, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,6 +23,255 @@ use std::{
         Arc, Mutex, Weak,
     },
 };
+
+/// Mail produced by compiled app-code streams and `EXACT_REFRESH` wakes (LLP 1279 step 5c).
+pub(crate) enum CompiledMail {
+    StreamOpened {
+        call: u64,
+        lossless: bool,
+    },
+    StreamSample {
+        call: u64,
+        sequence: u64,
+        sample: StreamSampleData,
+    },
+    StreamEnded {
+        call: u64,
+    },
+    StreamFailed {
+        call: u64,
+        failure: CallFailure,
+    },
+    Refresh(Vec<String>),
+}
+
+impl CompiledMail {
+    pub(crate) fn streamed(&self) -> bool {
+        matches!(self, Self::StreamSample { .. })
+    }
+}
+
+/// Completion callback for a single `exact_app::platform::main_thread` closure.
+pub type DesktopPlatformMainDone = Box<dyn FnOnce(Result<(), ServiceError>) + Send>;
+
+/// Hook installed by GTK (Linux) or Win32 (Windows) to run a closure on the window's UI thread
+/// with live borrowed OS handles.
+pub type DesktopPlatformMainHook = Arc<dyn Fn(MainClosure, DesktopPlatformMainDone) + Send + Sync>;
+
+/// Drop guard guaranteeing every queued `MainClosure` completes exactly once even if the host
+/// event loop exits before draining its pending callbacks.
+pub struct PendingMainClosure {
+    inner: Option<(MainClosure, DesktopPlatformMainDone)>,
+}
+
+impl PendingMainClosure {
+    pub fn new(closure: MainClosure, done: DesktopPlatformMainDone) -> Self {
+        Self {
+            inner: Some((closure, done)),
+        }
+    }
+
+    pub fn run(mut self, handles: &abi::PlatformHandles) {
+        if let Some((closure, done)) = self.inner.take() {
+            closure.run_with(handles);
+            done(Ok(()));
+        }
+    }
+
+    /// Runs the closure on the Win32 UI thread with a borrowed live `HWND`.
+    pub fn run_windows(self, hwnd: *mut std::ffi::c_void) {
+        let mut handles = abi::PlatformHandles::empty(abi::platform_kind::WINDOWS);
+        handles.windows_hwnd = hwnd;
+        self.run(&handles);
+    }
+
+    pub fn cancel(mut self, message: &'static str) {
+        if let Some((closure, done)) = self.inner.take() {
+            drop(closure);
+            done(Err(ServiceError::new("E_CANCELLED", message)));
+        }
+    }
+}
+
+impl Drop for PendingMainClosure {
+    fn drop(&mut self) {
+        if let Some((closure, done)) = self.inner.take() {
+            drop(closure);
+            done(Err(ServiceError::new("E_CANCELLED", "window closed")));
+        }
+    }
+}
+
+/// Late-bound per-session slot for the desktop UI-thread platform-handles hook (P12).
+type DesktopPlatformMainSlot = Arc<Mutex<Option<DesktopPlatformMainHook>>>;
+
+struct DesktopPlatformMainBackend {
+    slot: DesktopPlatformMainSlot,
+    live: Arc<Mutex<std::collections::BTreeMap<(u64, u64), Arc<AtomicBool>>>>,
+}
+
+impl DesktopPlatformMainBackend {
+    fn new(slot: DesktopPlatformMainSlot) -> Self {
+        Self {
+            slot,
+            live: Arc::default(),
+        }
+    }
+}
+
+impl PlatformMainBackend for DesktopPlatformMainBackend {
+    fn run_main(&mut self, token: Token, closure: MainClosure, replies: &Replies) {
+        let hook = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(hook) = hook else {
+            drop(closure);
+            replies.give_service(
+                token,
+                ServiceReply::PlatformMain(Err(ServiceError::new(
+                    "E_UNAVAILABLE",
+                    "no desktop main loop is attached",
+                ))),
+            );
+            return;
+        };
+        let key = (token.opening(), token.request_id());
+        let cancel = closure.cancel_handle();
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, cancel);
+        let live = self.live.clone();
+        let replies = replies.clone();
+        hook(
+            closure,
+            Box::new(move |res| {
+                live.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                replies.give_service(token, ServiceReply::PlatformMain(res));
+            }),
+        );
+    }
+
+    fn stop(&mut self, token: Token) {
+        let key = (token.opening(), token.request_id());
+        if let Some(cancel) = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key)
+        {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn close_opening(&mut self, opening: u64) {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|&(op, _), cancel| {
+                if op == opening {
+                    cancel.store(true, Ordering::Release);
+                    false
+                } else {
+                    true
+                }
+            });
+    }
+}
+
+/// Session-owned bridge forwarding compiled-code package calls and streams into the host's
+/// linked module `Gate` (P11: same provider implementation, zero JS engine).
+pub trait DesktopPackageHost: Send + Sync {
+    fn call(&self, token: Token, req: PackageCallRequest, replies: &Replies);
+    fn stop(&self, token: Token);
+    fn subscribe(&self, opening: u64, sub_id: u64, req: PackageSubscribeRequest, replies: &Replies);
+    fn unsubscribe(&self, opening: u64, sub_id: u64);
+    fn close_opening(&self, opening: u64);
+}
+
+type DesktopPackageSlot = Arc<Mutex<Option<Arc<dyn DesktopPackageHost>>>>;
+
+struct DesktopPackageBackend {
+    slot: DesktopPackageSlot,
+}
+
+impl PackageBackend for DesktopPackageBackend {
+    fn call(&mut self, token: Token, req: PackageCallRequest, replies: &Replies) {
+        let host = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(host) = host {
+            host.call(token, req, replies);
+        } else {
+            replies.give_service(
+                token,
+                ServiceReply::Package(Err(ServiceError::new(
+                    "E_UNAVAILABLE",
+                    format!(
+                        "package `{}.{}` is not linked into this desktop host",
+                        req.package, req.operation
+                    ),
+                ))),
+            );
+        }
+    }
+
+    fn stop(&mut self, token: Token) {
+        if let Some(host) = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            host.stop(token);
+        }
+    }
+
+    fn subscribe(
+        &mut self,
+        opening: u64,
+        _call: u64,
+        sub_id: u64,
+        req: PackageSubscribeRequest,
+        replies: &Replies,
+    ) {
+        let host = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(host) = host {
+            host.subscribe(opening, sub_id, req, replies);
+        } else {
+            replies.push_package_event(
+                opening,
+                exact_library_session::PackageEvent {
+                    sub_id,
+                    kind: abi::pkg_event::ERROR,
+                    payload: Vec::new(),
+                    views: Vec::new(),
+                    error: Some(ServiceError::new(
+                        "E_UNAVAILABLE",
+                        format!(
+                            "package stream `{}.{}` is not linked into this desktop host",
+                            req.package, req.event
+                        ),
+                    )),
+                },
+            );
+        }
+    }
+
+    fn unsubscribe(&mut self, opening: u64, sub_id: u64) {
+        if let Some(host) = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            host.unsubscribe(opening, sub_id);
+        }
+    }
+
+    fn close_opening(&mut self, opening: u64) {
+        if let Some(host) = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            host.close_opening(opening);
+        }
+    }
+}
+
+fn compose_desktop_services<H: Services>(
+    http: H,
+    replies: Replies,
+    platform_main: DesktopPlatformMainSlot,
+    package_host: DesktopPackageSlot,
+) -> ServiceBundle<H> {
+    ServiceBundle::new(http, replies)
+        .with_platform_main(DesktopPlatformMainBackend::new(platform_main))
+        .with_packages(DesktopPackageBackend { slot: package_host })
+}
 
 /// Exported C symbol returning the static `AppLibraries` table in a desktop app-code library.
 const ENTRY_SYMBOL: &std::ffi::CStr = c"exact_app_libraries";
@@ -135,12 +392,13 @@ fn load_entry(path: &Path) -> Result<&'static AppLibraries, String> {
 struct CallSlot {
     key: u64,
     cancelled: AtomicBool,
+    stream_opened: AtomicBool,
     answer: Option<Answer>,
 }
 
 impl Drop for CallSlot {
     fn drop(&mut self) {
-        if self.cancelled.load(Ordering::Relaxed) {
+        if self.cancelled.load(Ordering::Relaxed) || self.stream_opened.load(Ordering::Relaxed) {
             if let Some(answer) = self.answer.take() {
                 answer.discard();
             }
@@ -152,6 +410,8 @@ impl Drop for CallSlot {
 pub struct AppCode {
     libraries: Libraries<CallSlot>,
     mailbox: Arc<Mutex<Weak<Mailbox>>>,
+    platform_main: DesktopPlatformMainSlot,
+    package_host: DesktopPackageSlot,
     dev_nav: Option<std::path::PathBuf>,
     _file: Option<File>,
 }
@@ -170,7 +430,8 @@ impl AppCode {
     ) -> Result<Self, String> {
         let file = expected.map(|sha| verify_file(path, sha)).transpose()?;
         let app = load_entry(path)?;
-        let mut opened = Self::open_linked(app, plan, http)?;
+        let app_identity = path.to_string_lossy().into_owned();
+        let mut opened = Self::open_linked_with_identity(app, plan, http, &app_identity)?;
         opened._file = file;
         Ok(opened)
     }
@@ -181,7 +442,19 @@ impl AppCode {
         plan: &Plan,
         http: bool,
     ) -> Result<Self, String> {
+        let identity = format!("linked-{}", plan.app_id);
+        Self::open_linked_with_identity(app, plan, http, &identity)
+    }
+
+    fn open_linked_with_identity(
+        app: &'static AppLibraries,
+        plan: &Plan,
+        http: bool,
+        app_identity: &str,
+    ) -> Result<Self, String> {
         let mailbox: Arc<Mutex<Weak<Mailbox>>> = Arc::default();
+        let platform_main: DesktopPlatformMainSlot = Arc::default();
+        let package_host: DesktopPackageSlot = Arc::default();
         let wake_target = mailbox.clone();
         let mut libraries = Libraries::new(move || {
             let weak = wake_target
@@ -197,10 +470,53 @@ impl AppCode {
             {
                 let make_client: Arc<exact_library_session::network::MakeClient> =
                     Arc::new(crate::library_http::open_client);
+                let make_ws: Arc<exact_library_session::sockets::MakeSocketClient> =
+                    Arc::new(crate::library_http::open_ws_client);
+                let app_dir = crate::library_http::app_state_dir(app_identity);
+                let file_root = Some(app_dir.join("private"));
+                let transfer_root = app_dir.join("transfers");
                 // SAFETY: `app` points to static storage from `entry.c` or `AppLibraries::linked`.
                 unsafe {
                     libraries.install(app, &abi::Platform::NONE, |grants| {
-                        exact_library_session::network::Network::new(grants, make_client.clone())
+                        exact_library_session::sockets::SocketsBackend::validate_grants(grants)?;
+                        let transfers = crate::library_http::open_transfers_with_grants(
+                            transfer_root.clone(),
+                            grants,
+                        )
+                        .ok();
+                        let (make_http, http_closes) =
+                            exact_library_session::network::Network::new_with_options(
+                                grants,
+                                make_client.clone(),
+                                file_root.clone(),
+                                transfers,
+                            )?;
+                        let grants_owned = grants.to_owned();
+                        let ws_maker = make_ws.clone();
+                        let ws_closes_slot: Arc<
+                            Mutex<Option<exact_library_session::sockets::SocketCloses>>,
+                        > = Arc::default();
+                        let ws_closes_keep = ws_closes_slot.clone();
+                        let pm = platform_main.clone();
+                        let pkg = package_host.clone();
+                        let make = move |replies: Replies| {
+                            let base = make_http(replies.clone());
+                            let mut bundle =
+                                compose_desktop_services(base, replies.clone(), pm, pkg);
+                            if let Ok((backend, ws_closes)) =
+                                exact_library_session::sockets::SocketsBackend::new(
+                                    &grants_owned,
+                                    ws_maker,
+                                    replies,
+                                )
+                            {
+                                *ws_closes_keep.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(ws_closes);
+                                bundle = bundle.with_sockets(backend);
+                            }
+                            bundle
+                        };
+                        Ok((make, (http_closes, ws_closes_slot)))
                     })?;
                 }
             }
@@ -213,16 +529,37 @@ impl AppCode {
         } else {
             // SAFETY: `app` points to static storage from `entry.c` or `AppLibraries::linked`.
             unsafe {
-                libraries.install(app, &abi::Platform::NONE, |_| Ok((NoNetwork, ())))?;
+                libraries.install(app, &abi::Platform::NONE, |_| {
+                    let pm = platform_main.clone();
+                    let pkg = package_host.clone();
+                    Ok((
+                        move |replies: Replies| {
+                            compose_desktop_services(NoNetwork(replies.clone()), replies, pm, pkg)
+                        },
+                        (),
+                    ))
+                })?;
             }
         }
         libraries.set_plan(plan);
         Ok(Self {
             libraries,
             mailbox,
+            platform_main,
+            package_host,
             dev_nav: None,
             _file: None,
         })
+    }
+
+    /// Installs the UI-thread platform-handles hook for this session's window.
+    pub fn attach_platform_main(&self, hook: DesktopPlatformMainHook) {
+        *self.platform_main.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// Connects this session's linked module `Gate` so compiled code can invoke device packages.
+    pub fn set_package_host(&self, host: Arc<dyn DesktopPackageHost>) {
+        *self.package_host.lock().unwrap_or_else(|e| e.into_inner()) = Some(host);
     }
 
     /// Persist and restore the router snapshot in `dir` across `exact dev` restarts.
@@ -261,6 +598,7 @@ impl AppCode {
         let slot = CallSlot {
             key: answer.key(),
             cancelled: AtomicBool::new(false),
+            stream_opened: AtomicBool::new(false),
             answer: Some(answer),
         };
         let mut calls = vec![Call {
@@ -284,12 +622,62 @@ impl AppCode {
         });
     }
 
-    pub fn drain_answers(&mut self) {
+    pub fn drain_answers(&mut self, flush_latest: bool) {
+        let mailbox = self
+            .mailbox
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
         for (mut slot, reply) in self.libraries.answers() {
-            if let (Some(answer), Reply::Called(result)) = (slot.answer.take(), reply) {
-                answer.complete_quiet(result);
+            let Some(answer) = slot.answer.take() else {
+                continue;
+            };
+            match reply {
+                Reply::Called(result) => answer.complete_quiet(result),
+                Reply::CalledTable(table) => answer.complete_table_quiet(table),
+                _ => {}
             }
         }
+        if let Some(mb) = mailbox {
+            self.libraries
+                .drain_streams(flush_latest, |notice| match notice {
+                    StreamNotice::Opened { cap, lossless } => {
+                        cap.stream_opened.store(true, Ordering::Relaxed);
+                        mb.put_quiet(Mail::Compiled(CompiledMail::StreamOpened {
+                            call: cap.key,
+                            lossless,
+                        }));
+                    }
+                    StreamNotice::Sample {
+                        cap,
+                        sequence,
+                        sample,
+                    } => {
+                        mb.put_quiet(Mail::Compiled(CompiledMail::StreamSample {
+                            call: cap.key,
+                            sequence,
+                            sample,
+                        }));
+                    }
+                    StreamNotice::Ended { cap } => {
+                        mb.put_quiet(Mail::Compiled(CompiledMail::StreamEnded { call: cap.key }));
+                    }
+                    StreamNotice::Failed { cap, failure } => {
+                        mb.put_quiet(Mail::Compiled(CompiledMail::StreamFailed {
+                            call: cap.key,
+                            failure,
+                        }));
+                    }
+                });
+            let refreshes = self.libraries.take_refreshes();
+            if !refreshes.is_empty() {
+                mb.put_quiet(Mail::Compiled(CompiledMail::Refresh(refreshes)));
+            }
+        }
+    }
+
+    pub fn has_pending_latest_streams(&self) -> bool {
+        self.libraries.has_pending_latest_streams()
     }
 }
 
@@ -307,11 +695,23 @@ impl Calls for AppCode {
     }
 
     fn poll(&mut self) {
-        self.drain_answers();
+        self.drain_answers(false);
+    }
+
+    fn poll_frame(&mut self) {
+        self.drain_answers(true);
+    }
+
+    fn has_pending_latest_streams(&self) -> bool {
+        self.has_pending_latest_streams()
     }
 
     fn dev_nav_dir(&self) -> Option<&Path> {
         self.dev_nav.as_deref()
+    }
+
+    fn attach_platform_main(&self, hook: DesktopPlatformMainHook) {
+        self.attach_platform_main(hook);
     }
 
     fn call(&mut self, source: &str, _args: &[Value], answer: Answer) {
@@ -356,11 +756,23 @@ impl<S: crate::worker::Requests> Calls for ScriptWithAppCode<S> {
     }
 
     fn poll(&mut self) {
-        self.app_code.drain_answers();
+        self.app_code.drain_answers(false);
+    }
+
+    fn poll_frame(&mut self) {
+        self.app_code.drain_answers(true);
+    }
+
+    fn has_pending_latest_streams(&self) -> bool {
+        self.app_code.has_pending_latest_streams()
     }
 
     fn dev_nav_dir(&self) -> Option<&Path> {
         self.app_code.dev_nav_dir()
+    }
+
+    fn attach_platform_main(&self, hook: DesktopPlatformMainHook) {
+        self.app_code.attach_platform_main(hook);
     }
 
     #[cfg(feature = "app-http")]
@@ -418,3 +830,375 @@ const _: fn() = || {
     fn assert_send<T: Send + std::panic::UnwindSafe>() {}
     assert_send::<AppCode>();
 };
+
+#[cfg(test)]
+mod platform_main_tests {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    static CLOSURE_RAN: AtomicBool = AtomicBool::new(false);
+
+    struct RawProbe {
+        records: Vec<u8>,
+        closure: Vec<u8>,
+        views: Vec<abi::View>,
+    }
+
+    unsafe extern "C" fn run_cb(_: *mut c_void, _: *const abi::PlatformHandles) {
+        CLOSURE_RAN.store(true, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn drop_cb(_: *mut c_void) {}
+
+    unsafe extern "C" fn open_probe(_: *const abi::Host) -> *mut c_void {
+        Box::into_raw(Box::new(RawProbe {
+            records: Vec::new(),
+            closure: Vec::new(),
+            views: Vec::new(),
+        }))
+        .cast()
+    }
+
+    unsafe extern "C" fn turn_probe(
+        app: *mut c_void,
+        events: *const abi::Batch,
+        work: *mut abi::Batch,
+    ) -> i32 {
+        let state = &mut *app.cast::<RawProbe>();
+        state.records.clear();
+        state.views.clear();
+        let ev = &*events;
+        let bytes = if ev.records.data.is_null() {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(ev.records.data, ev.records.length)
+        };
+        let mut out_items: Vec<Value> = Vec::new();
+        if let Ok(Value::List(events_list)) = Value::from_bytes(bytes) {
+            for val in events_list.iter() {
+                let Value::List(fields) = val else { continue };
+                let Some(Value::Number(kind)) = fields.first() else {
+                    continue;
+                };
+                let k = *kind as u8;
+                if k == abi::event::CALL {
+                    let call_id = match fields.get(1) {
+                        Some(Value::Number(n)) => *n,
+                        _ => 1.0,
+                    };
+                    let raw = abi::MainClosureRaw {
+                        run: run_cb,
+                        drop_ctx: drop_cb,
+                        user_data: std::ptr::null_mut(),
+                    };
+                    state.closure = std::slice::from_raw_parts(
+                        (&raw as *const abi::MainClosureRaw).cast::<u8>(),
+                        std::mem::size_of::<abi::MainClosureRaw>(),
+                    )
+                    .to_vec();
+                    state.views.push(abi::View {
+                        handle: 0,
+                        bytes: abi::Bytes {
+                            data: state.closure.as_ptr(),
+                            length: state.closure.len(),
+                        },
+                    });
+                    out_items.push(Value::list(vec![
+                        Value::Number(f64::from(abi::work::PLATFORM_MAIN)),
+                        Value::Number(call_id),
+                        Value::Number(1.0),
+                        Value::Number(0.0),
+                    ]));
+                } else if k == abi::event::PLATFORM_MAIN_RESULT {
+                    let ok = matches!(fields.get(2), Some(Value::Bool(true)));
+                    if ok {
+                        out_items.push(Value::list(vec![
+                            Value::Number(f64::from(abi::work::ANSWER)),
+                            Value::Number(1.0),
+                            Value::Unit,
+                        ]));
+                    } else {
+                        let code = fields.get(3).and_then(|v| v.as_str()).unwrap_or("E_ERR");
+                        let msg = fields.get(4).and_then(|v| v.as_str()).unwrap_or("failed");
+                        out_items.push(Value::list(vec![
+                            Value::Number(f64::from(abi::work::FAIL)),
+                            Value::Number(1.0),
+                            Value::str(code),
+                            Value::str(msg),
+                        ]));
+                    }
+                }
+            }
+        }
+        state.records = Value::list(out_items).to_bytes();
+        (*work).records = abi::Bytes {
+            data: state.records.as_ptr(),
+            length: state.records.len(),
+        };
+        (*work).views = state.views.as_ptr();
+        (*work).view_count = state.views.len();
+        0
+    }
+
+    unsafe extern "C" fn release_probe(_: *mut c_void) {}
+    unsafe extern "C" fn close_probe(app: *mut c_void) {
+        drop(Box::from_raw(app.cast::<RawProbe>()));
+    }
+
+    extern "C" fn probe_entry(_: *const abi::Platform) -> *const abi::Library {
+        static EXPORTS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let exports = EXPORTS.get_or_init(|| {
+            Value::list(vec![Value::list(vec![
+                Value::Number(f64::from(abi::export::SOURCE)),
+                Value::str("run_main"),
+                Value::str(""),
+            ])])
+            .to_bytes()
+        });
+        static LIB: std::sync::OnceLock<abi::Library> = std::sync::OnceLock::new();
+        LIB.get_or_init(|| abi::Library {
+            version: abi::VERSION,
+            size: std::mem::size_of::<abi::Library>() as u32,
+            exports: abi::Bytes {
+                data: exports.as_ptr(),
+                length: exports.len(),
+            },
+            functions: std::ptr::null(),
+            function_count: 0,
+            open: open_probe,
+            turn: turn_probe,
+            release: release_probe,
+            close: close_probe,
+            drop_view: None,
+        })
+    }
+
+    #[test]
+    fn desktop_platform_main_without_hook_refuses_and_stop_cancels_queued() {
+        static ENTRIES: [abi::Entry; 1] = [probe_entry];
+        let app = AppLibraries::linked(&ENTRIES, "");
+
+        // 1. Fault #4: without a main-loop hook, MUST refuse with E_UNAVAILABLE instead of running.
+        CLOSURE_RAN.store(false, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel::<()>();
+        let mut libs = Libraries::<u64>::new(move || {
+            let _ = tx.send(());
+        });
+        let empty_slot: DesktopPlatformMainSlot = Arc::default();
+        unsafe {
+            libs.install(&app, &abi::Platform::NONE, |_| {
+                let s = empty_slot.clone();
+                Ok((
+                    move |replies: Replies| {
+                        ServiceBundle::new(NoNetwork(replies.clone()), replies)
+                            .with_platform_main(DesktopPlatformMainBackend::new(s))
+                    },
+                    (),
+                ))
+            })
+            .unwrap();
+        }
+        assert!(libs.ask(1, 1, "run_main", Value::list(vec![]).to_bytes()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut reply = None;
+        while reply.is_none() && Instant::now() < deadline {
+            for (id, rep) in libs.answers() {
+                if id == 1 {
+                    reply = Some(rep);
+                }
+            }
+            if reply.is_none() {
+                let _ = rx.recv_timeout(Duration::from_millis(10));
+            }
+        }
+        drop(libs);
+        assert!(
+            !CLOSURE_RAN.load(Ordering::SeqCst),
+            "DesktopPlatformMainBackend without hook MUST NOT run closure on turn thread"
+        );
+        match reply.expect("expected refusal reply") {
+            Reply::Called(Err(fail)) => assert_eq!(fail.failure_code(), "E_UNAVAILABLE"),
+            other => panic!("expected E_UNAVAILABLE, got {other:?}"),
+        }
+
+        // 2. Fault #9: stop(token) must prevent a queued closure from running.
+        CLOSURE_RAN.store(false, Ordering::SeqCst);
+        let queued: Arc<Mutex<Vec<(MainClosure, DesktopPlatformMainDone)>>> = Arc::default();
+        let (q_tx, q_rx) = mpsc::channel::<()>();
+        let q_c = queued.clone();
+        let hook: DesktopPlatformMainHook = Arc::new(move |c, done| {
+            q_c.lock().unwrap().push((c, done));
+            let _ = q_tx.send(());
+        });
+        let slot: DesktopPlatformMainSlot = Arc::new(Mutex::new(Some(hook)));
+        let (tx2, _rx2) = mpsc::channel::<()>();
+        let mut libs2 = Libraries::<u64>::new(move || {
+            let _ = tx2.send(());
+        });
+        unsafe {
+            libs2
+                .install(&app, &abi::Platform::NONE, |_| {
+                    let s = slot.clone();
+                    Ok((
+                        move |replies: Replies| {
+                            ServiceBundle::new(NoNetwork(replies.clone()), replies)
+                                .with_platform_main(DesktopPlatformMainBackend::new(s))
+                        },
+                        (),
+                    ))
+                })
+                .unwrap();
+        }
+        assert!(libs2.ask(1, 1, "run_main", Value::list(vec![]).to_bytes()));
+        q_rx.recv_timeout(Duration::from_secs(2))
+            .expect("closure should queue on desktop hook");
+        libs2.retain(|_| false);
+        std::thread::sleep(Duration::from_millis(50));
+        for (c, done) in queued.lock().unwrap().drain(..) {
+            let handles = abi::PlatformHandles::empty(abi::platform_kind::LINUX);
+            c.run_with(&handles);
+            done(Ok(()));
+        }
+        drop(libs2);
+        assert!(
+            !CLOSURE_RAN.load(Ordering::SeqCst),
+            "DesktopPlatformMainBackend::stop must stop a queued closure from running"
+        );
+    }
+
+    #[test]
+    fn desktop_ordinary_poll_holds_latest_stream_samples_until_frame_flush() {
+        // Build a minimal raw library that opens a latest-value stream and emits a sample on CALL.
+        unsafe extern "C" fn open_s(_: *const abi::Host) -> *mut c_void {
+            Box::into_raw(Box::new(Vec::<u8>::new())).cast()
+        }
+        unsafe extern "C" fn turn_s(
+            app: *mut c_void,
+            events: *const abi::Batch,
+            work: *mut abi::Batch,
+        ) -> i32 {
+            let records = &mut *app.cast::<Vec<u8>>();
+            records.clear();
+            let ev = &*events;
+            let bytes = if ev.records.data.is_null() {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(ev.records.data, ev.records.length)
+            };
+            let mut out = Vec::new();
+            if let Ok(Value::List(list)) = Value::from_bytes(bytes) {
+                for item in list.iter() {
+                    if let Value::List(f) = item {
+                        if matches!(f.first(), Some(Value::Number(k)) if *k as u8 == abi::event::CALL)
+                        {
+                            let id = f.get(1).cloned().unwrap_or(Value::Number(1.0));
+                            out.push(Value::list(vec![
+                                Value::Number(f64::from(abi::work::STREAM_OPEN)),
+                                id.clone(),
+                                Value::Number(f64::from(abi::stream_kind::LATEST)),
+                                Value::Number(1.0),
+                            ]));
+                            out.push(Value::list(vec![
+                                Value::Number(f64::from(abi::work::STREAM_EMIT)),
+                                id,
+                                Value::Number(42.0),
+                            ]));
+                        }
+                    }
+                }
+            }
+            *records = Value::list(out).to_bytes();
+            (*work).records = abi::Bytes {
+                data: records.as_ptr(),
+                length: records.len(),
+            };
+            (*work).views = std::ptr::null();
+            (*work).view_count = 0;
+            0
+        }
+        unsafe extern "C" fn rel_s(_: *mut c_void) {}
+        unsafe extern "C" fn close_s(app: *mut c_void) {
+            drop(Box::from_raw(app.cast::<Vec<u8>>()));
+        }
+        extern "C" fn stream_entry(_: *const abi::Platform) -> *const abi::Library {
+            static EXPORTS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+            let exports = EXPORTS.get_or_init(|| {
+                Value::list(vec![Value::list(vec![
+                    Value::Number(f64::from(abi::export::SOURCE)),
+                    Value::str("prices"),
+                    Value::str(""),
+                ])])
+                .to_bytes()
+            });
+            static LIB: std::sync::OnceLock<abi::Library> = std::sync::OnceLock::new();
+            LIB.get_or_init(|| abi::Library {
+                version: abi::VERSION,
+                size: std::mem::size_of::<abi::Library>() as u32,
+                exports: abi::Bytes {
+                    data: exports.as_ptr(),
+                    length: exports.len(),
+                },
+                functions: std::ptr::null(),
+                function_count: 0,
+                open: open_s,
+                turn: turn_s,
+                release: rel_s,
+                close: close_s,
+                drop_view: None,
+            })
+        }
+        static ENTRIES: [abi::Entry; 1] = [stream_entry];
+        let app: &'static AppLibraries = Box::leak(Box::new(AppLibraries::linked(&ENTRIES, "")));
+        let plan = exact_plan::builder::PlanBuilder::new(0, 0)
+            .finish()
+            .unwrap();
+        let mb = Arc::new(Mailbox::default());
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        mb.wake_with(Box::new(move || {
+            let _ = wake_tx.send(());
+        }));
+        let mut app_code = AppCode::open_linked(app, &plan, false).unwrap();
+        let ans = Answer::to(1, mb.clone());
+        assert!(app_code
+            .dispatch_bytes("prices", &Value::list(vec![]).to_bytes(), ans)
+            .is_none());
+
+        // Wait for the library to emit StreamOpen + StreamEmit, then run ordinary `poll()`.
+        let _ = wake_rx.recv_timeout(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(30));
+        app_code.poll();
+        let items = mb.take(true);
+        let saw_opened = items.iter().any(|m| {
+            matches!(
+                m,
+                Mail::Compiled(CompiledMail::StreamOpened { call: 1, .. })
+            )
+        });
+        let saw_sample = items.iter().any(|m| {
+            matches!(
+                m,
+                Mail::Compiled(CompiledMail::StreamSample { call: 1, .. })
+            )
+        });
+        assert!(
+            saw_opened,
+            "StreamOpened must go immediately on ordinary poll"
+        );
+        assert!(
+            !saw_sample,
+            "latest-value sample MUST NOT flush on ordinary poll() before a display frame"
+        );
+        assert!(app_code.has_pending_latest_streams());
+        app_code.poll_frame();
+        let frame_items = mb.take(true);
+        assert!(
+            frame_items.iter().any(|m| matches!(
+                m,
+                Mail::Compiled(CompiledMail::StreamSample { call: 1, .. })
+            )),
+            "poll_frame() must flush the coalesced latest-value sample"
+        );
+        assert!(!app_code.has_pending_latest_streams());
+    }
+}

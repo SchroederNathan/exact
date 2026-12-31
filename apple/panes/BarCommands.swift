@@ -15,12 +15,14 @@ import UIKit
   }
 }
 
-// More has no public bar button item to anchor a presentation.
+// More and the title have no public bar button item to anchor a presentation.
 @MainActor func barPopoverSource(_ item: UIBarButtonItem)
   -> UIPopoverPresentationControllerSourceItem
 {
   if let owner = (item as? ProjectedBarButton)?.owner,
-    projectedOverflow(owner.navigationItem).contains(item), let nav = owner.navigationController
+    projectedOverflow(owner.navigationItem).contains(item)
+      || projectedTitleCommands(owner.navigationItem).contains(item),
+    let nav = owner.navigationController
   {
     return nav.navigationBar
   }

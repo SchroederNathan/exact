@@ -8,6 +8,15 @@ use exact_core::scene_delta::{
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// Cache this with the displayed exit before the mount goes away. Match it
+    /// only against active departures in this session and under the same parent.
+    #[cfg(not(exact_core_no_std))]
+    pub fn exit_address(&self, node: u32, generation: u32) -> Option<Vec<u8>> {
+        let (session, slot) = self.shown_node(node, generation)?;
+        let (_, site) = self.view.sites.site(session.core(), slot)?;
+        Some(exit_address(session.core(), slot, site.declaration))
+    }
+
     /// The session's journal lines, for a comparison of what each engine journals.
     #[doc(hidden)]
     pub fn journal_lines(&self) -> Vec<String> {
@@ -269,152 +278,10 @@ pub(super) fn separator_role(
     Some(Role::Separator as u32)
 }
 
-/// Audio shares the source and transport flags of its VideoMedia row.
+#[cfg(any(test, exact_native))]
+mod media;
 #[cfg(exact_native)]
-pub(super) fn publish_media(
-    sides: &mut exact_scene::Sides,
-    node: u32,
-    properties: &Properties,
-    fit: u32,
-) -> Result<(), exact_core::CoreFault> {
-    let Some(set) = properties.carried() else {
-        return Ok(());
-    };
-    let audio = properties
-        .string(StringProperty::SemanticTag)
-        .is_some_and(|tag| tag == "audio");
-    if audio {
-        #[cfg(not(exact_audio))]
-        return Ok(());
-        #[cfg(exact_audio)]
-        {
-            let [volume, rate] = levels(set.as_ref());
-            crate::publication::side(sides, exact_scene::AudioPlayback::new(node, volume, rate));
-        }
-    }
-    let [volume, rate, position] = video_playback(set.as_ref(), audio);
-    let src = match set.get(PropId::Src as u16) {
-        Some(Value::Str(s)) => s.try_string()?,
-        _ => String::new(),
-    };
-    let flags = video_flags(set.as_ref(), &src);
-    #[cfg(any(exact_now_playing, exact_video_part))]
-    let (mut src, mut flags) = (src, flags);
-    #[cfg(exact_now_playing)]
-    {
-        flags |= append_metadata(&mut src, set.as_ref())?;
-    }
-    #[cfg(exact_video_part)]
-    {
-        flags |= append_part(&mut src, set.as_ref());
-    }
-    let media = exact_scene::VideoMedia::new(node, flags, fit, volume, rate, position);
-    crate::publication::insert(sides, media, src);
-    Ok(())
-}
-
-#[cfg(any(test, exact_now_playing))]
-fn append_metadata(src: &mut String, set: &dyn Set) -> Result<u32, exact_core::CoreFault> {
-    if src.contains('\0') || column_text(set, PropId::MediaTitle).is_none() {
-        return Ok(0);
-    }
-    for id in [
-        PropId::MediaTitle,
-        PropId::MediaArtist,
-        PropId::MediaAlbum,
-        PropId::MediaArtwork,
-    ] {
-        src.push('\0');
-        if let Some(text) = column_text(set, id) {
-            src.push_str(&text.try_string()?.replace('\0', "�"));
-        }
-    }
-    Ok(128)
-}
-
-/// The part of a media file to play: `startTime` and `endTime`, each as the hexadecimal bits
-/// of a double, or empty.
-#[cfg(any(test, exact_video_part))]
-fn append_part(src: &mut String, set: &dyn Set) -> u32 {
-    let times = [PropId::StartTime, PropId::EndTime].map(|id| number(set, id));
-    if times == [None; 2] {
-        return 0;
-    }
-    for time in times {
-        src.push('\0');
-        let Some(time) = time else { continue };
-        for shift in (0..64).step_by(4).rev() {
-            let digit = (time.to_bits() >> shift) as u32 & 15;
-            src.push(char::from_digit(digit, 16).unwrap());
-        }
-    }
-    1 << 10
-}
-
-/// The volume and the speed.
-#[cfg(any(test, exact_native))]
-fn levels(set: &dyn Set) -> [f32; 2] {
-    let level = |id, min, max| number(set, id).unwrap_or(1.).clamp(min, max) as f32;
-    [
-        level(PropId::Volume, 0., 1.),
-        level(PropId::PlaybackRate, 0.25, 4.),
-    ]
-}
-
-/// The levels and the second to seek to, or -1 without a usable `currentTime`. An audio's
-/// player reads its levels in AudioPlayback, so a new one leaves the VideoMedia row unchanged.
-#[cfg(any(test, exact_native))]
-fn video_playback(set: &dyn Set, audio: bool) -> [f32; 3] {
-    let [volume, rate] = if audio { [1.; 2] } else { levels(set) };
-    let time = if !audio
-        || cfg!(any(
-            not(exact_core_product),
-            exact_audio_reports,
-            exact_media_seek
-        )) {
-        number(set, PropId::CurrentTime).filter(|n| *n >= 0.)
-    } else {
-        None
-    };
-    let position = time.map_or(-1., |n| n.min(f32::MAX.into()) as f32);
-    [volume, rate, position]
-}
-
-#[cfg(any(test, exact_native))]
-fn video_flags(set: &dyn Set, src: &str) -> u32 {
-    let has_scheme = src.split_once(':').is_some_and(|(s, _)| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-    });
-    let enabled = |id: PropId| matches!(set.get(id as u16), Some(Value::Bool(true)));
-    let paused = match set.get(PropId::Paused as u16) {
-        Some(Value::Bool(v)) => *v,
-        _ => !enabled(PropId::Autoplay),
-    };
-    let continues = cfg!(any(test, exact_video_policy))
-        && column_text(set, PropId::AudiovisualBackgroundPlaybackPolicy)
-            .is_some_and(|word| word == &"continuesIfPossible");
-    let automatic = cfg!(any(test, exact_video_picture))
-        && enabled(PropId::CanStartPictureInPictureAutomaticallyFromInline);
-    let stays = cfg!(any(test, exact_video_picture)) && enabled(PropId::Disablepictureinpicture);
-    let stacked = cfg!(any(test, exact_video_alpha)) && column_text(set, PropId::Alpha).is_some();
-    let best = cfg!(any(test, exact_video_start)) && column_text(set, PropId::VideoStart).is_some();
-    u32::from(paused)
-        | (u32::from(enabled(PropId::Loop)) << 1)
-        | (u32::from(enabled(PropId::Muted)) << 2)
-        | (u32::from(enabled(PropId::Playsinline)) << 3)
-        | (u32::from(!src.is_empty() && !has_scheme) << 4)
-        | (u32::from(enabled(PropId::Controls)) << 5)
-        | (u32::from(continues) << 6)
-        | (u32::from(stays) << 8)
-        | (u32::from(stacked) << 9)
-        | (u32::from(best) << 11)
-        | (u32::from(automatic) << 12)
-}
-
-#[cfg(test)]
-mod video_tests;
+pub(super) use media::publish_media;
 
 #[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
 mod ranges;
@@ -519,14 +386,21 @@ impl<const SELECT: u32> crate::publication::Sites<SELECT> {
 }
 
 #[cfg(all(exact_native, exact_box_transforms))]
-fn box_list(p: &exact_core_plan::paint::PaintInputs<'_>) -> Option<[f32; 6]> {
-    p.matrix().or_else(|| {
-        p.animations
-            .iter()
-            .flat_map(|entries| entries.iter())
-            .any(|a| !a.transforms.is_empty())
-            .then_some([1., 0., 0., 1., 0., 0.])
-    })
+fn box_list(p: &exact_core_plan::paint::PaintInputs<'_>) -> Option<(u32, [f32; 6])> {
+    use exact_core_plan::paint::BoxMatrix;
+    if let Some(list) = p.transform_list {
+        return Some(match list.matrix {
+            BoxMatrix::Affine(m) => (1, m.map(f32::from_bits)),
+            BoxMatrix::Tilt(angle, inverse) => {
+                (2, [angle, inverse, 0, 0, 0, 0].map(f32::from_bits))
+            }
+        });
+    }
+    p.animations
+        .iter()
+        .flat_map(|entries| entries.iter())
+        .any(|a| !a.transforms.is_empty())
+        .then_some((1, [1., 0., 0., 1., 0., 0.]))
 }
 
 /// An identity transform still needs a row when it carries a presentation policy.
@@ -645,8 +519,8 @@ pub(super) fn transform_row(
         policy.background,
     );
     #[cfg(exact_box_transforms)]
-    if let Some(matrix) = list {
-        row.has_list = 1;
+    if let Some((kind, matrix)) = list {
+        row.has_list = kind;
         row.matrix = matrix;
         [row.pivot_x, row.pivot_y] = paint.and_then(|p| p.scale_origin).unwrap_or_default().at;
     }
@@ -718,16 +592,34 @@ fn pivot_offset(
     [x * by_x, y * by_y, x_pct * by_x, y_pct * by_y]
 }
 
+/// A declaration can occur under several nested keys and component uses. The
+/// region address already includes their types, lengths and duplicate ordinals.
+#[cfg(any(exact_native, not(exact_core_no_std)))]
+pub(super) fn exit_address(
+    core: &exact_core::CoreSession,
+    slot: exact_core::SlotId,
+    declaration: u32,
+) -> Vec<u8> {
+    let mut address = declaration.to_le_bytes().to_vec();
+    if let Some(exact_core::keyed::Scalar::Utf8(path)) =
+        core.repeated_row(slot).and_then(|row| row.key(0))
+    {
+        address.extend_from_slice(path.as_bytes());
+    }
+    address
+}
+
 /// Resolved CSS keyframe animations (`animation` and `-exact-exit-animation`) projected onto
 /// `Table::KeyframeAnim` via the `EXKA` wire format.
 #[cfg(exact_native)]
 pub(super) fn keyframe_anim_row(
     node: u32,
+    address: impl FnOnce() -> Option<Vec<u8>>,
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
 ) -> Result<Option<(exact_scene::KeyframeAnim, String)>, String> {
     use exact_core_plan::paint::{AnimEasing, AnimEntry};
     use exact_scene::motion::{
-        anim_flag, encode_base64_motion, WireAnim, WireEasing, WireStop, WireTimeline,
+        anim_flag, encode_base64_addressed, WireAnim, WireEasing, WireStop, WireTimeline,
     };
     let Some(paint) = paint else {
         return Ok(None);
@@ -839,11 +731,24 @@ pub(super) fn keyframe_anim_row(
     };
     let enter_wire = map_entries(enter);
     let exit_wire = map_entries(exit);
+    let start = paint.animation_start.filter(|_| !enter_wire.is_empty());
     let flags = u32::from(!enter_wire.is_empty()) * anim_flag::HAS_ENTER
-        | u32::from(!exit_wire.is_empty()) * anim_flag::HAS_EXIT;
-    let wire = encode_base64_motion(&enter_wire, &exit_wire, timeline.as_ref())
-        .map_err(|e| format!("node {node} keyframe animation wire encoding failed: {e}"))?;
-    Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
+        | u32::from(!exit_wire.is_empty()) * anim_flag::HAS_EXIT
+        | u32::from(start.is_some()) * anim_flag::HAS_START;
+    let address = if exit_wire.is_empty() {
+        None
+    } else {
+        address()
+    };
+    let wire = encode_base64_addressed(
+        &enter_wire,
+        &exit_wire,
+        timeline.as_ref(),
+        address.as_deref(),
+    )
+    .map_err(|e| format!("node {node} keyframe animation wire encoding failed: {e}"))?;
+    let row = exact_scene::KeyframeAnim::new(node, flags, start.unwrap_or_default());
+    Ok(Some((row, wire)))
 }
 
 #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
@@ -885,6 +790,13 @@ pub(super) fn keyboard_hints(
     };
     let search = crate::native::search_control(Some(carried));
     let flags = explicit | (u32::from(search) << 5) | (u32::from(retain) << 1) | (activation << 2);
+    #[cfg(exact_mac_alert_quit)]
+    let flags = flags
+        | match get(PropId::PreventsAppTermination) {
+            Some(Value::Bool(false)) => 1 << 7,
+            Some(Value::Bool(true)) => 2 << 7,
+            _ => 0,
+        };
     #[cfg(exact_mac_first_click)]
     let flags = flags
         | (u32::from(matches!(
@@ -1314,12 +1226,18 @@ fn speaks_hint(kind: exact_scene::Kind, role: u32) -> bool {
 
 #[cfg(all(exact_access_options, not(exact_host_appkit)))]
 pub(super) fn places_touch(set: &dyn Set) -> bool {
-    column_text(set, PropId::AccessibilityActivationPoint).is_some()
+    [
+        PropId::AccessibilityActivationPoint,
+        PropId::AccessibilityDragPoints,
+        PropId::AccessibilityDropPoints,
+    ]
+    .into_iter()
+    .any(|id| column_text(set, id).is_some())
 }
 
 /// What a screen reader takes beside the advice, which it follows: the names for Voice
-/// Control, where a touch of VoiceOver starts, then the value of a button. The point is a
-/// share of the width and an offset, then the same of the height. U+0001 stands before each
+/// Control, the activation point and named drag locations, then the value of a button. Each
+/// point has a share and an offset for each axis. U+0001 stands before each
 /// part. A written value has its part even if it is empty, so that a host clears the last one.
 #[cfg(exact_access_options)]
 pub(super) fn access_options(
@@ -1338,14 +1256,29 @@ pub(super) fn access_options(
     let point = text(PropId::AccessibilityActivationPoint)?;
     let point = exact_schema::activation_point::parse(&point);
     let valued = set.is_some_and(|s| column_text(s, PropId::AccessibilityValue).is_some());
-    if labels.is_empty() && point.is_none() && !valued {
+    let drags = text(PropId::AccessibilityDragPoints)?;
+    let drops = text(PropId::AccessibilityDropPoints)?;
+    let mut locations = [("drag", &drags), ("drop", &drops)]
+        .into_iter()
+        .flat_map(|(kind, list)| {
+            list.split(';')
+                .filter_map(exact_schema::activation_point::named)
+                .map(move |location| (kind, location))
+        })
+        .peekable();
+    let has_locations = locations.peek().is_some();
+    if labels.is_empty() && point.is_none() && !valued && !has_locations {
         return Ok(advice);
     }
     let mut row = advice.unwrap_or_default() + "\u{1}" + &labels;
     if let Some([x, y]) = point {
         row += &format!("\u{1}{} {} {} {}", x.0, x.1, y.0, y.1);
-    } else if valued {
+    } else if valued || has_locations {
         row.push('\u{1}');
+    }
+    // Each named location follows the activation point on its own line.
+    for (kind, ([x, y], name)) in locations {
+        row += &format!("\n{kind} {} {} {} {} {name}", x.0, x.1, y.0, y.1);
     }
     if valued {
         row.push('\u{1}');
@@ -1354,20 +1287,28 @@ pub(super) fn access_options(
     Ok(Some(row))
 }
 
+/// Whether a control of this kind shows its value as text, in its own `color`.
+fn shows_value(kind: exact_scene::Kind) -> bool {
+    use exact_scene::Kind;
+    matches!(kind, Kind::Field | Kind::Select)
+        || (exact_core_plan::COLOR_WELLS && kind == Kind::Color)
+        || (cfg!(all(
+            exact_native,
+            any(not(exact_core_product), exact_date_input)
+        )) && matches!(kind, Kind::Date | Kind::Time | Kind::DateTimeLocal))
+}
+
+/// Whether an element of this kind draws text in its own `color`.
+pub(crate) fn draws_text(kind: exact_scene::Kind) -> bool {
+    kind == exact_scene::Kind::Text || shows_value(kind)
+}
+
 pub(super) fn display_fields(
     row: &exact_core::scene_delta::TextNode,
     kind: exact_scene::Kind,
 ) -> Result<exact_core::scene_delta::DisplayFields, exact_core::CoreFault> {
     use exact_scene::Kind;
-    let mut fields = row.display_fields(
-        kind == Kind::Text,
-        matches!(kind, Kind::Field | Kind::Select)
-            || (exact_core_plan::COLOR_WELLS && kind == Kind::Color)
-            || (cfg!(all(
-                exact_native,
-                any(not(exact_core_product), exact_date_input)
-            )) && matches!(kind, Kind::Date | Kind::Time | Kind::DateTimeLocal)),
-    )?;
+    let mut fields = row.display_fields(kind == Kind::Text, shows_value(kind))?;
     // An empty bound value can match an option. Only an unbound select defaults
     // to its first enabled option.
     #[cfg(any(not(exact_core_product), exact_select_control))]

@@ -272,10 +272,10 @@ pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Resul
     {
         row.editor_events |= 16;
     }
-    if crate::support::WRITING_SUGGESTIONS
-        && read(PropId::WritingSuggestions)?.as_deref() == Some("false")
-    {
-        row.substitutions_off |= 8;
+    if crate::support::WRITING_SUGGESTIONS {
+        let predictions = read(PropId::WritingSuggestions)?.as_deref() != Some("false");
+        row.substitutions_off |=
+            u32::from(!predictions) << 3 | off(PropId::WritingTools, predictions) << 5;
     }
     Ok(())
 }

@@ -105,6 +105,7 @@ fn chords_are_arias_spelling_matched_as_the_web_matches_them() {
         control,
         alt,
         meta,
+        locks: 0,
     };
     let none = Held::default();
     assert!(chord_matches(
@@ -160,6 +161,25 @@ fn tab_moves_the_focus_in_the_pages_order_and_shift_tab_back() {
     );
     chord(&mut host, SHIFT, TAB);
     assert_eq!(focused(&host), "bold");
+}
+
+#[test]
+fn tab_takes_positive_tab_indexes_first_and_stops_at_a_group_before_its_controls() {
+    let mut host = boot(
+        r#"component App
+  view
+    column
+      box tabindex=0 testId="group"
+        column
+          button "Inner" testId="inner"
+      button "Second" tabindex=2 testId="second"
+      button "First" tabindex=1 testId="first"
+"#,
+    );
+    let order = ["first", "second", "group", "inner", "first"];
+    assert_eq!(order.map(|_| tab(&mut host)), order);
+    chord(&mut host, SHIFT, TAB);
+    assert_eq!(focused(&host), "inner");
 }
 
 #[test]

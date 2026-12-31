@@ -87,6 +87,7 @@ fn trim_strips_the_script_whitespace_and_no_other() {
     assert_eq!(trim(""), "");
     assert_eq!((length(""), length("aß"), length("😀")), (0, 2, 2));
     assert_eq!(length("aß水😀"), 5);
+    assert_eq!(length("aß水😀aß水😀"), 10);
 }
 
 #[test]
@@ -137,6 +138,29 @@ fn normalize_gives_the_forms_of_uax_15_within_a_bound() {
         }
     }
     assert!(Form::from_name("nfkc").is_none() && Form::from_name("").is_none());
+}
+
+#[test]
+fn fold_latin_accents_keeps_voiced_kana_distinct_in_search_keys() {
+    let title = "Café が パ";
+    let key = "Cafe が パ";
+    assert_eq!(fold_latin_accents(title, key.len()).as_deref(), Some(key));
+    assert_eq!(fold_latin_accents(title, key.len() - 1), None);
+    for (query, matches) in [
+        ("Cafe が", true),
+        ("Cafe か\u{3099}", true),
+        ("Cafe か", false),
+        ("パ", true),
+        ("ハ", false),
+    ] {
+        let query = fold_latin_accents(query, 64).unwrap();
+        assert_eq!(key.contains(query.as_ref()), matches, "{query}");
+    }
+    let mixed = "\u{301}Việt a\u{301}\u{302} ά ё شَ 한 ø";
+    assert_eq!(
+        fold_latin_accents(mixed, mixed.len()).as_deref(),
+        Some("\u{301}Viet a ά ё شَ 한 ø")
+    );
 }
 
 #[test]

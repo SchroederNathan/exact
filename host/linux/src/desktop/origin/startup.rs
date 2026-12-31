@@ -137,16 +137,7 @@ impl<'a> Startup<'a> {
                 return Ok(None);
             }
             // Replay the admitted bytes even if an update replaced the package on disk.
-            envelope = match &app.payload {
-                Some(api::Payload::Device(bytes)) => api::origin::plan(bytes)?,
-                #[cfg(feature = "script")]
-                Some(api::Payload::DeviceScript(bytes, _)) => api::origin::scripted_plan(bytes)?,
-                #[cfg(feature = "providers")]
-                Some(api::Payload::Providers(data)) => {
-                    data.envelope()?.ok_or("Missing device collection")?
-                }
-                _ => return Err("Missing device collection".into()),
-            };
+            envelope = api::origin::collection(app)?.ok_or("Missing device collection")?;
         }
     }
 

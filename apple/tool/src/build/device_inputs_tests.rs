@@ -1094,6 +1094,7 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
                 markdown_runs: false,
                 list_pins: false,
                 list_selection: false,
+                list_primary: false,
                 geometry: false,
                 collection: crate::selection::OriginCollection::Flat,
                 localized: false,

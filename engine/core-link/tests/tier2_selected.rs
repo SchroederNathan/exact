@@ -1424,3 +1424,18 @@ fn only_a_length_in_lines_links_the_line_height() {
         "{links}"
     );
 }
+
+#[test]
+fn only_a_box_that_chooses_links_the_choice() {
+    for (style, chooses) in [
+        ("-exact-view-that-fits=\"horizontal\"", true),
+        ("width=80", false),
+    ] {
+        let source = format!(
+            "component App\n  view\n    view {style}\n      text \"Long\"\n      text \"L\"\n"
+        );
+        let links = exact_core_link::emit(&contract::compile(&source).unwrap()).unwrap();
+        let marker = exact_plan::code_links::VIEW_THAT_FITS;
+        assert_eq!(links.contains(marker), chooses, "{links}");
+    }
+}

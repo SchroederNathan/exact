@@ -624,6 +624,25 @@ component Deck:
             Ok(_) => panic!("{host} has another plan"),
             Err(errors) => panic!("{host}: {errors:?}"),
         };
+        let plan = if host == "macos" {
+            use exact_plan::{Plan, Value};
+            contract::check(&plan).unwrap();
+            let baked = contract::bake(plan, ()).unwrap();
+            let size = Plan::SIDEBAR_SIZE;
+            let row = baked
+                .resources
+                .iter()
+                .find(|r| baked.str(r.name) == size)
+                .unwrap();
+            assert_eq!(row.initial.len, 0);
+            let snapshot = exact_core_engine::project_static_snapshot(&baked, &[]).unwrap();
+            let medium = Value::record(vec![Value::Bool(false); 2]);
+            assert_eq!(snapshot.resource(size), Some(&medium));
+            assert!(!snapshot.resource_is_placeholder(size));
+            baked
+        } else {
+            plan
+        };
         let links: Vec<_> = plan
             .nodes
             .iter()
@@ -640,11 +659,24 @@ component Deck:
         (
             exact_core_plan::presentation::has_grouped_rows(&plan),
             images.count(),
-            height == Some(exact_plan::Value::Number(32.0)),
+            height.is_none()
+                && plan
+                    .resources
+                    .iter()
+                    .any(|r| plan.str(r.name) == exact_plan::Plan::SIDEBAR_SIZE),
         )
     };
     assert_eq!(look("ios"), (true, 3, false));
     assert_eq!(look("macos"), (false, 1, true));
+    for style in ["plain", "sidebar"] {
+        let label = source(style).replace("header:", r#"header margin-inline="-exact-card":"#);
+        std::fs::write(&path, label).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, "macos")
+            .err()
+            .expect("only grouped cards supply label margins");
+        assert_eq!(errors[0].id, "lower-grouped-list", "{style}");
+        assert!(errors[0].message.contains("-exact-card"), "{errors:?}");
+    }
     for host in ["web", "android", "linux", "windows"] {
         assert!(compile("sidebar", host).is_err(), "{host}");
         assert!(compile("inset-grouped", host).is_ok(), "{host}");

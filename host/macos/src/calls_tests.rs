@@ -51,15 +51,35 @@ fn a_source_that_both_files_answer_is_refused() {
 }
 
 #[test]
-fn app_rs_is_refused_where_it_cannot_run() {
+fn app_rs_combines_with_store_and_delivery_and_refuses_store_overlap() {
     let (app, plan, mut config) = app(&[]);
     let refusal =
         |config: &_, origin| compile(&plan, app.path(), config, origin, false).unwrap_err();
     config.store = true;
-    assert!(refusal(&config, false).contains("without host.macos.store"));
+    fs::write(app.path().join("store.rs"), "pub struct Store;\n").unwrap();
+    // Without storeSources, combining store.rs with app.rs/app.ts asks to list storeSources.
+    assert!(refusal(&config, false).contains("host.macos.storeSources"));
+    // Overlapping source between app.rs and storeSources is refused.
+    config.store_sources = vec!["quick".into()];
+    assert!(refusal(&config, false).contains("app.rs and store.rs both answer `quick`"));
+    // Disjoint storeSources beside app.rs (without app.ts) compiles and keeps uses_app_code = true.
+    fs::remove_file(app.path().join("app.ts")).unwrap();
+    config.store_sources = vec!["script".into()];
+    let prov = compile_mapped(&plan, app.path(), None, &config, false, false, None).unwrap();
+    assert!(prov.uses_app_code);
+    assert!(prov.ibc.is_none());
+    // Signed updates (delivery.json) combine cleanly with app.rs + app.ts.
     config.store = false;
+    config.store_sources.clear();
+    fs::write(
+        app.path().join("app.ts"),
+        "export function script(n: number): string { return `${n}`; }\n",
+    )
+    .unwrap();
     fs::write(app.path().join("delivery.json"), "{}").unwrap();
-    assert!(refusal(&config, false).contains("Remove delivery.json."));
+    let prov = compile_mapped(&plan, app.path(), None, &config, false, false, None).unwrap();
+    assert!(prov.uses_app_code);
+    assert!(prov.ibc.is_some());
 }
 
 #[test]
@@ -79,7 +99,11 @@ fn only_an_app_with_app_rs_links_a_library() {
     };
     let (selected, swift) = links(&config);
     assert!(
-        selected && swift.contains("exact_app_libraries_install(worker, exact_app_libraries())")
+        selected
+            && swift.contains(
+                "func loadAppCodeLibraries() -> UnsafeRawPointer? { exact_app_libraries() }"
+            )
+            && swift.contains("exact_app_libraries_install(worker, loadAppCodeLibraries())")
     );
     let (selected, swift) = links(&MacosAppConfig {
         app_code: false,
@@ -98,10 +122,7 @@ fn app_c_and_swift_coexist_with_app_ts_and_main_apps_are_never_refused() {
         "app.contract",
         "component App:\n  resource fast = quick(2) as shape string\n  resource slow = script(3) as shape string\n  view:\n    column:\n      text fast\n      text slow\n",
     );
-    write(
-        "app.c",
-        "EXACT_EXPORT(app_open, app_turn, app_release, app_close, \"quick\", \"iosOnly\");\n",
-    );
+    write("app.c", "EXACT_EXPORT(App, quick, iosOnly);\n");
     write(
         "helpers.ts",
         "export function script(n: number): string { return `${n}`; }\n",
@@ -129,23 +150,20 @@ fn app_c_and_swift_coexist_with_app_ts_and_main_apps_are_never_refused() {
     );
     fs::remove_file(dir.path().join("app.c")).unwrap();
 
-    // Swift is refused below macOS 15.0 and coexists with app.ts when host.macos.minimumOS >= 15.0.
+    // Swift is refused below macOS 14.0 and coexists with app.ts at default macOS 14.0+.
     write(
         "app.swift",
         "let exactApp = exactExport(Notes.self, \"quick\")\n",
     );
-    let config_14 = MacosAppConfig::load(dir.path()).unwrap();
-    let min_err = compile(&plan, dir.path(), &config_14, false, false).unwrap_err();
+    let mut config_13 = MacosAppConfig::load(dir.path()).unwrap();
+    config_13.minimum_os = "13.0".to_owned();
+    let min_err = compile(&plan, dir.path(), &config_13, false, false).unwrap_err();
     assert!(
-        min_err.contains("host.macos.minimumOS") && min_err.contains("15.0"),
+        min_err.contains("host.macos.minimumOS") && min_err.contains("14.0"),
         "{min_err}"
     );
-    write(
-        "app.json",
-        r#"{"app":{"id":"dev.exact.swift","name":"Swift"},"host":{"macos":{"minimumOS":"15.0"}}}"#,
-    );
-    let config_15 = MacosAppConfig::load(dir.path()).unwrap();
-    assert!(compile(&plan, dir.path(), &config_15, false, false)
+    let config_14 = MacosAppConfig::load(dir.path()).unwrap();
+    assert!(compile(&plan, dir.path(), &config_14, false, false)
         .unwrap()
         .is_some());
 
@@ -295,19 +313,21 @@ fn external_c_header_is_watched_by_macos_dev_even_after_a_failed_first_build() {
     let header = shared.join("h.h");
     fs::write(&header, "#define BROKEN syntax_error_here(\n").unwrap();
     fs::write(
+        app_dir.join("app.contract"),
+        "component App:\n  resource g = greeting() as shape string\n  view:\n    text g\n",
+    )
+    .unwrap();
+    fs::write(
         app_dir.join("app.c"),
-        r#"#include "exact_app.h"
+        r#"#include "exact_types.h"
 #include "../shared/h.h"
-static void *app_open(const exact_host *h) { (void)h; return (void *)1; }
-static int32_t app_turn(void *a, const exact_batch *e, exact_batch *w) {
-    (void)a; (void)e;
+typedef struct { int unused; } App;
+static void greeting(App *a, exact_call *call) {
+    (void)a;
     int x = BROKEN; (void)x;
-    w->records.data = NULL; w->records.length = 0; w->views = NULL; w->view_count = 0;
-    return 0;
+    exact_answer_greeting(call, exact_str_lit("ok"));
 }
-static void app_release(void *a) { (void)a; }
-static void app_close(void *a) { (void)a; }
-EXACT_EXPORT(app_open, app_turn, app_release, app_close, "greeting");
+EXACT_EXPORT(App, greeting);
 "#,
     )
     .unwrap();
@@ -385,23 +405,227 @@ fn direct_only_and_unused_source_app_rs_stay_used_and_non_rust_direct_is_refused
     }
     fs::remove_file(dir.path().join("app.rs")).unwrap();
 
-    for (file, body) in [
-        ("app.c", "EXACT_EXPORT(a, b, c, d, \"iosOnly\");\n"),
+    // app.c direct functions stay built and linked on macOS just like app.rs.
+    write(
+        "app.c",
+        "EXACT_EXPORT_DIRECT(best);\nstatic double best(void) { return 1.0; }\n",
+    );
+    let config = MacosAppConfig::load(dir.path()).unwrap();
+    let used_c = compile_mapped(&plan, dir.path(), None, &config, false, false, None).unwrap();
+    assert!(
+        used_c.uses_app_code && used_c.ibc.is_some(),
+        "app.c exporting a direct function must stay built and linked"
+    );
+    fs::remove_file(dir.path().join("app.c")).unwrap();
+
+    // app.swift direct functions stay built and linked on macOS just like app.rs and app.c.
+    write(
+        "app.swift",
+        "func best() -> Double { 1.0 }\nlet exactApp = exactExport(direct: \"best\")\n",
+    );
+    let config = MacosAppConfig::load(dir.path()).unwrap();
+    let used_swift = compile_mapped(&plan, dir.path(), None, &config, false, false, None).unwrap();
+    assert!(
+        used_swift.uses_app_code && used_swift.ibc.is_some(),
+        "app.swift exporting a direct function must stay built and linked"
+    );
+    fs::remove_file(dir.path().join("app.swift")).unwrap();
+
+    // `code.swift.infoPlist` and `code.swift.entitlements` merge into macOS Info.plist and
+    // entitlements plist cleanly.
+    write(
+        "app.json",
+        r#"{
+            "app":{"id":"dev.exact.macswift","name":"MacSwift"},
+            "code":{
+                "swift":{
+                    "infoPlist":{"NSBluetoothAlwaysUsageDescription":"Talk to sensors"},
+                    "entitlements":{"com.apple.security.device.bluetooth":true}
+                }
+            }
+        }"#,
+    );
+    let swift_cfg = MacosAppConfig::load(dir.path()).unwrap();
+    let plist_xml = crate::plist::render_info_plist(&swift_cfg).unwrap();
+    assert!(
+        plist_xml.contains("NSBluetoothAlwaysUsageDescription")
+            && plist_xml.contains("Talk to sensors"),
+        "{plist_xml}"
+    );
+    let ent_xml = crate::plist::module_entitlements_with_extra(
+        &Default::default(),
+        &swift_cfg.bundle_id,
+        false,
+        &[],
+        &swift_cfg.swift_entitlements,
+    );
+    assert!(
+        ent_xml.contains("<key>com.apple.security.device.bluetooth</key><true/>"),
+        "{ent_xml}"
+    );
+}
+
+#[test]
+fn multi_language_compiled_apps_combine_with_collections_delivery_actor_and_store() {
+    let collection_contract = r#"type Note = { id: string, title: string }
+collection notes: Note key id origin:
+  order (id)
+component App:
+  resource a = fromCompiled() as shape string
+  view:
+    column:
+      text a
+      list virtualized=true height=200 estimated-item-height=40:
+        for n in notes:
+          row height=40:
+            text n.title
+"#;
+    let actor_contract = r#"component App:
+  resource a = fromCompiled() as shape string
+  resource b = fromStore() as shape string
+  resource c = fromActor() as shape string
+  view:
+    column:
+      text a
+      text b
+      text c
+"#;
+    let cases = [
+        ("app.cpp", "EXACT_EXPORT(App, fromCompiled);\n"),
         (
-            "app.swift",
-            "let exactApp = exactExport(App.self, \"iosOnly\")\n",
+            "app.zig",
+            "pub const exact_sources = .{\"fromCompiled\"};\n",
         ),
-    ] {
-        write(file, body);
+        ("app.lsr", "const EXACT_SOURCES = \"fromCompiled\"\n"),
+        (
+            "app.blood",
+            "pub const EXACT_SOURCES: str = \"fromCompiled\"\n",
+        ),
+    ];
+    for (file, code) in cases {
+        // 1. Origin collection + delivery.json + compiled file.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("app.contract"), collection_contract).unwrap();
+        fs::write(
+            dir.path().join("app.json"),
+            r#"{"app":{"id":"dev.exact.mac.lang","name":"MacLang"}}"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("delivery.json"), "{}").unwrap();
+        fs::write(dir.path().join(file), code).unwrap();
+        let plan = crate::build::compile_app_plan(dir.path()).unwrap().0;
         let config = MacosAppConfig::load(dir.path()).unwrap();
-        let err = compile_mapped(&plan, dir.path(), None, &config, false, false, None)
-            .err()
-            .expect("non-Rust direct import must fail");
-        assert!(
-            err.message.contains(file) && err.message.contains("exact:app"),
-            "{file}: {}",
-            err.message
-        );
-        fs::remove_file(dir.path().join(file)).unwrap();
+        let compiled = compile_mapped(&plan, dir.path(), None, &config, true, false, None)
+            .unwrap_or_else(|e| panic!("{file} origin: {}", e.message));
+        assert!(compiled.uses_app_code && compiled.ibc.is_none(), "{file}");
+
+        // 2. dataActor in app.ts + host.macos.store + compiled file.
+        let dir2 = tempfile::tempdir().unwrap();
+        fs::write(dir2.path().join("app.contract"), actor_contract).unwrap();
+        fs::write(
+            dir2.path().join("app.json"),
+            r#"{"app":{"id":"dev.exact.mac.actor","name":"MacActor"},"dataActor":{"scope":"session-reset","sources":["fromActor"]},"host":{"macos":{"store":true,"storeSources":["fromStore"]}}}"#,
+        )
+        .unwrap();
+        fs::write(dir2.path().join("store.rs"), "// store\n").unwrap();
+        fs::write(dir2.path().join(file), code).unwrap();
+        fs::write(
+            dir2.path().join("app.ts"),
+            "export function fromActor(): string { return 'ts'; }\n",
+        )
+        .unwrap();
+        let plan2 = crate::build::compile_app_plan(dir2.path()).unwrap().0;
+        let config2 = MacosAppConfig::load(dir2.path()).unwrap();
+        let compiled2 = compile_mapped(&plan2, dir2.path(), None, &config2, false, false, None)
+            .unwrap_or_else(|e| panic!("{file} actor: {}", e.message));
+        assert!(compiled2.uses_app_code && compiled2.ibc.is_some(), "{file}");
     }
+
+    // In a mixed-language app (`app.rs` + `app.cpp`), overlap errors name the exporting file.
+    let mixed = tempfile::tempdir().unwrap();
+    fs::write(mixed.path().join("app.contract"), actor_contract).unwrap();
+    fs::write(mixed.path().join("store.rs"), "// store\n").unwrap();
+    fs::write(
+        mixed.path().join("app.rs"),
+        "exact_app::export!(App: fromCompiled);\n",
+    )
+    .unwrap();
+    fs::write(
+        mixed.path().join("app.cpp"),
+        "EXACT_EXPORT(CppApp, fromStore);\n",
+    )
+    .unwrap();
+    fs::write(
+        mixed.path().join("app.ts"),
+        "export function fromActor(): string { return 'ts'; }\n",
+    )
+    .unwrap();
+    fs::write(
+        mixed.path().join("app.json"),
+        r#"{"app":{"id":"dev.exact.mac.mix","name":"MacMix"},"host":{"macos":{"store":true,"storeSources":["fromStore"]}}}"#,
+    )
+    .unwrap();
+    let plan = crate::build::compile_app_plan(mixed.path()).unwrap().0;
+    let config = MacosAppConfig::load(mixed.path()).unwrap();
+    let store_err = compile_mapped(&plan, mixed.path(), None, &config, false, false, None)
+        .err()
+        .expect("app.cpp overlapping store source must fail");
+    assert!(
+        store_err.message.contains("app.cpp") && store_err.message.contains("fromStore"),
+        "{}",
+        store_err.message
+    );
+    fs::write(
+        mixed.path().join("app.json"),
+        r#"{"app":{"id":"dev.exact.mac.mix","name":"MacMix"},"dataActor":{"scope":"session-reset","sources":["fromStore"]}}"#,
+    )
+    .unwrap();
+    let config = MacosAppConfig::load(mixed.path()).unwrap();
+    let actor_err = compile_mapped(&plan, mixed.path(), None, &config, false, false, None)
+        .err()
+        .expect("app.cpp overlapping dataActor source must fail");
+    assert!(
+        actor_err.message.contains("app.cpp") && actor_err.message.contains("fromStore"),
+        "{}",
+        actor_err.message
+    );
+}
+
+#[test]
+fn macos_background_op_emits_unified_background_runner_with_plan_budget_cancel_folders_and_http() {
+    let (_app, plan, config) = app(&[]);
+    let mut selected = crate::select::select_for_plan(&plan, &config, true);
+    selected.archive_plan.app_code = true;
+    selected.archive_plan.app_http = true;
+    selected.archive_plan.app_services.background = true;
+    selected.archive_plan.app_services.timers = true;
+    selected.archive_plan.app_services.secrets = true;
+    selected.archive_plan.app_services.files = true;
+    let (header, swift) = crate::build::emit_links(&selected);
+    assert!(
+        header
+            .contains("int32_t exact_library_background_run(const uint8_t *, size_t, const void *"),
+        "macOS header must declare unified exact_library_background_run: {header}"
+    );
+    assert!(
+        swift.contains("let budgetMs: UInt64 = kind == \"processing\" ? 600_000 : 30_000"),
+        "macOS background op must pass task budget: {swift}"
+    );
+    assert!(
+        swift.contains("exactMacBundledPlan(&planLen)")
+            && swift.contains("exactWithAppleFolders(appGroupId: exactLibraryAppGroupId())")
+            && swift.contains("cancel.pointer")
+            && swift.contains("ExactAppleHttpHooks(")
+            && swift.contains("exact_library_background_run("),
+        "macOS background op must wire plan, folders, cancel, and HTTP hooks: {swift}"
+    );
+
+    // Without net.fetch, no HTTP hooks are passed (P9).
+    selected.archive_plan.app_http = false;
+    let (_header, plain_swift) = crate::build::emit_links(&selected);
+    assert!(
+        plain_swift.contains("exact_library_background_run(")
+            && !plain_swift.contains("ExactAppleHttpHooks("),
+        "macOS background op without net.fetch must omit HTTP hooks: {plain_swift}"
+    );
 }

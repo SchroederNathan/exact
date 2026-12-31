@@ -632,8 +632,12 @@ pub(crate) fn leaf(
         } else if (census.fragment.is_some() || census.embed.is_some())
             && crate::window_mode::enabled(plan)
         {
-            // In `@scope`, the bare selector matches only what is below the root.
-            format!(":scope{selector},{selector}")
+            // In `@scope`, the bare selector matches only what is below the root. A shadow host
+            // matches an attribute only in `:host()`.
+            let host = crate::control_emission::optional(census.fragment.is_some(), || {
+                format!(",:scope:host({selector})")
+            });
+            format!(":scope{selector},{selector}{host}")
         } else {
             selector
         };

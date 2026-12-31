@@ -1,3 +1,4 @@
+use Count from "exact:content"
 routes nav:
   tab library "/" split Library minWidth=600:
     deck "/deck" Deck
@@ -13,9 +14,15 @@ component App:
 component Library:
   view:
     column navigationScroll="decks" background-color=(top(nav).name == "painted" ? "#123456" : "rgba(18, 52, 86, 0)"):
-      list id="decks" listStyle="sidebar":
+      list id="decks" testId="list" listStyle="sidebar":
         section:
-          link "Study" href="/deck" testId="open"
+          link href="/deck" testId="open":
+            image "symbol:sf/folder" aria-hidden=true testId="folder" color="-exact-system-orange" -exact-symbol-color-rendering-mode="preferred"
+            text "Study" testId="title"
+            Count(value=42)
+          link href="/painted":
+            image "symbol:sf/folder" aria-hidden=true testId="second" color="-exact-system-green" -exact-symbol-color-rendering-mode="preferred"
+            text "Art"
 
 component Deck:
   action zoom(n: number):

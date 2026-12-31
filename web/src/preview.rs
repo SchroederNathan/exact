@@ -249,6 +249,9 @@ fn frame_origin(
     if props::binding(plan, site, PropId::Partition).is_some() {
         return Err("A partitioned browser tab requires a native browser host. Use a sandboxed preview on web.");
     }
+    if props::binding(plan, site, PropId::FrameNavigation).is_some() {
+        return Err("Remove `-exact-navigation` on the web. Only Android supports it.");
+    }
     if props::binding(plan, site, PropId::MessageOrigins).is_some() {
         return Err("`messageOrigins` works on Android only. Remove it on the web.");
     }

@@ -1,0 +1,18 @@
+component Blur:
+  view:
+    column width=200 padding=14 gap=14 background-color="#ffffff":
+      row gap=16:
+        image "photo" width=52 height=60 border-radius=12 object-fit="cover" alt="" testId="cover"
+        image "photo" width=80 height=60 object-fit="cover" background-color="#ffb000" alt="" testId="large"
+      row gap=16:
+        column testId="around":
+          image "clear" width=60 height=40 background-color="#0a62d6" alt="" testId="faint"
+        text "Words" font-size=24 font-weight=700 color="#d62a0a" testId="words"
+      row gap=16:
+        box width=60 height=40 border-radius=20 background-color="#22a06b" opacity=0.7 testId="spot"
+        image "photo" width=44 height=44 alt=""
+        image "photo" width=36 height=44 object-fit="cover" border-width=3 border-style="solid" border-color="#d62a0a" border-radius=10 alt="" testId="framed"
+      scroll height=44 width=170 background-color="#eef3f7":
+        column padding=8 gap=8:
+          text "Under" font-size=18 flex-shrink=0
+          image "photo" width=150 height=60 object-fit="cover" flex-shrink=0 border-radius=10 alt="" testId="list"

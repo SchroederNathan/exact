@@ -1,8 +1,12 @@
-use crate::{BACKUP, BESIDE_TITLE, FILES, Face, SANS, font as bundled};
+use crate::{
+    BACKUP, BESIDE_TITLE, FILES, Face, SANS, font as bundled,
+    pairs::{Pairs, Step},
+};
 use exact_layout::{
     FeatureSetId, FontId, FontMetrics, FontStyle, Glyph, Lang, Segmentation, ShapeRequest,
     ShapedRun, Shaper, ShaperCapabilities,
 };
+use exact_text_tables::{GraphemeBreakClass, grapheme_break_class, is_mn_or_mc};
 use harfrust::{
     BufferFlags, Direction, Feature, GlyphInfo, Language, ShapeOptions, ShapePlan, ShaperData,
     ShaperInstance, Tag, UnicodeBuffer, script,
@@ -43,6 +47,7 @@ type PlanKey = (bool, bool, bool, Lang);
 struct Instance {
     variation: ShaperInstance,
     metrics: FontMetrics,
+    cap_height: f32,
     plans: HashMap<PlanKey, ShapePlan>,
 }
 
@@ -70,6 +75,7 @@ impl Instance {
                 ideographic_baseline: -descent,
                 hanging_baseline: ascent,
             },
+            cap_height: metrics.cap_height.unwrap_or(ascent),
             plans: HashMap::new(),
         }
     }
@@ -113,6 +119,8 @@ pub struct BundledShaper {
     /// By their places in [`FILES`], each read when a text first needs it.
     files: [OnceCell<File>; FILES.len()],
     instances: HashMap<FontId, Instance>,
+    /// Of every size together, because only Inter's letters change with it.
+    pairs: HashMap<(Face, PlanKey), Pairs>,
     /// Each language by its tag, for these fonts and for the platform's.
     languages: Vec<(String, Language, Lang)>,
     platform: Option<Rc<RefCell<dyn Shaper>>>,
@@ -236,41 +244,60 @@ impl Shaper for BundledShaper {
             .and_then(|at| self.languages.get(at))
             .map(|(_, language, _)| language.clone());
 
-        let mut buffer = std::mem::take(&mut self.buffer);
-        for (at, ch) in req.paragraph[req.target.clone()].char_indices() {
-            buffer.add(ch, (req.target.start + at) as u32);
-        }
-        buffer.set_direction(direction);
-        buffer.set_script(script);
-        if let Some(language) = language.clone() {
-            buffer.set_language(language);
-        }
-        buffer.set_flags(BufferFlags::PRODUCE_UNSAFE_TO_CONCAT);
-
+        let text = &req.paragraph[req.target.clone()];
         let tabular = req.features.has(FeatureSetId::TABULAR);
         self.instance(font);
         let instance = self.instances.get_mut(&font).unwrap();
-        let at = Face::of(font.0).file();
+        let face = Face::of(font.0);
+        let at = face.file();
         let file = self.files[at].get().unwrap();
         let from = if FILES[at].0 == BACKUP { 0 } else { 2 };
         let letters = &LETTERS[from..2 + usize::from(tabular)];
-        let shaper = file
-            .data
-            .shaper(&file.font)
-            .instance(Some(&instance.variation))
-            .build();
-        let plan = instance
-            .plans
-            .entry((rtl, latin, tabular, req.lang))
-            .or_insert_with(|| {
+        let key = (rtl, latin, tabular, req.lang);
+        let mut shape = |mut buffer: UnicodeBuffer, text: &str| {
+            for (at, ch) in text.char_indices() {
+                buffer.add(ch, (req.target.start + at) as u32);
+            }
+            buffer.set_direction(direction);
+            buffer.set_script(script);
+            if let Some(language) = language.clone() {
+                buffer.set_language(language);
+            }
+            buffer.set_flags(BufferFlags::PRODUCE_UNSAFE_TO_CONCAT);
+            let shaper = file
+                .data
+                .shaper(&file.font)
+                .instance(Some(&instance.variation))
+                .build();
+            let plan = instance.plans.entry(key).or_insert_with(|| {
                 ShapePlan::new(&shaper, direction, Some(script), language.as_ref(), letters)
             });
-        let shaped = shaper.shape(
-            buffer,
-            ShapeOptions::new().features(letters).plan(Some(plan)),
-        );
+            let options = ShapeOptions::new().features(letters).plan(Some(plan));
+            shaper.shape(buffer, options)
+        };
 
         let px = |units: i32| units as f32 * font.size() / file.units_per_em;
+        if !rtl && FILES[at].0 != BACKUP {
+            let pairs = self.pairs.entry((face, key)).or_default();
+            let run = pairs.read(req.target.start, text, font, px, |pair| {
+                let shaped = shape(std::mem::take(&mut self.buffer), pair);
+                let (infos, positions) = (shaped.glyph_infos(), shaped.glyph_positions());
+                let next = infos.last().unwrap();
+                let step = Step {
+                    advance: positions[0].x_advance as i16,
+                    unsafe_to_break: next.unsafe_to_break(),
+                    unsafe_to_concat: next.unsafe_to_concat(),
+                };
+                let glyph = infos[0].glyph_id;
+                self.buffer = shaped.clear();
+                (glyph, step)
+            });
+            if let Some(run) = run {
+                return run;
+            }
+        }
+
+        let shaped = shape(std::mem::take(&mut self.buffer), text);
         let infos = shaped.glyph_infos();
         let glyphs = infos
             .iter()
@@ -287,9 +314,17 @@ impl Shaper for BundledShaper {
         if rtl {
             order.reverse();
         }
+        // A mark changes glyphs elsewhere in the run where a letter has none of its own, or where it
+        // begins a right-to-left run. The flags do not show it (harfrust's ot_shape_normalize.rs).
+        // With a platform, these fonts get only the letters they have.
+        let is_mark =
+            |ch| is_mn_or_mc(ch) || grapheme_break_class(ch) == GraphemeBreakClass::Extend;
+        let lacks = |ch| !is_shared(ch) && !file.has(ch);
+        let unsure = rtl && text.starts_with(is_mark)
+            || self.platform.is_none() && text.contains(is_mark) && text.contains(lacks);
         let flags = |of: fn(&GlyphInfo) -> bool| {
             let clusters = order.chunk_by(|a, b| a.cluster == b.cluster);
-            Some(clusters.map(|c| c.iter().any(|info| of(info))).collect())
+            (!unsure).then(|| clusters.map(|c| c.iter().any(|info| of(info))).collect())
         };
         let run = ShapedRun {
             glyphs: glyphs.collect(),
@@ -310,10 +345,19 @@ impl Shaper for BundledShaper {
         self.instance(font).metrics
     }
 
+    fn cap_height(&mut self, font: FontId) -> f32 {
+        if let (Some(platform), Some(index)) = (&self.platform, Face::of(font.0).platform()) {
+            let font = FontId(index).at_size(font.size());
+            return platform.borrow_mut().cap_height(font);
+        }
+        let font = Face::requested(font, 400).at(font.size());
+        self.instance(font).cap_height
+    }
+
     fn primary(&mut self, style: &FontStyle) -> FontId {
         let face = Face::requested(style.font, style.weight);
         match &self.platform {
-            Some(platform) if face.absent().is_some() => {
+            Some(platform) if is_absent(face, style) => {
                 lent(platform.borrow_mut().primary(&asked(style)))
             }
             _ => face.at(style.size),
@@ -331,7 +375,7 @@ impl Shaper for BundledShaper {
         }
         let face = Face::requested(style.font, style.weight);
         let font = face.at(style.size);
-        let absent = face.absent().is_some();
+        let absent = is_absent(face, style);
         // Each bundled font holds all of ASCII.
         if !absent && text.is_ascii() {
             return vec![(0..text.len(), font)];
@@ -387,6 +431,15 @@ impl Shaper for BundledShaper {
             unsafe_to_concat: true,
         }
     }
+
+    fn shows_every_text(&self) -> bool {
+        true
+    }
+}
+
+/// Whether a style asks for what no bundled font has. None has small capitals.
+fn is_absent(face: Face, style: &FontStyle) -> bool {
+    face.absent().is_some() || style.features.has(FeatureSetId::SMALL_CAPS)
 }
 
 /// What a platform's shaper is asked for. It has no font for titles.

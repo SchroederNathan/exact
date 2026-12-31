@@ -30,6 +30,7 @@ firstGraphemes(text, n) -> string
 xs.flat() -> T[]
 floor(n) -> number
 foldAccents(text) -> string
+foldLatinAccents(text) -> string
 formatDate(msOrDay, offset|zone, "medium"|"month-year"|"month-day"|"iso"|"weekday"|"weekday-narrow"|"month"|"month-short"|"weekday-short"|"full") -> string
 formatDateRange(from, to, "medium"|"month-year"|"month-day") -> string
 formatDay(then, now, offset|zone, "day"|"day-time"|"list"|"section") -> string
@@ -111,13 +112,13 @@ dialog: closedby; on cancel close
 
 parts: use X from "exact:content"; an option is none or some(…)
 SummaryCard(label="Streak", value="12", detail="days", progress=some(0.4), symbol=some("symbol:star"))
-StatBar(label="Protein", value="82 g", fraction=0.7, tint=none)
+StatBar(label="Fat", value="82 g", fraction=0.7, tint=none)
 RingProgress(label="Steps", value="6,200", fraction=0.62, tint=none)
 DoneMark(caption="Mon", done=true)
-EmptyState(symbol="symbol:sparkles", title="No habits yet", message="Add one to start a streak.")
+EmptyState(symbol="symbol:sparkles", title="No habits yet", message="Add one.")
 RowText(title="Oat milk", detail="2 in stock", value=some("$3.50"))
-Badge(label="Requested", tint=some("#fdf1d8"), ink=some("#8a5800"))
-Count(value=3)
+Badge(label="New", tint=some("#fdf1d8"), ink=some("#8a5800"))
+Count(value=3, prominence="increased")
 RoundButton(label="Start", tint=some("-exact-system-green"), press=toggle, disabled=false, testId="start")
 AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="paris")
 
@@ -242,12 +243,10 @@ component App:
   state on = false
   action edit(v: string, e: InputEvent):
     low = v
-  action setOn(b: bool):
-    on = b
   view:
     column:
       input(value=low, input=edit, inputmode="decimal", min=-40, aria-label="Low")
-      input(type="checkbox", switch, checked=on, change=setOn, aria-label="On")
+      input(type="checkbox", switch, bind=on, aria-label="On")
 ```
 - `select(value=v, change=set)` holds `option("A", value="a")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.
 - A negative `min` adds ± to `inputmode="decimal"`.

@@ -1,0 +1,7 @@
+{
+  "app": {
+    "id": "dev.exact.suite.packages",
+    "name": "Packages"
+  },
+  "packages": ["@exact/device"]
+}

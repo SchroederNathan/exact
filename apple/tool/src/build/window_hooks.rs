@@ -32,6 +32,7 @@ pub(super) fn route_detent_specs(plan: &exact_plan::Plan) -> Vec<(u32, Vec<Strin
 /// change them, so `delivery.json` names their digest.
 pub(crate) fn numbered_settings(plan: &exact_plan::Plan) -> String {
     let mut out = String::new();
+    out.push_str(&selection::inspector_widths(plan));
     for split in route_split_specs(plan) {
         let _ = writeln!(out, "split {split:?}");
     }
@@ -118,6 +119,9 @@ pub(super) fn emit_initial_detent_hook(
 }
 
 pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
+    if hooks.window_host {
+        out.push_str(&hooks.inspector_widths);
+    }
     if hooks.live_routes()
         || hooks.window_host && hooks.route_sheet_sizes.iter().any(|s| s.2.is_some())
     {
@@ -410,7 +414,7 @@ pub(super) const BORDER_PATTERNS: &str = "apple/border/BorderPatterns.swift";
 /// creation (compiling to `@inline(__always)` zero-cost stubs when unselected, `P9`).
 pub(super) fn emit_session_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     // An account scene lives for one mount. Never export its navigation to another login.
-    let activity = hooks.window_host && !hooks.account_view;
+    let activity = hooks.window_host && !hooks.account_view && !hooks.local_collection;
     let scenes = hooks.window_host && hooks.account_windows;
     let live = hooks.live_routes() && hooks.window_host;
     let cases = |scope: &str, specs: &[(u32, Vec<String>)]| {
@@ -454,8 +458,9 @@ pub(super) fn emit_session_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         !body.is_empty(), "declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]?" =>
             &body, "nil";
     }
-    emit_activity_hooks(
+    activity_hooks(
         out,
+        hooks.local_collection,
         activity,
         scenes,
         hooks.restoration_lookup,
@@ -516,6 +521,17 @@ pub fn emit_activity_hooks(
     lookup: bool,
     state_only: bool,
 ) {
+    activity_hooks(out, false, activity, scenes, lookup, state_only);
+}
+
+fn activity_hooks(
+    out: &mut String,
+    local: bool,
+    activity: bool,
+    scenes: bool,
+    lookup: bool,
+    state_only: bool,
+) {
     if activity {
         let host = swift(lookup, "RestoringWindowHost", "WindowHost");
         let _ = writeln!(out, "  private func ensureWindowHost() -> WindowHost {{ if let h = windowHost as? WindowHost {{ return h }}; let h = {host}(); windowHost = h; return h }}");
@@ -524,7 +540,7 @@ pub fn emit_activity_hooks(
         activity, "disposeWindowHost()" => "(windowHost as? WindowHost)?.withdraw()";
         activity, "publishWindowActivity()" => "ensureWindowHost().publishActivity(self)";
         activity || scenes, "drainWindowIntents()" =>
-            if scenes { "AccountScenes.open(askedBy: self)" } else { "ensureWindowHost().drainIntents(self)" };
+            if local { "OriginScenes.open(askedBy: self)" } else if scenes { "AccountScenes.open(askedBy: self)" } else { "ensureWindowHost().drainIntents(self)" };
         activity, "syncWindowAuthFence()" => "ensureWindowHost().syncAuthFence(self)";
         activity || state_only, "exportWindowRestorationActivity() -> NSUserActivity?" =>
             if state_only { "SceneRecord.export(self)" } else { "SceneRecord.export(self, target: ensureWindowHost().committedTargetId)" }, "nil";
@@ -695,7 +711,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if drag {
         super::super::emit_drag_files(out, hooks.drag_files, false);
         swift_sources!(out; hooks.drag_files => [include_str!("../../../motion/LinkFiles.swift")]
-            else "@MainActor func linkFileItems(_ photos: [LinkPhoto]) -> [UIDragItem] { [] }\n");
+            else "@MainActor func linkFileItems(_ offer: LinkOffer) -> [UIDragItem] { [] }\n");
     }
     swift_sources! { out;
         hooks.hrefs && (hooks.drag_links || hooks.spring_links) => [include_str!("../../../swift/LinkHit.swift")];
@@ -805,6 +821,9 @@ func groupedMargin(_ view: SessionView) -> UInt32 {
         live || insets.opening_display => [&inset_reader("readsOpeningDisplay", "opening_display", true)];
         live || insets.keyboard => [&inset_reader("readsKeyboardHeight", "keyboard", true)];
         hooks.snap => [include_str!("../../../swift/SnapAreas.swift")];
+        hooks.snap && hooks.accessibility && (policy.scroll_status || universal) => [
+            include_str!("../../../accessibility/ScrollStatus.swift")
+        ];
         hooks.snap && policy.snap_changes => [
             include_str!("../../../scroll/SnapChanges.swift"),
             r#"@MainActor private func postSnapChange(
@@ -1034,16 +1053,22 @@ impl super::SwiftHooks {
         self.select_chrome_badges(chrome, sources);
         self.header_default = chrome && (reloadable || selection::header_default(plan));
         self.bar_groups = chrome && (reloadable || exact_core_plan::bar_groups(plan, false));
-        self.bar_placement = chrome && (reloadable || exact_core_plan::bar_placement(plan));
+        let title_menu = chrome && (reloadable || exact_core_plan::title_menu(plan));
+        self.bar_placement = title_menu || chrome && exact_core_plan::bar_placement(plan);
+        sources.swift(title_menu, "title/TitleMenu");
         self.bar_axis = chrome && (reloadable || exact_core_plan::bar_axis(plan));
         self.bar_priority = chrome && (reloadable || exact_core_plan::visibility_priority(plan));
         self.back_display = chrome && (reloadable || selection::back_title(plan));
         self.chrome_prominence = chrome
             && self.button
             && self.native_hints
-            && (reloadable || selection::prominent_header_button(plan));
+            && (reloadable || selection::prominent_bar_button(plan));
         self.chrome_readouts = chrome && (reloadable || selection::has_role(plan, &["status"]));
         sources.swift(self.chrome_readouts, "swift/ChromeReadout");
+        sources.swift(
+            chrome && (reloadable || selection::headers::bottom_action_title(plan)),
+            "toolbar/BottomAction",
+        );
     }
 
     pub(super) fn emit_scroll_base(&self, out: &mut String, scroll: &str) {
@@ -1102,7 +1127,7 @@ public func exactUIKitGroupedInsets(
             }
         } else {
             out.push_str(r#"struct GroupedLines {
-  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>, _ sites: some Sequence<ExactSceneSite>) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>, _ revision: SceneRevision) {}
   @inline(__always) func retire(_ id: UInt32, _ departing: Bool) {}
 }
 "#);
@@ -1254,7 +1279,9 @@ pub(crate) fn attach_text_selection(
     sources.swift(vertical, "vertical/ColumnSelection");
     if articles || exact_core_plan::uses_selectable_paragraph(plan, AdmissionHost::UIKit) {
         sources.swift(vertical, "vertical/ColumnReader");
-        sources.swift(hooks.tier2_text, "selection/MeasuredParagraph");
+        if hooks.tier2_text {
+            sources.group("selection", &["MeasuredLines", "MeasuredParagraph"]);
+        }
         let links = reloadable
             || exact_core_plan::presentation::uses_paragraph_links(plan, AdmissionHost::UIKit);
         let file = super::swift(links, "ParagraphLinks", "NoParagraphLinks");

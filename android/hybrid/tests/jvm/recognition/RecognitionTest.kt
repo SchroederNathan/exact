@@ -33,7 +33,8 @@ fun main() {
             it.associateWith { allowed }
         }
     }
-    fun start() = run { startListening(call(), "en-US") }()
+    fun start(local: Boolean? = null) = run { startListening(call(), "en-US", local) }()
+    fun availability(local: Boolean? = null) = run { speechAvailability(call(), "en-US", local) }()
     fun stop() = run { stopListening(call()) }
     lateinit var timer: Runnable
     Handler.onTimer = { task, ms ->
@@ -41,13 +42,15 @@ fun main() {
         timer = task
         true
     }
+    check(availability() == "unavailable")
     SpeechRecognizer.offline = true
+    check(availability() == "available" && availability(true) == "available")
     check(!start())
     check(SpeechRecognizer.devices.isEmpty())
     allowed = true
     lateinit var permission: Continuation<Map<String, Boolean>>
     val waiting = call().apply { permissions = { suspendCoroutine { permission = it } } }
-    val cancelled = run { startListening(waiting, "en-US") }
+    val cancelled = run { startListening(waiting, "en-US", null) }
     check(!start())
     check(stop()() == "")
     permission.resume(mapOf("android.permission.RECORD_AUDIO" to true))
@@ -75,6 +78,8 @@ fun main() {
     Build.VERSION.SDK_INT = 29
     check(!start())
     SpeechRecognizer.available = true
+    check(availability() == "available" && availability(true) == "unavailable")
+    check(!start(local = true))
     check(start())
     val second = SpeechRecognizer.devices.last()
     timer.run()

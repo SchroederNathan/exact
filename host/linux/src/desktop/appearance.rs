@@ -59,8 +59,19 @@ pub(super) fn resolve(preference: u8, system: System) -> Palette {
     Palette {
         dark,
         styled: dark || preference == 1,
-        system_accent: system.accent,
+        default_accent: system.accent.map(|c| [c; 2]),
         ..Default::default()
+    }
+}
+
+impl Palette {
+    pub(super) fn use_design(
+        &mut self,
+        plan: &exact_plan::Plan,
+        cached: &mut Option<Option<[u32; 2]>>,
+    ) {
+        let pair = cached.get_or_insert_with(|| exact_core_link::app_accent(plan));
+        self.default_accent = pair.or(self.default_accent);
     }
 }
 
@@ -81,6 +92,30 @@ pub(super) fn hours(desktop: &gio::Settings) -> Option<Hours> {
         "24h" => Some(Hours::TwentyFour),
         _ => None,
     }
+}
+
+/// The desktop names its accents and leaves the colors to each toolkit.
+pub(super) fn accent(name: &str) -> Option<u32> {
+    Some(match name {
+        "blue" => 0x3584e4ff,
+        "teal" => 0x2190a4ff,
+        "green" => 0x3a944aff,
+        "yellow" => 0xc88800ff,
+        "orange" => 0xed5b00ff,
+        "red" => 0xe62d42ff,
+        "pink" => 0xd56199ff,
+        "purple" => 0x9141acff,
+        "slate" => 0x6f8396ff,
+        "brown" => 0xb39169ff,
+        _ => return None,
+    })
+}
+
+/// The accent that the person chose. The desktop's default is not a choice: the GTK theme has its own.
+fn chosen_accent(desktop: &gio::Settings) -> Option<u32> {
+    let key = "accent-color";
+    desktop.settings_schema().filter(|s| s.has_key(key))?;
+    accent(desktop.user_value(key)?.str()?)
 }
 
 fn dark(gtk: &Settings, desktop: Option<&gio::Settings>) -> bool {
@@ -129,17 +164,16 @@ pub(super) struct Watch {
 #[allow(deprecated)]
 fn read(window: &Window, desktop: Option<&gio::Settings>) -> System {
     let context = window.style_context();
-    let accent = context
-        .lookup_color("accent_bg_color")
-        .or_else(|| context.lookup_color("theme_selected_bg_color"))
-        .map(|c| {
-            u32::from_be_bytes(
-                [c.red(), c.green(), c.blue(), c.alpha()].map(|v| (v * 255.).round() as u8),
-            )
-        });
+    let theme = || {
+        let c = context
+            .lookup_color("accent_bg_color")
+            .or_else(|| context.lookup_color("theme_selected_bg_color"))?;
+        let rgba = [c.red(), c.green(), c.blue(), c.alpha()];
+        Some(u32::from_be_bytes(rgba.map(|v| (v * 255.).round() as u8)))
+    };
     System {
         dark: dark(&window.settings(), desktop),
-        accent,
+        accent: desktop.and_then(chosen_accent).or_else(theme),
         reduced: !window.settings().is_gtk_enable_animations(),
         pointers: at_hand(window),
         hours: desktop.and_then(hours),
@@ -187,7 +221,7 @@ impl Watch {
         let prefer = gtk.connect_gtk_application_prefer_dark_theme_notify(update);
         let desktop = desktop.map(|os| {
             let id = os.connect_changed(None, move |os, key| {
-                if matches!(key, "color-scheme" | "clock-format") {
+                if matches!(key, "color-scheme" | "accent-color" | "clock-format") {
                     changed(Some(os));
                 }
             });
@@ -238,6 +272,39 @@ mod tests {
         assert_eq!(pointers([touch, mouse]), FINGER | MOUSE);
         assert_eq!(pointers([touch, (Source::Mouse, true)]), FINGER);
         assert_eq!(pointers([(Source::Keyboard, false)]), 0);
+    }
+
+    #[test]
+    fn seeded_accents_are_opaque_and_unknown_names_keep_the_default() {
+        for name in ["blue", "orange", "slate"] {
+            assert_eq!(accent(name).unwrap() & 255, 255);
+        }
+        assert_eq!(accent("plaid"), None);
+    }
+
+    #[cfg(all(feature = "canvas-trial", feature = "origin"))]
+    #[gtk4::test]
+    #[ignore = "requires a GTK display"]
+    fn the_window_hears_a_chosen_accent() {
+        let name = "appearance::tests::the_window_hears_a_chosen_accent";
+        super::super::language::tests::at_a_desk(name, || {
+            let window = Window::new();
+            let interface = desktop().unwrap();
+            let theme = current(&window).accent;
+            assert!(theme.is_some());
+            let (input, heard) = std::sync::mpsc::channel();
+            let _watch = Watch::start(&window, &input, current(&window));
+            for name in ["red", "blue"] {
+                interface.set_string("accent-color", name).unwrap();
+                while glib::MainContext::default().iteration(false) {}
+                let Some(Action::Appearance(system)) = heard.try_iter().last() else {
+                    panic!("the window heard no {name}")
+                };
+                assert_eq!(system.accent, accent(name));
+            }
+            interface.reset("accent-color");
+            assert_eq!(current(&window).accent, theme);
+        });
     }
 
     #[cfg(all(feature = "canvas-trial", feature = "origin"))]

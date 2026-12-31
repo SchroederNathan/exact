@@ -4,9 +4,9 @@ work=${EXACT_HOURLY_PRODUCTS:?the runner supplies a private directory}
 mkdir -p "$work"
 cp js/ibex/sdk-matrix/package.json js/ibex/sdk-matrix/bun.lock "$work/"
 bun install --cwd "$work" --frozen-lockfile --ignore-scripts
-SDK_MATRIX="$work" CONVEX_ACTOR="$work/convex.ibc" CONVEX_LIVE="$work/live.ibc" CONVEX_ACCOUNT="$work/account.ibc" CONVEX_HTTP="$work/http.ibc" cargo test -p exact-js-ts-build --lib convex_ -- --ignored
+SDK_MATRIX="$work" CONVEX_ACTOR="$work/convex.ibc" CONVEX_LIVE="$work/live.ibc" CONVEX_PAGES="$work/pages.ibc" CONVEX_FILES="$work/files.ibc" CONVEX_ACCOUNT="$work/account.ibc" CONVEX_HTTP="$work/http.ibc" cargo test -p exact-js-ts-build --lib convex_ -- --ignored
 '''
-check = 'CONVEX_ACTOR="$EXACT_HOURLY_PRODUCTS/convex.ibc" CONVEX_LIVE="$EXACT_HOURLY_PRODUCTS/live.ibc" CONVEX_ACCOUNT="$EXACT_HOURLY_PRODUCTS/account.ibc" CONVEX_HTTP="$EXACT_HOURLY_PRODUCTS/http.ibc" cargo test -p exact-js-ibex --test all -- --ignored convex_'
+check = 'CONVEX_ACTOR="$EXACT_HOURLY_PRODUCTS/convex.ibc" CONVEX_LIVE="$EXACT_HOURLY_PRODUCTS/live.ibc" CONVEX_PAGES="$EXACT_HOURLY_PRODUCTS/pages.ibc" CONVEX_FILES="$EXACT_HOURLY_PRODUCTS/files.ibc" CONVEX_ACCOUNT="$EXACT_HOURLY_PRODUCTS/account.ibc" CONVEX_HTTP="$EXACT_HOURLY_PRODUCTS/http.ibc" cargo test -p exact-js-ibex --test all -- --ignored convex_'
 
 builds = "Install the pinned Convex client and compile the guide's Convex apps as actors in the private product directory."
 exclusive = ["build-directory"]
@@ -16,4 +16,4 @@ package = "exact-js-ibex"
 paths = ["js/ibex", "js/ibex-compile", "js/ts-build", "modules/packages/convex", "docs/site/pages/typescript.md"]
 requires = ["command -v bun", 'test -x "${EXACT_TS_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools/esbuild-0.28.2-tsc-7.0.2}/bin/esbuild"']
 
-reason = "Run `@exact/convex` in the guide's apps against a deployment played by the test: a live list, a write, a dropped connection, a sign-in and a replaced token."
+reason = "Run `@exact/convex` in the guide's apps against a deployment played by the test: a live list, a write, pages of a list, a file, a dropped connection, a sign-in and a replaced token."

@@ -5,7 +5,7 @@ budget_ms = 600000
 builds = "Builds the sign-in unit's Rust archive through the device recipe's wrapper snapshot in the row's own compiler directory, and links two Simulator release apps under private names."
 
 prebuilt = ["cache:apple-simulator"]
-exclusive = ["simulator", "cache:apple-auth"]
+exclusive = ["simulator", "cache:apple-auth", "build:apple-session"]
 simulator_slots = 1
 
 gate = false

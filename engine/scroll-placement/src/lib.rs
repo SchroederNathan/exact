@@ -504,10 +504,15 @@ impl Planner {
         None
     }
 
-    /// The list unmounted: retire its identity and every outstanding request.
+    /// The list unmounted, or its display keeps the offset and took the opening end. Retire its
+    /// identity and every outstanding request.
     pub fn retire(&mut self) {
         self.flags = (self.flags | F_RETIRED)
             & !(F_PENDING_END | F_PENDING_DELTA | F_HAS_RUN | F_STAGED | F_END_WANTED);
+    }
+
+    pub fn retired(&self) -> bool {
+        self.has(F_RETIRED)
     }
 
     pub fn measured_end_wanted(&self) -> bool {

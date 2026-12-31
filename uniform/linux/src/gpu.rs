@@ -1,7 +1,7 @@
 //! The GPU queue, which is on a thread of its own: what makes, fills and frees memory takes
 //! milliseconds of a refresh.
 use exact_gpu_device::*;
-use exact_gpu_vulkan::{LayerMemory, VulkanDevice, read_saved_pipeline_cache};
+use exact_gpu_vulkan::{LayerMemory, PhysicalDeviceType, VulkanDevice, read_saved_pipeline_cache};
 use exact_uniform::Renderer;
 use std::{
     fs::{self, File},
@@ -71,6 +71,8 @@ enum Work {
 }
 
 enum Told {
+    /// The device is open, and whether a GPU is behind it.
+    Open(bool),
     /// The thread gave the device this frame, whose memory can be used again.
     Given(Frame),
     /// The GPU has done the frame of this number, and the window shows this of the textures it drew into,
@@ -126,6 +128,8 @@ pub struct Gpu {
     /// The numbers of the last frame given, and of the last that the GPU has done.
     given: u64,
     done: u64,
+    /// Whether a GPU is behind the device, once that is open.
+    real: Option<bool>,
     frames: Vec<Frame>,
     next: u32,
     /// The memory of each texture that the GPU has drawn into.
@@ -251,6 +255,7 @@ impl Gpu {
                         &kept.bytes,
                     )
                 }?;
+                let _ = tell.send(Told::Open(device.device_type() != PhysicalDeviceType::CPU));
                 device.register_manifest(MANIFEST)?;
                 draw(&mut device, &works, &tell, &mut kept, &read)
             };
@@ -264,6 +269,7 @@ impl Gpu {
             told,
             given: 0,
             done: 0,
+            real: None,
             frames: vec![],
             next: TILES,
             drawn: Default::default(),
@@ -343,6 +349,7 @@ impl Gpu {
 
     fn hear(&mut self, told: Told) {
         match told {
+            Told::Open(real) => self.real = Some(real),
             Told::Given(frame) => {
                 let kept = self.frames.iter().chain([&frame]);
                 let bytes: usize = kept.map(|frame| frame.bytes.capacity()).sum();
@@ -364,6 +371,17 @@ impl Gpu {
             self.hear(told);
         }
         self.done
+    }
+
+    /// Waits until the device is open, and gives whether a GPU draws and not the processor.
+    pub fn real(&mut self) -> bool {
+        while self.real.is_none() && self.lost.is_none() {
+            match self.told.recv() {
+                Ok(told) => self.hear(told),
+                Err(_) => break,
+            }
+        }
+        self.real == Some(true)
     }
 
     /// Waits until the GPU has done all that was given, or draws no more.

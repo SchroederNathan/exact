@@ -11,7 +11,7 @@ func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMe
     let items = barMenuElements(host, id, item)
     complete(items)
     if let host, let window = host.window,
-      let (owner, _) = host.sharingBarItem(id, in: window),
+      let (owner, _) = host.currentBarItem(id, in: window, openingMenu: true),
       let navigation = owner.navigationController
     {
       let bar: UIView =
@@ -70,7 +70,8 @@ func barMenuElements(_ host: SessionView?, _ id: UInt32, _ item: UIBarButtonItem
   -> [UIMenuElement]
 {
   guard let host, let item, let window = host.window,
-    let (controller, button) = host.sharingBarItem(id, in: window), button === item,
+    let (controller, button) = host.currentBarItem(id, in: window, openingMenu: true),
+    button === item,
     let snapshot = host.snapshot, let parent = snapshot.node(id),
     let target = menuTarget(snapshot, id), let menu = snapshot.node(target)
   else { return [] }
@@ -80,7 +81,7 @@ func barMenuElements(_ host: SessionView?, _ id: UInt32, _ item: UIBarButtonItem
     [weak host, weak item] live in
     guard let host, let item, item.isEnabled, let window = host.window,
       live.header.session == opening.session, live.header.generation == opening.generation,
-      host.sharingBarItem(id, in: window)?.1 === item
+      host.currentBarItem(id, in: window, openingMenu: true)?.1 === item
     else { return false }
     return live.acceptsTarget(id, generation: parent.generation) && menuTarget(live, id) == target
   }

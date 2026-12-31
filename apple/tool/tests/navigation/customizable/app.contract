@@ -1,0 +1,25 @@
+routes nav:
+  home "/"
+
+component App:
+  state document = "A"
+  state line = 1
+  state result = ""
+  action open:
+    document = "B"
+  action selectLine:
+    line = 2
+  action run(command: string):
+    result = `${command} ${document} line ${line}`
+  view:
+    main navigationBack="" width="100%" height="100%" navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` width="100%" height="100%":
+          header id="editor" toolbarPlacement="customizable":
+            h2 document
+            button "Share" id="share" press=run("Share")
+            button "Annotate" id="annotate" disabled=(document == "B") press=run("Annotate")
+            button "Print" id="print" press=run("Print")
+          button "Open B" press=open
+          button "Select line 2" press=selectLine
+          text result

@@ -302,6 +302,10 @@ worker_ffi! {
         }
     }
 
+    unsafe fn exact_worker_clock_origin(&s) -> f64 {
+        s.clock.lock().unwrap().host_origin.unwrap_or_default()
+    }
+
     unsafe fn exact_worker_present_frames(&s, interval_ms: f64) -> bool {
         s.queue_signal(WorkerSignal::Frames(interval_ms)).is_ok()
     }

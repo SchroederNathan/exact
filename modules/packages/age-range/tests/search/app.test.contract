@@ -1,0 +1,16 @@
+test "Read both checks without asking for a range":
+  before data
+  answer call "isEligibleForAgeFeatures" with {"status":"available","eligible":true}
+  answer call "requiredRegulatoryFeatures" with {"status":"unsupported","declaredAgeRangeRequired":null,"significantAppChangeRequiresParentalConsent":null,"significantAppChangeRequiresAdultNotification":null}
+  clock data
+  expect text "eligibility" == "available"
+  expect text "rules" == "unsupported"
+  expect tree missing "result"
+  answer call "requestAgeRange" with {"status":"shared","lowerBound":18,"upperBound":null}
+  tap "ask"
+  expect text "minimum" == "18"
+  answer call "requestAgeRange" with {"status":"declined","lowerBound":null,"upperBound":null}
+  tap "ask"
+  expect text "result" == "declined"
+  expect tree missing "minimum"
+  expect no failures

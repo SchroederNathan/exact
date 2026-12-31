@@ -1188,6 +1188,18 @@ extension ExactMacAppDelegate {
     let untouched = clean.sessionView!
     let clock = untouched.wakeStorage
     precondition(!clean.isDocumentEdited && clock != nil)
+    // AppKit reports an alert as attached only while its parent is on screen.
+    clean.alphaValue = 0
+    clean.orderFront(nil)
+    let optional = NSAlert()
+    optional.addButton(withTitle: "View Export")
+    optional.addButton(withTitle: "Cancel")
+    optional.window.preventsApplicationTerminationWhenModal = false
+    optional.beginSheetModal(for: clean)
+    until { clean.attachedSheet === optional.window }
+    app.choices = ["Cancel"]
+    precondition(applicationShouldTerminate(app) == .terminateCancel && app.choices.isEmpty)
+    precondition(clean.attachedSheet === optional.window && third.isDocumentEdited)
     app.choices = ["Save", "Save"]
     app.focusDuringReview = second
     holdWrites()
@@ -1206,6 +1218,9 @@ extension ExactMacAppDelegate {
       _ = RunLoop.main.run(mode: .modalPanel, before: deadline)
     }
     precondition(app.replies == [true] && !second.isDocumentEdited && !third.isDocumentEdited)
+    until { clean.attachedSheet === optional.window }
+    clean.endSheet(optional.window)
+    clean.orderOut(nil)
     precondition(counter() == first + 3 && app.choices.isEmpty)
     precondition((try! Data(contentsOf: note)).range(of: Data("First draft".utf8)) != nil)
     precondition(peer.snapshot?.text(titleID) == "Second draft")

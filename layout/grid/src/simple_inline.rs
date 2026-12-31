@@ -21,8 +21,8 @@ use support::{
     fits_unwrapped, follows_content, grow_flexible_track, init_simple_cols,
     insert_or_reuse_childless, is_simple_space, knows_image_widths, least_height, least_row_height,
     least_width, limits_read, max_content_sum, positioned_item_offset, record_grid_child_obs,
-    simple_item_geometry, solve_childless_item, widths_read, ItemNat, PlacedGridItem,
-    PrebuiltGuard, Took,
+    signed_h_margin, simple_item_geometry, solve_childless_item, widths_read, ItemNat,
+    PlacedGridItem, PrebuiltGuard, Took,
 };
 use support::{by_order, has_equal_columns, is_square_tile, tiles_fill_rows, tiles_width};
 
@@ -516,8 +516,9 @@ pub(crate) fn try_answer_cold_grid(
         || s.grid_container.auto_repeat[1].is_some()
         || s.grid_container.auto_flow.axis != GridFlowAxis::Row
         || s.grid.columns.len() > MAX_SIMPLE_COLS
-        // The general solver's records of the items let later edits stop at more of them.
-        || !has_columns(s) && cold.edits()
+        // The general solver's records of the items let later edits stop at more of them. For few
+        // items that is worth less than the work: it also lays out the boxes around the grid.
+        || !has_columns(s) && info.children.len() > 4 && cold.edits()
     {
         cold.note_misfit(node);
         return None;
@@ -698,6 +699,13 @@ pub(crate) fn try_answer_cold_grid(
                 return None;
             };
             it.widths = read.map(|sizes| (sizes, enough));
+            // The column takes the room whatever the widest content is. Recorded in resizes too, that
+            // costs more than later edits save.
+            if takes && cold.edits() {
+                let margin = signed_h_margin(cs, calc)?;
+                let within = |sizes: &MinMaxSizes| sizes.min_content + margin <= enough;
+                it.most = read.filter(within).map(|_| enough);
+            }
         }
         Some(())
     };
@@ -1179,7 +1187,7 @@ pub(crate) fn try_answer_cold_grid(
                     let (child, space) = ((it.node, &cinfo), &fgeo.space);
                     let (id, run, in_slot) = match guard.ids[idx] {
                         Some(first) => {
-                            cold.note_measured(first, it.obs_serial);
+                            cold.note_measured(tree, first, it.obs_serial);
                             let first = (first, cold.answers_taken != taken);
                             cold.layout_child_again(ctx, child, space, slot, first, budget)?
                         }

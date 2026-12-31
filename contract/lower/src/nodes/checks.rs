@@ -61,6 +61,75 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    pub(super) fn check_video_cuts(
+        &self,
+        tag: &str,
+        positional: &[Expr],
+        expanded: &[Attr],
+    ) -> Result<(), LowerError> {
+        let Some(a) = expanded.iter().find(|a| a.name == "-exact-video-cuts") else {
+            return Ok(());
+        };
+        if tag != "video" || !matches!(self.cx.shortcut_platform, None | Some("ios" | "macos")) {
+            return err(
+                "lower-attr-tag",
+                "Remove `-exact-video-cuts` or use it on a video in a standalone iOS or macOS app.",
+                a.span,
+            );
+        }
+        let named = expanded
+            .iter()
+            .filter(|a| a.name == "src")
+            .map(|a| &a.value);
+        for source in positional.iter().chain(named) {
+            if matches!(source, Expr::Str(src, _) if src.contains("://")) {
+                return err(
+                    "lower-attr-value",
+                    "Use a local video file with `-exact-video-cuts`.",
+                    source.span(),
+                );
+            }
+        }
+        for other in expanded {
+            if matches!(
+                other.name.as_str(),
+                "startTime" | "endTime" | "metadata" | "-exact-video-start"
+            ) || (matches!(other.name.as_str(), "controls" | "loop")
+                && !matches!(other.value, Expr::Bool(false, _)))
+            {
+                return err(
+                    "lower-attr-value",
+                    format!(
+                        "Remove `{}` to play a list with `-exact-video-cuts`.",
+                        other.name
+                    ),
+                    other.span,
+                );
+            }
+        }
+        if let Expr::Str(list, _) = &a.value {
+            let mut last = 0.0;
+            if !list.split(',').all(|pair| {
+                let Some((a, b)) = pair.split_once(':') else {
+                    return false;
+                };
+                let (Ok(start), Ok(end)) = (a.parse::<f64>(), b.parse::<f64>()) else {
+                    return false;
+                };
+                let valid = start >= last && end.is_finite() && end > start;
+                last = end;
+                valid
+            }) {
+                return err(
+                    "lower-attr-value",
+                    r#"Write `-exact-video-cuts="1:5,7:10"` with increasing, non-overlapping parts in seconds."#,
+                    a.span,
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_inline_content<'a>(
         &self,
         tag: &str,
@@ -87,16 +156,28 @@ impl Lowerer<'_> {
         shorthands::check_text_box(tag, parent_tag, expanded, vertical.is_some())?;
         // @ref LLP 1011.002 D3 — the one box `vertical-align` moves.
         let inline_image = tag == "image" && parent_tag.is_some_and(tags::paragraph);
+        if let Some(a) = expanded.iter().find(|a| a.name == "-exact-navigation") {
+            if tag != "iframe" || !matches!(self.cx.shortcut_platform, None | Some("android")) {
+                return err("lower-attr-tag", "Remove `-exact-navigation`. Only an Android iframe can report automatic navigation attempts.", a.span);
+            }
+            if !matches!(&a.value, Expr::Str(word, _) if word == "all") {
+                return err(
+                    "lower-attr-value",
+                    r#"Write `-exact-navigation="all"` or omit it to report only presses in a message."#,
+                    a.span,
+                );
+            }
+        }
         if let Some(a) = expanded.iter().find(|a| a.name == "-exact-video-start") {
             if tag != "video"
                 || !matches!(
                     self.cx.shortcut_platform,
-                    None | Some("ios" | "macos" | "android" | "linux")
+                    None | Some("ios" | "macos" | "android" | "linux" | "windows")
                 )
             {
                 let why = match self.cx.shortcut_platform {
                     Some("web") => "Remove `-exact-video-start` on the web. The browser chooses the rendition of a stream.",
-                    _ => "Remove `-exact-video-start`. It belongs on a video in an Android, Linux or standalone iOS or macOS app.",
+                    _ => "Remove `-exact-video-start`. It belongs on a video in an Android, Linux, Windows or standalone iOS or macOS app.",
                 };
                 return err("lower-attr-tag", why, a.span);
             }
@@ -157,10 +238,22 @@ impl Lowerer<'_> {
             }
         }
         search::check_header(tag, parent_tag, expanded)?;
-        search::check_placement(tag, self.in_header, expanded)?;
+        search::check_placement(tag, self.in_header, self.bottom_toolbar_parent, expanded)?;
         if let Some(attr) = expanded.iter().find(|a| a.name == "toolbarPlacement") {
             let mut words = Vec::new();
             crate::values::string_leaves(&attr.value, &mut words);
+            if words.iter().any(|(word, _)| *word == "customizable") {
+                if tag != "header" || !matches!(attr.value, Expr::Str(..)) {
+                    return Err(LowerError {
+                        id: "lower-attr-tag",
+                        message: r#"Write toolbarPlacement="customizable" as a literal on a route's first native header or remove the placement."#.into(),
+                        span: attr.span,
+                    });
+                }
+                if let Some(sites) = &mut self.sites {
+                    sites.bar_customization.get_or_insert(attr.span);
+                }
+            }
             if words.iter().any(|(word, _)| *word == "menu") {
                 if !self.in_header || tag != "row" || !matches!(attr.value, Expr::Str(..)) {
                     return Err(LowerError {
@@ -179,14 +272,54 @@ impl Lowerer<'_> {
                     sites.title_editor.get_or_insert(attr.span);
                 }
             }
+            if words.iter().any(|(word, _)| *word == "title-menu") {
+                if tag != "button"
+                    || parent_tag != Some("header")
+                    || !matches!(attr.value, Expr::Str(..))
+                    || !expanded.iter().any(|a| a.name == "press")
+                    || expanded.iter().any(|a| {
+                        matches!(
+                            a.name.as_str(),
+                            "popovertarget"
+                                | "contextPopover"
+                                | "commandfor"
+                                | "-exact-button-role"
+                        )
+                    })
+                {
+                    return Err(LowerError {
+                        id: "lower-attr-tag",
+                        message: r#"Write toolbarPlacement="title-menu" as a literal on a button with press directly in a route header. For a button that opens another menu, omit toolbarPlacement."#.into(),
+                        span: attr.span,
+                    });
+                }
+                if let Some(sites) = &mut self.sites {
+                    sites.title_menu.get_or_insert(attr.span);
+                }
+            }
             if words
                 .iter()
-                .any(|(word, _)| matches!(*word, "pinned-trailing" | "overflow"))
+                .any(|(word, _)| matches!(*word, "editor" | "browser"))
+            {
+                if tag != "header" || !matches!(attr.value, Expr::Str(..)) {
+                    return Err(LowerError {
+                        id: "lower-attr-tag",
+                        message: r#"Write toolbarPlacement="editor" or toolbarPlacement="browser" as a literal on the route's first native header. Remove it elsewhere."#.into(),
+                        span: attr.span,
+                    });
+                }
+                if let Some(sites) = &mut self.sites {
+                    sites.bar_placement.get_or_insert(attr.span);
+                }
+            }
+            if words
+                .iter()
+                .any(|(word, _)| matches!(*word, "pinned-trailing" | "overflow" | "center"))
             {
                 if !self.in_header || tag != "button" || !matches!(attr.value, Expr::Str(..)) {
                     return Err(LowerError {
                         id: "lower-attr-tag",
-                        message: r#"Write toolbarPlacement="pinned-trailing" or toolbarPlacement="overflow" as a literal on an action button in the route's first native header. Elsewhere use a button that opens a menu."#.into(),
+                        message: r#"Write toolbarPlacement="center", toolbarPlacement="pinned-trailing" or toolbarPlacement="overflow" as a literal on an action button in the route's first native header. Elsewhere use a button that opens a menu."#.into(),
                         span: attr.span,
                     });
                 }

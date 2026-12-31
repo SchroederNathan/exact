@@ -510,7 +510,6 @@ pub fn schema() -> ModuleSchema {
         predicates: vec![],
         receipt_class: ReceiptClass::Unattended,
     };
-    let desktop = "This host has no notification provider.";
     ModuleSchema {
         package_id: PACKAGE_ID.into(),
         kind: ModuleKind::FirstParty,
@@ -528,9 +527,14 @@ pub fn schema() -> ModuleSchema {
                 name: "data".into(),
                 ty: TypeRef::String { max_bytes: None },
                 optional: false,
-                doc: "The push's data as JSON text.".into(),
+                doc: "The silent payload's data or the button's server reply as JSON text.".into(),
+            }, FieldDecl {
+                name: "action".into(),
+                ty: TypeRef::String { max_bytes: None },
+                optional: false,
+                doc: "The button identifier, empty for a silent push.".into(),
             }],
-            doc: "A silent background update.".into(),
+            doc: "A background push or a reply to a push button.".into(),
         }, ShapeDecl {
             name: "NotificationStatus".into(),
             fields: vec![
@@ -549,7 +553,7 @@ pub fn schema() -> ModuleSchema {
                 optional: false,
                 doc: String::new(),
             }).into(),
-            doc: "A button on an immediate Apple reminder. A placeholder selects text input.".into(),
+            doc: "A button on an immediate reminder. A placeholder selects text input.".into(),
         }, ShapeDecl {
             name: "NotificationEvent".into(),
             fields: ["id", "title", "body", "action", "reply", "data"].map(|name| FieldDecl {
@@ -668,7 +672,7 @@ pub fn schema() -> ModuleSchema {
                 grants: vec![GrantSpec::Capability { name: "notifications.push".into() }],
                 contributions: vec![],
                 required_config_keys: vec![],
-                doc: "A silent push runs the root action on iOS.".into(),
+                doc: "Silent pushes and push button replies run the root action on iOS.".into(),
             },
             SliceDecl {
                 name: "events".into(),
@@ -697,7 +701,7 @@ pub fn schema() -> ModuleSchema {
         ],
         providers: vec![ProviderDecl {
             name: "default".into(),
-            default_for_targets: vec![Target::Ios, Target::Android, Target::Web, Target::Macos, Target::Linux],
+            default_for_targets: vec![Target::Ios, Target::Android, Target::Web, Target::Macos, Target::Linux, Target::Windows],
             targets: vec![
                 limited(
                     Target::Ios,
@@ -722,9 +726,13 @@ pub fn schema() -> ModuleSchema {
                 limited(
                     Target::Linux,
                     "org.freedesktop.portal.Notification",
-                    vec!["local".into(), "dismiss".into(), "badge".into()],
+                    vec!["status".into(), "permission".into(), "local".into(), "dismiss".into(), "badge".into()],
                 ),
-                refused(Target::Windows, desktop),
+                limited(
+                    Target::Windows,
+                    "ToastNotificationManager, ITaskbarList3",
+                    vec!["status".into(), "permission".into(), "local".into(), "dismiss".into(), "badge".into()],
+                ),
                 refused(Target::Tvos, "tvOS does not show interactive notification banners."),
             ],
             contributions: vec![],
@@ -805,7 +813,7 @@ pub fn schema() -> ModuleSchema {
                         name: "actions".into(),
                         ty: TypeRef::List { item: Box::new(TypeRef::Named { name: "ReminderAction".into() }), max_len: Some(4) },
                         optional: true,
-                        doc: "Buttons for notificationclick on iOS and macOS.".into(),
+                        doc: "Buttons for notificationclick on iOS, macOS and Windows.".into(),
                     },
                 ],
                 result: TypeRef::Unit,

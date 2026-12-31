@@ -20,6 +20,7 @@ import AVFoundation
 
 @MainActor class ExactModule {
   var context: ExactModule { self }
+  var limit = Duration.seconds(60)
   var sheet: NSSavePanel?
   var occupied = false
   var cancel: (() -> Void)?
@@ -60,6 +61,11 @@ import AVFoundation
     withUnsafeCurrentTask { $0?.cancel() }
     return opening
   }
+  @available(macOS 14.2, *)
+  func listen(_ pid: pid_t, _ input: any ProcessListener) async throws {
+    try await track.listen(pid, input)
+  }
+  func detach(_ input: any ProcessListener) async throws { try await track.detach(input) }
   func read() async -> ProcessAudioRead { fatalError() }
   func close(_ opening: UUID?) async throws -> Bool { try await track.close(opening) }
   func abandon() async { closed = true }
@@ -75,11 +81,11 @@ import AVFoundation
   func destroy() async { closed = true }
 }
 
-struct LocalSystemAudio_DiscardProcessRecordingArgs {}
+struct LocalProcessSpeech_DiscardProcessRecordingArgs {}
 struct CallContext {}
-struct LocalSystemAudio_OpenProcessAudioArgs { let pid: Double }
-struct LocalSystemAudio_ReadProcessAudioArgs {}
-struct LocalSystemAudio_CloseProcessAudioArgs {}
+struct LocalProcessSpeech_OpenProcessAudioArgs { let pid: Double }
+struct LocalProcessSpeech_ReadProcessAudioArgs {}
+struct LocalProcessSpeech_CloseProcessAudioArgs {}
 struct ProcessAudioRead: Sendable {
   let peak: Double
   let state: String
@@ -95,22 +101,24 @@ private final class TestTap: Tap, @unchecked Sendable {
     return withExtendedLifetime(format) { format.streamDescription.pointee }
   }()
   var sink: Consumers?
+  var denied = false
   var duringSetup: (@Sendable () -> Void)?
   func connect(_ pid: pid_t) throws -> AudioStreamBasicDescription {
     starts += 1
     return format
   }
   func run(_ sink: Consumers) throws {
-    self.sink = sink
     duringSetup?()
+    if denied { try check(-1, "start capture. Check System Audio Recording access") }
+    self.sink = sink
   }
   func disconnect() -> OSStatus {
     disconnects.withLock { $0 += 1 }
     return status
   }
 }
-struct LocalSystemAudio_StartProcessRecordingArgs { let pid: Double }
-struct LocalSystemAudio_StopProcessRecordingArgs {}
+struct LocalProcessSpeech_StartProcessRecordingArgs { let pid: Double }
+struct LocalProcessSpeech_StopProcessRecordingArgs {}
 enum ModuleCallError: Error {
   case busy(resource: String)
   case declaredRefusal(reason: String)
@@ -432,11 +440,13 @@ extension Meter {
 
   static func main() async throws {
     guard #available(macOS 14.2, *) else { return }
+    try await SpeechTest.main()
     try await cancelAfterOpen()
     try await lifecycle()
     try await duringSetup()
     try await sharing()
     try await formats()
+    try await captions()
     let source = ProcessRecorder.source(37)
     precondition(source.processes == [37] && !source.isExclusive && source.isPrivate)
     if #available(macOS 26, *) { precondition(!source.isProcessRestoreEnabled) }

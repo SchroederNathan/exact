@@ -13,6 +13,7 @@ pub(super) fn check(
     plan: &[u8],
     dex: &HashSet<String>,
     symbols: &str,
+    all_features: bool,
 ) -> Result<()> {
     let required = envelope.is_some();
     if let Some(envelope) = envelope {
@@ -22,10 +23,10 @@ pub(super) fn check(
             "{ASSET} is of another app.plan. Rebuild the APK.");
     }
     let fix = if required { "add" } else { "remove" };
-    reject_if!(dex.contains(NATIVE) != required =>
+    reject_if!(dex.contains(NATIVE) != required && (required || !all_features) =>
         "{fix} DEX class {NATIVE} for the app's collection");
     let mut symbols = symbols.lines().filter_map(parse_nm_symbol_line);
-    reject_if!(symbols.any(exports(BIND)) != required =>
+    reject_if!(symbols.any(exports(BIND)) != required && (required || !all_features) =>
         "{fix} JNI export {BIND} for the app's collection");
     Ok(())
 }
@@ -43,7 +44,7 @@ mod tests {
         } else {
             String::new()
         };
-        check(envelope, plan, &dex, &symbols)
+        check(envelope, plan, &dex, &symbols, false)
     }
 
     #[test]

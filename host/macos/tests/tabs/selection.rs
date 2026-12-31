@@ -155,6 +155,9 @@ fn only_plans_with_an_expanded_state_link_it() {
 #[test]
 fn only_plans_that_ask_for_a_sidebar_link_one() {
     let cfg = MacosAppConfig::defaults_for("tabs");
+    let mut hover = cfg.clone();
+    hover.window.auto_hide_toolbar = true;
+    let presentation = "willUseFullScreenPresentationOptions";
     for (placement, linked) in [
         ("", false),
         (r#" toolbarPlacement="sidebar-adaptable""#, true),
@@ -188,6 +191,11 @@ component App:
         let links = emit_links(&selected).1;
         assert_eq!(links.contains("class MacTabSidebar"), linked, "{placement}");
         assert!(!links.contains("class SidebarHeading"));
+        assert!(!links.contains(presentation));
+        let selected = select_for_plan(&plan, &hover, true);
+        assert!(selected.router && !selected.nav_chrome);
+        let links = emit_links(&selected).1;
+        assert_eq!(links.contains(presentation), linked);
     }
     let plan = contract::compile(include_str!("sections/app.contract")).unwrap();
     let selected = select_for_plan(&plan, &cfg, true);

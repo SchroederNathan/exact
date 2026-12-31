@@ -713,6 +713,52 @@ fn storage_read_preserves_the_api_32_limit() {
 }
 
 #[test]
+fn a_permission_that_kotlin_asks_for_by_name_has_to_be_declared() {
+    use std::fs;
+    let (tmp, plan) = resource_app();
+    let root = tmp.path().join("app");
+    let source = root.join("modules/one/android/Read.kt");
+    let ask = |line: &str| {
+        fs::write(&source, format!("package exact.local.one\n{line}\n")).unwrap();
+        crate::check_manifests(&plan, &root, 29)
+    };
+    for argument in [
+        "android.Manifest.permission.CAMERA",
+        "Manifest.permission.CAMERA",
+        r#""android.permission.CAMERA""#,
+    ] {
+        let error = ask(&format!(
+            "if (!context.requestPermission({argument})) return"
+        ))
+        .unwrap_err();
+        for part in [
+            "local/one/android/Read.kt:2: ",
+            r#"<uses-permission android:name="android.permission.CAMERA"/>"#,
+            "modules/one/android/AndroidManifest.xml",
+            "app.json android.permissions",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    // Only a call with a literal name is certain to fail.
+    ask("// context.requestPermission(Manifest.permission.CAMERA)").unwrap();
+    ask("context.requestPermission(name)").unwrap();
+
+    let manifest = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.CAMERA"/></manifest>"#;
+    fs::write(
+        root.join("modules/one/android/AndroidManifest.xml"),
+        manifest,
+    )
+    .unwrap();
+    let config = root.join("app.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    settings["android"]["permissions"] = serde_json::json!(["android.permission.CAMERA"]);
+    fs::write(config, settings.to_string()).unwrap();
+    ask("context.requestPermission(Manifest.permission.CAMERA)").unwrap();
+}
+
+#[test]
 fn bluetooth_scan_requires_the_apps_assertion_and_permission() {
     use std::fs;
     let (tmp, plan) = resource_app();

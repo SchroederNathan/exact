@@ -20,14 +20,20 @@ pub(crate) fn blur(frame: &mut Frame, radius: f32, grid: display::frame::Grid, e
     if !enabled || frame.pixels.len() <= 1 {
         return;
     }
-    // The filter treats all four premultiplied channels alike, including alpha.
     let bytes = frame.pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
-    let page = image::RgbaImage::from_raw(frame.width, frame.height, bytes).unwrap();
-    let filtered = image::imageops::fast_blur(&page, radius * grid.scale().1);
+    let by = radius * grid.scale().1;
+    let filtered = soften(bytes, [frame.width, frame.height], by);
     frame.mark(frame.bounds());
-    for (pixel, rgba) in frame.pixels.iter_mut().zip(filtered.pixels()) {
-        *pixel = u32::from_ne_bytes(rgba.0);
+    for (pixel, bytes) in frame.pixels.iter_mut().zip(filtered.chunks_exact(4)) {
+        *pixel = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     }
+}
+
+/// Blur pixels of four bytes by so many of them. The filter treats all four premultiplied channels alike,
+/// including alpha.
+pub(crate) fn soften(pixels: Vec<u8>, [width, height]: [u32; 2], by: f32) -> Vec<u8> {
+    let page = image::RgbaImage::from_raw(width, height, pixels).unwrap();
+    image::imageops::fast_blur(&page, by).into_raw()
 }
 
 #[test]

@@ -166,13 +166,16 @@ pub fn scroll_offset(props: &exact_core::scene_delta::Properties, prop: PropId) 
 
 /// Whether a plan has an ordinary scroll that opens at its trailing edge.
 pub fn has_scroll_from_end(p: &Plan) -> bool {
-    p.nodes.iter().any(|node| {
-        node.node_type == NodeType::ScrollView as u8
-            && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                option(&b, PropId::ScrollStart)
-                    && crate::literal_value(p, &b).is_some_and(|v| v.as_str() == Some("end"))
-            })
-    })
+    p.nodes.iter().any(|node| plain_start_end(p, &node))
+}
+
+/// Whether this node is an ordinary scroll that opens at its trailing edge.
+pub fn plain_start_end(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == NodeType::ScrollView as u8
+        && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
+            option(&b, PropId::ScrollStart)
+                && crate::literal_value(p, &b).is_some_and(|v| v.as_str() == Some("end"))
+        })
 }
 
 /// Whether the content of a horizontal scroll can continue to the left of its start: a table or a
@@ -183,7 +186,7 @@ pub fn scrolls_left(p: &Plan) -> bool {
         (b.is_style(Direction) && !every_value(p, &b, |v| v.as_str() == Some("ltr")))
             || (b.is_style(FlexWrap) && !every_value(p, &b, |v| v.as_str() != Some("wrap-reverse")))
     };
-    p.locales.iter().any(|table| table.rtl) || p.bindings.iter().any(turns)
+    p.locales.iter().any(|table| table.rtl) || p.bindings.unique_iter().any(turns)
 }
 
 /// Whether an ordinary horizontal scroll opens at its trailing edge.
@@ -295,7 +298,9 @@ pub(crate) fn refuses_rows(p: &Plan, region: u32) -> bool {
 }
 
 pub fn uses_window(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| sets_virtualized(p, &b, true))
+    p.bindings
+        .unique_iter()
+        .any(|b| sets_virtualized(p, &b, true))
 }
 
 fn sets_virtualized(p: &Plan, b: &BindingsRow, value: bool) -> bool {
@@ -335,6 +340,15 @@ pub fn plain_follow_end(p: &Plan, node: &exact_plan::NodesRow) -> Result<bool, &
     Ok(false)
 }
 
+/// Whether an element asks a host to follow its end that only follows the end of a virtualized list.
+pub fn follows_unwindowed_end(p: &Plan, id: NodesId) -> bool {
+    !enabled(p, id)
+        && bindings(p, id).any(|b| {
+            option(&b, PropId::ScrollFollowEnd)
+                && crate::literal_value(p, &b) != Some(Value::Bool(false))
+        })
+}
+
 /// Strips and lists that open at their end require placement (LLP 1070, LLP 1172.002.001).
 /// UIKit and AppKit also check that the selected product links the consumer.
 fn has_placement(host: AdmissionHost) -> bool {
@@ -344,6 +358,18 @@ fn has_placement(host: AdmissionHost) -> bool {
         AdmissionHost::AndroidHybrid => true,
         _ => false,
     }
+}
+
+/// Whether the GTK or Windows display presents the list and keeps its scroll offset.
+fn on_desktop(host: AdmissionHost, links: &crate::Links) -> bool {
+    cfg!(not(exact_core_product))
+        && (host == AdmissionHost::Gtk
+            || host == AdmissionHost::Portable && links.windows_display())
+}
+
+/// Whether a list can keep the rows that it names mounted outside its window.
+fn has_pins(host: AdmissionHost, links: &crate::Links) -> bool {
+    cfg!(exact_list_pins) && (has_placement(host) || on_desktop(host, links))
 }
 
 /// Whether this build can window a horizontal list.
@@ -365,9 +391,31 @@ pub fn runs_across(p: &Plan, id: NodesId) -> bool {
     word(StyleId::Display, "flex") == Some(true)
         && word(StyleId::FlexDirection, "row") != Some(false)
         && word(StyleId::FlexWrap, "nowrap") != Some(false)
-        && (!scrolls_left(p) || crate::handles(p, &p.node(id), EventKind::Reorderdrop))
         && !has_style(p, id)
         && !(ACROSS && orders_rows(p, id))
+}
+
+/// Whether a strip can start at the right edge: its own direction or the nearest one around it
+/// can be other than `ltr`, or none is written and the app has a right-to-left strings table.
+pub fn can_run_left(p: &Plan, id: NodesId) -> bool {
+    written_leftward(p, id).unwrap_or_else(|| p.locales.iter().any(|table| table.rtl))
+}
+
+/// Whether the direction that the app writes for a strip can be other than `ltr`. None if the app
+/// writes none, so that its language or the page around it decides.
+pub fn written_leftward(p: &Plan, id: NodesId) -> Option<bool> {
+    let turns = |b: &BindingsRow| !every_value(p, b, |v| v.as_str() == Some("ltr"));
+    let written = |id| bindings(p, id).filter(|b| b.is_style(StyleId::Direction));
+    if let Some(own) = written(id).map(|b| turns(&b)).reduce(|a, b| a || b) {
+        return Some(own);
+    }
+    // The elements around a component's content are those of its callers and of its slots.
+    if !p.component_uses.is_empty()
+        && (p.bindings.unique_iter()).any(|b| b.is_style(StyleId::Direction) && turns(&b))
+    {
+        return Some(true);
+    }
+    ancestors(p, id).find_map(|id| written(id).map(|b| turns(&b)).reduce(|a, b| a || b))
 }
 
 /// Whether a flex row places an item apart from its neighbours in the collection.
@@ -385,16 +433,18 @@ fn window_gap<'a>(
     end: bool,
 ) -> impl Fn(&BindingsRow) -> Option<&'static str> + 'a {
     let across = runs_across(p, id);
-    #[cfg(not(exact_core_product))]
-    let desktop =
-        host == AdmissionHost::Gtk || host == AdmissionHost::Portable && links.windows_display();
-    let presents = match host {
-        #[cfg(not(exact_core_product))]
-        _ if desktop => !crate::handles(p, &p.node(id), EventKind::Reorderdrop),
-        _ => has_placement(host),
+    let desktop = on_desktop(host, links);
+    let presents = match desktop {
+        true => !crate::handles(p, &p.node(id), EventKind::Reorderdrop),
+        false => has_placement(host),
     };
+    let end = end || desktop;
     let windows_across = ACROSS && (presents || links.regions.is_some_and(|r| r.hostless_lists()));
-    let unsupported = across && !windows_across;
+    // The other hosts take only a strip that always starts at the left (LLP 1070 H6).
+    let mirrors = links.regions.is_some_and(|r| r.hostless_lists())
+        || host == AdmissionHost::Portable
+        || crate::handles(p, &p.node(id), EventKind::Reorderdrop);
+    let unsupported = across && !(windows_across && (mirrors || !can_run_left(p, id)));
     let padding = places_vertical_padding(host, links);
     move |b| {
         if unsupported {
@@ -428,6 +478,7 @@ fn window_option(b: &BindingsRow) -> Option<&'static str> {
     (b.kind == BindingKind::Prop)
         .then(|| match PropId::from_wire(b.id) {
             Some(PropId::Virtualized) => Some("virtualized"),
+            Some(PropId::EstimatedItemWidth) => Some("estimatedItemWidth"),
             Some(PropId::InitialItemCount) => Some("initialItemCount"),
             Some(PropId::ReachMargin) => Some("reachMargin"),
             Some(PropId::KeepMounted) => Some("keepMounted"),
@@ -662,6 +713,8 @@ pub(crate) struct PolicyReader {
     pub follow: Option<Rc<[exact_core_eval::Step]>>,
     #[cfg(any(not(exact_core_product), exact_list_strip))]
     pub width: Option<Rc<[exact_core_eval::Step]>>,
+    #[cfg(any(not(exact_core_product), exact_list_strip))]
+    pub fit: Option<core::num::NonZeroU16>,
     #[cfg(exact_list_pins)]
     pub pins: Option<ListPins>,
     pub reads: BTreeSet<usize>,
@@ -712,6 +765,14 @@ fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &
 }
 
 impl Options {
+    pub fn fit_count(&self) -> Option<f64> {
+        #[cfg(any(not(exact_core_product), exact_list_strip))]
+        if self.across() {
+            return self.policy.as_ref()?.fit.map(|n| f64::from(n.get()));
+        }
+        None
+    }
+
     pub fn across(&self) -> bool {
         ACROSS && self.horizontal
     }
@@ -801,6 +862,17 @@ impl Options {
                         return Err("list.estimate-precision");
                     }
                     opt.estimate = n;
+                }
+                #[cfg(any(not(exact_core_product), exact_list_strip))]
+                (EstimatedItemWidth, Ok(Literal::Str(s))) if horizontal => {
+                    let count = p
+                        .str(s)
+                        .strip_prefix("fit(")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .and_then(|s| s.parse().ok())
+                        .ok_or("list.estimate")?;
+                    let reader = opt.policy.get_or_insert_with(Default::default);
+                    Rc::make_mut(reader).fit = Some(count);
                 }
                 #[cfg(any(not(exact_core_product), exact_list_strip))]
                 (EstimatedItemWidth, Err(_)) if horizontal => match follow {
@@ -945,18 +1017,19 @@ fn handles_edge(p: &Plan, list: &exact_plan::NodesRow) -> bool {
 }
 
 pub(super) fn inspect<const SELECT: u32>(
-    p: &Plan,
+    mounts: &crate::Mounts<'_, SELECT>,
     id: NodesId,
     links: crate::Links,
     host: AdmissionHost,
     fixed_children: &impl Fn(usize, usize) -> bool,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
+    let p = mounts.plan;
     let n = p.node(id);
     let list = n.node_type == NodeType::List as u8;
     let virtualized = list && enabled(p, id);
     if virtualized
-        && (!cfg!(exact_list_pins) || !matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit))
+        && !has_pins(host, &links)
         && bindings(p, id).any(|b| b.is_prop(PropId::KeepMounted))
     {
         count("list.keep-mounted".into(), AdmissionSite::Node(id));
@@ -1008,11 +1081,11 @@ pub(super) fn inspect<const SELECT: u32>(
     let img = crate::IMAGE_NODES || (SELECT & links.property_mask & crate::IMAGES != 0);
     let (s, fc) = (links.styles, fixed_children);
     let prove = if const { SELECT & crate::COMPONENTS != 0 } {
-        box_shape::<true>(p, id, virtualized, count);
+        box_shape::<true, SELECT>(mounts, id, virtualized, count);
         row_geometry::<true>(p, id, virtualized, img, s, fc, count);
         crate::code::boolean_choice::<true>
     } else {
-        box_shape::<false>(p, id, virtualized, count);
+        box_shape::<false, SELECT>(mounts, id, virtualized, count);
         row_geometry::<false>(p, id, virtualized, img, s, fc, count);
         crate::code::boolean_choice::<false>
     };
@@ -1118,7 +1191,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         #[cfg(not(exact_core_product))]
         ("command.scrollBy", "The web, iOS, macOS, Android, Linux and Windows run `scrollBy`. Here, use `scrollIntoView(id)` with the element to show"),
         #[cfg(not(exact_core_product))]
-        ("command.showPicker", "The web, iOS, macOS, Android and Linux run `showPicker` for files. Here, show an input that this host supports. A press on it opens its picker"),
+        ("command.showPicker", "The web, iOS, macOS, Android, Linux and Windows run `showPicker` for files. Here, show an input that this host supports. A press on it opens its picker"),
         #[cfg(not(exact_core_product))]
         ("stdlib.scrollMetrics", "The web, iOS, macOS, Android, Linux and Windows answer `scrollMetrics`. Here, use `reachend` on a virtualized list to act near its end"),
         #[cfg(not(exact_core_product))]
@@ -1131,6 +1204,8 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ("prop.scrollerStyle", "Remove `-exact-scroller-style` to use this host's default scrollbars. Only macOS offers a choice"),
         #[cfg(not(exact_core_product))]
         ("prop.typeSelect", "Remove `-exact-type-select` and use visible search text outside macOS workspace tables"),
+        #[cfg(not(exact_core_product))]
+        ("prop.writingTools", "Only iOS and macOS support Writing Tools. Remove `-exact-writing-tools` on this host."),
         #[cfg(not(exact_core_product))]
         ("prop.writingSuggestions", "Only the web, iOS, macOS and Windows read `writingsuggestions`. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
         #[cfg(not(exact_core_product))]
@@ -1158,7 +1233,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         #[cfg(not(exact_core_product))]
         ("handlers.gesture.swiperight", r#"Add `gesture="swipe(right)"` to the element with `swiperight`. Use `swipe(both)` for both directions"#),
         #[cfg(not(exact_core_product))]
-        ("handlers.hover-pointer", "Only the web, iOS, macOS, Android and Linux send a `PointerEvent` on `hover`. Take `inside: bool` alone."),
+        ("handlers.hover-pointer", "This host does not send a `PointerEvent` on `hover`. Take `inside: bool` alone."),
         #[cfg(not(exact_core_product))]
         ("handlers.pointer-target", "Linux sends no pointer events from an element inside a button or a link. Put the handlers on the button"),
         #[cfg(not(exact_core_product))]
@@ -1192,17 +1267,18 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ("list.root-inset", "Place the list inside a positioned container and move that container"),
         ("list.root-direction", "Put the right-to-left list inside a full-width container"),
         ("list.percentage-box", "Give the list fixed lengths for percentage flex basis, horizontal flex padding and rounded corners"),
-        ("list.window-axis", "Use a vertical block list, or omit `virtualized=true` and `estimated-item-width` to build every item. A virtualized strip needs one unwrapped row in key order from left to right. Only a reorderable strip on standalone iOS or macOS can run from right to left"),
+        ("list.window-axis", "Use a vertical block list, or omit `virtualized=true` and `estimated-item-width` to build every item. A virtualized strip needs one unwrapped row in key order. If the app can run from right to left, the strip also needs `direction=\"ltr\"` on iOS, macOS, Android and Linux, unless it has `reorderdrop` on iOS or macOS"),
         ("list.window-insets", "Put padding and spacing inside each row"),
         ("list.keep-mounted", "Omit `keep-mounted` on this host. For a bounded collection, use a keyed loop in a `scroll` to keep every row mounted."),
-        ("list.window-policy", "Use `scroll-start=\"start\"`, or `\"end\"` on iOS or in standalone macOS and Android apps, and omit `scroll-restoration` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately."),
+        ("list.window-policy", "Use `scroll-start=\"start\"`, or `\"end\"` on iOS, Linux and Windows or in standalone macOS and Android apps, and omit `scroll-restoration` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately."),
         ("list.edge-without-window", "Attach reachend to a virtualized list"),
-        ("list.estimate", "Give the row estimate a positive number. A vertical list also accepts a derive without inputs. On a horizontal list, `estimated-item-width` can depend on state"),
+        ("list.estimate", "Give the row estimate a positive number. A vertical list also accepts a derive without inputs. On a horizontal list, `estimated-item-width` can depend on state or use `fit(3)` for three equal cards on native hosts"),
         ("list.estimate-precision", "Give the estimate in 1/64-point steps within the signed layout range"),
         ("list.initial-count", "Use a literal initial row count from 1 through 64"),
         ("list.reach-margin", "Use one or two nonnegative px or percent lengths"),
-        ("list.follow-end", "Use a boolean expression on AppKit or a literal boolean on any virtualized list"),
+        ("list.follow-end", "Use a boolean expression on macOS or Windows, or a literal boolean on any virtualized list"),
         ("value.prop.virtualized", "Set virtualized to a literal boolean on a list"),
+        ("value.prop.estimatedItemWidth", "Set `estimated-item-width` on a horizontal virtualized list"),
         ("value.prop.initialItemCount", "Set initialItemCount on a virtualized list"),
         ("value.prop.reachMargin", "Set reachMargin on a virtualized list"),
         ("value.prop.keepMounted", "Set `keep-mounted` on a virtualized list"),

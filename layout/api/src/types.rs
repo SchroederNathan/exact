@@ -573,7 +573,7 @@ pub struct SubtreeHints {
     /// Count of nodes in this subtree whose inline intrinsic size can depend on block constraints.
     pub intrinsic_depends_on_block: u32,
     /// Purely node-local firewall flags (never summed across children in `replace`), and in the
-    /// bits above them the `held_width` in layout units.
+    /// bits above them the `held_width`.
     pub node_flags: u32,
 }
 const _: () = assert!(core::mem::size_of::<SubtreeDeps>() <= 32);
@@ -603,8 +603,19 @@ impl SubtreeHints {
     /// `BoxStyle::is_wrapper` holds. Read by `NodeInfo::is_wrapper`.
     pub(crate) const NODE_WRAPPER: u32 = 1 << 7;
 
+    /// Each side of the padding is `0px`, and no side has a border.
+    pub(crate) const NODE_NO_EDGES: u32 = 1 << 8;
+    /// Each side of the margin is `0px`.
+    pub(crate) const NODE_NO_MARGIN: u32 = 1 << 9;
+
+    /// The flags that hold of a measured box, too.
+    pub(crate) const OF_MEASURED: u32 =
+        Self::NODE_PLAIN_ITEM | Self::NODE_NO_EDGES | Self::NODE_NO_MARGIN;
+
     /// How many bits of `node_flags` are flags.
-    const FLAGS: u32 = 8;
+    const FLAGS: u32 = 10;
+    /// The bits above it hold quarters of a px, for a width that is too large in layout units.
+    const HELD_QUARTERS: u32 = 1 << Self::FLAGS;
 
     /// Conservative default-deny summary for trees or synthetic nodes that do not track hints.
     pub const UNPROVEN: Self = Self {
@@ -618,15 +629,27 @@ impl SubtreeHints {
     /// its layout is the same in both.
     #[inline(always)]
     pub fn held_width(&self) -> Option<LayoutUnit> {
-        let units = self.node_flags >> Self::FLAGS;
-        (units != 0).then_some(LayoutUnit::from_raw(units as i32))
+        let held = self.node_flags >> (Self::FLAGS + 1);
+        (held != 0).then(|| {
+            let quarters = self.node_flags & Self::HELD_QUARTERS != 0;
+            LayoutUnit::from_raw((held << (4 * u32::from(quarters))) as i32)
+        })
     }
 
-    /// The bits of `held_width`. None for a width that they do not hold.
+    /// The bits of `held_width`. None for a width that they do not hold: one of 524,288 px or
+    /// more, or one of 32,768 px or more that is no whole number of quarters.
     pub(crate) fn hold(width: LayoutUnit) -> u32 {
         let units = u32::try_from(width.raw()).unwrap_or(0);
-        let bits = units.checked_mul(1 << Self::FLAGS).unwrap_or(0);
-        bits | u32::from(bits != 0) * Self::NODE_PX_INLINE
+        let large = units >> (31 - Self::FLAGS) != 0;
+        let (held, unit) = if large && units.is_multiple_of(16) {
+            (units / 16, Self::HELD_QUARTERS)
+        } else {
+            (units, 0)
+        };
+        match held.checked_mul(2 << Self::FLAGS) {
+            None | Some(0) => 0,
+            Some(bits) => bits | unit | Self::NODE_PX_INLINE,
+        }
     }
 
     /// Takes the `held_width` away, as for a question that leaves out the greatest width.

@@ -88,6 +88,11 @@ impl CompileMode {
         }
     }
 
+    /// The platform whose steps a test runs: the web without a target, as `exactPage()` says.
+    pub fn runs_as(self) -> &'static str {
+        self.platform().unwrap_or("web")
+    }
+
     pub(crate) fn is_verification(self) -> bool {
         matches!(self, Self::Verification | Self::VerificationFor(_))
     }
@@ -297,7 +302,8 @@ pub fn start_replay(
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
-    let tests = contract::app_tests(source, &entry(app)).map_err(|error| error.to_string())?;
+    let tests = contract::app_tests(source, &entry(app), mode.runs_as())
+        .map_err(|error| error.to_string())?;
     check_calls(&tests, app, mode, None)?;
     Ok(tests)
 }
@@ -438,6 +444,18 @@ pub(crate) fn undeclared_call(
                 ));
             }
         }
+        // The app asks a source with a URL over HTTP. The plan writes `api.source` as `api__source`,
+        // and a step may leave out the name of the `api`.
+        let own = |source| (plan.str(plan.source(source).name)).replacen("__", ".", 1);
+        let end = format!(".{name}");
+        if let Some(f) = (plan.fetches.iter()).find(|f| format!(".{}", own(f.source)).ends_with(&end)) {
+            let verb = statement.replace("call", "fetch");
+            let method = format!(" method {}", plan.str(f.method));
+            let method = method.repeat(usize::from(verb != "fail fetch"));
+            let reply = " with 200 {}".repeat(usize::from(verb == "answer fetch"));
+            let why = format!("`{}` is a request to a URL. Write `{verb} {:?}{method}{reply}`.", own(f.source), plan.str(f.url));
+            return Some((step.span(), why));
+        }
         let exported = |name: &String| {
             let mut names = renamed.iter().filter(|(_, planned)| *planned == name);
             names
@@ -576,6 +594,9 @@ impl Case {
         let plan = match app {
             AppPlan::Ordinary(plan, map) => {
                 table.prepare_streams(plan, map)?;
+                if matches!(platform, Some("ios" | "macos" | "android")) {
+                    table.presents = contract::presenting_sources(plan, map);
+                }
                 plan
             }
             AppPlan::Collection(app) => app.plan(),
@@ -910,6 +931,24 @@ fn drive(
             let node = require(target, "view")?;
             Event::View(emit::mounted(client, node, target, event, payload)??)
         }
+        Step::Capture {
+            id,
+            path,
+            clip,
+            width,
+            height,
+            error,
+            message,
+            ..
+        } => Event::Capture(Box::new(exact_engine_api::CaptureReply {
+            id: id.clone(),
+            path: path.clone(),
+            clip: *clip,
+            width: *width,
+            height: *height,
+            error: error.clone(),
+            message: message.clone(),
+        })),
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" => return settle(client),
         Step::Clock { arg, span } if arg == "settle" => {

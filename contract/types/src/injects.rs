@@ -439,14 +439,19 @@ fn check_inject_use<'a>(
             )?;
         }
         if !can_unify(want, got) {
-            return err(
-                "type-provide",
-                format!(
-                    "the provided `{}` is `{got}`, but `{name}` injects `{want}`",
-                    inject.name
-                ),
-                binding.span,
+            let mut message = format!(
+                "the provided `{}` is `{got}`, but `{name}` injects `{want}`",
+                inject.name
             );
+            if let (Ty::BoundedList(a, most), Ty::List(b) | Ty::BoundedList(b, _)) = (want, got) {
+                if can_unify(a, b) {
+                    message += &format!(
+                        ". Provide at most {most} values, as in `{} = list.slice(0, {most})`",
+                        inject.name
+                    );
+                }
+            }
+            return err("type-provide", message, binding.span);
         }
     }
     if depth >= 32 {

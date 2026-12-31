@@ -1,0 +1,15 @@
+forma shop
+
+theme
+  paper = light-dark(#ffffff, #1c1b19)
+  ink = light-dark(#1c1b19, #f8f6f2)
+  copy = light-dark(#3d3a35, #e6e1d9)
+  muted = light-dark(#6e6a63, #bdb8ae)
+  sale = light-dark(#b4361e, #ff967a)
+  surface = light-dark(#f4f1ec, #2c2a27)
+  divider = light-dark(#e6e1d9, #49453f)
+  skeleton = light-dark(#ede9e3, #393631)
+  photo.scrim = #1c1b19b8  scheme=fixed
+  photo.label = #ffffff  scheme=fixed
+  photo.dot = #1c1b19  scheme=fixed
+  photo.dim = #1c1b1940  scheme=fixed

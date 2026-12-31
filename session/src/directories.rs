@@ -17,9 +17,11 @@ pub(super) fn socket_at(dir: &Path) -> PathBuf {
     std::env::temp_dir().join(format!("exact-sock-{name:016x}"))
 }
 
-/// The session's id for an app directory: one per app and worktree.
+/// The session's id for an app directory: one per app, variant and worktree.
 pub fn id(app: &Path) -> io::Result<String> {
-    let id = digest(0, app.canonicalize()?.as_os_str().as_encoded_bytes()) as u32;
+    let app = app.canonicalize()?.into_os_string().into_encoded_bytes();
+    let variant = contract::variant().map(|name| format!("\0{name}"));
+    let id = digest(0, &[app, variant.unwrap_or_default().into_bytes()].concat()) as u32;
     Ok(format!("{id:08x}"))
 }
 

@@ -144,16 +144,16 @@ final class AppRouteSheets {
   }
 
   // AppKit keeps the closing sheet in the input path until its completion runs.
-  @MainActor func holdFocus(_ host: SessionView, _ id: UInt32, selectAll: Bool) -> Bool {
+  @MainActor func holdFocus(_ host: SessionView, _ id: UInt32, kind: UInt32) -> Bool {
     guard let ending, let presenter = ending.presenter, host.views[id]?.window === presenter,
       let node = host.snapshot?.node(id)
     else { return false }
-    if selectAll {
+    if kind == 60 {
       // selectText supersedes earlier ranges in the same dismissal.
       for apply in ending.selections { apply(host, nil) }
       ending.selections.removeAll()
     }
-    ending.request = (id, node.generation, selectAll)
+    ending.request = (id, node.generation, kind)
     ending.responder = presenter.firstResponder
     return true
   }
@@ -189,7 +189,9 @@ final class AppRouteSheets {
       host.views[request.id]?.window === presenter
     {
       let accepted: Bool
-      if request.selectAll {
+      if request.kind == 103 {
+        accepted = macOpenEditorFind(host, request.id)
+      } else if request.kind == 60 {
         selectMacFieldText(host, request.id)
         accepted = host.activeFocusedMacNodeId() == request.id
       } else {
@@ -233,7 +235,7 @@ final class MacRouteSheet: NSWindow {
   private(set) weak var presenter: NSWindow?
   fileprivate(set) weak var previous: NSView?
   fileprivate weak var responder: NSResponder?
-  fileprivate var request: (id: UInt32, generation: UInt32, selectAll: Bool)?
+  fileprivate var request: (id: UInt32, generation: UInt32, kind: UInt32)?
   fileprivate var selections: [(SessionView, UInt32?) -> Void] = []
   var route: UInt32? { pages.last?.node }
   private(set) var pushed = false

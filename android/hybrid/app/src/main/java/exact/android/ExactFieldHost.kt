@@ -323,7 +323,7 @@ internal class ExactFieldHost(
             if (FIELD_COMPOSITION) binding?.sampleComposition()
             if (!inImeBatchEdit) onCompositionChanged?.invoke()
             // Kotlin leaves the call out of a plain host only when the constant stands alone.
-            if (MARKDOWN_FIELD) if (!inImeBatchEdit) binding?.batchEnded()
+            if (FIELD_TOOLBAR) if (!inImeBatchEdit) binding?.batchEnded()
         }
 
         private fun composes() {
@@ -1268,7 +1268,7 @@ internal class ExactFieldHost(
         } else null
         binding.suppressWatch = true
         try {
-            if (MARKDOWN_FIELD) edit.resetMarkdownHistory()
+            if (FIELD_TOOLBAR) edit.resetToolbarHistory()
             edit.keepTallLines {
                 if (selection == null || !edit.replaceText(value, selection)) edit.setText(value)
             }
@@ -1355,7 +1355,7 @@ internal class ExactFieldHost(
         clearPredictiveBackTransform()
         savedFocusByScope.clear()
         if (DISCLOSURES) dropClosed(all = true)
-        if (MARKDOWN_FIELD) dropCommands()
+        if (FIELD_TOOLBAR) dropCommands()
         retireExcept(emptySet(), 0, promptOnly = true)
     }
 
@@ -1384,7 +1384,7 @@ internal class ExactFieldHost(
                     ?.hideSoftInputFromWindow(edit.windowToken, 0)
             }
             edit.pendingWindowFocus = null
-            if (MARKDOWN_FIELD) binding.batchEnded()
+            if (FIELD_TOOLBAR) binding.batchEnded()
             edit.binding = null
             edit.onCompositionChanged = null
             if (binding.isSecure) {

@@ -329,6 +329,11 @@ impl StyleSite {
         style.finish_typography(parent, kind)?;
         #[cfg(any(exact_grouped_labels, not(exact_core_product)))]
         style.finish_section_font(kind);
+        #[cfg(exact_font_leading)]
+        style
+            .text
+            .start
+            .resolve_leading(body, style.text.face.family);
         #[cfg(exact_decoration_ink)]
         style.resolve_line_inks(parent, |calculation, size| {
             let (insets, pane) = environment?;

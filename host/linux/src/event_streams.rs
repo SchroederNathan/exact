@@ -11,7 +11,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "socket-streams")]
-mod socket;
+pub(crate) mod socket;
 
 /// The most that the engine reads in one turn of the host, so that a burst leaves room for input.
 const PIECE: usize = 1024;
@@ -106,14 +106,8 @@ impl Connections {
                 idle_ms,
                 wait_ms,
             } if socket::takes(&url) => {
-                let request = socket::Request {
-                    id,
-                    url,
-                    headers,
-                    idle: Duration::from_millis(idle_ms.into()),
-                    wait: Duration::from_millis(wait_ms.into()),
-                };
-                match socket::Socket::open(request, mailbox, self.interrupt) {
+                let times = [idle_ms, wait_ms].map(|ms| Duration::from_millis(ms.into()));
+                match socket::stream(id, url, headers, times.into(), mailbox, self.interrupt) {
                     Ok(socket) => drop(self.sockets.insert(id, socket)),
                     Err(e) => mailbox.put(Mail::Streamed(id, Heard::Failed(e.to_string()))),
                 }
@@ -169,7 +163,7 @@ impl Connections {
             #[cfg(feature = "socket-streams")]
             StreamCommand::Send(id, text) => {
                 if let Some(socket) = self.sockets.get(&id) {
-                    socket.send(text);
+                    socket.send(socket::Message::Text(text));
                 }
             }
         }

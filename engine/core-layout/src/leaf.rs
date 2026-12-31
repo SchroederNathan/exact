@@ -6,8 +6,9 @@ use alloc::{boxed::Box, format, string::String};
 use core::cell::{Cell, RefCell};
 use exact_core::{
     layout_seam::{
-        font_size, form_control_size, native_button_size, FontSize, LayoutDriver, LayoutKind,
-        MeasureFont, Measurement, OwnedTextRun, TextSource, BUTTON_SUBTITLES, SIZING_TITLES,
+        collapses, font_size, form_control_size, native_button_size, FontSize, LayoutDriver,
+        LayoutKind, MeasureFont, Measurement, OwnedTextRun, TextSource, BUTTON_SUBTITLES,
+        SIZING_TITLES,
     },
     style_ir::{ComputedStyle, TypographyRows},
     CoreFault, SlotId,
@@ -43,6 +44,12 @@ pub(crate) fn has_custom_caption_style(style: &ComputedStyle) -> bool {
     if style.text.face.numeric & 6 != 0 {
         return true;
     }
+    // Layout reads these only with UIKit's button metrics; a test asks without them.
+    let written = if cfg!(exact_button_metrics) {
+        ComputedStyle::authored
+    } else {
+        ComputedStyle::written
+    };
     [
         P::FONT_SIZE,
         P::WEIGHT,
@@ -56,7 +63,7 @@ pub(crate) fn has_custom_caption_style(style: &ComputedStyle) -> bool {
         P::TEXT_ALIGN,
     ]
     .iter()
-    .any(|&p| style.written(p))
+    .any(|&p| written(style, p))
 }
 
 #[test]
@@ -654,7 +661,7 @@ impl super::NodeMeta {
 
 impl super::CoreLayoutDriver {
     #[cfg(any(exact_text_fit, not(exact_core_product), exact_geometry_observers))]
-    fn content_room(&self, key: NodeKey) -> Option<[LayoutUnit; 2]> {
+    pub(crate) fn content_room(&self, key: NodeKey) -> Option<[LayoutUnit; 2]> {
         let fragment = self.job.accepted_fragment(key)?;
         Some(self.job.arena().with(fragment, |f| {
             let (p, b) = (&f.padding, &f.border);
@@ -704,6 +711,29 @@ impl super::CoreLayoutDriver {
                 kind,
                 Button | Progress | ProgressBar | Image | Svg | WebView | Video | NativeView
             )
+    }
+
+    /// What measures a box, if it has anything to measure. A text without words is an empty box:
+    /// it has no line, and margins collapse through it (CSS 2.2 §8.3.1).
+    pub(crate) fn leaf_of(
+        &self,
+        id: SlotId,
+        kind: LayoutKind,
+        style: &ComputedStyle,
+        text: &DriverText,
+        markdown: bool,
+    ) -> Option<Rc<dyn MeasureLeaf>> {
+        let empty = matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
+            && match self.text_runs.get(&id) {
+                // Padding or a border beside a run keeps its line (CSS 2.2 §9.4.2).
+                Some(runs) => {
+                    (runs.iter()).all(|r| r.room == [0.; 2] && collapses(&r.text, r.whitespace))
+                }
+                None => {
+                    text.trim_ascii().is_empty() && collapses(text, style.typography().whitespace)
+                }
+            };
+        (!empty).then(|| self.make_leaf(id, kind, style, text, markdown))
     }
 
     pub(crate) fn make_leaf(
@@ -818,6 +848,13 @@ impl super::CoreLayoutDriver {
             } else {
                 (kind, text, reservation)
             };
+        let measurer = &self.measurer;
+        #[cfg(exact_text_fit)]
+        let measurer = style
+            .text_fit()
+            .and(self.inline.as_ref())
+            .and_then(|inline| inline.fits_by.as_ref())
+            .unwrap_or(measurer);
         let mut leaf = CoreLeaf::with_natural(
             measured_kind,
             text,
@@ -825,7 +862,7 @@ impl super::CoreLayoutDriver {
             font,
             natural,
             None,
-            self.measurer.clone(),
+            measurer.clone(),
             self.asked.clone(),
         );
         #[cfg(all(exact_button_metrics, exact_select_control))]
@@ -897,8 +934,8 @@ impl super::CoreLayoutDriver {
     pub(crate) fn refresh_leaf(&mut self, id: SlotId, key: NodeKey) {
         self.save_meta(id);
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
-        let leaf = self.make_leaf(id, meta.kind, &meta.style, &meta.text, meta.markdown);
-        self.job.txn_set_leaf(key, Some(leaf));
+        let leaf = self.leaf_of(id, meta.kind, &meta.style, &meta.text, meta.markdown);
+        self.job.txn_set_leaf(key, leaf);
         let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
         meta.leaf_stale = false;
         self.releafed.push(id);
@@ -1069,7 +1106,7 @@ impl super::CoreLayoutDriver {
             let key = meta.key.ok_or(CoreFault::StaleSlot)?;
             Some((
                 key,
-                self.make_leaf(id, meta.kind, &meta.style, &changed, meta.markdown),
+                self.leaf_of(id, meta.kind, &meta.style, &changed, meta.markdown),
             ))
         } else {
             None
@@ -1090,7 +1127,7 @@ impl super::CoreLayoutDriver {
         }
         meta.text = changed;
         if let Some((key, leaf)) = leaf {
-            self.job.txn_set_leaf(key, Some(leaf));
+            self.job.txn_set_leaf(key, leaf);
             meta.leaf_stale = false;
             self.releafed.push(id);
         } else if fixed_text {

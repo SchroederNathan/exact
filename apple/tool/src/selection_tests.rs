@@ -640,6 +640,10 @@ fn display_none_on_a_container_selects_hidden_projection() {
             "column display=(off ? \"none\" : \"flex\"):\n      text \"Leaf\"",
             true,
         ),
+        (
+            "view -exact-view-that-fits=\"horizontal\":\n      text \"Leaf\"\n      text \"L\"",
+            true,
+        ),
     ] {
         let source = format!("component App:\n  state off = false\n  view:\n    {body}\n");
         let plan = contract::compile(&source).unwrap();

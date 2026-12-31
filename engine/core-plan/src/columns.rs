@@ -52,6 +52,9 @@ pub struct ColumnLink {
     /// Every node carries the `visibility` that it declares.
     #[cfg(any(not(exact_core_product), exact_canvas_visibility))]
     pub visibility: bool,
+    /// Publish hidden nodes as empty boxes while keeping independently visible children.
+    #[cfg(any(not(exact_core_product), exact_canvas_visibility))]
+    pub project_visibility: bool,
 }
 
 impl ColumnLink {
@@ -59,6 +62,13 @@ impl ColumnLink {
         #[cfg(not(exact_core_product))]
         return self.authored;
         #[cfg(exact_core_product)]
+        false
+    }
+
+    pub fn projects_visibility(&self) -> bool {
+        #[cfg(any(not(exact_core_product), exact_canvas_visibility))]
+        return self.project_visibility;
+        #[cfg(all(exact_core_product, not(exact_canvas_visibility)))]
         false
     }
 
@@ -101,6 +111,8 @@ pub const COLUMNS: ColumnLink = ColumnLink {
     authored: false,
     #[cfg(any(not(exact_core_product), exact_canvas_visibility))]
     visibility: false,
+    #[cfg(any(not(exact_core_product), exact_canvas_visibility))]
+    project_visibility: false,
     kind: if cfg!(exact_confirm_leave)
         || support::FIELD_PAINT
         || support::INLINE_ATOMS
@@ -467,7 +479,7 @@ pub fn needs_columns(p: &Plan) -> bool {
 }
 
 fn authored_columns(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| {
+    p.bindings.unique_iter().any(|b| {
         rule_of(&b, Some(&COLUMNS))
             .is_some_and(|r| r.column() || crate::theme::dynamic_text_input_type(p, &b))
     })
@@ -563,6 +575,14 @@ impl ColumnLink {
                 }
                 result
             },
+            ..self.with_visibility()
+        }
+    }
+
+    pub const fn with_apple_visibility(self) -> Self {
+        Self {
+            #[cfg(any(not(exact_core_product), exact_canvas_visibility))]
+            project_visibility: true,
             ..self.with_visibility()
         }
     }

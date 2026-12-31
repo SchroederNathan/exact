@@ -1,20 +1,13 @@
 //! The panel link's passes at boot (LLP 1190 C4).
 use crate::*;
 
-/// The family's recipe with `tabs` tabs, its tablist in order or reversed, with or without
-/// `aria-selected`.
-#[cfg(debug_assertions)]
-fn plan(tabs: usize, reversed: bool, selected: bool) -> exact_plan::Plan {
-    contract::compile(&source(tabs, reversed, selected)).unwrap()
-}
-
 #[cfg(debug_assertions)]
 fn source(tabs: usize, reversed: bool, selected: bool) -> String {
     document(
         tabs,
         reversed,
         selected,
-        "              text `Panel ${entry.name}`\n",
+        "              text `Panel ${entry.name}` testId=tab.name\n",
     )
 }
 
@@ -45,40 +38,38 @@ fn document(tabs: usize, reversed: bool, selected: bool, content: &str) -> Strin
     s
 }
 
-/// The passes of the boot's whole render, and the panels it leaves waiting.
+/// Count passes on the ordinary router loop and on a list of the same tabs kept by row.
+/// Only the latter records the waiting panels and the pass count in the retained rows.
 #[cfg(debug_assertions)]
-fn boot_passes(p: &exact_plan::Plan) -> String {
-    let links = Links {
-        regions: Some(TAB_REGIONS),
-        columns: Some(&TAB_COLUMNS),
-        ..DYNAMIC
-    };
-    let s = boot_selected(p, 7, Default::default(), "/", 0., links).unwrap();
-    let retained = s.retained();
-    let line = retained.lines().find(|l| l.starts_with("panels waiting"));
-    line.unwrap_or_else(|| panic!("{retained}")).to_owned()
+fn check_boot(source: &str, tabs: usize, reversed: bool) {
+    let passes = if reversed { tabs + 1 } else { 2 };
+    let opened = if reversed { tabs } else { 1 };
+    let waiting: Vec<_> = (opened..tabs).map(|t| format!("/0:4:s:t{t}/0")).collect();
+    let kept = source.replace("in nav.tabs", "in nav.tabs.slice(0)");
+    for (source, rows) in [(source, false), (kept.as_str(), true)] {
+        let s = panel_windows(&contract::compile(source).unwrap());
+        assert_eq!(s.keeps_rows(), Some(rows));
+        for t in 0..tabs {
+            assert_eq!(s.target(&format!("t{t}")).is_some(), t < opened, "{source}");
+        }
+        if rows {
+            let line = format!("panels waiting {waiting:?} whole in {passes} passes");
+            assert!(s.retained().lines().any(|l| l == line), "{}", s.retained());
+        } else {
+            let tabbed = s.region_program().downcast_ref::<super::Tabbed>().unwrap();
+            assert_eq!(tabbed.passes.get(), passes, "{source}");
+        }
+    }
 }
 
-/// Opened on the first route, a tablist with `aria-selected` makes the first panel in one
-/// pass and a second finds it holds the route. A reversed one without makes the panels in
-/// tab order, the last first, until the first holds it: one pass for each panel made and
-/// one, never more than the panels and one, each checked before it renders.
+/// With a selection, only the first panel opens. Without one, a reversed tablist opens
+/// panels in order until the last one holds the route. One final pass verifies the choice.
 #[test]
 #[cfg(debug_assertions)]
 fn a_boot_renders_once_for_each_panel_it_makes_and_once_more() {
     for tabs in [2, 3, 5] {
-        let waiting: Vec<String> = (1..tabs).map(|t| format!("\"/0:4:s:t{t}/0\"")).collect();
-        let selected = boot_passes(&plan(tabs, false, true));
-        assert_eq!(
-            selected,
-            format!("panels waiting [{}] whole in 2 passes", waiting.join(", "))
-        );
-        let reversed = boot_passes(&plan(tabs, true, false));
-        assert_eq!(
-            reversed,
-            format!("panels waiting [] whole in {} passes", tabs + 1)
-        );
-        println!("{tabs} tabs: {selected}; reversed, unselected: {reversed}");
+        check_boot(&source(tabs, false, true), tabs, false);
+        check_boot(&source(tabs, true, false), tabs, true);
     }
 }
 
@@ -107,7 +98,25 @@ fn a_panel_no_tab_names_opens_beside_the_one_its_root_chooses() {
         "        if true\n",
         "        if true\n          button height=24 aria-controls=\"panel-b\" aria-selected=true aria-label=\"Go\"\n",
     );
-    for source in [source, &shortcut] {
+    let nested = shortcut.replace(
+        "          button height=24 aria-controls",
+        "          column role=\"note\"\n            text \"Choices\"\n            button height=24 aria-controls",
+    );
+    #[cfg(debug_assertions)]
+    {
+        let visits = |width| {
+            let extra =
+                "          column\n".to_owned() + &"            text \"Extra\"\n".repeat(width);
+            let wide = nested.replace("          column role", &(extra + "          column role"));
+            let s = panel_windows(&contract::compile(&wide).unwrap());
+            let tabbed = s.region_program().downcast_ref::<super::Tabbed>().unwrap();
+            tabbed.visits.get()
+        };
+        let narrow = visits(1);
+        assert!(narrow > 0);
+        assert_eq!(narrow, visits(64));
+    }
+    for source in [source, &shortcut, &nested] {
         let s = panel_windows(&contract::compile(source).unwrap());
         let open = ["first", "a", "b", "last"].map(|n| s.target(&format!("body-{n}")).is_some());
         assert_eq!(open, [true, false, true, true], "{source}");
@@ -124,10 +133,9 @@ fn a_panel_arm_may_declare_a_row_with_no_unit() {
         "contain-intrinsic-height=\"auto 36px\"",
     ] {
         let panel = format!("role=\"tabpanel\" {row}");
-        let source = source(2, false, true).replace("role=\"tabpanel\"", &panel);
-        assert!(source.contains(row));
-        let passes = boot_passes(&contract::compile(&source).unwrap());
-        assert_eq!(passes, boot_passes(&plan(2, false, true)), "{row}");
+        let declared = source(2, false, true).replace("role=\"tabpanel\"", &panel);
+        assert!(declared.contains(row));
+        check_boot(&declared, 2, false);
     }
 }
 
@@ -1092,4 +1100,42 @@ fn scroll_then_pick_rekeyed(seed: bool) -> [bool; 2] {
     cold.report_window(port, 1_200.).unwrap();
     assert_eq!(bodies(&cold), [true, true]);
     bodies(&s)
+}
+
+/// After the first edit, changing a label keeps the addresses of all the
+/// panel rows. The other panels still wait until the tab selection changes.
+#[test]
+fn editing_one_label_keeps_the_other_tab_rows() {
+    let edits = |n| {
+        let source = r#"component App:
+  state selected = 0
+  state label = "a"
+  action pick:
+    selected = 1
+  action edit:
+    label = label == "a" ? "b" : "a"
+  view:
+    main navigationKey=`${selected}` navigationBack="back":
+      column role="tablist":
+        for i in range(N) key=i:
+          button role="tab" aria-controls=`p${i}` aria-selected=(selected == i) aria-label="Choose" height=24
+          column role="tabpanel" id=`p${i}` position="static":
+            view navigationKey=`${i}` testId=`body-${i}` height=24
+          text (i == 3 ? label : "other") testId=`row-${i}`
+"#
+        .replace("range(N)", &format!("range({n})"));
+        let plan = contract::compile(&source).unwrap();
+        let mut s = panel_windows(&plan);
+        let row = s.target("row-3").unwrap();
+        let edit = exact_plan::ActionsId(1);
+        s.action(edit, &[]).unwrap();
+        assert_eq!(s.reader().get(row).unwrap().text.try_string().unwrap(), "b");
+        let count = state::work_tests::allocations(|| s.action(edit, &[]).unwrap());
+        assert_eq!(s.reader().get(row).unwrap().text.try_string().unwrap(), "a");
+        assert!(s.target("body-1").is_none());
+        s.action(exact_plan::ActionsId(0), &[]).unwrap();
+        assert!(s.target("body-1").is_some());
+        count
+    };
+    assert_eq!(edits(128), edits(512));
 }

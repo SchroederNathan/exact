@@ -1,5 +1,6 @@
 check = "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --exact painted_repairs::painted_back_transition::a_photo_flies_between_its_two_places_with_the_page"
-exclusive = ["simulator"]
+builds = "Compile the generated core links of each app in its product directory."
+exclusive = ["simulator", "build:apple-session"]
 
 hourly_seconds = 84.0
 

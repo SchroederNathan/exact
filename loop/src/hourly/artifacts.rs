@@ -675,7 +675,13 @@ owns_output() {
  # An override inside an owned directory keeps this row's writes isolated.
  case "$resolved" in "$private_root"*) return 0;; esac
  [ "$resolved" = "${carrier_output-}" ] && return 0
- case "$resolved" in */rust-core/*) owns_session_product "$resolved" && return 0;; esac
+ case "$resolved" in
+  */app-code/*/cargo/|*/rust-core/*|*/rust-core-*/*) owns_session_product "$resolved" && return 0;;
+ esac
+ # The builder of compiled app code holds a lock on each app's folder here.
+ case "$resolved" in "$guard_root/target/app-code-check/"?*/cargo/) return 0;; esac
+ # Outside the checkout an app belongs to the test that wrote it.
+ case "$resolved" in "$guard_root/"*) ;; */.exact/*app-code*/cargo/) return 0;; esac
  [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1
  case "$resolved" in
   "$guard_root/target/skelios/"?*|"$guard_root/target/carrier/host/"*|\
@@ -888,7 +894,7 @@ effective_wrapper() {
   else
    case "$value" in
     build.rustc-wrapper=*) device=1; wrapper=$value;;
-    build.build-dir=*|build.rustflags=*|'build.fingerprint="content"') ;;
+    build.build-dir=*|build.rustflags=*|'build.fingerprint="content"'|'build.dep-info-basedir="/dev/null"') ;;
     *) if config_names_build "$value"; then device=1; wrapper=; fi;;
    esac
   fi
@@ -954,11 +960,13 @@ check_private_config() {
   env.EXACT_CORE_LINKS.value=*)
    links=$(literal_config_path "$1") && [ "${links##*/}" = core-links.rs ] &&
     [ ! -L "$links" ] && product=$(resolve_output "${links%/*}") && owns_session_product "$product";;
-  env.EXACT_CORE_LINKS.force=true) [ "${EXACT_HOURLY_APPLE_SESSION-}" = 1 ];;
+  env.EXACT_CORE_LINKS.force=true|env.EXACT_DATA_ACTOR.value=*|env.EXACT_DATA_ACTOR.force=true|\
+  env.EXACT_EVENT_STREAMS.value=*|env.EXACT_EVENT_STREAMS.force=true)
+   [ "${EXACT_HOURLY_APPLE_SESSION-}" = 1 ];;
   env.EXACT_ANDROID_PLAN.value=*|env.EXACT_ANDROID_PLAN.force=true|env.EXACT_ANDROID_PLAN.relative=false)
    [ "${EXACT_HOURLY_DEVICE_RECIPE-}" = 1 ];;
   build.rustflags=*) can_set_rustflags;;
-  'build.fingerprint="content"') ;;
+  'build.fingerprint="content"'|'build.dep-info-basedir="/dev/null"') ;;
   *) return 1;;
  esac
 }
@@ -1022,7 +1030,7 @@ record_config_output() {
    else
     require_own_config_check
    fi;;
-  build.rustflags=*|'build.fingerprint="content"') ;;
+  build.rustflags=*|'build.fingerprint="content"'|'build.dep-info-basedir="/dev/null"') ;;
   build.rustc-wrapper=*)
    if directory=$(wrapper_snapshot_directory "$1"); then
     record_checkout_path "$directory"

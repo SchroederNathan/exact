@@ -113,3 +113,15 @@ session_jni!(Java_exact_android_AppCodeNative_wake(
 ) -> JBoolean, fallback(0) {
     u8::from(session.wake_app_libraries(now_ms.max(0) as u64))
 });
+
+session_jni!(Java_exact_android_AppCodeNative_wakeFrame(
+    _env, session: &mut Session, now_ms: JLong,
+) -> JBoolean, fallback(0) {
+    u8::from(session.wake_app_libraries_frame(now_ms.max(0) as u64))
+});
+
+session_jni!(Java_exact_android_AppCodeNative_hasPendingLatest(
+    _env, session: &mut Session,
+) -> JBoolean, fallback(0) {
+    u8::from(session.has_pending_latest_streams())
+});

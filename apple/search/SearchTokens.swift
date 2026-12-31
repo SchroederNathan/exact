@@ -30,7 +30,7 @@ extension TextInputView {
   guard let field = siblings.lazy.compactMap({ host.views[$0] as? UISearchTextField }).first,
     !nativeSearchField(field)
   else { return }
-  _ = syncSearchTokens(host, field, scene, owner)
+  syncSearchTokens(host, field, scene, owner)
 }
 
 @MainActor func retireSearchTokens(_ input: UITextField) {
@@ -43,13 +43,17 @@ extension TextInputView {
   field.allowsDeletingTokens = true
 }
 
+func isTokenSelect(_ scene: Snapshot, _ id: UInt32) -> Bool {
+  scene.hasSearchTokens(id)
+}
+
 @MainActor func syncSearchTokens(
   _ host: SessionView, _ field: UISearchTextField, _ scene: Snapshot, _ id: UInt32?
-) -> Bool {
+) {
   let previous = objc_getAssociatedObject(field, SearchTokens.key) as? SearchTokens
   guard let id, scene.hasSearchTokens(id), let node = scene.node(id) else {
     if previous != nil { retireSearchTokens(field) }
-    return false
+    return
   }
   let binding = (id, node.generation)
   let tokens: SearchTokens
@@ -60,7 +64,19 @@ extension TextInputView {
     objc_setAssociatedObject(field, SearchTokens.key, tokens, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
   tokens.apply()
-  return true
+}
+
+@MainActor func searchTokensBound(_ field: UITextField) -> Bool {
+  objc_getAssociatedObject(field, SearchTokens.key) != nil
+}
+
+@MainActor func addSearchToken(
+  _ field: UITextField, _ id: UInt32, _ generation: UInt32, _ key: [UInt8]
+) -> Bool {
+  guard let tokens = objc_getAssociatedObject(field, SearchTokens.key) as? SearchTokens,
+    tokens.binding == (id, generation)
+  else { return false }
+  return tokens.insert(key)
 }
 
 @MainActor private final class SearchTokens: NSObject {
@@ -130,6 +146,15 @@ extension TextInputView {
     }
   }
 
+  func insert(_ key: [UInt8]) -> Bool {
+    guard pending == 0, let scene, let host,
+      scene.acceptsTarget(binding.0, generation: binding.1)
+    else { return false }
+    let options = scene.searchFilters(binding.0)
+    guard options.contains(where: { $0.key == key && !$0.selected }) else { return false }
+    return propose(options.filter { $0.selected || $0.key == key }, host)
+  }
+
   @objc private func changed() {
     guard let field, let host, let scene else { return }
     let values = keys(field)
@@ -146,6 +171,11 @@ extension TextInputView {
       next = options.filter { changed.contains($0.key) ? selected.contains($0.key) : $0.selected }
     }
     shown = visible
+    propose(next, host)
+  }
+
+  @discardableResult
+  private func propose(_ next: [SearchFilter], _ host: SessionView) -> Bool {
     pending += 1
     let finish = { [weak self] (_: Bool) in
       guard let self else { return }
@@ -153,8 +183,8 @@ extension TextInputView {
       self.apply()
     }
     let wire = next.map { $0.value + "\0" }.joined()
-    if !host.deliverSelectValue(binding.0, wire, completion: finish) {
-      finish(false)
-    }
+    let sent = host.deliverSelectValue(binding.0, wire, completion: finish)
+    if !sent { finish(false) }
+    return sent
   }
 }

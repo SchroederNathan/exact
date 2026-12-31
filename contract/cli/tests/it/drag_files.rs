@@ -113,3 +113,81 @@ fn a_host_names_the_files_that_it_cannot_drag() {
         assert!(message.contains("`android` does not start drags"));
     }
 }
+
+#[test]
+fn only_apple_hosts_offer_text_with_a_file() {
+    for field in ["url", "text"] {
+        let fields = format!(r#"["assets/a.png"], {field}="https://example.org/report""#);
+        for host in ["ios", "macos"] {
+            assert!(refusals(&fields, host).is_empty());
+        }
+        for host in ["linux", "android", "web", "windows"] {
+            let errors = refusals(&fields, host);
+            assert!(
+                errors
+                    .iter()
+                    .any(|msg| msg.contains(field) && msg.contains("files")),
+                "{host}: {errors:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn saved_file_drag_requires_apple_only_when_paired() {
+    let path = Path::new("app.contract");
+    for extra in ["", ", url=\"https://example.org\"", ", text=\"Peak\""] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      link href="/" draggable=true dataTransfer=DataTransfer(files=["assets/a.png"], names=["Peak.png"]{extra}):
+        text "Report"
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Separate"):
+        text "Title"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        for host in ["macos", "ios", "linux", "android", "web", "windows"] {
+            let errors = contract::check_plan_target(&plan, host, None, path)
+                .err()
+                .unwrap_or_default();
+            let refused = errors.iter().any(|e| {
+                e.message.contains("files")
+                    && e.message.contains("url")
+                    && e.message.contains("text")
+            });
+            assert_eq!(
+                refused,
+                !extra.is_empty() && !matches!(host, "macos" | "ios"),
+                "{host} {extra}: {errors:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn linux_reports_bad_paths_alongside_linked_files() {
+    let path = Path::new("app.contract");
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(
+        path,
+        r#"component App:
+  view:
+    column:
+      link href="/" draggable=true dataTransfer=DataTransfer(files=["assets/a.png"], names=["Peak.png"], text="Peak"):
+        text "Peak"
+      link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/tmp/a.pdf"], names=["A.pdf"]):
+        text "Report"
+"#,
+    );
+    let errors = session
+        .check_target(path, Some("linux"), &mut Default::default())
+        .err()
+        .unwrap();
+    assert!(
+        errors.iter().any(|e| e.message.contains("app:/tmp/a.pdf")),
+        "{errors:?}"
+    );
+    assert!(errors.iter().any(|e| e.message.contains("with `text`")));
+}

@@ -21,6 +21,7 @@ const val KIND_FRAME = 11
 const val KIND_CHECKBOX = 12
 const val KIND_SWITCH = 13
 const val KIND_RANGE = 14
+const val KIND_SURFACE = 15
 
 const val FLAG_PRESSABLE = 1 shl 0
 const val FLAG_EDITABLE = 1 shl 1
@@ -491,6 +492,7 @@ class SceneState : SlotOwner() {
             }
         }
         val trackAx = trackAccessibilityChanges
+        val prevTransformVer = if (trackAx || (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews)) transforms.version else 0
         val touchedIds = if (trackAx) (_axTouchedIds ?: HashSet<Int>(16).also { _axTouchedIds = it }) else null
         val stateChanged = if (trackAx) (_axStateChanged ?: HashMap<Int, Int>(8).also { _axStateChanged = it }) else null
         if (trackAx) axDeltaSeq++
@@ -652,6 +654,7 @@ class SceneState : SlotOwner() {
             val oldClipY = node.clipY
             val oldClipW = node.clipW
             val oldClipH = node.clipH
+            var stickyChanged = false
             val oldInert = node.inert
             val oldChildren = node.children
             val oldText = node.text
@@ -691,6 +694,8 @@ class SceneState : SlotOwner() {
                 node.height = buf.float
                 node.scrollFlags = buf.get()
                 val geometry = node.scrollFlags.toInt()
+                stickyChanged = transforms.updateSticky(this, node)
+                if (stickyChanged) gesturesChanged = true
                 node.inert = geometry and 1 != 0
                 if (geometry and 16 != 0 && node.kind == KIND_FIELD) {
                     val previous = if (isNew) priorFields?.get(id) else oldGen.takeIf { oldKind == KIND_FIELD }
@@ -1011,7 +1016,7 @@ class SceneState : SlotOwner() {
                 }
             }
 
-            val visualChanged = isNew || scrolled ||
+            val visualChanged = isNew || scrolled || stickyChanged ||
                 (PROGRESS && node.kind == KIND_PROGRESS && ((oldFlags xor node.flags) and FLAG_AX_VALUED) != 0) ||
                 (TOGGLES && node.isToggle && ((oldFlags xor node.flags) and FLAG_AX_CHECKED) != 0) ||
                 oldKind != node.kind ||
@@ -1094,7 +1099,6 @@ class SceneState : SlotOwner() {
         tier2.applyTail(buf, this) { nid -> markEnclosingRowDirty(nid) }
         videoTailHook?.invoke(buf)
         vectorTailHook?.invoke(buf) { nid -> markEnclosingRowDirty(nid) }
-        val prevTransformVer = if (trackAx || (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews)) transforms.version else 0
         if (transforms.applyTail(buf, this)) {
             rebuildGestureAncestors()
         }
@@ -1429,6 +1433,9 @@ class SceneState : SlotOwner() {
 
     internal fun decodeStrictUtf8(bytes: ByteArray, offset: Int, len: Int): String {
         if (len == 0) return ""
+        // Much faster, but it puts U+FFFD where the bytes are malformed.
+        val text = String(bytes, offset, len, Charsets.UTF_8)
+        if ('\uFFFD' !in text) return text
         utf8Decoder.reset()
         return try {
             utf8Decoder.decode(ByteBuffer.wrap(bytes, offset, len)).toString()

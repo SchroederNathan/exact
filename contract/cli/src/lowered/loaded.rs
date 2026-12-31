@@ -46,7 +46,8 @@ pub(super) fn compile_loaded_once(
             .tests
             .iter()
             .filter(|test| test.hosts.is_empty() || test.hosts.iter().any(|h| h == host))
-            .flat_map(|test| &test.steps);
+            .flat_map(|test| &test.steps)
+            .flat_map(|step| step.flat_on(host));
         if let Some(step) =
             steps.find(|s| matches!(s, contract_syntax::Step::ScreenshotRegion { .. }))
         {
@@ -61,7 +62,7 @@ pub(super) fn compile_loaded_once(
     if let Some(target @ ("ios" | "macos" | "android" | "linux" | "web" | "windows")) = host {
         if matches!(target, "linux" | "web") || file.collections().is_empty() {
             exact_module_schema::local::bind_native_calls(&mut file, target);
-        } else if target == "ios" && file.collections().iter().all(|c| c.partition.is_none()) {
+        } else if target == "ios" {
             for module in &mut file.modules {
                 if module.package == exact_module_schema::local::calls::PACKAGE_ID {
                     exact_module_schema::local::bind_provider(module);
@@ -95,6 +96,9 @@ pub(super) fn compile_loaded_once(
         }
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
+    }
+    if sources.watch_entry {
+        sources.manifest = sources.manifest.as_ref().map(Manifest::outside_window);
     }
     let manifest = sources
         .manifest
@@ -314,15 +318,6 @@ pub(super) fn compile_loaded_once(
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
     let answers = host.or(sources.hostless.then_some("web"));
     let finish = |plan: &mut Plan, account: bool| -> Result<(), Vec<CompileError>> {
-        if manifest.json["renderer"] == "uniform"
-            && matches!(host, Some("ios" | "macos"))
-            && exact_core_plan::image_fade(plan)
-        {
-            return Err(invalid_manifest(
-                "The uniform renderer cannot show an image’s `placeholder` or `fadeDuration`. Remove `renderer` from app.json to use the platform’s image view.".into(),
-                &app_root.join("app.json"),
-            ));
-        }
         if plan.publishes_handoff() {
             if host.is_some_and(|target| target != "ios") || account {
                 return Err(invalid_manifest(
@@ -399,23 +394,6 @@ pub(super) fn compile_loaded_once(
                 })?;
             }
             let shared = exact_core_route::check_open_patterns(plan);
-            if shared == Ok(true) {
-                if let Some(why) = crate::shared_urls_refusal(plan) {
-                    let (span, message) = [true, false]
-                        .into_iter()
-                        .find_map(|captures| contract_types::routes::shared_urls(&file, captures))
-                        .map_or_else(
-                            || (routes.span, why.into()),
-                            |(span, pair)| (span, format!("{pair}. {why}.")),
-                        );
-                    let err = contract_lower::LowerError {
-                        id: "route-pattern",
-                        message,
-                        span,
-                    };
-                    return Err(vec![sources.resolve(err.into())]);
-                }
-            }
             let web = sources.allow_web_options;
             let plain = plan.route_params.is_empty() && plan.redirects.is_empty();
             let reserved = options["reserved_literals"] == true && plain;

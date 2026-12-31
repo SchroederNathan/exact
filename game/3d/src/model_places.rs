@@ -13,6 +13,7 @@ impl From<LoadRefused> for PlaceRefused {
             LoadRefused::Unreserved => Self::Unreserved,
             LoadRefused::Models(n) => Self::Models(n),
             LoadRefused::Room { what, needs, holds } => Self::Room { what, needs, holds },
+            LoadRefused::Moving => Self::Moving,
             LoadRefused::Record(why) => Self::Record {
                 code: why.code(),
                 fix: why.fix(),

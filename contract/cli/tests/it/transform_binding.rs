@@ -1372,6 +1372,7 @@ component App:
   state on = true
   view:
     column:
+      box testId="tilt" transform="perspective(800px) rotateY(-0.25turn)"
       box testId="skew" transform="skewX(-3deg) scaleY(106%)"
       box testId="order" transform="scale(2) translate(10px) rotateZ(0.25turn)"
       box testId="matrix" transform="matrix(1, 0, 0.5, 1, 0, 0)"
@@ -1392,6 +1393,7 @@ component App:
     )
     .unwrap();
     for (id, list, scale) in [
+        ("tilt", "perspective(800px) rotateY(-90deg)", 1.),
         ("skew", "skewX(-3deg) scale(1, 1.06)", 1.),
         (
             "order",

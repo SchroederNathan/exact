@@ -781,6 +781,37 @@ fn every(
     exact_core_fetch::listed(p, row, ty, body, held, |_, _| true)
 }
 
+#[test]
+fn a_route_keeps_the_fetched_list_in_each_page() {
+    let routes = "routes nav:\n  tab home \"/\"\n  tab away \"/away\"\n  notfound\n";
+    let stack = "for e in stack(nav) key=e.id
+        column
+          for item in list key=item.id
+            text item.title";
+    let tabs = format!(
+        "for t in nav.tabs key=t.name\n        {}",
+        stack.replace("stack(nav)", "t.stack").replace('\n', "\n  ")
+    );
+    for (view, region, copies) in [(stack, 1, 1), (tabs.as_str(), 2, 2)] {
+        let plan = compiled(&format!("{routes}{}", ROWS.replace("FOR", view)));
+        assert!(crate::rows_beside(&plan));
+        assert_eq!(crate::delivered_regions(&plan), [(region, 0)]);
+        let mut s = boot_plan(&plan, LINKED, DELIVERING);
+        let mut rows = base(100);
+        land(&mut s, &body(&rows));
+        rows[3].1.push('x');
+        let update = land(&mut s, &body(&rows));
+        assert_eq!(update.positions, Some(vec![3]));
+        let changed = (0..)
+            .map_while(|at| s.reader().node_at(at))
+            .filter(|n| n.text.try_string().unwrap() == rows[3].1)
+            .count();
+        assert_eq!(changed, copies);
+        #[cfg(debug_assertions)]
+        assert_eq!(update.visits, copies as u64);
+    }
+}
+
 /// A plan's regions that match at the places are its kept regions that can, and the links of
 /// its product name those and no other: where a region is named its turn reads the named
 /// places, and where it is not, no turn could. Seed: the links that name every region with a

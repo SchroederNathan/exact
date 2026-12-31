@@ -28,7 +28,7 @@ pub(super) struct Children {
     slots: [RefCell<Option<(u64, Rc<Control>)>>; LIMIT],
     /// Any number of fields share one editor in place of the slots.
     #[cfg(feature = "forms")]
-    forms: Option<super::forms::Editor>,
+    pub(super) forms: Option<super::forms::Editor>,
 }
 
 impl Children {

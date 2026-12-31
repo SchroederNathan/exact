@@ -13,6 +13,8 @@ pub(in crate::desktop) struct Mounts {
     pub(in crate::desktop) pages: std::rc::Rc<super::reader::App>,
     #[cfg(feature = "surfaces")]
     pub(in crate::desktop) surfaces: super::surface::App,
+    #[cfg(feature = "videos")]
+    pub(super) rates: super::video::Rates,
 }
 
 pub(in crate::desktop) fn plain(c: &Control) -> bool {

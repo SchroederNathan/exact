@@ -1,5 +1,6 @@
 //! The Linux update runner and publisher share the installed profile (LLP 1231.000 D30).
 use super::*;
+use crate::format::validate_update;
 use exact_delivery::{encode_hex, host::BUNDLE_JSON_LIMIT, Blob, DeliveryBootstrap, Schema};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom};
@@ -25,6 +26,14 @@ pub fn presenter(boot: &DeliveryBootstrap) -> Result<Provider, String> {
         Provider::Facts,
         #[cfg(feature = "signed-live")]
         Provider::Live,
+        #[cfg(feature = "app-code")]
+        Provider::AppCode,
+        #[cfg(feature = "app-code")]
+        Provider::AppCodeHttp,
+        #[cfg(all(feature = "script", feature = "app-code"))]
+        Provider::ScriptAppCode,
+        #[cfg(all(feature = "script", feature = "app-code"))]
+        Provider::ScriptAppCodeHttp,
     ]
     .into_iter()
     .find(|p| p.protocol() == boot.target);
@@ -63,12 +72,21 @@ pub fn live_target(target: &str) -> bool {
 }
 
 pub fn validate(boot: &DeliveryBootstrap) -> Result<(), String> {
+    #[cfg(feature = "app-code")]
+    let app_code_caps = boot.linked_capabilities.len() == 1
+        && boot.linked_capabilities.iter().all(|c| {
+            c.strip_prefix(exact_delivery::LINUX_APP_CODE)
+                .and_then(exact_delivery::decode_hex)
+                .is_some()
+        });
+    #[cfg(not(feature = "app-code"))]
+    let app_code_caps = false;
     if boot.runtime_abi != 1
         || boot.plan_format != exact_plan::FORMAT_VERSION
         || boot.schema_version != SCHEMA.writes
         || boot.min_schema_version.unwrap_or(SCHEMA.writes) != SCHEMA.writes
         || !boot.grants.is_empty()
-        || !boot.linked_capabilities.is_empty()
+        || (!boot.linked_capabilities.is_empty() && !app_code_caps)
     {
         return Err("Rebuild the Linux launcher with the embedded package receipt and matching update profile.".into());
     }
@@ -86,9 +104,21 @@ pub fn installed_profile(boot: &DeliveryBootstrap, embedded: Blob) -> Result<Pro
 
 pub fn decode(bytes: &[u8], provider: Provider, domain: &str) -> Result<(App, Plan), String> {
     let (app, plan) = match provider {
-        Provider::Plain => decode_desktop::<false, false>(bytes)?,
+        Provider::Plain => {
+            let (header, plan) = unpack_plan(bytes)?;
+            (validate_update::<false, false>(header, &plan)?, plan)
+        }
+        Provider::Facts => decode_status(bytes, provider, validate_update::<false, true>)?,
         #[cfg(feature = "signed-live")]
         Provider::Live => decode_live(bytes)?,
+        #[cfg(feature = "app-code")]
+        Provider::AppCode | Provider::AppCodeHttp => {
+            app_code::decode_window::<true>(bytes, provider)?
+        }
+        #[cfg(all(feature = "script", feature = "app-code"))]
+        Provider::ScriptAppCode | Provider::ScriptAppCodeHttp => {
+            app_code::decode_script_window::<true>(bytes, provider, provider.app_http())?
+        }
         _ => decode_for(bytes, provider)?,
     };
     if app.id != domain || app.dev || app.provider(&plan) != provider {

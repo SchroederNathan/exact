@@ -2,16 +2,6 @@ use contract_syntax::ExternalPaths;
 use contract_types::routes::{external_conflict, under_prefix};
 use serde_json::Value;
 
-/// Why a table in which routes share a URL is refused, the same for checking and publication.
-pub fn shared_urls_refusal(plan: &exact_plan::Plan) -> Option<&'static str> {
-    let rows = plan.routes.iter().filter(|r| !r.notfound);
-    let static_pages = rows
-        .clone()
-        .any(|r| plan.str(r.pages) == exact_plan::STATIC_PAGES);
-    (static_pages && exact_route::loc::overlapping_captures(rows.map(|r| plan.str(r.pattern))))
-        .then_some("Beside static pages, only a route without parameters can own a shared URL")
-}
-
 /// The routes `web_routes.separate` names, which the web build must load separately
 /// (LLP 1177.022.000 D3).
 pub fn separate_routes(manifest: &Value, plan: &exact_plan::Plan) -> Result<Vec<String>, String> {

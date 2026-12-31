@@ -28,13 +28,13 @@ impl Warning {
 fn assistant(
     app: api::App,
     plan: Plan,
-    entry: exact_linux::desktop::LaunchUrl,
+    entry: crate::desktop::LaunchUrl,
     sites: Vec<Site>,
     dir: PathBuf,
 ) -> Result<(), String> {
     let (warning, signal) = Warning::channel();
     let (service, worker) = service::Service::start(sites, dir, warning);
-    let result = exact_linux::desktop::regions::present(app, plan, entry, service, signal);
+    let result = crate::desktop::regions::present(app, plan, entry, service, signal);
     let stopped = worker
         .join()
         .map_err(|_| "Notes Assistant service failed")?;
@@ -43,7 +43,7 @@ fn assistant(
 
 pub fn installed() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (entry, args) = exact_linux::desktop::LaunchUrl::split(&args)?;
+    let (entry, args) = crate::desktop::LaunchUrl::split(&args)?;
     if args.len() > 1 {
         return Err("unexpected Linux sample arguments".into());
     }
@@ -53,7 +53,7 @@ pub fn installed() -> Result<(), String> {
         .transpose()?;
     match arg {
         Some("--protocol") => {
-            println!("{}", api::Provider::Regions.protocol());
+            println!("{}", crate::desktop::regions::protocol());
             return Ok(());
         }
         Some("--frames") => return frames::serve().map_err(error),

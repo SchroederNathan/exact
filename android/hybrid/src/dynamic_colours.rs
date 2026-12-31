@@ -877,3 +877,13 @@ pub(crate) fn resolve_ink(
     };
     resolve_role_argb(role, dark, palette, accent, effective_surface)
 }
+
+/// The colour of a role, as 0xRRGGBBAA, for a drawing that does not know what is behind it.
+/// `AccentColorText` then lies on the accent colour.
+#[cfg(all(exact_dynamic_colours, any(feature = "uniform", test)))]
+pub(crate) fn apart(words: &[i32], role: u32, dark: bool, accent: Option<u32>) -> Option<u32> {
+    let (palette, accent) = (DynamicPalette::from_words(words), accent.map(rgba_to_argb));
+    let role = ColourRole::of(role)?;
+    let unbacked = AccentTextSurface::Unbacked;
+    resolve_role_argb(role, dark, palette.as_ref(), accent, unbacked).map(argb_to_rgba)
+}

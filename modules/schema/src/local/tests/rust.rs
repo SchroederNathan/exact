@@ -536,13 +536,16 @@ fn a_rust_provider_answers_calls_and_streams() {
     };
     let provide = |grant| crate::codegen::generate_rust_provider(&asks(grant), Target::Windows);
     assert!(provide("clipboard.write").is_ok() && provide("device.screen-capture").is_ok());
+    assert!(provide("process.run")
+        .unwrap_err()
+        .contains("command: string"));
     for api in [
         provide("media.camera"),
         crate::codegen::generate_windows(&asks("media.camera")),
     ] {
         assert!(api
             .unwrap_err()
-            .contains("only `clipboard.write` and `device` grants"));
+            .contains("only `clipboard.write`, `process.run` and `device` grants"));
     }
 }
 

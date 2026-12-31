@@ -11,7 +11,8 @@
 #   Layout measures 490,020 bytes in Notes, 499,980 in Navigation and 489,828
 #   in List. Block layout uses 136,932 in Notes and 131,948 in List and Navigation.
 #   Building layout for size exceeds four instruction bounds (LLP 1277 D6).
-#   Flex meets its bounds at that setting, so its limit falls in all five builds.
+#   Flex and grid are built for speed too: 42 to 44 KB of flex in each product and 86 KB
+#   of grid in Notebook buy about a tenth of layout's instructions (LLP 1277 D7).
 # - Core plan and engine admit and publish native lengths, fitted titles and route
 #   heights. Scene and schema carry those values.
 #   The list index checks a returning row against its retained measurement.
@@ -129,7 +130,7 @@ bundle_bytes = 4366336
 "rust:exact_js_value" = 7168
 "rust:exact_layout" = 491520
 "rust:exact_layout_block" = 139264
-"rust:exact_layout_flex" = 188416
+"rust:exact_layout_flex" = 233472
 "rust:exact_layout_unit" = 1024
 "rust:exact_loader" = 32768
 "rust:exact_location" = 40960
@@ -169,7 +170,7 @@ bundle_bytes = 7741440
 "rust:alloc" = 679936
 "rust:arcstr" = 1024
 "rust:compiler_builtins" = 2048
-"rust:core" = 577536
+"rust:core" = 589824
 "rust:cssparser" = 13312
 "rust:digest" = 1024
 "rust:dtoa" = 1024
@@ -198,8 +199,8 @@ bundle_bytes = 7741440
 "rust:exact_kernel_style" = 155648
 "rust:exact_layout" = 520192
 "rust:exact_layout_block" = 131072
-"rust:exact_layout_flex" = 188416
-"rust:exact_layout_grid" = 167936
+"rust:exact_layout_flex" = 233472
+"rust:exact_layout_grid" = 253952
 "rust:exact_layout_unit" = 1024
 "rust:exact_list_index" = 12288
 "rust:exact_location" = 49152
@@ -215,7 +216,7 @@ bundle_bytes = 7741440
 "rust:exact_scene" = 94208
 "rust:exact_schema" = 24576
 "rust:exact_scroll_placement" = 1024
-"rust:exact_sort" = 4096
+"rust:exact_sort" = 5120
 "rust:exact_stdlib" = 5120
 "rust:exact_store_api" = 3072
 "rust:exact_store_file_host" = 102400
@@ -276,7 +277,7 @@ bundle_bytes = 5029888
 "rust:exact_js_value" = 7168
 "rust:exact_layout" = 491520
 "rust:exact_layout_block" = 135168
-"rust:exact_layout_flex" = 188416
+"rust:exact_layout_flex" = 233472
 "rust:exact_layout_unit" = 1024
 "rust:exact_list_index" = 12288
 "rust:exact_loader" = 28672
@@ -334,7 +335,7 @@ bundle_bytes = 4485120
 # column when an item changes. Both products link 522,568 bytes.
 "rust:exact_layout" = 524288
 "rust:exact_layout_block" = 122880
-"rust:exact_layout_flex" = 188416
+"rust:exact_layout_flex" = 233472
 "rust:exact_layout_unit" = 1024
 "rust:exact_loader" = 28672
 "rust:exact_location" = 3072
@@ -390,7 +391,7 @@ bundle_bytes = 3547136
 # The same resize and wrapping paths as Images.
 "rust:exact_layout" = 524288
 "rust:exact_layout_block" = 122880
-"rust:exact_layout_flex" = 188416
+"rust:exact_layout_flex" = 233472
 "rust:exact_layout_unit" = 1024
 "rust:exact_loader" = 28672
 # A one-page app recognises an incoming HTTP or HTTPS address without a router.
@@ -441,7 +442,7 @@ bundle_bytes = 3588096
 "rust:exact_engine_api" = 1024
 "rust:exact_layout" = 487424
 "rust:exact_layout_block" = 131072
-"rust:exact_layout_flex" = 188416
+"rust:exact_layout_flex" = 233472
 "rust:exact_layout_grid" = 1024
 "rust:exact_loader" = 3072
 "rust:exact_location" = 45056
@@ -493,7 +494,7 @@ bundle_bytes = 5124096
 "rust:exact_engine_api" = 1024
 "rust:exact_layout" = 503808
 "rust:exact_layout_block" = 135168
-"rust:exact_layout_flex" = 188416
+"rust:exact_layout_flex" = 233472
 "rust:exact_layout_unit" = 1024
 "rust:exact_loader" = 3072
 "rust:exact_location" = 40960

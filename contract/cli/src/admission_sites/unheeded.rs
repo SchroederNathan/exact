@@ -61,8 +61,11 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
         "macos" => "macOS",
         "android" => "Android",
         "linux" => "Linux",
+        "windows" => "Windows",
+        "web" => "The browser",
         _ => return uses,
     };
+    loose_sticky(plan, target, reader, &mut uses);
     let silent = |prop, tree_item: bool| match target {
         "macos" if prop == PropId::AccessibilityPosInSet => !tree_item,
         "macos" => !matches!(
@@ -73,6 +76,7 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
         ),
         // Android has no field for it.
         "android" => prop == PropId::AccessibilityReadOnly,
+        "windows" | "web" => false,
         // Neither GTK nor AccessKit passes these numbers to AT-SPI.
         "linux" => matches!(
             prop,
@@ -171,6 +175,56 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
         }
     }
     uses
+}
+
+/// Each `position="sticky"` that scrolls away on `target`.
+fn loose_sticky(plan: &Plan, target: &str, reader: &str, uses: &mut Vec<(AdmissionSite, String)>) {
+    use exact_core_plan::{ancestor_nodes, binding_closed_values, node_bindings, Site};
+    use {exact_core_plan::BindingKey as _, exact_plan::Value, NodeType::List, StyleId::*};
+    for (index, node) in plan.nodes.iter().enumerate() {
+        let row = NodesId(index as u32);
+        let (mut sticky, mut top, mut side, mut other) = (None, false, false, false);
+        for id in node.bindings.iter() {
+            let binding = plan.binding(id);
+            // Also for a value that only the running app knows.
+            let may = |word: &str| {
+                let is = |s: &str| s.starts_with(word);
+                let not = |v: Value| {
+                    !(word == "0" && v.as_number() == Some(0.) || v.as_str().is_some_and(is))
+                };
+                binding_closed_values(plan, &binding, |v| not(v).then_some(())).is_none()
+            };
+            match binding.style_id() {
+                Some(PositionType) => sticky = may("sticky").then_some(id),
+                Some(Top) => top = may("0"),
+                Some(Left | Right) => side |= !may("auto"),
+                Some(Bottom) => other |= !may("auto"),
+                Some(MarginTop | MarginBottom) => other |= !may("0"),
+                _ => {}
+            }
+        }
+        let Some(id) = sticky else { continue };
+        let top = top && !side && !other;
+        let held = match target {
+            "android" => {
+                top && node.node_type != NodeType::ScrollView as u8 && node.node_type != List as u8
+            }
+            // A search field at the top of a page has its own place in the bar.
+            "ios" | "macos" if node.node_type == NodeType::TextInput as u8 => true,
+            "ios" | "macos" => top && Site::section_header(plan, row),
+            "web" => {
+                // A vertical `list` is the nearest scroller of its rows, also inside a wide one.
+                let wide = |n| node_bindings(plan, &plan.node(n)).any(|b| b.is_style(OverflowX));
+                let mut above = ancestor_nodes(plan, node.parent, node.arm).into_iter();
+                let list = above.find(|&n| wide(n) || plan.node(n).node_type == List as u8);
+                !side || list.is_none_or(wide) || !above.any(wide)
+            }
+            _ => top,
+        };
+        if !held {
+            uses.push((AdmissionSite::NodeBinding(row, id), format!("{reader} lets this box scroll away: it does not hold every `position=\"sticky\"`. See “Keep the first column and the header in sight” in `docs/site/pages/motion.md` for what it holds and for what to write instead.")));
+        }
+    }
 }
 
 /// The key handlers on the way to and from each field, canvas or box that takes keys.

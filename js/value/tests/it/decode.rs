@@ -283,7 +283,7 @@ fn tiny_answers_keep_wide_unused_shapes_and_missing_envelopes_compatible() {
             }
         }
     }
-    // Exhausting the optional scan cannot hide a late duplicate field name.
+    // A late duplicate still needs the tree decoder.
     let mut fields: Vec<_> = (0..128)
         .map(|i| (format!("field{i}"), Shape::Number))
         .collect();
@@ -298,6 +298,23 @@ fn tiny_answers_keep_wide_unused_shapes_and_missing_envelopes_compatible() {
     );
     equal(from_json_text(&text, &shape), legacy(&text, &shape), &text);
     compare_reply(&format!(r#"{{"tag":0,"value":{text}}}"#), &shape);
+}
+
+#[test]
+fn wide_rows_keep_declared_order_and_the_last_value_for_each_name() {
+    let fields = (0..64)
+        .map(|i| (format!("field{i}"), Shape::Number))
+        .collect::<Vec<_>>();
+    let shape = Shape::list(Shape::record(fields));
+    let members = (0..64)
+        .rev()
+        .map(|i| format!(r#""field{i}":{i}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    for extra in [r#""field7":-0"#, r#""field7":true"#, r#""other":1"#] {
+        let text = format!(r#"[{{{members}}},{{{members},{extra}}}]"#);
+        equal(from_json_text(&text, &shape), legacy(&text, &shape), &text);
+    }
 }
 
 #[test]

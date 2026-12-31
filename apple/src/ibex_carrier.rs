@@ -23,16 +23,21 @@ pub fn pump_session_calls<E: exact_engine_api::Engine + exact_engine_api::Calls>
         if calls.is_empty() {
             break;
         }
-        let Ok(loaded) = session.engine() else {
-            break;
-        };
         for call in calls {
+            let settle = session.settler();
+            let Ok(loaded) = session.engine() else {
+                return delivered;
+            };
             let reply = carrier.reply(
                 Some((&call.target, E::info(&call.capability).kind())),
                 &call.source,
                 &call.args,
             );
+            let before = loaded.engine.next_turn_index();
             let _ = loaded.engine.deliver(&call.capability, reply);
+            if loaded.engine.next_turn_index() != before {
+                settle(loaded);
+            }
             delivered = true;
         }
     }

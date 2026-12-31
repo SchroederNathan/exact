@@ -613,13 +613,15 @@ fn row_ids_share_an_encoding_until_the_row_returns_or_throws() {
     let id = props::idref::instance_id(&plan, site, site, "details");
     for flat in [false, true] {
         let runtime = crate::resource::each_runtime(&plan, each, flat).unwrap();
+        assert_eq!(runtime.matches("id+':'+ordinal").count(), 1, "{runtime}");
         crate::tests::run_js(&format!(
             r#"{runtime}
 const encode=globalThis.encodeURIComponent;
 let calls=0;
 const encodeURIComponent=s=>{{calls++;return encode(s)}};
 const key=v=>v;
-const ids=each([1,1],key,()=>{{
+const ids=each([1,1],key,(_,row)=>{{
+  if(row!==$ids.at(-1))throw 'wrong row';
   const first={id};
   try{{each([2],key,()=>{{if({id}===first)throw 'parent';throw 'stop'}})}}
   catch(e){{if(e!=='stop')throw e}}
@@ -763,11 +765,14 @@ fn symbol_hook_finds_the_guarded_child_descent() {
     assert!(!guarded.contains("else patch(node,row.children);"));
     nodes::runtime(&plan, &mut guarded).unwrap();
     assert_eq!(
-        guarded.matches("else if(row.attrs['data-symbol'])").count(),
+        guarded
+            .matches("else if(row.attrs['data-symbol']!=null)")
+            .count(),
         1
     );
-    assert!(guarded
-        .contains("node.innerHTML=row.attrs['data-symbol'];}else patchRows(node,row.children);"));
+    assert!(guarded.contains(
+        "$paintSymbol(node,row.attrs['data-symbol']);else patchRows(node,row.children);"
+    ));
 }
 
 #[test]

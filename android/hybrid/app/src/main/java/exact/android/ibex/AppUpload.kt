@@ -9,7 +9,8 @@ internal const val APP_UPLOAD = true
 internal fun appUploadClient(context: Context): AppHttpClient = AppUploadClient(context)
 
 /** Also takes the step `File`, for `exactBodyFrom` (LLP 1185.002 D4). */
-private class AppUploadClient(private val context: Context) : AppHttpClient(context::flushSettings) {
+private class AppUploadClient(private val context: Context) :
+    AppHttpClient({ if (ROOT_SETTINGS) context.flushSettings() }) {
     override fun step(step: Int, id: Long, data: ByteBuffer): ByteArray? {
         if (step != 5) return super.step(step, id, data)
         val files = AppFiles.forApp(context.filesDir, context.cacheDir)

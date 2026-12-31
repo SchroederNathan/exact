@@ -574,7 +574,7 @@ impl Patch<'_, '_> {
             } else {
                 if let Some((measured, _, run)) = prebuilt.filter(|_| cold.recording_obs()) {
                     cold.keep_layout(ch, cs.display.child_solver(), measured);
-                    cold.note_measured(measured, run);
+                    cold.note_measured(tree, measured, run);
                 }
                 let old = Some(self.list.get(i)?.fragment);
                 cold.layout_child(self.ctx, (ch, &info), &space, slot, old, budget)?

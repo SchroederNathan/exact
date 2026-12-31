@@ -5,10 +5,11 @@
 //! has; the conversion never guesses.
 
 use exact_plan::{Plan, TypeKind, TypesId, Value};
+use exact_sort::SmallSort;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub mod declared;
 mod decode;
@@ -29,17 +30,48 @@ pub struct DefaultValue {
 
 /// A record's declared fields, shared across repeated plan references.
 #[derive(Debug, Clone)]
-pub struct RecordFields(Arc<[(String, Shape)]>);
+pub struct RecordFields(Arc<Record>);
+
+#[derive(Debug)]
+struct Record {
+    fields: Box<[(String, Shape)]>,
+    order: OnceLock<Option<Box<[usize]>>>,
+}
 
 impl RecordFields {
     /// Wrap declared fields for sharing across `Shape` references.
     pub fn new(fields: impl Into<Vec<(String, Shape)>>) -> Self {
-        Self(Arc::from(fields.into()))
+        Self(Arc::new(Record {
+            fields: fields.into().into_boxed_slice(),
+            order: OnceLock::new(),
+        }))
+    }
+
+    // None means a name repeats. Short records need no index.
+    fn name_order(&self) -> Option<&[usize]> {
+        self.0
+            .order
+            .get_or_init(|| {
+                if self.len() <= 32 {
+                    let repeated = self
+                        .iter()
+                        .enumerate()
+                        .any(|(i, (name, _))| self[..i].iter().any(|(other, _)| name == other));
+                    return (!repeated).then(Box::default);
+                }
+                let mut order: Vec<_> = (0..self.len()).collect();
+                order.small_sort_by_key(|&i| &self[i].0);
+                if order.windows(2).any(|p| self[p[0]].0 == self[p[1]].0) {
+                    return None;
+                }
+                Some(order.into_boxed_slice())
+            })
+            .as_deref()
     }
 
     /// Address of the shared field slice backing this record shape.
     pub fn as_ptr(&self) -> *const (String, Shape) {
-        self.0.as_ptr()
+        self.0.fields.as_ptr()
     }
 }
 
@@ -49,7 +81,7 @@ impl PartialEq for RecordFields {
             return true;
         }
         let mut seen = HashSet::new();
-        fields_eq(&self.0, &other.0, &mut seen)
+        fields_eq(self, other, &mut seen)
     }
 }
 
@@ -81,7 +113,7 @@ fn shape_eq(a: &Shape, b: &Shape, seen: &mut HashSet<(usize, usize)>) -> bool {
             if seen.contains(&pair) {
                 return true;
             }
-            let eq = fields_eq(&x.0, &y.0, seen);
+            let eq = fields_eq(x, y, seen);
             if eq {
                 seen.insert(pair);
             }
@@ -108,13 +140,13 @@ impl Deref for RecordFields {
     type Target = [(String, Shape)];
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.0.fields
     }
 }
 
 impl AsRef<[(String, Shape)]> for RecordFields {
     fn as_ref(&self) -> &[(String, Shape)] {
-        &self.0
+        &self.0.fields
     }
 }
 
@@ -123,13 +155,13 @@ impl<'a> IntoIterator for &'a RecordFields {
     type IntoIter = std::slice::Iter<'a, (String, Shape)>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.iter()
     }
 }
 
 impl From<Vec<(String, Shape)>> for RecordFields {
     fn from(fields: Vec<(String, Shape)>) -> Self {
-        Self(Arc::from(fields))
+        Self::new(fields)
     }
 }
 

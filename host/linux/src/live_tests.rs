@@ -118,3 +118,97 @@ done
     supervisor.join().unwrap();
     assert!(mailbox.take(true).is_empty());
 }
+
+/// The first request fails, and the crate answers before and after it.
+#[test]
+#[cfg(any(feature = "web-reads", feature = "reads"))]
+fn a_crate_answers_its_queries_beside_requests_that_fail_and_succeed() {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let source = format!(
+        r#"source people(page: number) -> string:
+  url "http://{}/people/{{page}}"
+component App:
+  state page = 1
+  resource twice = twice(page) as shape number
+  resource people = people(page) as shape string
+  action next:
+    page = page + 1
+  view:
+    column:
+      button "Next" press=next testId="next"
+      text twice.toString() testId="twice"
+      if failed(people):
+        text "No people" testId="failed"
+      else:
+        text people testId="people"
+"#,
+        server.local_addr().unwrap()
+    );
+    let replies = thread::spawn(move || {
+        let answers = [
+            "500 Error\r\nContent-Length: 0",
+            "200 OK\r\nContent-Type: application/json\r\nContent-Length: 5",
+        ];
+        answers.map(|head| {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+            let asked = lines.next().unwrap();
+            lines.find(|line| line.is_empty()).unwrap();
+            let body = if head.starts_with("200") {
+                "\"Ada\""
+            } else {
+                ""
+            };
+            write!(stream, "HTTP/1.1 {head}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            asked.split(' ').nth(1).unwrap().to_owned()
+        })
+    });
+    let answer = |key, n| {
+        let reply = Reply::Called(Ok(Value::Number(n).to_bytes()));
+        let line = serde_json::to_string(&Answered { key, reply }).unwrap();
+        format!("read -r call\necho 'exact-carrier {line}'\n")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("worker");
+    let script = format!(
+        "#!/bin/sh\n{}{}read -r call\n",
+        answer(1, 2.),
+        answer(2, 4.)
+    );
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (calls, supervisor) =
+        Queries::start(file, Box::new(exact_engine_carrier::Nothing)).unwrap();
+    let mut host: crate::Host<_, _> = crate::Host::boot_product(
+        contract::compile(&source).unwrap(),
+        "/",
+        calls,
+        crate::reads::Reads::open().unwrap(),
+        (400, 400),
+        exact_linux_api::desktop_links(),
+    )
+    .unwrap();
+    let (send, hear) = mpsc::channel();
+    host.wake_with(Box::new(move || {
+        let _ = send.send(());
+    }));
+    for (twice, id, text) in [("2", "failed", "No people"), ("4", "people", "Ada")] {
+        loop {
+            host.settle().unwrap();
+            host.frame().unwrap();
+            let shows = |id: &str, text| host.text(id).as_deref() == Some(text);
+            if shows("twice", twice) && shows(id, text) {
+                break;
+            }
+            hear.recv_timeout(Duration::from_secs(10))
+                .expect("an answer");
+        }
+        if twice == "2" {
+            host.press(host.find("next").unwrap()).unwrap();
+        }
+    }
+    assert_eq!(replies.join().unwrap(), ["/people/1", "/people/2"]);
+    drop(host);
+    supervisor.join().unwrap();
+}

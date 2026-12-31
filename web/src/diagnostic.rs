@@ -221,20 +221,6 @@ pub(crate) fn compiler_refusal(
             diagnostic.id = error.id;
             diagnostic
         }
-        "lower-collection-port" if exact_library_build::file(app).is_some() => {
-            let file = exact_library_build::detect(app)
-                .ok()
-                .flatten()
-                .map(|(lang, _)| lang.file_name())
-                .unwrap_or(exact_library_build::FILE);
-            refusal(
-                STATIC,
-                format!(
-                    "An app with {file} cannot use collections yet; remove the collection from app.contract or remove {file}."
-                ),
-                format!("Remove the collection declaration or remove {file}"),
-            )
-        }
         id => {
             // These messages end with the sentence that says what to write.
             let split =

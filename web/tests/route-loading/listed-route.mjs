@@ -59,19 +59,13 @@ export function listedRouteTests(engines, work, publish) {
       try {
         await withPublicationHost(out, async origin => {
           const page = await context.newPage();
-          for (const [path, file] of [['', 'index.html'], ['admin', 'admin/index.html']]) {
-            await page.route(origin + path, async route => {
-              const response = await route.fetch();
-              const headers = {...response.headers(), 'content-security-policy': policies[file]};
-              await route.fulfill({response, headers});
-            });
-          }
-          await page.goto(origin);
+          const opened = await page.goto(origin);
+          assert.equal(opened.headers()['content-security-policy'], policies['index.html']);
           await page.evaluate(() => { window.sameDocument = true; });
           await page.getByTestId('count').click();
           await page.waitForFunction(() => document.querySelector('[data-testid=count]').textContent === 'count 1');
           await check(page, origin);
-        }, {mode: []});
+        });
       } finally {
         await context.close();
       }

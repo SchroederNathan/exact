@@ -4,6 +4,7 @@ component App:
   state chosen: string[] = []
   state noted: string[] = []
   state sheeted: string[] = []
+  state targets: string[] = []
   state busy = false
   state log = ""
   action copyCards(e: ListActionEvent):
@@ -26,13 +27,16 @@ component App:
       button "Clear" press=clear testId="clear"
       button "Sheet" command="show-modal" commandfor="sheet" testId="open"
       button "More" popovertarget="note-menu" -exact-menu="view"
-      column id="card-menu" role="menu" popover="auto":
+      column id="card-menu" bind=targets role="menu" popover="auto":
         column role="group":
-          button "Archive" press=archive testId="archive" -exact-menu="edit" aria-keyshortcuts="Meta+E"
+          button (targets.length > 1 ? `Archive ${targets.length} Items` : "Archive") disabled=(targets.length == 0) press=archive
+          button "File" press=archive testId="archive" -exact-menu="edit" aria-keyshortcuts="Meta+E f"
         button "Copy Cards" press=copyCards aria-keyshortcuts="Meta+C"
         button "Cut Cards" press=take aria-keyshortcuts="Meta+X"
+        if targets.length == 1:
+          button "Rename" press=take
         if !busy:
-          button "Flag" press=archive aria-keyshortcuts="f"
+          button "Flag" disabled=(targets.length > 1) press=archive
       column id="note-menu" role="menu" popover="auto":
         button "Copy Note" press=copyCards aria-keyshortcuts="Meta+C" disabled=(noted.join(",") == "Y")
         button "Remove" press=remove -exact-menu="edit" aria-keyshortcuts="Meta+E"
@@ -50,3 +54,29 @@ component App:
         list virtualized=true bind=sheeted contextPopover="sheet-menu" width=300 height=90 estimated-item-height=30 testId="sheet-list":
           for id in ["M", "N"] key=id:
             button id height=30 testId=id
+      Sorting()
+      for name in ["Left", "Right"] key=name:
+        Deck(name=name)
+
+component Deck(name: string):
+  state selected: string[] = []
+  state saved = "-"
+  action file(e: ListActionEvent):
+    saved = e.keys.join(",")
+  view:
+    column:
+      text `${name} saved ${saved}` testId=`saved-${name}`
+      column id="file-menu" role="menu" popover="auto":
+        button "File row" press=file popovertarget="file-menu" popovertargetaction="hide"
+      list virtualized=true bind=selected contextPopover="file-menu" height=44 estimated-item-height=44:
+        for key in ["A"] key=key:
+          row height=44 testId=name:
+            text `${name} row` testId=`label-${name}`
+
+
+component Sorting:
+  view:
+    column:
+      button "Sort By" popovertarget="card-menu" -exact-menu="view"
+      column id="card-menu" role="menu" popover="auto":
+        button "Date" popovertarget="card-menu" popovertargetaction="hide"

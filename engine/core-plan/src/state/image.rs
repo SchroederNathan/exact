@@ -285,6 +285,11 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
     exact_core_eval::context_reads!();
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
         let plan = self.state.plan.as_deref()?;
+        #[cfg(exact_functions)]
+        if id & exact_core_eval::FUNCTION != 0 {
+            let body = exact_core_eval::executable_code(plan, id)?;
+            return self.state.bodies.resolve(plan, body).ok();
+        }
         let row = plan.unsettled_body(id)?;
         #[cfg(test)]
         self.state.derive_runs.set(self.state.derive_runs.get() + 1);
@@ -341,6 +346,27 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         let cell = u32::try_from(data.cell(i, part)).map_err(|_| Trap::Malformed { pc })?;
         let value = self.slot(SlotsId(cell), pc)?;
         if matches!(part, exact_core_eval::ResourcePart::Value) {
+            // A date is epochAtZero + performanceNow(). Move the origin at
+            // the read so timers and actions still observe real elapsed time.
+            #[cfg(exact_preview_clock)]
+            if let Some(now) = data.host_facts().and_then(|facts| facts.preview_now) {
+                let plan = self.state.plan.as_ref().ok_or(Trap::Malformed { pc })?;
+                let row = &plan.resources[i];
+                if plan.str(row.source) == "exactTime" {
+                    let fields = plan.type_(row.ty).fields;
+                    if let (Value::Record(values), Some(index)) = (
+                        &value,
+                        fields
+                            .iter()
+                            .position(|field| plan.str(plan.field(field).name) == "epochAtZero"),
+                    ) {
+                        self.reads.insert(self.state.graph.clock_source());
+                        let mut values = values.to_vec();
+                        values[index] = Value::Number(now - self.state.now_ms);
+                        return Ok(Value::record(values));
+                    }
+                }
+            }
             if let Some(items) = data.aggregate(i, self.questions.and_then(|q| q.get(&i))) {
                 return Ok(items.clone());
             }

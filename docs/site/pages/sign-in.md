@@ -76,17 +76,136 @@ component Note(id: string):
   ```
 - A link or a [tap on a push](../../@main/modules/PACKAGES.md#register-for-push) that arrives while nobody is signed in also reaches `next`. A `go` works before any `outlet` is drawn. A sign-in that ends in `reset(nav, "/")` loses the address.
 - A sign-out clears what the root holds about the person and calls `reset` in the same action. The browser's Back then opens none of the last person's screens. In an app without `partition account`, `reset` also deletes every answer that `keep` stored, and public content is stored again when it next loads. On iOS, macOS and Android it does so from any window, also without a connection.
-- Give every resource of the root that is asked with the person's token or ID a `when` that is false while nobody is signed in, as in `resource orders = getOrders(token) when token != ""`. Signing out then removes its answer at once. Without the `when`, the next person sees the last one's answer until a new one arrives. `exact check` names such resources (`lower-signed-out-answer`).
-- An action that switches from one person to another, with no moment signed out between them, shows the first one's answer until the new one arrives. If the request has the token or ID as an argument, `current(orders)` is false meanwhile.
+- If a mutation of the root can be under way at the sign-out, set it to `none` in the same action. Otherwise [its answer arrives later](#drop-the-answer-to-a-write-at-sign-out), and `then` can put the last person's data back.
+- `reset` also sets every resource of the root back to its `else` value and asks again. The answers that the last person had loaded are gone at once, also when one person signs in directly after the other. `current(orders)` is false until the new answer arrives. If the mutation that signs out still runs at the `reset`, the server can answer the new request as for the last person, and that answer stays on the screen. To prevent this, call `reset` in the `then` action of that mutation. Going to another screen or asking with another search keeps the last answer on the screen.
+- Give a resource that is asked with the person's token or ID a `when` that is false while nobody is signed in, as in `resource orders = getOrders(token) when token != ""`. Otherwise the sign-out sends a request without a person.
 - Call `reset` only for a sign-in and a sign-out. [To move between screens](contract.md#move-between-screens), use `select`, `open` or `go`.
 - For a code that several people share, such as a class code, write `input type="password" autocomplete="off"`. The field hides the code, and iOS does not offer to save it. After a sign-in with a password field that has no `autocomplete`, or has `current-password` or `new-password`, iOS shows its "Save Password?" sheet over the app. Use `one-time-code`, which has no sheet either, for a code that the person receives in a message. A browser can still [offer to save](https://developer.mozilla.org/docs/Web/Security/Practical_implementation_guides/Turning_off_form_autocompletion) what is typed in a password field. If the code need not be hidden, use `type="text"`.
 - A guard chooses the screen and protects no data. The server must still check who asks before it answers.
 - If the guard reads a resource with `keep`, the last answer opens the guarded screen at the next launch and in a new window when the server cannot be reached. An answer 401 or 403 from the server deletes it, and the guard refuses. In an app without `partition account`, `reset` deletes it too. A state of the app, such as `locked`, does not: it starts at its declared value in the next window, which then opens the screen. Let the server or a sign-out with `reset` end the access.
 - Keep what a person types [where the next person cannot see it](forms.md).
 
+### Switch from one person to another
+
+`reset` clears what the root has loaded, on every host. Here Bo signs in directly after Ann. Bo sees "Loading…" until the new list arrives. Another search by the same person keeps the old list on the screen until then.
+
+```contract
+source orders(who: string, search: string) -> string[]:
+  url "https://shop.example/orders?who={who}&q={search}"
+
+routes nav:
+  orders "/"
+
+component App:
+  state who = "ann" persist
+  state search = ""
+  resource list = orders(who, search)
+  action find:
+    search = "tea"
+  action switch:
+    who = "bo"
+    nav = reset(nav, "/")
+  view:
+    column gap=8 padding=16:
+      text (pending(list) && list.length == 0 ? "Loading…" : list.join(", ")) role="status" testId="orders"
+      button "Find tea" press=find testId="find"
+      button "Switch to Bo" press=switch testId="switch"
+```
+
+To test it, hold the next person's reply:
+
+```contract-test
+answer fetch "https://shop.example/orders?who=ann" with 200 ["Green tea", "Cup"]
+answer fetch "https://shop.example/orders?who=bo" with 200 ["Coffee"]
+
+test "Bo never sees Ann's orders":
+  expect text "orders" == "Green tea, Cup"
+  defer fetch "https://shop.example/orders"
+  tap "find"
+  expect text "orders" == "Green tea, Cup"
+  tap "switch"
+  expect text "orders" == "Loading…"
+  release fetch "https://shop.example/orders"
+  expect text "orders" == "Coffee"
+```
+
+### Drop the answer to a write at sign-out
+
+A person can save something and sign out before the server answers. `reset` ends the screens, but a mutation of the root goes on. Its `then` action would run after the sign-out and write the last person's answer into states that the next person sees. Here `saved = none` prevents that:
+
+```contract
+type Saved = { text: string }
+
+api notes:
+  url "https://notes.example"
+  header "Authorization" "Bearer {token}"
+  source save(token: string, text: string) -> Saved:
+    post "/note"
+    body json
+
+routes nav:
+  note "/" Note:
+    when token != "" else redirect login
+  login "/login" Login
+  notfound render=build
+
+component App:
+  state token = "" persist
+  state last = "" persist
+  mutation saved as shape Saved
+    then landed
+    on failed(e):
+      last = "Not saved."
+  provide:
+    last
+    signIn
+    signOut
+    save
+  action signIn(value: string):
+    token = value
+    nav = reset(nav, "/")
+  action signOut:
+    token = ""
+    last = ""
+    saved = none
+    nav = reset(nav, path("login"))
+  action save(text: string):
+    send saved = notes.save(token, text)
+  action landed(reply: Saved):
+    last = reply.text
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      outlet
+
+component Login:
+  inject:
+    signIn: action(string)
+  view:
+    button "Sign in" press=signIn("t1") testId="sign-in"
+
+component Note:
+  inject:
+    last: string
+    signOut: action()
+    save: action(string)
+  state draft = ""
+  view:
+    column gap=8 padding=16:
+      input bind=draft aria-label="Note" testId="draft"
+      button "Save" press=save(draft) testId="save"
+      text last role="status" testId="last"
+      button "Sign out" press=signOut testId="sign-out"
+```
+
+- Setting the mutation to `none` cancels the request and drops its answer, on every host. Neither `then` nor `on failed` runs. The server may have made the write already.
+- With `queue` or `parallel`, `none` clears only the value, and the answers still arrive. Declare such a mutation in the screen that sends it. `reset` ends the screen, so the writes go on and their answers are dropped.
+- A `parallel` mutation can also stay in the root. Send it with `key=token`, and let `action landed(reply: Saved, by: string)` write only `if by == token`.
+- Text that waits in a `persist` state is no request yet. Clear it in the sign-out too, or [keep it with the person's name](forms.md#keep-a-form-after-the-app-closes). Otherwise it is sent with the next person's token.
+- To check this in a test, [hold the answer](testing.md#deliver-an-old-reply-late) with `defer fetch`, sign out, and release it.
+
 ### Guard on an answer that needs a token
 
-Here the server decides who is a member, and the request for that needs the token. The guard cannot read `me`, which has an argument and a `when`. It reads a state instead, which an action sets once the answer has arrived:
+Here the server decides who is a member, and the request for that needs the token. The guard cannot read `me`, which has an argument and a `when`: without a token it would wait for an answer that never comes, and after a change of person it could let the next one in on the last one's answer. It reads a state instead, which an action sets once the answer has arrived:
 
 ```contract
 type Me = { id: string, name: string }
@@ -109,8 +228,13 @@ component App:
     after(1, enter)
   provide:
     signIn
+    signOut
   action signIn(value: string):
     token = value
+  action signOut:
+    token = ""
+    member = ""
+    nav = reset(nav, path("login"))
   action enter:
     member = found
     nav = reset(nav, "/")
@@ -125,11 +249,28 @@ component Login:
     button "Sign in" press=signIn("t1") testId="sign-in"
 
 component Notes:
+  inject:
+    signOut: action()
   view:
-    h1 "Notes"
+    column:
+      h1 "Notes"
+      button "Sign out" press=signOut testId="sign-out"
 ```
 
 `member` is kept with `persist`, so a member opens the app on `notes` without waiting for the answer. If the server can end a membership, clear `member` and call `reset` when an answer says so. When the sign-in's own reply says who the person is, set the state in the action of its `then` and leave out the task.
+
+To give a person who is signed in but has no profile yet a page of their own, let one guard lead to the next. Add this route, and `nav = reset(nav, "/")` to `signIn`:
+
+```text
+routes nav:
+  notes "/" Notes:
+    when member != "" else redirect welcome
+  welcome "/welcome" Welcome:
+    when token != "" else redirect login
+  login "/login" Login
+```
+
+`Welcome` also shows while the answer is on its way. Provide `me` to it, and show the form for a profile only when the answer says that there is none.
 
 ## Configure sign-in
 
@@ -502,7 +643,7 @@ offline data in the account collection. Use the declared request header
 for credentials. TypeScript receives only the arguments you pass it.
 Include both `origin.plan` and `app.ibc` when signing a release.
 
-In a single-window iOS or macOS development build, a [data actor](typescript.md#share-typescript-state-across-calls) can keep a client for one login. Try this in `apps/notes/release` with the local provider running. Add this member to `app.json`.
+In a macOS build or an iOS development build, a [data actor](typescript.md#share-typescript-state-across-calls) can keep a client per window for one login. Try this in `apps/notes/release` with the local provider running. Add this member to `app.json`.
 
 ```json
 { "dataActor": { "scope": "session-reset", "sources": ["visit"] } }
@@ -536,7 +677,7 @@ Sources in the same actor can await one shared request. If several requests get 
 
 To [follow a conversation](typescript.md#share-typescript-state-across-calls), return an async iterator from a resource source in `dataActor.sources`. The actor can wait for a timer or a WebSocket message between values. Grant the socket origin with `net.websocket` in `app.ts`. The host adds the bearer at the issuer origin and disconnects if a message echoes the token. Sign-out and account switches stop the timers, close the sockets and discard late messages. A token refresh keeps the subscriptions.
 
-Use `exact:http` for complete HTTP responses. Account actors cannot read HTTP responses incrementally with `exact:fetch`, call `local/storage` or import `exact:secrets`. If a call exceeds its time or memory limit, the host cancels the actor’s pending requests, including writes from other sources. The next call starts with fresh module state.
+Use `exact:http` for complete HTTP responses and [`exact:fetch`](typescript.md#read-a-reply-as-it-arrives) for a chat reply that grows as it arrives. Account actors cannot call `local/storage` or import `exact:secrets`. If a call exceeds its time or memory limit, the host cancels the actor’s pending requests, including writes from other sources. The next call starts with fresh module state.
 
 Use `exact test --target ios` or `exact test --target macos` for a collection app with `dataActor`. Without a target, `exact test` refuses this combination.
 
@@ -554,8 +695,9 @@ login's token](../../@main/contract/reference/APP-JSON.md#posting-the-text-from-
 For a sign-out confirmation, call `showModal("confirm")` from the first
 button. Call `exactSignOut()` only in the dialog's confirmation action.
 
-Back guards, `orientationlock`, wake lock, list placement and
-`-exact-control-size` remain unavailable. Run `exact check ios app.contract` to find unsupported features.
+The iOS account host supports [control sizes](controls.md#set-the-size-of-a-control)
+and list placement. It refuses back guards, `orientationlock` and `wakelock`.
+Run `exact check ios app.contract` to find unsupported features.
 
 ## Sign in on Android
 
@@ -652,7 +794,11 @@ only what anyone with the address may read.
 
 Start with `apps/notes/release`. Its `host.macos` block sets the minimum system version and window size. The app uses the same account partition, callback and provider as on iOS. Configure [UserInfo or identity fields](#what-the-token-endpoint-returns) for both sign-in and refresh.
 
-Run `exact check macos` in the app directory. Use plain fields with one `input` handler and a virtualized list. To [open another window](windows.md#share-an-account-between-windows) over the same account, use `openWindow` in a button action or an internal link with `target="_blank"`. The checker refuses document windows and features the account archive cannot serve, including gestures, dialogs and bundled bytecode. Leave out native stores and `delivery.json`. Use `app.ts` only with a single-window development [account actor](#keep-records-per-account).
+Run `exact check macos` in the app directory. Use one `input` handler per text field. Switches, checkboxes, selects, range inputs and list selection can bind to component state. To keep a choice across launches, write it to the account collection.
+
+Try the [settings example](../../@main/host/macos/tests/account/controls.contract) in a copy of `apps/notes/release`. Replace `app.contract` with the example and keep `app.json`. The example shares your existing notes. Sign in, turn on Alerts, choose Date, select Archive and press Save. This adds a note with your choices. Reopen the app to see it alongside your other notes. Signing in with a different account opens that account’s rows.
+
+To [open another window](windows.md#share-an-account-between-windows) over the same account, use `openWindow` in a button action or an internal link with `target="_blank"`. The checker refuses document windows and features the account archive cannot serve, including gestures and dialogs. Leave out native stores and `delivery.json`. Use `app.ts` with an [account actor](#keep-records-per-account) in macOS builds or iOS development builds.
 
 Run one copy of the app. A second process launched with `open -n` shares the login and the account directory. Each account has a single writer. If the first copy has the collection open, the second cannot open it. Quit the first copy before reopening the app.
 
@@ -666,6 +812,8 @@ We tested Notes against the loopback provider with stand-ins for the system shee
 - Recheck the size, launch time and absence of sign-in code in Hello and ordinary Notes on macOS and iOS. In an app with several windows, sign out in one while another waits for a request. Check that both clear, that the request is refused once and that no request uses the old token.
 
 ## Sign in on the web
+
+For an app on Convex, [keep the Convex sign-in on the web](typescript.md#keep-the-convex-sign-in-on-the-web) instead.
 
 Use the same `exactAccount()`, `exactSignIn()` and `exactSignOut()` operations on a single page or a routed site. Choose one of these two entries for `auth.web`.
 

@@ -1,0 +1,10 @@
+component App:
+  mutation step as shape string
+  action run(op: string):
+    send step = netOp(op)
+  view:
+    column:
+      text match step { case some(v) => v, case none => "none" } testId="step"
+      button "Tcp" press=run("tcp") testId="tcp"
+      button "Udp" press=run("udp") testId="udp"
+      button "Life" press=run("life") testId="life"

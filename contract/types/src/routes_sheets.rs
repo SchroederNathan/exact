@@ -4,7 +4,7 @@ pub(super) fn check(row: &contract_syntax::RouteDecl) -> Result<(), TypeError> {
     let has_fallback = || row.fields.iter().any(|f| f.name == "detents");
     for field in &row.fields {
         let name = field.name.as_str();
-        if name == "width" && !row.split {
+        if name == "width" && !row.split && row.presentation.as_deref() != Some("inspector") {
             if !row
                 .fields
                 .iter()
@@ -157,4 +157,84 @@ pub(super) fn check(row: &contract_syntax::RouteDecl) -> Result<(), TypeError> {
 fn stops(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(|c: char| c == ',' || c.is_ascii_whitespace())
         .filter(|word| !word.is_empty())
+}
+
+pub(super) fn pane_widths(
+    row: &contract_syntax::RouteDecl,
+    kind: &str,
+) -> Result<(u32, u32, Option<u32>), TypeError> {
+    let mut width: u32 = 320;
+    let mut min_width: u32 = 600;
+    let mut min_pane: Option<(u32, Span)> = None;
+    let mut max_pane: Option<(u32, Span)> = None;
+    let mut width_span = row.span;
+    for field in &row.fields {
+        let name = field.name.as_str();
+        if !matches!(name, "width" | "minWidth" | "minPane" | "maxPane") {
+            continue;
+        }
+        let value = match field.value {
+            Expr::Number(n, _) if n > 0. && n <= u32::MAX as f64 && n.fract() == 0. => n as u32,
+            _ => {
+                return err(
+                    "route-split-width",
+                    format!(
+                        "`{name}=` on {kind} route `{}` must be a positive integer",
+                        row.name
+                    ),
+                    field.span,
+                )
+            }
+        };
+        match name {
+            "width" => {
+                width = value;
+                width_span = field.span;
+            }
+            "minWidth" => min_width = value,
+            "minPane" => min_pane = Some((value, field.span)),
+            _ => max_pane = Some((value, field.span)),
+        }
+    }
+    match (min_pane, max_pane) {
+        (Some((lo, lo_span)), Some((hi, _))) => {
+            let route = format!("{kind} route `{}`", row.name);
+            if lo >= hi {
+                return err(
+                    "route-split-width",
+                    format!("`minPane={lo}` on {route} must be strictly less than `maxPane={hi}`"),
+                    lo_span,
+                );
+            }
+            if !(lo..=hi).contains(&width) {
+                return err(
+                    "route-split-width",
+                    format!("`width={width}` on {route} must lie within `minPane={lo}`..=`maxPane={hi}`"),
+                    width_span,
+                );
+            }
+        }
+        (Some((_, sp)), None) => {
+            return err(
+                "route-split-field",
+                format!(
+                    "`minPane=` on {kind} route `{}` requires a paired `maxPane=`",
+                    row.name
+                ),
+                sp,
+            );
+        }
+        (None, Some((_, sp))) => {
+            return err(
+                "route-split-field",
+                format!(
+                    "`maxPane=` on {kind} route `{}` requires a paired `minPane=`",
+                    row.name
+                ),
+                sp,
+            );
+        }
+        (None, None) => {}
+    }
+    Ok((width, min_width, min_pane.map(|(lo, _)| lo)))
 }

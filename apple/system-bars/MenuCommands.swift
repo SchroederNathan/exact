@@ -25,11 +25,9 @@ extension MenuPlacement {
     let bindings = MenuBindings()
     bindings.screen = screen
     objc_setAssociatedObject(host, key, bindings, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    screen.watchShortcutWindow(bindings, action: #selector(activated))
+    _ = ShortcutOwners.observe(host, screen)
     return bindings
   }
-
-  @objc private func activated() { UIMenuSystem.main.setNeedsRebuild() }
 
   func changed(_ scene: Snapshot, _ revision: Revision) -> Bool {
     guard let screen else { return true }
@@ -142,7 +140,7 @@ extension AppDelegate {
   _ host: SessionView, _ revision: Revision, _ structureChanged: Bool
 ) {
   guard usesShortcutMenu, let scene = host.snapshot else { return }
-  if structureChanged || !revision.shortcuts.isEmpty
+  if structureChanged || !revision.shortcuts.isEmpty || ShortcutOwners.changed(host)
     || revision.removals.contains(where: {
       $0.table == SceneTable.shortcut.rawValue || $0.table == SceneTable.menucommand.rawValue
     })

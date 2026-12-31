@@ -467,25 +467,36 @@ fn only_a_notification_click_starts_a_user_move() {
 
 #[cfg(feature = "app-modules")]
 #[test]
-fn a_hidden_push_sends_once_with_the_decoded_payload() {
+fn a_hidden_push_waits_for_the_reply_handlers_send() {
     let plan = contract::compile(
         r#"source answer(id: string) -> string:
   url "https://example.test/{id}"
   method "POST"
 component App:
-  mutation result as shape string
+  mutation result as shape string then confirm
+    on failed(e):
+      send retry = answer("retry")
+  mutation retry as shape string then confirm
+  mutation second as shape string
   action receive(id: string):
     send result = answer(id)
+  action confirm:
+    send second = answer("confirm")
   view:
     button "Send" press=receive("manual")
 "#,
     )
     .unwrap();
+    let receive = plan
+        .actions
+        .iter()
+        .position(|a| plan.str(a.name) == "receive")
+        .unwrap();
     let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
     builder.module_event(
         ("", exact_core_plan::NOTIFICATIONS_PACKAGE),
         "pushmessage",
-        exact_plan::ActionsId(0),
+        exact_plan::ActionsId(receive as u32),
         "wake",
         1,
         25_000,
@@ -516,18 +527,46 @@ component App:
     let end = engine.send_count();
     assert!(engine.sends_pending(first, end));
     assert!(!engine.sends_pending(0, first));
+    let ok = || Reply::Response {
+        status: 200,
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: br#""ok""#.to_vec(),
+    };
+    assert_eq!(engine.deliver(&work[0].capability, ok()), Verdict::Accepted);
+    let next = engine.take_work();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].url, "https://example.test/confirm");
+    assert!(engine.sends_pending(first, end));
+
+    // The second delivery must not prolong the first.
+    let other = engine.send_count();
     assert_eq!(
-        engine.deliver(
-            &work[0].capability,
-            Reply::Response {
-                status: 200,
-                headers: vec![("content-type".into(), "application/json".into())],
-                body: br#""ok""#.to_vec(),
-            }
-        ),
+        wake(&mut engine, Some(exact_plan::Value::str("other"))),
         Verdict::Accepted
     );
+    let last = engine.send_count();
+    assert_eq!(engine.deliver(&next[0].capability, ok()), Verdict::Accepted);
     assert!(!engine.sends_pending(first, end));
+    assert!(engine.sends_pending(other, last));
+
+    // A failed first request starts a retry whose success starts a third request.
+    let reply = Reply::Response {
+        status: 503,
+        headers: vec![],
+        body: vec![],
+    };
+    for (path, response) in [("other", reply), ("retry", ok()), ("confirm", ok())] {
+        let work = engine.take_work();
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].url, format!("https://example.test/{path}"));
+        assert!(engine.sends_pending(other, last), "finished before {path}");
+        assert!(!engine.sends_pending(first, end));
+        assert_eq!(
+            engine.deliver(&work[0].capability, response),
+            Verdict::Accepted
+        );
+    }
+    assert!(!engine.sends_pending(other, last));
 }
 
 #[test]

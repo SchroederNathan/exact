@@ -1,5 +1,5 @@
 prepare = "bun install --frozen-lockfile"
-check = "bun test app-library/web/tests/carrier.test.mjs app-library/web/tests/browser.test.mjs"
+check = "bun test app-library/web/tests/carrier.test.mjs app-library/web/tests/net.test.mjs app-library/web/tests/browser.test.mjs app-library/web/tests/services.test.mjs"
 gate = false
 hourly_seconds = 30.0
 package = "exact-library-carrier"

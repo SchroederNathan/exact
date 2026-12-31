@@ -95,8 +95,17 @@ impl Parser<'_> {
 
     /// The deliveries after `with`, and the code that closes a socket. A socket also takes text.
     fn schedule(&mut self, socket: bool) -> R<(Vec<(u32, crate::StreamEvent)>, u16)> {
-        use crate::StreamEvent;
         self.expect_word("with")?;
+        self.schedule_items(socket, true)
+    }
+
+    /// Parses `[at MS ITEM, ...]` and an optional trailing `close [CODE] at MS` / `error at MS`.
+    fn schedule_items(
+        &mut self,
+        allow_text: bool,
+        allow_close: bool,
+    ) -> R<(Vec<(u32, crate::StreamEvent)>, u16)> {
+        use crate::StreamEvent;
         self.expect_punct("[")?;
         self.skip_newlines();
         let mut events = Vec::new();
@@ -123,7 +132,7 @@ impl Parser<'_> {
                 self.skip_newlines();
             }
             let at = offset(self)?;
-            let text = socket && matches!(self.peek_kind(), TokenKind::Str(_));
+            let text = allow_text && matches!(self.peek_kind(), TokenKind::Str(_));
             let json = if text {
                 self.str_lit("a message")?
             } else {
@@ -136,14 +145,14 @@ impl Parser<'_> {
             self.skip_newlines();
         }
         let mut code = 1000;
-        if self.at_ident("close") || self.at_ident("error") {
+        if (allow_close && self.at_ident("close")) || self.at_ident("error") {
             let end = if self.at_ident("close") {
                 StreamEvent::Close
             } else {
                 StreamEvent::Error
             };
             self.next();
-            if socket && end == StreamEvent::Close && !self.at_ident("at") {
+            if allow_text && end == StreamEvent::Close && !self.at_ident("at") {
                 let given = self.step_number("a close code from 1000 to 4999")?;
                 if given.fract() != 0. || !(1000. ..=4999.).contains(&given) {
                     return self.err(
@@ -223,17 +232,37 @@ impl Parser<'_> {
             }
             headers.push((name, value));
         }
-        let (body, content_type) = match self.peek_kind() {
-            TokenKind::Newline | TokenKind::Eof => (String::new(), "text/plain; charset=utf-8"),
-            TokenKind::Str(_) => (
-                self.str_lit("a response body")?,
-                "text/plain; charset=utf-8",
-            ),
-            _ => (self.json_value(true)?, "application/json"),
+        let (body, parts, content_type) = if self.at_ident("parts") {
+            self.next();
+            let (events, _) = self.schedule_items(true, false)?;
+            let total_len: usize = events
+                .iter()
+                .map(|(_, ev)| match ev {
+                    crate::StreamEvent::Value(s) => s.len(),
+                    _ => 0,
+                })
+                .sum();
+            if total_len > MAX_REPLY || (matches!(status, 204 | 205 | 304) && total_len > 0) {
+                return self.err(
+                    "syntax-expected-step",
+                    "answer fetch takes a body of at most 8 MiB and an empty body for status 204, 205 or 304",
+                );
+            }
+            (String::new(), Some(events), "text/plain; charset=utf-8")
+        } else {
+            let (body, content_type) = match self.peek_kind() {
+                TokenKind::Newline | TokenKind::Eof => (String::new(), "text/plain; charset=utf-8"),
+                TokenKind::Str(_) => (
+                    self.str_lit("a response body")?,
+                    "text/plain; charset=utf-8",
+                ),
+                _ => (self.json_value(true)?, "application/json"),
+            };
+            if body.len() > MAX_REPLY || (matches!(status, 204 | 205 | 304) && !body.is_empty()) {
+                return self.err("syntax-expected-step", "answer fetch takes a body of at most 8 MiB and an empty body for status 204, 205 or 304");
+            }
+            (body, None, content_type)
         };
-        if body.len() > MAX_REPLY || (matches!(status, 204 | 205 | 304) && !body.is_empty()) {
-            return self.err("syntax-expected-step", "answer fetch takes a body of at most 8 MiB and an empty body for status 204, 205 or 304");
-        }
         if !headers.iter().any(|(name, _)| name == "content-type") {
             headers.push(("content-type".into(), content_type.into()));
         }
@@ -244,6 +273,7 @@ impl Parser<'_> {
             status,
             headers,
             body,
+            parts,
             span,
         })
     }

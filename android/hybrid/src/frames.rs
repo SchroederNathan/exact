@@ -60,7 +60,8 @@ impl Session {
                 push_str(buf, partition.unwrap_or_default());
                 push_str(buf, origins.unwrap_or_default());
                 let opens = exact_core_plan::handles(plan, &node, exact_plan::EventKind::Newwindow);
-                buf.push(u8::from(opens) | u8::from(veto) << 1);
+                let all = text(PropId::FrameNavigation) == Some("all");
+                buf.push(u8::from(opens) | u8::from(veto) << 1 | u8::from(all) << 2);
             }
         }
         self.host_commands.retain(|command| {

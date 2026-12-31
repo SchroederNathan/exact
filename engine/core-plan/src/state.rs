@@ -187,6 +187,9 @@ struct State {
     kept_seed: Option<Box<exact_core_data::kept::KeptImage>>,
     /// The first ticket whose answer may be kept. Earlier requests were sent before a `reset`.
     kept_from: u64,
+    /// The first ticket of the turn of the last `reset`. The realm of an earlier call has ended.
+    #[cfg(any(exact_data_actor, not(exact_core_product)))]
+    reset_at: u64,
     #[cfg(not(exact_core_no_std))]
     action_hook: Option<alloc::rc::Rc<core::cell::RefCell<dyn hooks::ActionHook>>>,
     #[cfg(not(exact_core_no_std))]
@@ -227,12 +230,22 @@ struct State {
 type MountedRoutes = Box<dyn core::borrow::BorrowMut<exact_core_eval::routes::Routes>>;
 
 impl State {
+    fn guards_read(&self, resource: usize) -> bool {
+        self.route_guards
+            .iter()
+            .any(|g| g.resources.contains(&resource))
+    }
+
     /// After a `reset` no screen starts with a kept answer, and none that is on its way is kept.
     /// The guards ask for their answers again.
     fn end_kept(&mut self) {
         self.guards_ask = true;
         self.kept_seed = None;
         self.kept_from = self.data.as_ref().map_or(0, |data| data.next_ticket());
+        #[cfg(any(exact_data_actor, not(exact_core_product)))]
+        {
+            self.reset_at = self.kept_from;
+        }
     }
     fn routes_mut(&mut self) -> Option<&mut exact_core_eval::routes::Routes> {
         Some(self.routes.as_mut()?.0.as_mut().borrow_mut())
@@ -311,6 +324,8 @@ pub(crate) mod visits;
 pub use guards::{RouteOps, TabGuardVerdict};
 #[cfg(exact_live_reads)]
 mod feeds;
+#[cfg(feature = "app-modules")]
+mod iterators;
 pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
@@ -440,6 +455,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // Only the resolved action determines whether it takes a trailing record.
             let input = payload.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = if kind == EventKind::Press {
+                #[cfg(exact_list_selection)]
+                if const { SELECT & crate::WINDOWS != 0 } {
+                    if let Some(result) = s.press_row::<{ cfg!(target_os = "ios") }>(target, |s| {
+                        payload.clone().or_else(|| mouse.map(|read| read(s)))
+                    }) {
+                        return result;
+                    }
+                }
                 s.press_invocation(target, || payload.or_else(|| mouse.map(|read| read(s))))?
             } else {
                 s.invocation(target, kind, payload)?
@@ -525,7 +548,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let held = snapshot
                         .slot(SlotsId((-1. - n) as u32), 0)
                         .map_err(|_| stale())?;
-                    args[1] = self.menu_arm(&held).ok_or_else(stale)?;
+                    let (event, arm) = self.menu_press(&held).ok_or_else(stale)?;
+                    args[0] = event;
+                    args[1] = arm;
                 }
             }
             args
@@ -613,8 +638,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.write_slot(slot, value, now, ActionIntents::default())
     }
 
-    /// Host and sibling resets retire the same reads as a reset written in Contract.
-    pub fn reset_route(&mut self, value: Value, now: Option<f64>) -> Result<(), ActionError> {
+    /// Host and sibling resets retire the same reads as a reset written in Contract. A `fenced`
+    /// one is another window's, and [`Self::end_kept`] follows.
+    pub fn reset_route(
+        &mut self,
+        value: Value,
+        now: Option<f64>,
+        fenced: bool,
+    ) -> Result<(), ActionError> {
         let slot = self.plan.router.ok_or(ActionError::MissingRouter)?;
         self.write_slot(
             slot,
@@ -622,6 +653,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             now,
             ActionIntents {
                 did_reset: true,
+                fenced,
                 ..ActionIntents::default()
             },
         )
@@ -677,6 +709,14 @@ fn refreshes(turn: &Turn<'_>, parts: Option<&mut Siblings<Value>>) -> Refreshes 
 fn restarts(scope: &mut dyn Scope) -> bool {
     exact_core::keyed::tree::REFRESHES
         && (scope.siblings()).is_some_and(|(parts, reads)| parts.restart(reads))
+}
+
+#[cfg(all(test, debug_assertions))]
+impl Session {
+    pub(crate) fn region_program(&self) -> &dyn core::any::Any {
+        let region = self.state.as_ref().unwrap().region.as_ref().unwrap();
+        crate::lists::cells::authored(region.program::<{ u32::MAX }>())
+    }
 }
 
 impl MountedRegion {
@@ -921,6 +961,7 @@ struct ActionIntents {
     around: Vec<reveals::Around>,
     head: Option<usize>,
     did_reset: bool,
+    fenced: bool,
 }
 fn install<const DATA: bool, const SELECT: u32>(
     state: &mut State,

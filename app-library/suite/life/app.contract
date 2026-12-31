@@ -1,0 +1,10 @@
+component App:
+  resource status = lifeStatus() as shape string else empty()
+  mutation bgTask as shape string
+  action probe:
+    send bgTask = probeBgTask()
+  view:
+    column:
+      text status testId="status"
+      text match bgTask { case some(v) => v, case none => "none" } testId="bg-task"
+      button "Probe" press=probe testId="probe"

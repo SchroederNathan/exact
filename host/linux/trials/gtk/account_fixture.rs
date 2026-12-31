@@ -59,8 +59,12 @@ pub fn notebook_at(
             .replace("http://127.0.0.1:8787", issuer);
         std::fs::write(path, source).map_err(|e| e.to_string())?;
     }
-    let c = contract::compile_path_collection_mapped(&root.join("app.contract"))
-        .map_err(|e| format!("{e:?}"))?;
+    let contract::PortCompiled::Collection(c) =
+        contract::compile_path_ported_for_target(&root.join("app.contract"), "linux")
+            .map_err(|e| format!("{e:?}"))?
+    else {
+        return Err("missing account collection".into());
+    };
     let manifest = contract::Manifest::read(root)?;
     let auth = manifest.auth()?.ok_or("missing account configuration")?;
     let config = DoorConfig {

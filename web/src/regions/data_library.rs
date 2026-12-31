@@ -2,15 +2,14 @@
 //! once into the runtime module.
 //!
 //! Each route module is its route's whole activation, and the control, resource, mutation and
-//! router machinery in it is the same in every route. A top-level function, or a declaration
-//! whose initializers run nothing (functions, literals, empty collections), whose text is the
-//! same in every route module moves into `regionLibrary`, a function of the runtime module:
-//! a constant when no code reassigns it, a `let` when no route destructures into it. A route
-//! module calls it first with `$c`, the explicit context of its own bindings that the moved
+//! router machinery in it is the same in every route. Top-level functions and declarations
+//! with identical text across routes can move into `regionLibrary` in the runtime module.
+//! A constant can move when no code reassigns it, a `let` when no route destructures into it.
+//! Each route first calls `regionLibrary` with `$c`, the context of its bindings that the moved
 //! code reads (a getter each, or the root or a hoisted function) or writes (a setter). It
 //! reads moved constants and accesses each moved `let` through the same handle, `$`.
 //! Moved code reads its siblings directly and its route only through `$c`. Moving a
-//! declaration ahead of the route body is safe because its initializer runs no code. An
+//! declaration ahead of the route body is safe when its initializer runs no app code. An
 //! initializer may name an earlier declaration (a decoder that two sources share) if that one
 //! moves as well and keeps its value.
 use crate::chunk_api::CONTEXT;
@@ -120,9 +119,8 @@ pub(crate) fn word(text: &str, word: &str) -> bool {
     })
 }
 
-/// Whether evaluating `e` runs nothing: a function, a literal, an empty collection of a global
-/// constructor, one of the activation's bindings, or an array or object of those. `reads`
-/// receives the bindings.
+/// A fresh symbol or empty collection still belongs to one activation. Only global
+/// constructors and the global `Symbol()` qualify. Record any binding the initializer reads.
 fn inert(
     e: &ast::Expression,
     source: &str,
@@ -153,6 +151,11 @@ fn inert(
         E::UnaryExpression(u) => {
             matches!(u.operator, ast::UnaryOperator::UnaryNegation)
                 && matches!(u.argument, E::NumericLiteral(_) | E::BigIntLiteral(_))
+        }
+        E::CallExpression(call) => {
+            matches!(&call.callee, E::Identifier(id)
+                if id.name.as_str() == "Symbol" && !bound.contains("Symbol"))
+                && call.arguments.is_empty()
         }
         E::NewExpression(n) => {
             matches!(&n.callee, E::Identifier(id)

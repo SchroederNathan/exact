@@ -7,9 +7,12 @@ mod dial;
 #[test]
 fn a_dragged_slider_moves_the_colours_that_follow_its_dial() {
     use exact_core_engine::forms::ControlEdit::{Adjust, Commit};
-    let fill = |frame: &Frame| match &frame.background {
-        Some(Background::Fills(fills)) => Some(fills[0].rgba),
-        _ => None,
+    // A page of one colour comes as one pixel, and a frame that keeps the last one has none.
+    let colour = |frame: &Frame| {
+        frame.background.as_ref().map(|ground| match ground {
+            Background::Pixels(pixel) => <[u8; 4]>::try_from(&pixel[..]).unwrap(),
+            Background::Fills(_) => panic!("expected a page of one colour"),
+        })
     };
     let open = |plan| -> Host { Host::boot(plan, "/", (), (), (320, 100)).unwrap() };
     let host = open(dial::app());
@@ -30,10 +33,12 @@ fn a_dragged_slider_moves_the_colours_that_follow_its_dial() {
             Action::End,
         ],
     );
-    let expected = [295, 120, 7].map(|hue| {
+    let [first, second, third] = [295, 120, 7].map(|hue| {
         let still = replies(open(dial::fixed(hue)), [Action::Presented(1), Action::End]);
-        fill(&still[0])
+        colour(&still[0])
     });
-    assert!(expected[0].is_some() && expected[0] != expected[1]);
-    assert_eq!(frames.iter().map(fill).collect::<Vec<_>>(), expected);
+    assert!(first.is_some() && first != second && second != third);
+    // The release keeps the colour of the last value.
+    let seen: Vec<_> = frames.iter().map(colour).collect();
+    assert_eq!(seen, [first, second, third, None]);
 }

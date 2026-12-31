@@ -250,7 +250,8 @@ internal object NativeHoleTest {
         cover.y = 0f
         cover.height = 1f
 
-        // A box with the place and size of the view hides it at every scroll offset, also from a list of its own.
+        // A box with the place and size of the view hides it from TalkBack at every scroll offset, also from a list
+        // of its own.
         val twin = addNode(scene, 5, parentId = 2, x = view.x, y = view.y, w = view.width, h = view.height)
         val list = addNode(
             scene, 6, parentId = 1, x = scroller.x, y = scroller.y, w = 200f, h = 300f, flags = FLAG_SCROLLS,
@@ -267,7 +268,10 @@ internal object NativeHoleTest {
                 list.scrollY = step * 0.23f
                 far.y = view.y + ((list.scrollY * DENSITY).roundToInt() - (scroller.scrollY * DENSITY).roundToInt()) / DENSITY
                 sync()
-                check(viewport.container.visibility == View.GONE) { "box ${over.id} hides the view at ${scroller.scrollY}" }
+                val access = viewport.container.importantForAccessibility
+                check(access == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) {
+                    "box ${over.id} hides the view at ${scroller.scrollY}"
+                }
             }
             over.bgColor = 0
         }

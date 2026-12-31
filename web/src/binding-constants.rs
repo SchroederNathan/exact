@@ -2,7 +2,7 @@
 use crate::plan::Plan;
 use exact_core_eval::{lower, run, ResourcePart, Scope, Step, Trap};
 use exact_plan::{ArgsId, ArmsId, Code, Opcode, SlotsId, Stdlib, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) fn evaluate(plan: &Plan, code: Code) -> Option<Value> {
     evaluate_with(plan, code, fixed_slot)
@@ -22,8 +22,7 @@ fn evaluate_with(plan: &Plan, code: Code, readable: fn(&Plan, u32) -> bool) -> O
     Constants {
         plan,
         readable,
-        slots: vec![Value::Unit; plan.slots.len()],
-        derives: vec![None; plan.derives.len()],
+        known: HashMap::new(),
         evaluating: HashSet::new(),
     }
     .value(code)
@@ -32,8 +31,7 @@ fn evaluate_with(plan: &Plan, code: Code, readable: fn(&Plan, u32) -> bool) -> O
 struct Constants<'a> {
     readable: fn(&Plan, u32) -> bool,
     plan: &'a Plan<'a>,
-    slots: Vec<Value>,
-    derives: Vec<Option<Value>>,
+    known: HashMap<(Opcode, u32), Value>,
     evaluating: HashSet<Code>,
 }
 
@@ -43,6 +41,8 @@ struct Constants<'a> {
 pub(crate) struct ConstantScope<'a> {
     /// Only the proof that checks every derive body may execute it at a read.
     pub plan: Option<&'a exact_plan::Plan>,
+    /// Values reached by one binding proof, keyed by the load and its operand.
+    pub known: Option<&'a HashMap<(Opcode, u32), Value>>,
     pub slots: &'a [Value],
     pub derives: &'a [Option<Value>],
     pub resources: &'a [Option<Value>],
@@ -56,13 +56,19 @@ impl Scope for ConstantScope<'_> {
     fn slot(&mut self, slot: SlotsId, pc: usize) -> Result<Value, Trap> {
         self.slots
             .get(slot.0 as usize)
+            .or_else(|| self.known?.get(&(Opcode::LoadSlot, slot.0)))
             .cloned()
             .ok_or(Trap::Malformed { pc })
     }
 
     fn derive(&mut self, index: u32, pc: usize) -> Result<Value, Trap> {
-        if let Some(val) = self.derives.get(index as usize).and_then(Clone::clone) {
-            return Ok(val);
+        if let Some(value) = self
+            .derives
+            .get(index as usize)
+            .and_then(Option::as_ref)
+            .or_else(|| self.known?.get(&(Opcode::LoadDerive, index)))
+        {
+            return Ok(value.clone());
         }
         let (Some(plan), Some((depth, values))) = (self.plan, self.lazy_derives.as_mut()) else {
             return Err(Trap::Malformed { pc });
@@ -136,28 +142,26 @@ impl Constants<'_> {
         for instruction in exact_plan::bytecode::instructions(plan.code(code)) {
             use Opcode::*;
             let instruction = instruction.ok()?;
-            let id = instruction.args[0] as usize;
-            match instruction.op {
-                LoadSlot if (self.readable)(plan, id as u32) => {
-                    if matches!(self.slots[id], Value::Unit) {
-                        self.slots[id] = self.value(plan.slots[id].init)?;
-                    }
+            let id = instruction.args[0] as u32;
+            let input = match instruction.op {
+                LoadSlot if (self.readable)(plan, id) => plan.slots[id as usize].init,
+                LoadDerive if plan.derives[id as usize].owner.is_none() => {
+                    plan.derives[id as usize].body
                 }
-                LoadDerive if plan.derives[id].owner.is_none() => {
-                    if self.derives[id].is_none() {
-                        self.derives[id] = Option::Some(self.value(plan.derives[id].body)?);
-                    }
-                }
-                op if keeps(op, instruction.args[0]) => {}
+                op if keeps(op, instruction.args[0]) => continue,
                 _ => return Option::None,
+            };
+            let key = (instruction.op, id);
+            if !self.known.contains_key(&key) {
+                let value = self.value(input)?;
+                self.known.insert(key, value);
             }
         }
         self.evaluating.remove(&code);
         let steps = lower(plan.code(code)).ok()?;
         let mut scope = ConstantScope {
             plan: Some(plan),
-            slots: &self.slots,
-            derives: &self.derives,
+            known: Some(&self.known),
             ..Default::default()
         };
         run(&steps, plan, &mut scope).ok()
@@ -320,4 +324,32 @@ pub(crate) fn fixed_value(plan: &Plan, code: Code) -> Option<exact_plan::Value> 
         .borrow_mut()
         .insert(key, value.clone());
     value
+}
+
+#[test]
+fn a_slot_and_a_derive_with_the_same_index_keep_their_own_values() {
+    let raw = contract::compile(
+        r#"component App:
+  state price = 3
+  state units = 1
+  derive tax = price + 1
+  derive cost = price + tax + tax
+  derive bill = cost * units
+  action more:
+    units = units + 1
+  view:
+    column:
+      text `Total ${bill}`
+      button "More" press=more
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    assert_eq!(
+        evaluate(&plan, raw.derives[1].body),
+        Some(Value::Number(11.))
+    );
+    let bill = raw.derives[2].body;
+    assert_eq!(evaluate(&plan, bill), None);
+    assert_eq!(initial(&plan, bill), Some(Value::Number(11.)));
 }

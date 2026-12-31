@@ -132,7 +132,7 @@ pub(crate) fn role_props(plan: &Plan, site: usize, code: Code, value: &str) -> O
     // A grouped list puts listitem on the wrapper, even when the inner role changes.
     let wrapped = crate::grouped::part(plan, site).wrapper.is_some();
     if let Some(role) = crate::plan::literal_string(plan, code) {
-        return (wrapped && role == "listitem").then(|| "...{}".into());
+        return (wrapped && role == "listitem").then(String::new);
     }
     let inner = wrapped.then(|| format!("(v=>v==='listitem'?null:v)({value})"));
     if !widget(plan, &plan.node(NodesId(site as u32))) {

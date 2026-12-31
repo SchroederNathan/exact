@@ -55,7 +55,8 @@ fn world_keys_name_modifiers_and_the_keypad() {
         "\n  private func postPointer",
     );
     let send = between(world, "  func sendKeyEvent", "\n  func drainWorldOutputs");
-    let session = &world[world.find("extension SessionView").unwrap()..];
+    let session = "extension SessionView {\n  override func flagsChanged";
+    let session = &world[world.find(session).unwrap()..];
     add(
         "MacWorldView",
         &format!(

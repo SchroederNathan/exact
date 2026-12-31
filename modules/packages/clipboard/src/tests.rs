@@ -101,6 +101,17 @@ fn rust_sanitizers_answer_every_shared_vector() {
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
+#[test]
+fn link_declares_the_android_transaction_limit() {
+    let schema = schema();
+    let link = schema
+        .operations
+        .iter()
+        .find(|op| op.name == WRITE_URL)
+        .unwrap();
+    assert!(link.errors.iter().any(|code| code == TOO_LARGE));
+}
+
 /// The comparison must catch raw HTML, a reading pasted as text and extra PNG chunks.
 #[test]
 fn an_address_answers_every_shared_vector() {

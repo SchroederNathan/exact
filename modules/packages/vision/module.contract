@@ -9,10 +9,12 @@ type AndroidDetectedFace = { leftEyeOpenProbability: number?, rightEyeOpenProbab
 type DetectedFace = { boundingBox: VisionBox, landmarks: FaceLandmark[], pose: FacePose, faceCaptureQuality: number?, android: AndroidDetectedFace? }
 type DetectedFaces = { faces: DetectedFace[], width: number, height: number }
 type TextLine = { rawValue: string, boundingBox: VisionBox }
+type ResizedImage = { path: string, size: int, width: int, height: int }
 type DetectedText = { lines: TextLine[], width: number, height: number }
 
 module:
   async cropImage(image: string, crop: VisionBox) -> string
+  async resizeImage(image: string, crop: VisionBox?, maxSide: int?, maxBytes: int?, quality: number?) -> ResizedImage
   async detectBarcodes(image: string, formats: string[]?) -> DetectedBarcodes
   async detectFaces(image: string, maxDetectedFaces: int?) -> DetectedFaces
   async detectText(image: string) -> DetectedText

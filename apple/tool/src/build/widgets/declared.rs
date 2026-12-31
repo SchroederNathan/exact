@@ -51,6 +51,8 @@ pub(super) enum RefreshLink {
     External,
     /// Link the app's compiled library directly into the extension.
     Library { http: bool },
+    /// Link both compiled app code and `app.ts` refreshes; caller dispatches by widget kind.
+    Mixed { http: bool },
 }
 
 /// Widget kinds in `entries` whose `refresh` source is exported by compiled app code.
@@ -59,9 +61,9 @@ pub(in crate::build) fn library_refreshes(
     entries: &Entries,
     host: app_code::Host,
 ) -> Result<Vec<String>> {
-    if app_code::detect_for(app_dir, host)
+    if app_code::detect_all_for(app_dir, host)
         .map_err(Failure::check)?
-        .is_none()
+        .is_empty()
     {
         return Ok(Vec::new());
     }
@@ -331,6 +333,17 @@ fn module(
     if !activities.is_empty() && !presses {
         bundle += "func activityButtons(_: [WidgetItem], _: String, _: String) -> some View { EmptyView() }\n";
     }
+    let progress = entries
+        .values()
+        .any(|entry| exact_core_link::plan_uses_android_progress(&entry.plan));
+    if !progress {
+        bundle += r#"struct WidgetProgress: Sendable {
+  var accent: WidgetColour? { nil }
+  init(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ value: UInt32) {}
+  func draw(_ item: WidgetItem) -> EmptyView { EmptyView() }
+}
+"#;
+    }
     fs::write(work.join("Declared.swift"), bundle)?;
 
     let mut args = strings(&["--sdk", sdk_name]);
@@ -338,7 +351,7 @@ fn module(
     args.push("-I".into());
     args.push(work.display().to_string());
     let bridge = match refresh {
-        RefreshLink::Library { http } => {
+        RefreshLink::Library { http } | RefreshLink::Mixed { http } => {
             let mut declarations = fs::read_to_string(root().join("apple/include/Session.h"))?;
             declarations.push_str(app_code::WIDGET_LIBRARY_HEADER);
             if http {
@@ -358,8 +371,14 @@ fn module(
         args.push(file.display().to_string());
     }
     let mut optional = Vec::new();
-    if let RefreshLink::Library { http } = refresh {
+    if progress {
+        optional.push("widget/WidgetProgress");
+    }
+    if let RefreshLink::Library { http } | RefreshLink::Mixed { http } = refresh {
         optional.push("widget/WidgetLibraryRefresh");
+        if matches!(refresh, RefreshLink::Mixed { .. }) {
+            args.extend(strings(&["-D", "EXACT_WIDGET_MIXED_REFRESH"]));
+        }
         if http {
             args.extend(strings(&["-D", "EXACT_WIDGET_LIBRARY_HTTP"]));
             optional.push("native-views/LibraryHttp");
@@ -521,10 +540,11 @@ pub(super) fn package(
             minimum: minimum_os,
             plan: None,
         };
-        let objects = code
-            .objects(!ctx.options.development)
+        let (objects, flags) = code
+            .objects_with_flags(!ctx.options.development)
             .map_err(Failure::check)?;
         args.extend(objects.iter().map(|path| path.display().to_string()));
+        args.extend(flags);
     }
     if choices || presses {
         fs::write(ctx.out.join("protocols.json"), INTENTS)?;
@@ -589,7 +609,7 @@ pub(in crate::build) fn package_watch(
     minimum_os: &str,
     work: &Path,
     swift_cache_root: &Path,
-    app_code_objects: Option<&[PathBuf; 2]>,
+    app_code: Option<(&[PathBuf], &[String])>,
 ) -> Result<()> {
     let Some(filtered) = watch_manifest(manifest) else {
         return Ok(());
@@ -647,9 +667,10 @@ pub(in crate::build) fn package_watch(
     let session = watch_session(simulator, has_library, app_http)?;
     args.push(session.display().to_string());
     if has_library {
-        let objects = app_code_objects
-            .ok_or("missing compiled app code objects for watch widget extension")?;
+        let (objects, flags) =
+            app_code.ok_or("missing compiled app code objects for watch widget extension")?;
         args.extend(objects.iter().map(|path| path.display().to_string()));
+        args.extend(flags.iter().cloned());
     }
     if choices {
         fs::write(widget_work.join("protocols.json"), INTENTS)?;

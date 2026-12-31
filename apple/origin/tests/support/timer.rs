@@ -52,6 +52,7 @@ fn mounted_with_wakes(
     let path = temp.path().canonicalize().unwrap().join("timer");
     let (wake, wakes) = mpsc::channel();
     let requests = !app.plan.plan().modules.is_empty();
+    let router = app.plan.plan().router.is_some();
     let mut starting = crate::start_with_registry(
         app.envelope.clone(),
         path,
@@ -64,6 +65,7 @@ fn mounted_with_wakes(
         }),
         move || {
             let mut links = listing();
+            links.router = router;
             if requests {
                 links.select_requests();
             }
@@ -290,7 +292,7 @@ fn boot_reading(seed: Option<Seed>) -> BootReading {
     unsafe {
         assert!(exact_origin_view_live_clock(raw, now));
         open(raw, true);
-        let due = (*raw.cast::<Presentation>())
+        let due = (&*raw.cast::<Presentation>())
             .started
             .engine
             .0
@@ -349,7 +351,7 @@ fn supplied_clock(seed: Option<Seed>) -> (Option<f64>, Option<f64>, Option<Value
             ..Launch::NONE
         };
         launching_with(launch, || open(raw, false));
-        let due = (*raw.cast::<Presentation>())
+        let due = (&*raw.cast::<Presentation>())
             .started
             .engine
             .0
@@ -570,7 +572,7 @@ fn wake_behind_a_press(seeded: bool) -> (Option<Value>, Option<Value>, f64, usiz
         }
         let waited = (*raw.cast::<Presentation>()).clock.waiting.len();
         assert!(exact_origin_view_run(raw));
-        let clock = (*raw.cast::<Presentation>()).started.engine.0.now_ms();
+        let clock = (&*raw.cast::<Presentation>()).started.engine.0.now_ms();
         let read = (slot(raw, "first"), slot(raw, "second"), clock, waited);
         exact_origin_view_free(raw);
         read
@@ -936,6 +938,74 @@ fn collection_call_turn_releases_its_history_and_starts_the_transport() {
         assert!(session.modules.take_ordinary().is_empty());
         assert_eq!(session.started.engine.0.unsaved(), 1);
         assert_eq!(session.started.engine.0.turns(0).len(), 1);
+        exact_origin_view_free(raw);
+    }
+}
+
+#[cfg(all(exact_native, target_os = "ios"))]
+#[test]
+fn a_start_time_in_the_opening_origin_view() {
+    extern "C" fn now() -> f64 {
+        50_000.
+    }
+    let source = CLOCK_FIXTURE
+        .replace(
+            "component App:",
+            "keyframes fade:\n  from opacity=0\n  to opacity=1\ncomponent App:",
+        )
+        .replace(
+            SAMPLE,
+            "      box animation=\"fade 1s linear both\" -exact-animation-start-time=250\n",
+        );
+    let (raw, _directory) = mounted(&clock_fixture(&source));
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let frame = exact_origin_view_take(raw).cast::<Revision>();
+        assert!(!frame.is_null());
+        let frame = Box::from_raw(frame);
+        let origin = exact_origin_view_clock_origin(raw);
+        exact_origin_view_free(raw);
+        assert_eq!((origin, frame.keyframe_anims[0].start), (now(), 250));
+    }
+}
+
+#[test]
+fn back_follows_a_push_waiting_for_the_same_run() {
+    let app = clock_fixture(
+        &CLOCK_FIXTURE
+            .replace(
+                "component App:",
+                "routes nav:\n  library \"/\"\n  detail \"/detail\"\ncomponent App:",
+            )
+            .replace(
+                "    sampled = performanceNow()",
+                "    sampled = performanceNow() + 42\n    nav = push(nav, path(\"detail\"))",
+            ),
+    );
+    let (raw, _directory) = mounted(&app);
+    extern "C" fn now() -> f64 {
+        50_000.
+    }
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let frame = exact_origin_view_take(raw).cast::<Revision>();
+        assert!(!frame.is_null());
+        let frame = Box::from_raw(frame);
+        assert!(exact_origin_view_press(raw, &target(raw, &frame, "sample")));
+        assert!(exact_origin_view_back(raw));
+        assert!(exact_origin_view_run(raw));
+        assert_eq!(slot(raw, "sampled"), Some(Value::Number(42.)));
+        assert_eq!(
+            (&*raw.cast::<Presentation>())
+                .started
+                .engine
+                .0
+                .engine()
+                .url(),
+            "/"
+        );
         exact_origin_view_free(raw);
     }
 }

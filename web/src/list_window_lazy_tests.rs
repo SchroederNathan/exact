@@ -35,11 +35,7 @@ component App:
         let region = &plan.regions[0];
         let rows =
             crate::resource::children(&plan, region.parent, region.arm, &mut census).unwrap();
-        assert_eq!(
-            census.list_windows.page_items_indexed,
-            field.map(|_| true),
-            "{source}"
-        );
+        assert_eq!(census.list_windows.pages, field.is_some(), "{source}");
         if let Some(field) = field {
             assert!(
                 rows.starts_with(&format!("windowEach(pageView(resources[0],{field}),")),
@@ -154,7 +150,8 @@ fn page_windows_key_and_discover_only_the_appended_rows() {
         element: true,
         proven: true,
         lazy: true,
-        page_items_indexed: Some(true),
+        pages: true,
+        indexed: true,
         ..Selection::default()
     };
     let runtime = super::super::runtime(
@@ -189,6 +186,11 @@ function commit({items,next,rows},work){
   if(state.keys.size!==values.length)throw Error('missing keys');
   return rows;
 }
+const list=[3,3],build=label=>windowEach(list,key,row,['',label],'n1',2,1);
+const old=build('old'),updated=build('new');
+if(keys!==2||updated[1].key!=='n1r2:3:1'||updated._same!==old._same)throw Error('rebuilt keys');
+if(windowResolve(null,updated[1]).text!=='3/1/new'||windowResolve(null,old[1]).text!=='3/1/old')throw Error('stale indexed site');
+keys=0;
 const first=commit(draft([0,1,2]),3);
 const unchanged={chain,version,previous:null,length:first.length,at(){throw Error('same version read')}};
 const same=windowEach(unchanged,key,row,['','same'],'n1',2,1);
@@ -227,6 +229,7 @@ if(table.bytes!==limit)throw Error('exact key budget');
             "rescan",
             runtime.replace("rows._publish?.(before)??0", "(rows._publish(before),0)"),
         ),
+        ("pairs", runtime.replace("windowKeyCache.get(src)", "null")),
         ("ordinals", runtime.replace("counts.get(id)??0", "0")),
         ("length", runtime.replace("i<0||i>=length", "i<0")),
         (
@@ -255,7 +258,7 @@ if(table.bytes!==limit)throw Error('exact key budget');
 }
 
 #[test]
-fn stateless_virtual_list_admits_lazy_and_recycle_while_controls_refuse_recycle() {
+fn stateless_rows_with_buttons_recycle_but_a_checkbox_only_allows_lazy_rendering() {
     let routed = r##"
 routes nav:
   tab feed "/"
@@ -344,14 +347,20 @@ component Clock:
         assert!(html.contains(helper), "missing {helper}");
     }
 
+    let indexed = routed
+        .replace("for item in", "for item, i in")
+        .replace("key=item.id", "key=i");
+    let html = crate::expr_tests::build(&indexed).unwrap();
+    assert!(html.contains("windowEach(resources[0].value,"));
+
     // Seeded check: adding a native checkbox control disables slot recycling while keeping lazy evaluation.
     let with_control = routed.replace(
         "text item.title",
         "input type=\"checkbox\" checked=active aria-label=\"Check\"\n      text item.title",
     );
     let w2 = window(&with_control);
-    assert!(w2.lazy, "control row still admits lazy evaluation");
-    assert!(!w2.recycle, "control row must refuse slot recycling");
+    assert!(w2.lazy, "checkbox row still admits lazy evaluation");
+    assert!(!w2.recycle, "checkbox row must refuse slot recycling");
 }
 
 #[test]

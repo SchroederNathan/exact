@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { inlineDevelopment } from './support/route-scripts.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
-import { editActivation, exactlyOne, excludedVisits, guardedVisitInputs, pinModules, resourceValue, syntax } from './support/reply-script.mjs';
+import { editActivation, exactlyOne, excludedVisits, guardedVisitInputs, pinModules, resourceField, syntax } from './support/reply-script.mjs';
 
 const sizes = [8, 64, 512];
 const engine = process.env.EXACT_REPLY_BROWSER ?? 'chromium';
@@ -53,8 +53,10 @@ function instrument(html) {
 
 function maskPrefixMatch(html) {
   return editActivation(html, (nodes, root, source) => {
+    // The shared visits read Detail.labels, the first field of the reply.
+    const readsLabels = node => resourceField(node, 1, 0);
     const {test} = exactlyOne(guardedVisitInputs(nodes).filter(dep =>
-      resourceValue(dep.alternate, 1) && excludedVisits(dep.test).includes('other')), 'shared reply input');
+      readsLabels(dep.alternate) && excludedVisits(dep.test).includes('other')), 'shared labels input');
     const comparison = [...syntax(test)].find(node => node.type === 'BinaryExpression');
     const itemName = source.slice(comparison.left.start, comparison.left.end);
     return [[test.end, test.end, `||${itemName}==="homeDetail"`]];

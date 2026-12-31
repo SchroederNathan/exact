@@ -1315,12 +1315,13 @@ fn markdown_return_mode_tracks_the_live_editor() {
       textarea bind=body testId="body" aria-label="Body" markup=(step == 2 ? "none" : "markdown") data-markdown-paragraphs=(step == 0 ? none : some(step == 3 ? "false" : "true"))
       textarea bind=body testId="blocks" aria-label="Blocks" markup="markdown" -exact-block-handles=true data-markdown-paragraphs=(step == 1 ? some("true") : none)
       textarea bind=body testId="smart" aria-label="Smart" markup="markdown" -exact-smart-dashes=true
+      input bind=body testId="split" aria-label="Draft" writingsuggestions=(step > 1) -exact-writing-tools=(step == 1 || step == 3)
       textarea bind=body testId="own" aria-label="Own words" writingsuggestions=(step == 1) -exact-smart-insert-delete=(step == 1)
       button "Next" testId="next" press=advance
 "#;
-    let names = ["body", "blocks", "smart", "own", "next"];
+    let names = ["body", "blocks", "smart", "own", "split", "next"];
     let (mut engine, mut snapshot, nodes) = mount(compile_app(manifest, source).unwrap(), &names);
-    let [body, blocks, smart, own, next] = nodes[..] else {
+    let [body, blocks, smart, own, split, next] = nodes[..] else {
         unreachable!()
     };
     for (step, expected) in [1, 2, 0, 1, 2].into_iter().enumerate() {
@@ -1337,9 +1338,11 @@ fn markdown_return_mode_tracks_the_live_editor() {
         let (row, _) = snapshot.row::<exact_scene::FieldHints>(own).unwrap();
         assert_eq!(
             row.substitutions_off,
-            if step == 1 { 0 } else { 24 },
+            if step == 1 { 0 } else { 56 },
             "step {step}"
         );
+        let (row, _) = snapshot.row::<exact_scene::FieldHints>(split).unwrap();
+        assert_eq!(row.substitutions_off, [40, 8, 32, 0, 32][step]);
         let (row, _) = snapshot.row::<exact_scene::FieldHints>(blocks).unwrap();
         assert_eq!(row.markdown, if step == 1 { 6 } else { 5 }, "step {step}");
     }

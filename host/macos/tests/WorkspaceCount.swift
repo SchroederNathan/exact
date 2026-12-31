@@ -1,8 +1,12 @@
 import AppKit
 
 struct ExactSceneSite { let grouped_edges: UInt32 }
-enum SceneTable { case site }
+struct ExactScenePaint {
+  let background_light, background_dark: UInt32
+}
+enum SceneTable { case site, paint }
 struct Snapshot {
+  var filled = false
   var count = "128"
   var extra = ""
   var label: String?
@@ -12,6 +16,10 @@ struct Snapshot {
   }
   func name(_ id: UInt32) -> String {
     label ?? [text(2), extra, count].filter { !$0.isEmpty }.joined(separator: " ")
+  }
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactScenePaint? {
+    id == 3 && filled && table == .paint
+      ? ExactScenePaint(background_light: 256, background_dark: 256) : nil
   }
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneSite? {
     id == 3 ? ExactSceneSite(grouped_edges: 1 << 11) : nil
@@ -57,6 +65,13 @@ struct Snapshot {
       text.draw(at: NSPoint(x: 2, y: 36 - text.size().height / 2))
     }
     NSGraphicsContext.restoreGraphicsState()
+    if row == 4 {
+      let pixels = (Int(start)..<76).map { bitmap.colorAt(x: $0, y: 36)! }
+      precondition(pixels.contains { $0.redComponent > $0.greenComponent + 0.4 }, "red fill")
+      precondition(
+        pixels.contains { $0.greenComponent > 0.8 && $0.redComponent > 0.8 }, "white ink")
+      return
+    }
     for x in (title == nil ? Int(start) - 1 : 0)..<78 {
       for y in 0..<24 {
         precondition(
@@ -83,6 +98,7 @@ struct Snapshot {
       content(1, 1, Snapshot()), content(2, 1, Snapshot(count: "")),
       content(3, 1, Snapshot(extra: "Shared")), content(4, 1, Snapshot(label: "Inbox")),
     ]
+    rows.append(content(5, 1, Snapshot(filled: true)))
     table.reloadData()
     table.selectRowIndexes([0], byExtendingSelection: false)
     window.orderFront(nil)
@@ -103,6 +119,8 @@ struct Snapshot {
     checkDrawing(table, row: 0, selected: false)
     checkDrawing(table, row: 0, selected: true)
     checkDrawing(table, row: 3, selected: false, title: "Inbox")
+    checkDrawing(table, row: 4, selected: true)
+    checkDrawing(table, row: 4, selected: false)
     window.orderOut(nil)
   }
 }

@@ -246,7 +246,9 @@ private func sceneHitChild(
   return nil
 }
 @MainActor private func takesSceneHit(_ child: UIView) -> Bool {
-  child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
+  // UIKit routes touches on the selected row through the picker’s own hit test.
+  child is SceneControl || child is SessionView
+    || (child.tag != 0 && !(child is UIScrollView) && !isWheelSelect(child))
 }
 private let hitTestSelector = #selector(UIView.hitTest(_:with:))
 private let pointInsideSelector = #selector(UIView.point(inside:with:))
@@ -433,7 +435,7 @@ extension SessionView {
       let sheet = (parent.next as? UIViewController)?.inPresentedSheet == true
       guard sheet || !viewportCover else { return original }
       let wrapped = node == route || box != nil
-      if (sheet || wrapped) && snapshot?.role(id) != .list { return original }
+      if sheet && snapshot?.role(id) != .list { return original }
       // A route painting its own ground sits between the list and UIKit.
       // Both need the same backing height for automatic adjustment to reach the list.
       if wrapped {
@@ -1157,6 +1159,7 @@ private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
 private func notifyScrollRebalanceImages(_: some UIView) {}
 private func uniformScrollHook(_: some UIView) {}
 private func paragraphOwner(_: some UIView, _: UInt32) -> Bool { false }
+private func isWheelSelect(_: some UIView) -> Bool { false }
 private func isNativeViewContainer(_: some UIView) -> Bool { false }
 private func isShaderCanvas(_: some UIView) -> Bool { false }
 private func isInlineLabel(_: some UIView) -> Bool { false }

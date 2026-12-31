@@ -371,7 +371,7 @@ impl<E: Engine> SessionState<E> {
     }
 
     /// Borrow the loaded engine without mutating it.
-    #[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]
+    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     pub(crate) fn engine_ref(&self) -> Option<&SessionLoader<E>> {
         self.engine.as_ref()
     }
@@ -860,6 +860,8 @@ macro_rules! session_entries {
             /// width for infinity. NaN before the session shows content.
             #[cfg(not(exact_apple_canvas))]
             exact_session_measure(width: f32) -> f32 => "measure", measure(width);
+            /// The reading of the lent clock where the session reads zero.
+            exact_session_clock_origin() -> f64 => "clock_origin", uptime_at_zero();
             /// The posted turn is separate from the control's action.
             exact_session_run() -> bool => "run", run();
             /// Call before the first development drive.
@@ -969,6 +971,10 @@ pub fn departure_answer(discard: bool, saved: bool) -> DepartureAnswer {
 
 #[cfg(test)]
 mod snapshot_tests;
+/// Held by a test that opens hundreds of connections, and by one that a late network event would
+/// fail: Network.framework starts every connection of a process on one thread.
+#[cfg(all(test, target_os = "macos", any(exact_app_http, exact_app_sockets)))]
+static MANY_CONNECTIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // The current engine's sessions, made through its link registry.
 #[cfg(all(test, not(exact_core_product)))]
 mod tests;
@@ -1383,7 +1389,10 @@ pub type ExactReorderVisit = unsafe extern "C" fn(
 ))]
 #[path = "mac_calls/sockets.rs"]
 pub mod actor_sockets;
-#[cfg(all(target_vendor = "apple", any(exact_app_secrets, exact_live_queries)))]
+#[cfg(all(
+    target_vendor = "apple",
+    any(exact_app_secrets, exact_live_queries, exact_app_library_secrets)
+))]
 pub mod app_bundle;
 #[cfg(feature = "gestures")]
 pub mod gestures;
@@ -1399,6 +1408,26 @@ pub mod kept_secrets;
 #[cfg(all(exact_app_library, exact_app_http))]
 mod library_http;
 #[cfg(any(
+    test,
+    all(
+        exact_app_library,
+        any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh
+        )
+    )
+))]
+pub mod library_services;
+#[cfg(all(exact_app_library, exact_app_sockets))]
+mod library_sockets;
+#[cfg(any(
     exact_mac_store,
     exact_live_queries,
     exact_app_library,
@@ -1407,7 +1436,7 @@ mod library_http;
 pub mod mac_calls;
 #[cfg(any(test, feature = "share-handler"))]
 mod share_handler;
-#[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]
+#[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub mod tier2_text;
 #[cfg(exact_update_script)]
 pub mod update_script;

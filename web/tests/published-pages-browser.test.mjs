@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {foreignForms} from './support/foreign-forms.mjs';
 import {doubled, heading, press, prose, publishedPages, requested, rows, sections, tabbed} from './support/published-pages.mjs';
 
-const {publish, published, holdScripts, newPage} = publishedPages();
+const {publish, published, holdScripts, newPage} = publishedPages(process.env.EXACT_WINDOW_BROWSER);
 
 const depth = '      text `Depth ${depth(nav)}`';
 const repeated = `        for i in range(3) key=i:
@@ -425,7 +425,7 @@ ${lines('              ')}
   });
 
 // The second address is known only when the link is followed.
-for (const [name, address] of [['', 'url'], [' of a chosen address', 'n > 0 ? "/about" : url']]) published(
+for (const [name, address] of [['', 'url'], [' of a chosen address', 'n > 1 ? "/about" : url']]) published(
   `a page under an overlay${name} keeps its place`, `page-overlay${name.length}`, `routes nav:
   feed "/" render=build
   photo "/photo/:id" render=request
@@ -450,9 +450,13 @@ component App:
       else:
         for name in ["all", "mine"] key=name:
           column role="tabpanel" display=(tab == name ? "flex" : "none"):
-            scroll document height="100%" inert=(top(nav).name == "photo"):
-              button \`Count \${n}\` press=count
+            header:
               button "Other" press=other
+            scroll document height="100%" inert=(top(nav).name == "photo"):
+              text "Top" height=600 min-height=600
+              scroll height=300 overflow-x="auto":
+                text "Side" height=300 width=3000 min-width=3000
+              button \`Count \${n}\` press=count
               link "Photo" href="/photo/1"
               link "About" href="/about"
               for i in range(100) key=i:
@@ -473,15 +477,24 @@ component App:
     expect(await feed()).toBe(500);
     await follow('Photo');
     expect(await photo()).toBe(500);
+    // Back will wait for the feed that was visible when the photo opened.
+    await page.getByRole('button', {name: 'Other'}).click();
     await page.goBack();
     expect(await feed()).toBe(500);
-    // The app shows its other feed without a move of the session.
-    await page.getByRole('button', {name: 'Other'}).evaluate(node => node.click());
-    await page.mouse.move(300, 300);
+    // A vertical wheel over the horizontal strip moves the document too.
+    await page.mouse.move(300, name ? 150 : 500);
+    await page.evaluate(() => {
+      self.scrolled = new Promise(done => addEventListener('scroll', () => done(scrollY), {once: true}));
+    });
     await page.mouse.wheel(0, 200);
-    await page.waitForFunction(() => scrollY === 700);
+    expect(await page.evaluate(() => self.scrolled)).toBe(700);
+    // A change to the feed can retry a restore that is waiting for the hidden panel.
+    await page.getByRole('button', {name: 'Count 0'}).evaluate(node => node.click());
+    expect(await feed()).toBe(700);
     await follow('Photo');
     expect(await photo()).toBe(700);
+    await page.goBack();
+    expect(await feed()).toBe(700);
     // The first move of a document installs the session.
     await page.goto(new URL('/', page.url()).href);
     await page.evaluate(() => scrollTo(0, 300));

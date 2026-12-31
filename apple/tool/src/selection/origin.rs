@@ -21,6 +21,7 @@ pub(crate) struct OriginArchive {
     pub widget_values: bool,
     pub list_pins: bool,
     pub list_selection: bool,
+    pub list_primary: bool,
     pub markdown_runs: bool,
     /// The app hears `resize` or `intersect`.
     pub geometry: bool,
@@ -84,6 +85,7 @@ impl OriginArchive {
             text_line_ink: exact_core_plan::decoration_ink(opened.plan()),
             list_pins: exact_core_plan::lists::uses_pins(opened.plan()),
             list_selection: exact_core_plan::lists::uses_selection(opened.plan()),
+            list_primary: opened.plan().has_list_primary(),
             geometry: exact_apple_stamp::classify::unlinked_geometry(opened.plan()).is_some(),
             code: exact_core_link::archive_code(opened.plan()),
             collection: OriginCollection::for_plan(&opened).check(opened)?,

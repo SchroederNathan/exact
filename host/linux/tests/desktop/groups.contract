@@ -30,6 +30,10 @@ component App:
         row role="row":
           link "Left page" role="gridcell" href="https://example.com/left"
           link "Right page" role="gridcell" href="https://example.com/right"
+      row role="radiogroup" aria-label="Width" direction="rtl":
+        button "Thin" role="radio" aria-checked=false
+        button "Medium" background-color="transparent" role="radio" aria-checked=true
+        button "Thick" role="radio" aria-checked=false
       row role="toolbar" aria-label="Outer":
         button "Start"
         row role="toolbar" aria-label="Inner":

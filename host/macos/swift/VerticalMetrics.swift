@@ -4,7 +4,9 @@ func macColumns(
   _ text: NSAttributedString, _ font: CTFont, _ lineHeight: CGFloat?, _ length: CGFloat,
   wrap: UInt32 = 0
 ) -> VerticalText {
-  let height = fixedLine(lineHeight) ?? normalBox(font).map { $0.above + $0.below }
+  let height =
+    fontLine(lineHeight, font)?.pitch ?? fixedLine(lineHeight)
+    ?? normalBox(font).map { $0.above + $0.below }
   return VerticalText(text, font, height, lineRoom(lineHeight), length, wrap: wrap)
 }
 

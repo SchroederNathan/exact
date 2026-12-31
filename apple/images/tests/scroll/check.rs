@@ -401,7 +401,8 @@ fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
   view:
     column width="100%":
       image "symbol:star" width=16 height=16
-      text `Count: ${count}` testId="count"
+      text `Count: ${count}` aria-label=`Position ${count}` testId="count"
+      text "Other" aria-label="Stable" testId="other"
       scroll height=100 testId="list" scrollend=settled:
         view height=600 flex-shrink=0
 "#;
@@ -419,6 +420,16 @@ fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
     assert_eq!(host.edges(count), ["Count: 2"]);
     assert_eq!(host.turns().last().unwrap().verdict, Verdict::Accepted);
     host.acknowledge(ack);
+    let other = u64::from(host.target("other").node);
+    let buffers = |images: &ImageScene| {
+        let held = images.retained_sides();
+        let text = &held.texts[&other].1;
+        let label = &held.labels[&other].1;
+        assert_eq!(text, "Other");
+        assert_eq!(label, "Stable");
+        (text.as_ptr(), label.as_ptr())
+    };
+    let before = buffers(&host.session().images);
     finish(&host, 120.);
     assert!(dropped(host.turns().last().unwrap(), list));
     let next = host.take();
@@ -426,6 +437,14 @@ fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
     assert!(dropped(host.turns().last().unwrap(), list));
     host.acknowledge(next);
     assert_eq!(host.edges(count), ["Count: 2"]);
+    let images = &host.session().images;
+    let shown = images.producer.snapshot();
+    assert_eq!(shown.row::<scene::Text>(count.node).unwrap().1, "Count: 2");
+    assert_eq!(
+        shown.row::<scene::Label>(count.node).unwrap().1,
+        "Position 2"
+    );
+    assert_eq!(buffers(images), before);
 }
 
 #[test]

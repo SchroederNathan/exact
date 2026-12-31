@@ -55,3 +55,34 @@ fn escapes_at_every_byte_offset_preserve_adjacent_unicode() {
         }
     }
 }
+
+#[test]
+fn nested_fields_charge_nodes_and_bytes_before_a_deeper_field() {
+    use exact_core_eval::{Trap, ValueSize};
+    let mut size = ValueSize::container();
+    let (nodes, bytes) = size.remaining();
+    let row = Value::record(vec![
+        Value::some(Value::str("é")),
+        Value::list(vec![]),
+        Value::record(vec![Value::Bool(true), Value::str("x")]),
+    ]);
+    size.add_value(&row, 7).unwrap();
+    assert_eq!(size.remaining(), (nodes - 6, bytes - 3));
+
+    let mut deep = Value::Unit;
+    for _ in 0..exact_plan::bytecode::MAX_VALUE_DEPTH {
+        deep = Value::some(deep);
+    }
+    let half = Value::list(vec![Value::str(&"y".repeat(1 << 20)); 32]);
+    let full = |text| {
+        Value::record(vec![
+            half.clone(),
+            half.clone(),
+            Value::str(text),
+            deep.clone(),
+        ])
+    };
+    let check = |text| ValueSize::container().add_value(&full(text), 8);
+    assert_eq!(check(""), Err(Trap::ValueTooDeep { pc: 8 }));
+    assert_eq!(check("z"), Err(Trap::ValueTooLarge { pc: 8 }));
+}

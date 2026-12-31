@@ -396,6 +396,21 @@ impl Control {
         Ok(true)
     }
 
+    #[cfg(all(feature = "forms", feature = "field-markdown"))]
+    pub(crate) unsafe fn toolbar(
+        &self,
+        window: &dyn FieldHost,
+        [name, argument]: &[String; 2],
+    ) -> Result<bool> {
+        self.resume(window, true)?;
+        if !self.store().toolbar(name, argument)? {
+            return Ok(false);
+        }
+        self.flush(window)?;
+        self.paint()?;
+        Ok(true)
+    }
+
     fn flush(&self, window: &dyn FieldHost) -> Result<()> {
         let store = self.store();
         use exact_windows_editor::tsf::Update;

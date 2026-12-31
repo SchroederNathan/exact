@@ -88,15 +88,29 @@ pub(crate) fn runtime(
     source.push_if(keyed, include_str!("../list-window-item.js"));
     source.push_if(selection.scroll, include_str!("../list-window-scroll.js"));
     source.push_if(selection.keep, include_str!("../list-window-keep.js"));
-    let exact = selection.shares || selection.snaps;
-    source.push_if(exact, include_str!("../list-window-exact.js"));
-    source.push_if(selection.snaps, include_str!("../list-window-snap.js"));
+    let shares = selection.shares || selection.shares_down;
+    let exact = shares || selection.snaps;
+    for (selected, part) in [
+        (exact, include_str!("../list-window-exact.js")),
+        (selection.snaps, include_str!("../list-window-snap.js")),
+        (selection.loose, include_str!("../list-window-loose.js")),
+    ] {
+        // In the other parts these choices contain `exact`, so they come after it below.
+        let part = select(
+            part,
+            &[
+                ("across", selection.across),
+                ("holds-end", selection.holds_end),
+            ],
+        );
+        source.push_if(selected, &part);
+    }
+    source.push_if(selection.leftward, include_str!("../list-window-turn.js"));
     source.push_if(selection.holds_end, include_str!("../list-window-end.js"));
     if selection.lazy {
         source.push_str(include_str!("../list-window-lazy.js"));
         source.push_if(selection.recycle, include_str!("../list-window-reuse.js"));
-        let pages = selection.page_items_indexed.is_some();
-        source.push_if(pages, include_str!("../list-window-pages.js"));
+        source.push_if(selection.pages, include_str!("../list-window-pages.js"));
         source.push_if(selection.images, include_str!("../list-window-images.js"));
     }
     source.push_if(record_scroll, include_str!("../list-window-anchor.js"));
@@ -129,7 +143,8 @@ pub(crate) fn runtime(
     let source = select(
         &source,
         &[
-            ("shares", selection.shares),
+            ("loose", selection.loose),
+            ("shares", shares),
             ("snaps", selection.snaps),
             ("exact", exact),
             ("lazy-items", selection.lazy),
@@ -141,7 +156,7 @@ pub(crate) fn runtime(
             ("section-roles", selection.project_sections),
             ("work", development),
             ("glides", selection.glides),
-            ("padded", selection.padded),
+            ("padded", selection.padded || selection.loose),
             ("artwork", adoption.artwork),
             ("cold", adoption.cold),
             ("staged", staged),
@@ -157,7 +172,7 @@ pub(crate) fn runtime(
             ("suffix", suffix),
             ("scoped-ids", scoped_ids),
             ("qualified", qualified_keys),
-            ("indexed", selection.page_items_indexed == Some(true)),
+            ("indexed", selection.indexed),
             ("lazy-scopes", selection.lazy && scoped),
             ("lazy", selection.lazy),
             ("fresh", kept && selection.measured_reach),
@@ -166,7 +181,7 @@ pub(crate) fn runtime(
                 selection.patch_items && selection.literal_items,
             ),
             ("row-content", selection.row_content),
-            ("pages", selection.page_items_indexed.is_some()),
+            ("pages", selection.pages),
             ("discovers", !development && selection.lazy),
             ("covered", selection.covered),
             ("document-port", selection.document),
@@ -193,6 +208,8 @@ pub(crate) fn runtime(
                 selection.image_rows && selection.no_image_rows,
             ),
             ("window-image", selection.image_rows),
+            ("scroll-keys", selection.end_keys || selection.glides),
+            ("end-keys", selection.end_keys),
             ("window-element", selection.measured_element),
             ("either-recycle", selection.no_recycle),
             (
@@ -212,7 +229,6 @@ pub(crate) fn runtime(
                 selection.edge_margin && selection.no_edge_margin,
             ),
             ("margin", selection.edge_margin),
-            ("pinned", pinned),
             (
                 "enters",
                 selection.edge_margin || selection.keep || selection.goals,
@@ -221,6 +237,7 @@ pub(crate) fn runtime(
                 "leads",
                 selection.keep || selection.goals || selection.start && selection.edge_margin,
             ),
+            ("pinned", pinned),
             ("goals", selection.goals),
             ("start", selection.start),
             // A retained key must move inside the last index unless the list grows.
@@ -252,6 +269,21 @@ pub(crate) fn runtime(
             "width:'+(state.share?state.pitch-state.gap+'px':'max-content')+';left:'",
         )?;
     }
+    if selection.shares_down {
+        if !selection.across {
+            source = source.replace("windowSlotStyle(", "windowSlotStyle(state,");
+        }
+        let down = if selection.across {
+            "state.share&&!state.across"
+        } else {
+            "state.share"
+        };
+        source.patch(
+            "+top+'px';",
+            &format!("+top+'px'+({down}?';height:'+state.pitch+'px':'');"),
+        )?;
+    }
+    let source = mirrored(source, selection.leftward);
     if development {
         return Ok(source);
     }

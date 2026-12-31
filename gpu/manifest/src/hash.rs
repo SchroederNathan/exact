@@ -23,17 +23,13 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         0x5be0cd19,
     ];
     let (blocks, tail) = data.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
-    }
+    compress(&mut state, blocks);
     let mut padding = [0u8; 128];
     let end = if tail.len() < 56 { 64 } else { 128 };
     padding[..tail.len()].copy_from_slice(tail);
     padding[tail.len()] = 0x80;
     padding[end - 8..end].copy_from_slice(&(data.len() as u64).wrapping_mul(8).to_be_bytes());
-    for block in padding[..end].as_chunks::<64>().0 {
-        compress(&mut state, block);
-    }
+    compress(&mut state, padding[..end].as_chunks::<64>().0);
     let mut digest = [0; 32];
     for (word, out) in state.into_iter().zip(digest.as_chunks_mut::<4>().0) {
         *out = word.to_be_bytes();
@@ -41,19 +37,73 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     digest
 }
 
-fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+fn compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("sha2") {
+        // SAFETY: The processor has the instructions that the function is compiled for.
+        #[allow(unsafe_code)]
+        return unsafe { compress_with_sha2(state, blocks) };
+    }
+    for block in blocks {
+        compress_portable(state, block);
+    }
+}
+
+/// [`compress_portable`] of each block with Armv8's instructions for it, four rounds at a time.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "sha2")]
+fn compress_with_sha2(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    use std::arch::aarch64::*;
+    let load = |words: &[u32]| {
+        let pair = |i: usize| vcreate_u32(words[i] as u64 | (words[i + 1] as u64) << 32);
+        vcombine_u32(pair(0), pair(2))
+    };
+    let mut abcd = load(&state[..4]);
+    let mut efgh = load(&state[4..]);
+    for block in blocks {
+        let words = block.as_chunks::<4>().0;
+        let mut w: [uint32x4_t; 4] = std::array::from_fn(|i| {
+            load(&std::array::from_fn::<_, 4, _>(|j| {
+                u32::from_be_bytes(words[i * 4 + j])
+            }))
+        });
+        let before = (abcd, efgh);
+        for (i, k) in K.as_chunks::<4>().0.iter().enumerate() {
+            let sum = vaddq_u32(w[i % 4], load(k));
+            let next = vsha256su0q_u32(w[i % 4], w[(i + 1) % 4]);
+            w[i % 4] = vsha256su1q_u32(next, w[(i + 2) % 4], w[(i + 3) % 4]);
+            (abcd, efgh) = (
+                vsha256hq_u32(abcd, efgh, sum),
+                vsha256h2q_u32(efgh, abcd, sum),
+            );
+        }
+        abcd = vaddq_u32(abcd, before.0);
+        efgh = vaddq_u32(efgh, before.1);
+    }
+    let store = |from: uint32x4_t| {
+        [
+            vgetq_lane_u32::<0>(from),
+            vgetq_lane_u32::<1>(from),
+            vgetq_lane_u32::<2>(from),
+            vgetq_lane_u32::<3>(from),
+        ]
+    };
+    state[..4].copy_from_slice(&store(abcd));
+    state[4..].copy_from_slice(&store(efgh));
+}
+
+fn compress_portable(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);
@@ -121,4 +171,21 @@ pub fn vertex_layouts_digest(layouts: &[VertexLayout]) -> [u8; 32] {
         }
     }
     sha256(&bytes)
+}
+
+#[test]
+fn every_way_to_compress_gives_the_same_state() {
+    let bytes: Vec<u8> = (0..64 * 9u32)
+        .map(|i| (i.wrapping_mul(0x9e37_79b1) >> 24) as u8)
+        .collect();
+    let blocks = bytes.as_chunks::<64>().0;
+    for count in 0..=blocks.len() {
+        let start = std::array::from_fn(|i| K[i + count]);
+        let (mut quick, mut portable) = (start, start);
+        compress(&mut quick, &blocks[..count]);
+        for block in &blocks[..count] {
+            compress_portable(&mut portable, block);
+        }
+        assert_eq!(quick, portable);
+    }
 }

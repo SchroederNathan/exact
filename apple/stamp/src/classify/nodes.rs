@@ -93,6 +93,12 @@ pub fn node_styles<'p>(plan: &'p Plan, node: &NodesRow) -> impl Iterator<Item = 
     node_bindings(plan, node).filter(|b| b.kind == BindingKind::Style)
 }
 
+pub fn style_binding(plan: &Plan, site: u32, name: &str) -> Option<BindingsId> {
+    let style = StyleId::from_name(name)?;
+    let ids = plan.node(NodesId(site)).bindings;
+    ids.iter().find(|&id| plan.binding(id).is_style(style))
+}
+
 /// Only the generated context handler captures the keys of a held row.
 pub(crate) fn list_menu(plan: &Plan, node: &NodesRow) -> bool {
     node.node_type == exact_schema::NodeType::List as u8
@@ -177,7 +183,8 @@ pub fn uikit_node_style<'p, 'plan>(
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'plan, { u32::MAX }>,
     leaf: &'p dyn Fn(NodesId) -> bool,
-    hidden: &'p dyn Fn(NodesId) -> bool,
+    passive: &'p dyn Fn(NodesId) -> bool,
+    projected: &'p dyn Fn(NodesId) -> bool,
     anchored: &'p dyn Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
@@ -219,9 +226,15 @@ pub fn uikit_node_style<'p, 'plan>(
             || exact_core_plan::selectable_group(plan, site, binding, leaf)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site, AdmissionHost::UIKit))
-            || (exact_core_plan::visibility::declaration(binding) && hidden(site))
+            || (exact_core_plan::visibility::declaration(binding) && (passive(site) || projected(site)))
             || (heading_only && has_heading(plan, &node));
-        (name, carried)
+        (
+            name,
+            carried
+                && exact_core_plan::visibility::apple_transition(plan, &node, binding, || {
+                    projected(site)
+                }),
+        )
     }
 }
 
@@ -229,12 +242,19 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let mut index = ComponentCache::default();
     let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
     let leaf = exact_core_plan::leaf_test(plan);
-    let hidden = opt_outs.mounts.hidden_content(&leaf);
+    let passive = opt_outs.mounts.hidden_content(&leaf);
+    let projected = opt_outs.mounts.apple_visibility(true);
     let anchored = crate::popovers::anchored(&opt_outs.mounts, |_, _| false);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style =
-                uikit_node_style(NodesId(i as u32), &opt_outs, &leaf, &hidden, &anchored);
+            let mut style = uikit_node_style(
+                NodesId(i as u32),
+                &opt_outs,
+                &leaf,
+                &passive,
+                &projected,
+                &anchored,
+            );
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
-import { interceptPublication, serve, leaves } from './support.mjs';
+import { clockSample, interceptPublication, serve, leaves } from './support.mjs';
 
 const publication = process.env.EXACT_CALTRAIN_SITE;
 const oracle = publication && await Bun.file(join(publication, 'runner.json')).json();
@@ -96,7 +96,7 @@ for (const mode of ['release', 'development']) {
             };
           });
           if (seeded) {
-            await interceptPublication(page, site.url.href, 'const $clockAt=c.now()-$clockOrigin;',
+            await interceptPublication(page, site.url.href, clockSample(mode),
               'const $clockAt=(globalThis.callbacks=(globalThis.callbacks??0)+1)*1000;');
           }
           await page.goto(site.url.href);

@@ -21,12 +21,24 @@ type AuthOutcome = {
   retryable: bool,
 }
 
+type Profile = {
+  subject: string,
+}
+
+source profile() -> Profile:
+  url "http://127.0.0.1:8787/api/me"
+  header "Authorization" "Bearer {secret:auth.access_token}"
+
 collection scores: Score key id origin:
   order (updatedAt desc)
   partition account keep-sealed
 
 component App:
   resource account = exactAccount() as shape Account
+  state checking = false
+  resource player = profile() when checking as shape Profile else empty(subject="")
+  action check:
+    checking = true
   mutation attempt as shape AuthOutcome
   action signIn:
     send attempt = exactSignIn()
@@ -39,6 +51,8 @@ component App:
       text (top(nav).name == "share" ? searchParam(top(nav), "text") : "Home")
       if account.state == "signed-in":
         text `Signed in as ${account.subject}`
+        button "Check profile" press=check
+        text player.subject
         button "Sign out" press=signOut
         list virtualized=true height=200 estimated-item-height=40:
           for score in scores:

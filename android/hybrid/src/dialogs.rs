@@ -131,6 +131,8 @@ pub struct DialogTailRow {
     pub grabber: u8,
     /// None follows the window's colour scheme.
     pub panel_dark: Option<bool>,
+    /// A declared top radius overrides the platform corners even when it resolves to zero.
+    pub radius_written: bool,
     /// The first page of a modal route's group, or zero for a dialog.
     #[cfg(any(exact_route_sheets, not(exact_core_product)))]
     pub root: u32,
@@ -158,6 +160,17 @@ pub struct DialogTail {
 }
 
 impl DialogHostState {
+    /// Switching between zero and no radius can leave every scene row unchanged.
+    pub(crate) fn sync_radius(&mut self, engine: &crate::core_engine::CoreEngine) {
+        if let Some(tail) = &self.last_tail {
+            self.pending_tail_sync |= tail.dialogs.iter().any(|row| {
+                row.open
+                    && matches!(row.kind, 1 | 3)
+                    && row.radius_written != engine.dialog_radius_written(row.node)
+            });
+        }
+    }
+
     /// Remember whether the app took the text that a person left in a field.
     pub(crate) fn note_text(&mut self, snapshot: &Snapshot, node: u32, accepted: bool) {
         if !accepted {
@@ -629,6 +642,7 @@ fn build_dialog_tail(
             #[cfg(exact_dialog_backdrop)]
             backdrop: backdrop(engine, snapshot, id, _dark),
             grabber: dlg.grabber.min(2) as u8,
+            radius_written: matches!(dlg.kind, 1 | 3) && engine.dialog_radius_written(id),
             panel_dark: crate::material::scoped_dark(snapshot, id),
             #[cfg(any(exact_route_sheets, not(exact_core_product)))]
             root: 0,
@@ -647,7 +661,7 @@ fn build_dialog_tail(
     // The session keeps stack order. Rows follow the node order of hidden_roots.
     let mut open_stack = state.open_ids();
     open_stack.retain(|id| rows.binary_search_by_key(id, |row| row.node).is_ok());
-    state.add_route_rows(snapshot, &mut rows, &mut open_stack);
+    state.add_route_rows(engine, snapshot, &mut rows, &mut open_stack);
     DialogTail {
         dialogs: rows,
         open_stack,
@@ -719,9 +733,9 @@ pub(crate) fn encode_dialog_tail(
         let presentation = presentation + u8::from(row.place.is_some());
         buf.push(presentation);
         // The low two bits hold the grabber, the next two the panel's colour scheme. Bit 4 is a
-        // sheet that reaches the top of the screen.
+        // sheet that reaches the top of the screen. Bit 5 marks authored corners.
         let scheme = row.panel_dark.map_or(0, |dark| 1 + u8::from(dark));
-        let panel = row.grabber | (scheme << 2);
+        let panel = row.grabber | (scheme << 2) | (u8::from(row.radius_written) << 5);
         #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
         let panel = panel | (u8::from(row.full_size) << 4);
         buf.push(panel);
@@ -795,7 +809,7 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
         let panel = row.u8().ok()?;
         let grabber = panel & 3;
         let scheme = panel >> 2 & 3;
-        if grabber == 3 || scheme == 3 || panel >> 5 != 0 {
+        if grabber == 3 || scheme == 3 || panel >> 6 != 0 {
             return None;
         }
         #[cfg(any(exact_route_sheets, not(exact_core_product)))]
@@ -811,6 +825,7 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
             #[cfg(any(exact_popovers, not(exact_core_product)))]
             popover: presentation >= 2,
             grabber,
+            radius_written: panel & 32 != 0,
             panel_dark: (scheme != 0).then_some(scheme == 2),
             #[cfg(any(exact_route_sheets, not(exact_core_product)))]
             root,

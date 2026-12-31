@@ -3,21 +3,35 @@ import QuartzCore
 /// The pivot is relative to the centre on UIKit and to the frame origin on AppKit.
 struct MotionList: Equatable {
   var matrix: CGAffineTransform?
+  private var tilt: CGPoint?
   var pivot = CGPoint.zero
 
   init(_ row: ExactSceneTransform? = nil, centre: CGPoint = .zero) {
     guard let row, row.has_list != 0 else { return }
     let (a, b, c, d, x, y) = row.matrix
-    matrix = CGAffineTransform(
-      a: CGFloat(a), b: CGFloat(b), c: CGFloat(c), d: CGFloat(d), tx: CGFloat(x), ty: CGFloat(y))
+    if row.has_list == 2 {
+      tilt = CGPoint(x: CGFloat(a), y: CGFloat(b))
+    } else {
+      matrix = CGAffineTransform(
+        a: CGFloat(a), b: CGFloat(b), c: CGFloat(c), d: CGFloat(d), tx: CGFloat(x), ty: CGFloat(y))
+    }
     pivot = CGPoint(x: centre.x + CGFloat(row.pivot_x), y: centre.y + CGFloat(row.pivot_y))
   }
 
-  var active: Bool { matrix != nil }
+  var active: Bool { matrix != nil || tilt != nil }
 
   func applying(to base: CATransform3D, replacing list: MotionList) -> CATransform3D {
-    guard let m = list.matrix ?? matrix else { return base }
-    let combined = CATransform3DConcat(CATransform3DMakeAffineTransform(m), base)
+    let functions: CATransform3D
+    if let m = list.matrix ?? matrix {
+      functions = CATransform3DMakeAffineTransform(m)
+    } else if let tilt {
+      var camera = CATransform3DIdentity
+      camera.m34 = -tilt.y
+      functions = CATransform3DRotate(camera, tilt.x * .pi / 180, 0, 1, 0)
+    } else {
+      return base
+    }
+    let combined = CATransform3DConcat(functions, base)
     let pinned = CATransform3DTranslate(combined, -pivot.x, -pivot.y, 0)
     return CATransform3DConcat(pinned, CATransform3DMakeTranslation(pivot.x, pivot.y, 0))
   }

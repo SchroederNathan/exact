@@ -2,7 +2,8 @@
 
 A `task`, in the root or [a child at a bounded use](timer-in-a-component.md), is the only timer: `every(ms,
 action)` repeats, `after(ms, action)` fires once, `when cond` arms it while it holds, so
-start and stop are a state. A countdown, its readout and button in the list's first row:
+start and stop are a state. A countdown, its readout and button in the list's first row; `"\u{a0}"`, a
+no-break space, keeps the empty status line, as plain spaces collapse:
 
 ```contract
 routes nav
@@ -43,7 +44,7 @@ component Tea
             section
               column align-items="center" gap=12 padding=16
                 text mmss(left) font-size="4.5rem" font-variant-numeric="tabular-nums" testId="left"
-                text (finished ? "Ready" : running ? "Steeping" : " ") testId="status"
+                text (finished ? "Ready" : running ? "Steeping" : "\u{a0}") testId="status"
                 button press=toggle buttonStyle="bordered-prominent" testId="start-stop"
                   text (running ? "Stop" : "Start")
             section

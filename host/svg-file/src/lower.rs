@@ -689,6 +689,11 @@ impl Lowerer<'_> {
         let Some(row) = StyleId::from_name(&field) else {
             return Attr::Unknown;
         };
+        if row == StyleId::Transform
+            && exact_kernel_style::style::space::Transform::tilt(value).is_some()
+        {
+            return Attr::Unknown;
+        }
         // A geometry attribute is a unitless number (`y="46"`), which the
         // row's CSS grammar would refuse; a percentage is its own value.
         let geometry = matches!(

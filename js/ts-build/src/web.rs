@@ -1,4 +1,5 @@
-//! Trusted browser sources use the same staged inputs for TypeScript and esbuild.
+//! Trusted browser sources use the same staged inputs for TypeScript and the bundler.
+use crate::bindings::Bindings;
 use crate::{
     bundle_error, check, snapshot, BuildError, BuildMode, BuildRequest, Tools, ACTOR_GLOBALS,
     TARGET_ECMASCRIPT_EDITION,
@@ -119,13 +120,15 @@ pub fn factory_esm<'a>(
                 .get(i)
                 .ok_or_else(|| bundle_error("missing browser input map"))?;
             let js = std::str::from_utf8(bytes).map_err(|e| bundle_error(e.to_string()))?;
-            crate::maps::stage(&path, js, map)?;
+            crate::maps::stage(&path, js, map, tools.bundles_with_bun())?;
         } else {
             fs::write(path, bytes)?;
         }
     }
     let mut files = emit(
-        Command::new(tools.bundler()),
+        tools,
+        Bindings::default(),
+        Vec::new(),
         stage.path(),
         entry,
         Some(factory),
@@ -136,6 +139,7 @@ pub fn factory_esm<'a>(
             &stage.path().join("__exact_web/index.mjs.map"),
             inputs,
             true,
+            tools.bundles_with_bun(),
         )?;
     }
     files
@@ -209,7 +213,18 @@ pub fn bundle_app_sources(
         Some(&mut roots),
         Some(&mut probes),
         cache.as_deref_mut().map(|c| &mut c.stage),
-    );
+    )
+    .and_then(|snapshot| {
+        crate::define::check_settings(
+            app,
+            "app.ts",
+            settings,
+            &snapshot.work.env_reads,
+            |key| contract_reads.contains_key(key),
+            Some(&mut probes),
+        )?;
+        Ok(snapshot)
+    });
     for path in probes {
         observe(&path);
     }
@@ -281,9 +296,6 @@ pub fn bundle_app_sources(
     } else {
         None
     };
-    crate::define::check_settings(settings, &snapshot.work.env_reads, |key| {
-        contract_reads.contains_key(key)
-    })?;
     let stage = check_snapshot(tools, &req, &mut snapshot, Some(&roots))?;
     if crate::local::enabled(&stage) {
         return Err(bundle_error(
@@ -313,7 +325,7 @@ pub fn bundle_app_sources(
         }
     }
     fs::write(stage.join("__exact_entry.mjs"), entry)?;
-    let mut bundler = Command::new(tools.bundler());
+    let mut bindings = Bindings::default();
     if snapshot.work.storage || http {
         if app_id.is_empty() {
             let feature = if snapshot.work.storage {
@@ -339,17 +351,19 @@ pub fn bundle_app_sources(
             .replace("__EXACT_DATABASE_NAME__", &database);
         fs::write(stage.join("__exact_storage.mjs"), source)?;
         if snapshot.work.storage {
-            bundler.arg("--inject:./__exact_storage.mjs");
+            bindings.inject.push("__exact_storage.mjs");
         }
         if http {
             let source = ends(include_str!("web-http.mjs"));
             let source = select(&source, "/*temporary*/", temporary);
+            let source = select(&source, "/*progress*/", snapshot.work.upload_progress);
             let source = select(&source, "/*rust*/", module.is_some()).replace(
                 "__EXACT_UPLOAD_GRANTS__",
                 &upload_grants(&stage)?.to_string(),
             );
             fs::write(stage.join("__exact_http.mjs"), source)?;
-            bundler.arg("--alias:exact:http=./__exact_http.mjs");
+            let http = (crate::HTTP_CAPABILITY, "__exact_http.mjs");
+            bindings.alias.push(http);
         }
         if let Some((module, _)) = &module {
             let source = for_login(include_str!("web-rust.mjs"))
@@ -365,9 +379,10 @@ pub fn bundle_app_sources(
             fs::write(stage.join("__exact_rust.mjs"), source)?;
         }
     }
-    bundler.args(crate::define::setting_args(settings));
     let mut files = emit(
-        bundler,
+        tools,
+        bindings,
+        crate::define::setting_args(settings).collect(),
         &stage,
         "__exact_entry.mjs",
         factory.or(temporary.then_some(Factory::Page)),
@@ -384,62 +399,104 @@ pub fn bundle_app_sources(
 }
 
 fn emit(
-    mut bundler: Command,
+    tools: &Tools,
+    mut bindings: Bindings,
+    defines: Vec<String>,
     stage: &Path,
     entry: &str,
     factory: Option<Factory>,
     source_map: bool,
 ) -> Result<Files, BuildError> {
-    if source_map {
-        bundler.args(["--sourcemap=external", "--sources-content=false"]);
-    }
+    let (mut banner, footer) = (String::new(), "return __exactLogin.sources;}");
+    let mut entry = entry;
     if let Some(factory) = factory {
         // A fresh entry URL would still share its dependencies through the browser's
         // module map. Cache only the factory. Its body owns every module initializer.
         let path = serde_json::json!(format!("./{entry}"));
         let source = format!("import * as app from {path}; __exactLogin.sources = app;");
-        fs::write(stage.join("__exact_login.mjs"), source)?;
-        let banner = "--banner:js=export async function create(__exactLogin){";
+        entry = "__exact_login.mjs";
+        fs::write(stage.join(entry), source)?;
+        banner += "export async function create(__exactLogin){";
         if factory == Factory::Client {
             fs::write(stage.join(ACTOR_GLOBALS), include_str!("exact-actor.mjs"))?;
-            bundler.arg(format!("--inject:./{ACTOR_GLOBALS}"));
-            bundler.arg(format!(
-                "{banner}const __exact_turn_host=__exactLogin.host;"
-            ));
-        } else {
-            bundler.arg(banner);
+            bindings.inject.push(ACTOR_GLOBALS);
+            banner += "const __exact_turn_host=__exactLogin.host;";
         }
-        bundler.args([
-            "./__exact_login.mjs",
-            "--supported:top-level-await=true",
-            "--footer:js=return __exactLogin.sources;}",
-        ]);
-    } else {
-        bundler.arg(format!("./{entry}")).arg("--splitting");
     }
-    let out = bundler
-        .current_dir(stage)
-        .args([
+    let bun = tools.bundles_with_bun();
+    let mut bundler;
+    if bun {
+        // esbuild sets it in every minified page. Bun reads the environment instead.
+        let mode = "process.env.NODE_ENV=\"production\"".to_owned();
+        let defines = std::iter::once(mode).chain(defines);
+        bundler = crate::bun::build(tools.bundler(), stage, defines)?;
+        bundler.args([
+            "--entry-naming=index.mjs",
+            "--chunk-naming=chunk-[hash].mjs",
+            "--no-module-preload",
+        ]);
+        if factory.is_some() {
+            bundler.arg(format!("--banner={banner}"));
+            bundler.arg(format!("--footer={footer}"));
+        }
+    } else {
+        bundler = Command::new(tools.bundler());
+        if source_map {
+            bundler.arg("--sources-content=false");
+        }
+        bundler.args(bindings.esbuild_args()).args(defines).args([
             "--bundle",
             "--format=esm",
-            "--minify",
             "--platform=browser",
             "--tsconfig-raw={}",
             "--entry-names=index",
             "--chunk-names=chunk-[hash]",
             "--out-extension:.js=.mjs",
             "--log-level=error",
-            "--metafile=meta.json",
-            "--outdir=__exact_web",
-        ])
-        .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
+        ]);
+        bundler.arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"));
+        if factory.is_some() {
+            bundler.arg("--supported:top-level-await=true");
+            bundler.arg(format!("--banner:js={banner}"));
+            bundler.arg(format!("--footer:js={footer}"));
+        }
+    }
+    if factory.is_none() {
+        bundler.arg("--splitting");
+    }
+    if source_map {
+        bundler.arg("--sourcemap=external");
+    }
+    let mut linked = match bun {
+        true => bindings.link(stage, false)?,
+        false => Default::default(),
+    };
+    let out = bundler
+        .current_dir(stage)
+        .args(["--minify", "--metafile=meta.json", "--outdir=__exact_web"])
+        .arg(format!("./{entry}"))
         .env_remove("NODE_PATH")
-        .output()
-        .map_err(|error| crate::cannot_start(Path::new(bundler.get_program()), error))?;
+        .output();
+    linked.restore()?;
+    let out = out.map_err(|error| crate::cannot_start(tools.bundler(), error))?;
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let meta = crate::checked_metafile(stage)?;
+    let mut meta = crate::checked_metafile(stage, bun)?;
+    linked.check(meta.inputs.keys())?;
+    if bun {
+        // Bun names its outputs from their directory.
+        let outputs = std::mem::take(&mut meta.outputs).into_iter();
+        meta.outputs = outputs
+            .map(|(path, out)| {
+                let name = path.strip_prefix("./").unwrap_or(&path);
+                (format!("__exact_web/{name}"), out)
+            })
+            .collect();
+        if source_map {
+            linked.finish_map(&stage.join("__exact_web/index.mjs.map"), "../")?;
+        }
+    }
     let mut files = BTreeMap::new();
     for path in meta.outputs.keys() {
         if source_map && path == "__exact_web/index.mjs.map" {
@@ -449,7 +506,11 @@ fn emit(
             .strip_prefix("__exact_web/")
             .filter(|s| s.ends_with(".mjs"))
             .ok_or_else(|| bundle_error(format!("Unexpected web output {path}")))?;
-        let bytes = fs::read(snapshot::input(stage, path)?)?;
+        let mut bytes = fs::read(snapshot::input(stage, path)?)?;
+        if bun && source_map {
+            let text = std::str::from_utf8(&bytes).map_err(|e| bundle_error(e.to_string()))?;
+            bytes.truncate(crate::bun::without_debug_id(text).len());
+        }
         if factory.is_some() {
             let source = std::str::from_utf8(&bytes).map_err(|e| bundle_error(e.to_string()))?;
             let alloc = oxc_allocator::Allocator::default();

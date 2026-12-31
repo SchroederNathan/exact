@@ -9,7 +9,14 @@ use std::path::Path;
 
 const FILES: [&str; 2] = [".env.local", ".env"];
 
-fn declared(manifest: &Value) -> Result<BTreeMap<&str, bool>, String> {
+/// A setting of `env` in `app.json`.
+struct Setting<'a> {
+    launch: bool,
+    /// The value that the chosen variant gives it.
+    value: Option<&'a str>,
+}
+
+fn declared(manifest: &Value) -> Result<BTreeMap<&str, Setting<'_>>, String> {
     let mut keys = BTreeMap::new();
     let Some(env) = manifest.get("env") else {
         return Ok(keys);
@@ -23,12 +30,13 @@ fn declared(manifest: &Value) -> Result<BTreeMap<&str, bool>, String> {
             .or_else(|| entry["name"].as_str())
             .ok_or("Give each app.json env entry a name")?;
         let launch = entry["launch"] == true;
+        let value = entry["value"].as_str();
         if !name.starts_with(|c: char| c.is_ascii_uppercase())
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
             || (launch && name.starts_with("EXACT_"))
-            || keys.insert(name, launch).is_some()
+            || keys.insert(name, Setting { launch, value }).is_some()
         {
             return Err(format!("Invalid or duplicate app.json env name {name:?}"));
         }
@@ -36,31 +44,33 @@ fn declared(manifest: &Value) -> Result<BTreeMap<&str, bool>, String> {
     Ok(keys)
 }
 
-/// The settings the app in `root` declares, as this process's environment has them. An
+/// The settings the app in `root` declares, as this process's environment or the chosen variant has them. An
 /// unreadable manifest has none here: compiling the app reports it.
 pub fn environment_settings(root: &Path) -> BTreeMap<String, Option<String>> {
     crate::Manifest::read(root)
         .and_then(|manifest| {
-            let names = declared(&manifest.json)?.into_keys();
-            Ok(names
-                .map(|name| (name.to_owned(), std::env::var(name).ok()))
+            let settings = declared(&manifest.json)?.into_iter();
+            let own = |setting: Setting<'_>| setting.value.map(str::to_owned);
+            Ok(settings
+                .map(|(name, s)| (name.to_owned(), std::env::var(name).ok().or(own(s))))
                 .collect())
         })
         .unwrap_or_default()
 }
 
+/// The environment comes first, then the chosen variant, then the files.
 fn resolve<'a>(
     app: &Path,
-    keys: impl Iterator<Item = &'a str>,
+    keys: impl Iterator<Item = (&'a str, Option<&'a str>)>,
     mut policy: Option<&mut ActivePolicy>,
 ) -> Result<BTreeMap<String, Option<String>>, String> {
     let mut values = BTreeMap::new();
-    for name in keys {
+    for (name, own) in keys {
         let value = std::env::var_os(name)
             .map(|v| v.into_string())
             .transpose()
             .map_err(|_| format!("Set {name} to UTF-8 text"))?;
-        values.insert(name.to_owned(), value);
+        values.insert(name.to_owned(), value.or(own.map(str::to_owned)));
     }
     for file in FILES {
         if values.values().all(Option::is_some) {
@@ -104,11 +114,24 @@ impl crate::SourceMap {
         let bases = self.api_bases();
         let mut values = resolve(
             self.compiled_app_root(),
-            keys.into_keys().filter(|key| !bases.contains_key(*key)),
+            keys.into_iter()
+                .filter(|(key, _)| !bases.contains_key(*key))
+                .map(|(key, setting)| (key, setting.value)),
             None,
         )?;
         values.extend(bases.iter().map(|(k, v)| (k.clone(), Some(v.clone()))));
         Ok(values)
+    }
+}
+
+impl crate::Manifest {
+    /// The declared settings and their values, without compiling the app.
+    pub fn app_settings(&self, app: &Path) -> Result<BTreeMap<String, Option<String>>, String> {
+        let app = app
+            .canonicalize()
+            .map_err(|e| format!("Cannot read {}: {e}", app.display()))?;
+        let keys = declared(&self.json)?.into_iter();
+        resolve(&app, keys.map(|(key, setting)| (key, setting.value)), None)
     }
 }
 
@@ -140,7 +163,7 @@ fn read_bases(
     };
     let keys = declared(manifest).map_err(refused(span))?;
     for (key, &at) in reads {
-        let message = match keys.get(key.as_str()) {
+        let message = match keys.get(key.as_str()).map(|setting| setting.launch) {
             Some(false) => continue,
             Some(true) => {
                 format!("Remove launch from {key} in app.json to fix the API base at build time")
@@ -149,7 +172,10 @@ fn read_bases(
         };
         return Err(refused(at)(message));
     }
-    resolve(root, reads.keys().map(String::as_str), policy)
+    let reads_with_values = reads
+        .keys()
+        .map(|key| (key.as_str(), keys[key.as_str()].value));
+    resolve(root, reads_with_values, policy)
         .map_err(refused(span))?
         .into_iter()
         .map(|(key, value)| match value.filter(|s| valid_base(s)) {

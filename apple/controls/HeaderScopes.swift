@@ -15,8 +15,7 @@ extension SearchEvents {
   func syncSearchScopes(
     _ host: SessionView, _ bar: UISearchBar, _ scene: Snapshot, _ item: ExactSceneChromeItem?
   ) {
-    let tokens = syncSearchTokens(host, bar.searchTextField, scene, item?.node)
-    guard !tokens, let item, let node = scene.node(item.node),
+    guard let item, let node = scene.node(item.node),
       scene.acceptsTarget(item.node, generation: node.generation)
     else {
       if bar.scopeButtonTitles != nil {
@@ -46,7 +45,3 @@ extension SearchEvents {
     bar.accessibilityLabel = scene.name(item.node)
   }
 }
-
-@inline(__always) private func syncSearchTokens<T>(
-  _ host: T, _ field: UISearchTextField, _ scene: Snapshot, _ id: UInt32?
-) -> Bool { false }

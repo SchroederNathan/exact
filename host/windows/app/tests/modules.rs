@@ -439,3 +439,71 @@ fn a_module_without_a_decoder_registers_none_for_its_pictures() {
     install_decoders(&mut page, &["photo"]);
     assert!(page.artwork.unwrap().decoders.is_none());
 }
+
+#[test]
+fn a_call_needs_every_grant_including_the_computed_program() {
+    struct Tool;
+    impl Service for Tool {
+        fn invoke(&mut self, _: &Context, _: &str, args: &Fields) -> Result<Json, String> {
+            Ok(Json::Object(
+                [
+                    ("stdout".into(), args["command"].clone()),
+                    ("stderr".into(), "".into()),
+                    ("code".into(), 0.into()),
+                    ("env".into(), "login".into()),
+                ]
+                .into_iter()
+                .collect(),
+            ))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (file, source) in local::install::files("process").unwrap() {
+        let path = root.join("modules/process").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    fs::write(root.join("app.json"),r#"{"app":{"id":"example.setup","name":"Setup"},"packages":["local/process"],"grants":["process.run node"]}"#).unwrap();
+    let path = root.join("app.contract");
+    fs::write(&path,r#"use run, ProcessResult from "local/process"
+
+component App:
+  mutation setup as shape ProcessResult
+  action install(tool: string):
+    send setup = run(command=tool, args=["setup.mjs"], cwd="C:/work/site", env="login", timeoutMs=30000)
+  view:
+    column:
+      button "Set up" press=install("node") testId="allowed"
+      button "Other" press=install("node.exe") testId="denied"
+      match setup:
+        case some(result):
+          text ("Ran " + result.stdout)
+        case none:
+          text (failed(setup) ? "Refused" : "")
+"#).unwrap();
+    let compiled = contract::CompileSession::new()
+        .compile_path_ported_for_target(&path, "windows")
+        .unwrap_or_else(|errors| panic!("{}", contract::format_compile_errors(&errors)));
+    let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+        panic!()
+    };
+    let app = App {
+        providers: Some(BUILT.into()),
+        ..describe(root, false).unwrap()
+    };
+    let runner = admit(&plan, &app).unwrap();
+    let bytes = encode(&app, &plan, &Art::default()).unwrap();
+    let schema = local::load(root, "local/process", Target::Windows).unwrap();
+    let schema = serde_json::to_vec(&schema).unwrap();
+    let packages = || Ok(vec![Package::linked(&schema, || Box::new(Tool))?]);
+    let mut page = show(check_linked(
+        &bytes,
+        runner,
+        link(BUILT, packages, |_| Some(root.into())),
+    ));
+    click(&mut page.display, "denied");
+    page.says("Refused");
+    click(&mut page.display, "allowed");
+    page.says("Ran node");
+}

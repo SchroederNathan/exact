@@ -196,12 +196,17 @@ impl swift_hooks::SwiftHooks {
             *registry += "let exact_images_sizes = exact_account_view_image_sizes\n";
         }
         if self.image_companion {
-            let (image_header, image_swift) = image_api_from(
+            let (image_header, mut image_swift) = image_api_from(
                 SESSION_HEADER,
                 admission,
                 config.modal_panels,
                 config.shared_labels,
             )?;
+            if config.uniform {
+                // The renderer calls this from C, for which an untyped alias is a closure.
+                let rows = "let exact_revision_rows";
+                image_swift = image_swift.replace(rows, &format!("{rows}: {ROWS}"));
+            }
             *header += &image_header;
             *registry += &image_swift;
         }
@@ -221,7 +226,8 @@ impl swift_hooks::SwiftHooks {
         self.image_cache_only =
             self.images && (reloadable || contract::cache_only_image(plan).is_some());
         self.image_edges = self.images && (reloadable || uses_edges(plan));
-        self.symbol_paint = self.images && (reloadable || uses_symbol_paint(plan));
+        self.symbol_modes = self.images && (reloadable || selection::symbol_modes(plan));
+        self.symbol_paint = self.symbol_modes || self.images && uses_symbol_paint(plan);
         self.symbol_value = self.images && (reloadable || selection::symbol_value(plan));
         self.symbol_scale = self.images && (reloadable || selection::symbol_scale(plan));
         self.symbol_replace = self.images && (reloadable || selection::symbol_replace(plan));
@@ -350,6 +356,8 @@ pub(super) fn refresh_assets(
     Ok(())
 }
 
+const ROWS: &str =
+    "@convention(c) (UnsafeRawPointer?, UInt32, UnsafeMutablePointer<Int>?) -> UnsafeRawPointer?";
 const SESSION_HEADER: &str = include_str!("../../../include/Session.h");
 
 /// The image consumer has the same C surface, selected by its generated host registry.

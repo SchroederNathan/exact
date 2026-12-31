@@ -1,6 +1,8 @@
 component App:
   action send:
     share(text="Puzzle 0:39 + 5% & #place café")
+  action result:
+    share(text="Puzzle 2026-12-30 0:39")
   action link:
     share(url="https://example.org/a+b?x=1&y=%26z#part-2")
   action practice:
@@ -25,3 +27,4 @@ component App:
       button press=sendOversized "Oversized"
       button press=sendTimeout "Timeout"
       button press=link "Share link"
+      button press=result "Share result"

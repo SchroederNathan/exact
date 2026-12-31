@@ -59,7 +59,7 @@ struct AppReaderPreparation {
   @inline(__always) func close() {}
 }
 "#);
-    swift_sources!(swift; selected.archive_plan.document_commands => [include_str!("../swift/FrameCommands.swift")] else r#"
+    swift_sources!(swift; selected.webview && selected.archive_plan.document_commands => [include_str!("../swift/FrameCommands.swift")] else r#"
 struct MacFrameCommands {
   @inline(__always) func apply(_ host: SessionView, _ kind: UInt32, _ word: UInt32) {}
 }

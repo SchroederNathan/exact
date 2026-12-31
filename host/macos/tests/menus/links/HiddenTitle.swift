@@ -41,6 +41,14 @@ extension ExactMacAppDelegate {
     }
     let compose = reopen("compose")
     precondition(compose.frame.height - compose.contentView!.frame.height == opening)
+    let restored = compose.frame
+    let visible = compose.screen!.visibleFrame
+    compose.performZoom(nil)
+    precondition(compose.frame.width == visible.width && visible.contains(compose.frame))
+    precondition(compose.contentView!.frame.height == 480)
+    compose.performZoom(nil)
+    precondition(compose.frame == restored)
+    precondition(window.windowWillUseStandardFrame(window, defaultFrame: visible) == visible)
     let cover = reopen("cover")
     precondition(cover.styleMask.contains(.fullSizeContentView))
     precondition(cover.toolbar?.items.isEmpty == false)

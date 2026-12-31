@@ -30,7 +30,7 @@ function windowRows(node,row){
       }
       queue();
     };
-    state={rail,node,port,pitch,/*widgets{*/widget:row.windowWidget,/*}else{*//*}widgets*//*sections{*/sectionInset:row.sectionInset||0,/*section-gaps{*/sectionGap:row.sectionGap,sectionBare:row.sectionBare,/*section-headers{*/sectionHeader:row.sectionHeader,/*}else{*//*}section-headers*//*}else{*//*}section-gaps*//*}else{*//*}sections*/slots:/*staged{*/node._bakedSlots||/*}else{*//*}staged*/new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*either-items{*/patchItems:row.windowPatch,/*}else{*//*}either-items*//*either-images{*/fetches:row.windowImages,/*}else{*//*}either-images*//*either-rows{*/imageRows:row.windowImageRows,/*}else{*//*}either-rows*//*exact{*/exact:row.windowShare||row.windowSnap!==undefined,share:row.windowShare,leant:0,lean:/snap-align:(?:\w+ )?center;/.test(row.windowSnap)?.5:/snap-align:(?:\w+ )?end;/.test(row.windowSnap)?1:0,/*}else{*//*}exact*//*snaps{*/snap:row.windowSnap,marks:row.windowSnap!==undefined&&document.createElement('div'),/*}else{*//*}snaps*//*recycle{*//*either-recycle{*/recycle:row.windowRecycle,/*}else{*//*}either-recycle*/pool:[],/*}else{*//*}recycle*//*padded{*/padded:row.windowPadded,/*}else{*//*}padded*/
+    state={rail,node,port,pitch,/*widgets{*/widget:row.windowWidget,/*}else{*//*}widgets*//*sections{*/sectionInset:row.sectionInset||0,/*section-gaps{*/sectionGap:row.sectionGap,sectionBare:row.sectionBare,/*section-headers{*/sectionHeader:row.sectionHeader,/*}else{*//*}section-headers*//*}else{*//*}section-gaps*//*}else{*//*}sections*/slots:/*staged{*/node._bakedSlots||/*}else{*//*}staged*/new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*either-items{*/patchItems:row.windowPatch,/*}else{*//*}either-items*//*either-images{*/fetches:row.windowImages,/*}else{*//*}either-images*//*either-rows{*/imageRows:row.windowImageRows,/*}else{*//*}either-rows*//*exact{*/exact:row.windowShare||row.windowSnap!==undefined/*loose{*/&&!row.windowLoose/*}else{*//*}loose*/,share:row.windowShare,leant:0,/*}else{*//*}exact*//*snaps{*/snap:row.windowSnap,marks:row.windowSnap!==undefined&&document.createElement('div'),/*}else{*//*}snaps*//*recycle{*//*either-recycle{*/recycle:row.windowRecycle,/*}else{*//*}either-recycle*/pool:[],/*}else{*//*}recycle*//*padded{*/padded:row.windowPadded,/*}else{*//*}padded*/
       /*proven{*/offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),/*}else{*//*}proven*//*scroll{*/scrollRecord:row.windowScroll,/*}else{*//*}scroll*//*holds-end{*/hold:row.windowHold,stays:row.windowHold&1,seenAt:0,/*}else{*//*}holds-end*//*either-margin{*/edgeMargin:row.windowMargin,/*}else{*//*}either-margin*/
       close(){/*window-kept{*//*either-extent{*/if(state.heights)/*}else{*//*}either-extent*/for(const key of state.heights.keys())if(!state.keys.has(key))state.heights.delete(key)/*section-gaps{*/,state.heights.lacks?.delete(key)/*}else{*//*}section-gaps*/;/*row-content{*/
         // A row can lose its height before its key leaves the list.
@@ -40,7 +40,7 @@ function windowRows(node,row){
     const observer=new ResizeObserver(/*measured{*/entries=>{if(state.resize/*either-extent{*/?./*}else{*//*}either-extent*/(entries)&&state.rows===state.next)windowBand(node,state,/*fragments{*/undefined,/*}else{*//*}fragments*/true);queue();}/*}else{*/queue/*}measured*/);
     /*either-extent{*/if(row.windowEstimate)/*}else{*//*}either-extent*//*measured{*/measuredWindowExtent(state,observer,/*direct-width{*//*}else{*//*either-port{*/port===node?port:rail/*}else{*//*document-port{*/rail/*}else{*/port/*}document-port*//*}either-port*/,/*}direct-width*/signal,scrollTarget);/*}else{*//*}measured*/
     /*baked{*//*staged{*/if(node._bakedSlots)delete node._bakedSlots;else /*}else{*//*}staged*/windowAdopt(state,rows);/*}else{*//*}baked*/
-    windowLists.set(node,state);/*exact{*/if(state.exact)windowScrolls(state,signal);/*}else{*//*}exact*//*holds-end{*/if(state.hold)node._endVisit=saved=>windowVisit(state,saved);/*}else{*//*}holds-end*//*fragments{*/if(row.windowFragment)windowFragmentLists.add(state);/*}else{*//*}fragments*/
+    windowLists.set(node,state);/*exact{*/if(state.exact/*loose{*/||state.marks/*}else{*//*}loose*/)windowScrolls(state,signal);/*}else{*//*}exact*//*holds-end{*/if(state.hold)node._endVisit=saved=>windowVisit(state,saved);/*}else{*//*}holds-end*//*fragments{*/if(row.windowFragment)windowFragmentLists.add(state);/*}else{*//*}fragments*/
     /*work{*/node.windowRowWork={/*}else{*//*}work*//*measured-end{*//*work{*/endMoves:0,/*}else{*//*}work*//*}else{*//*}measured-end*//*work{*/frames:0,reads:0,positions:0,mounted:0,removed:0,patches:0,prefix:0,measurements:0,discovered:0,reindexed:0};/*}else{*//*}work*//*fragments{*//*work{*/node.windowRowWork.fragments=0;/*}else{*//*}work*//*}else{*//*}fragments*//*fragment-children{*//*work{*/node.windowRowWork.fragmentNodes=0;/*}else{*//*}work*//*}else{*//*}fragment-children*/
     scrollTarget.addEventListener('scroll',/*scroll-events{*/event=>{/*either-extent{*/if(state.observer)/*}else{*//*}either-extent*//*measured-end{*//*either-extent{*/{/*}else{*//*}either-extent*/const s=state,y=port.scrollTop,d=y-(s.y||0);s.y=y;if(d&&s.total&&node._edgeQueue){/*work{*/node.windowRowWork.endMoves++;/*}else{*//*}work*/let a=s.scrolling&&s.a;if(!a){const x=/*either-port{*/(port===node?y:-rail.getBoundingClientRect().top)/*}else{*//*document-port{*/-rail.getBoundingClientRect().top/*}else{*/y/*}document-port*//*}either-port*//*padded{*/-(state.inset??0)/*}else{*//*}padded*/-d;a=s.a={n:s.total,o:x,x,h:port.clientHeight};}a.o=Math.min(a.o,a.x+=d);}s.scrolling=d<0?-1:1;/*either-extent{*/}/*}else{*//*}either-extent*//*}else{*//*measured{*/state.scrolling=true;/*}else{*//*}measured*//*}measured-end*//*scroll{*/if(row.windowScroll)state.scrollPending=true;/*}else{*//*}scroll*/onScroll(event);/*after-scroll{*/if(state.scrollPending)viewportAfterScroll();/*}else{*//*}after-scroll*/}/*}else{*/onScroll/*}scroll-events*/,{passive:true,signal});
     observer.observe(port);
@@ -157,7 +157,7 @@ function windowBand(node,state/*fragments{*/,landing/*}else{*//*}fragments*//*me
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;
   if(!node.isConnected/*keep{*/&&!state.requestPins/*}else{*//*}keep*/)return;
   /*covered{*/if(state.covered=node.closest('[data-route-pane=""][inert]'))return;/*}else{*//*}covered*/
-  const height=/*saves-height{*/state.height=/*}else{*//*}saves-height*/port.clientHeight;/*either-port{*/const rect=port===node?null:rail.getBoundingClientRect();/*}else{*//*document-port{*/const rect=rail.getBoundingClientRect();/*}else{*//*}document-port*//*}either-port*//*padded{*/state.inset=state.padded?parseFloat(getComputedStyle(node).paddingTop)||0:0;/*}else{*//*}padded*/
+  const height=/*saves-height{*/state.height=/*}else{*//*}saves-height*/port.clientHeight;/*either-port{*/const rect=port===node?null:rail.getBoundingClientRect();/*}else{*//*document-port{*/const rect=rail.getBoundingClientRect();/*}else{*//*}document-port*//*}either-port*//*padded{*/state.inset=/*loose{*/(state.slip||0)+(/*}else{*//*}loose*/state.padded?parseFloat(getComputedStyle(node).paddingTop)||0:0/*loose{*/)/*}else{*//*}loose*/;/*}else{*//*}padded*/
   /*holds-end{*/if(state.hold)windowMoved(state);/*}else{*//*}holds-end*/let actual=/*padded{*/(/*}else{*//*}padded*//*either-port{*/rect?-rect.top:port.scrollTop/*}else{*//*document-port{*/-rect.top/*}else{*/port.scrollTop/*}document-port*//*}either-port*//*padded{*/)-(state.inset??0)/*}else{*//*}padded*/;/*snaps{*/if(state.was!==undefined){actual=state.was-(state.inset??0);state.was=undefined;}/*}else{*//*}snaps*//*exact{*/
   // The browser has already moved the offset to a place in the old layout. The item at rest keeps its place.
   const resized=state.exact&&windowResized(node,state)&&state.rows;if(resized)actual=state.offset;/*}else{*//*}exact*/
@@ -181,7 +181,7 @@ if(i>=0)offset+=offsetAt(i)-top;/*}recorded*//*}window-kept*//*exact{*/
     if(resized)offset+=state.leant-windowLead(state);/*}else{*//*}exact*/
   }/*exact{*/
   if(state.exact)state.leant=windowLead(state);/*}else{*//*}exact*/
-  /*measured{*/offset=state.restore/*either-extent{*/?./*}else{*//*}either-extent*/(offset,actual-top,placing)/*either-extent{*/??offset/*}else{*//*}either-extent*/;/*glides{*/if(state.glide)offset=actual;/*}else{*//*}glides*//*}else{*//*}measured*/
+  /*measured{*/offset=state.restore/*either-extent{*/?./*}else{*//*}either-extent*/(offset,actual-top,placing)/*either-extent{*/??offset/*}else{*//*}either-extent*/;/*glides{*/if(state.glide)offset=actual;/*}else{*//*}glides*//*loose{*/if(state.marks&&!state.exact)actual=windowSlip(state,offset,actual,placing);/*}else{*//*}loose*//*}else{*//*}measured*/
   /*document-kept-port{*/
   // Of lists side by side, the first to correct the window in a frame keeps its row. Corrections of
   // lists above one another add up.
@@ -248,8 +248,12 @@ if(i>=0)offset+=offsetAt(i)-top;/*}recorded*//*}window-kept*//*exact{*/
     /*pinned{*/for(const i of state.pins||[])if(i<first||i>=end)leave(i);/*}else{*//*}pinned*/
     /*enters{*/const enter=/*}else{*/windowOutside(first,end,state.first,state.end,/*}enters*/i=>{
       /*pinned{*/if(slots.has(i))return;/*}else{*//*}pinned*/
-      /*recycle{*/let slot;if(/*either-recycle{*/state.recycle&&/*}else{*//*}either-recycle*/state.pool.length)slot=windowTakePool(state.pool,state,i);else{/*}else{*//*}recycle*/const fragment=document.createDocumentFragment();patch(fragment,[windowSlot(state,i)]);/*recycle{*//*}else{*/const /*}recycle*/slot=fragment.firstElementChild;/*recycle{*/}/*}else{*//*}recycle*/let next=slots.get(i+1)||null;/*leads{*/if(i<first&&!next)next=slots.get(first)||null;/*}else{*//*}leads*/
-      /*pinned{*/for(const pin of pins)if(pin>i&&(!next||pin<Number(/*sections{*/next.dataset.sectionPos??/*}else{*//*}sections*//*widgets{*/next.dataset.windowPos??/*}else{*//*}widgets*/next.getAttribute('aria-posinset'))-1))next=slots.get(pin);/*}else{*//*}pinned*/
+      /*recycle{*/let slot;if(/*either-recycle{*/state.recycle&&/*}else{*//*}either-recycle*/state.pool.length)slot=windowTakePool(state.pool,state,i);else{/*}else{*//*}recycle*/const fragment=document.createDocumentFragment();patch(fragment,[windowSlot(state,i)]);/*recycle{*//*}else{*/const /*}recycle*/slot=fragment.firstElementChild;/*recycle{*/}/*}else{*//*}recycle*/let next=slots.get(i+1)||null;
+      /*pinned{*/if(!next&&pins.length){
+        let after=/*leads{*/i<first?first:/*}else{*//*}leads*/rows.length;
+        for(const pin of pins)if(pin>i&&pin<after&&slots.has(pin))after=pin;
+        next=slots.get(after)||null;
+      }/*}else{*//*}pinned*/
       rail.insertBefore(slot,next);
       slots.set(i,slot);
       /*work{*/windowWork.positions++;windowWork.mounted++;windowWork.patches++;/*}else{*//*}work*/
@@ -265,6 +269,7 @@ if(i>=0)offset+=offsetAt(i)-top;/*}recorded*//*}window-kept*//*exact{*/
 function windowDropTree(node){/*intersection{*//*cold{*/if(!hidden)/*}else{*//*}cold*/retireIntersection(node);/*}else{*//*}intersection*//*lazy-scopes{*/if(node._windowScope){scopeRetire(node._windowScope,null);node._windowScope=null;}/*}else{*//*}lazy-scopes*/
   const state=windowLists.get(node);
   if(state){state.close();windowLists.delete(node);}
-  for(const child of node.children??node._slots?.values()??[])windowDropTree(child);
+  /*retained{*/if(!node.nodeType)return node._slots?.forEach(windowDropTree);
+  /*}else{*//*}retained*/for(let n=node.firstElementChild;n;n=n.nextElementSibling)windowDropTree(n);
 }
 r.addEventListener('exact-retire',()=>windowDropTree(r));

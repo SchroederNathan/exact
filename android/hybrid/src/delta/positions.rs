@@ -183,6 +183,17 @@ impl Session {
             super::KIND_VIDEO
         } else {
             match n.kind {
+                // Picture capture and the uniform renderer need to know it even when no texture mounted.
+                #[cfg(all(
+                    exact_native,
+                    exact_android_surfaces,
+                    any(exact_android_share_pictures, feature = "uniform")
+                ))]
+                k if k == Kind::Canvas as u32
+                    && self.engine.surface_name(id, n.generation).is_some() =>
+                {
+                    15
+                }
                 k if k == Kind::Box as u32 => 0,
                 k if k == Kind::Text as u32 => 1,
                 k if k == Kind::Pressable as u32 => 2,
@@ -217,10 +228,14 @@ impl Session {
         let across = feedback.is_some_and(|(_, _, across)| across);
         let windowed =
             cfg!(exact_list_reveals) && feedback.is_some() && self.engine.list_rows(id).is_some();
+        let sticky = cfg!(exact_transforms)
+            && n.flags & flag::SCROLLS == 0
+            && n.flags & flag::STICKYTOPHEADER != 0;
         // `showPicker` opens a file input with `display: none`, which only its flags mark.
         let hidden_input = n.kind == Kind::File as u32 && !self.cover_roots.contains(&id);
         let geometry = u8::from(covered && !hidden_input || authored_inert)
-            | (u8::from(windowed) << 7)
+            // Bit 7 marks a windowed scroll port or a sticky child.
+            | (u8::from(windowed || sticky) << 7)
             | (u8::from(across) << 1)
             // The bit asks a field for focus and a scroller for `scrollend`.
             | (u8::from(n.flags & (flag::AUTOFOCUS | flag::SCROLLCOMPLETION) != 0) << 4);

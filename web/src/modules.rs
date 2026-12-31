@@ -19,7 +19,7 @@ use exact_module_schema::local::{
     device, media, photos, vision, MAPS, MAPS_PROVIDER, MEDIA_PROVIDER, NOTIFICATIONS,
 };
 use exact_plan::{EventKind, NodesRow, Opcode, ResourcesRow, StrId};
-pub(crate) use runtime::{host_address, note_refreshes, runtime};
+pub(crate) use runtime::{address, host_address, note_refreshes, runtime};
 pub(crate) use rust::check as check_wasm;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -100,8 +100,12 @@ pub(crate) struct Modules {
     /// A script of the app or of a provider can need more than the policy of a split page admits.
     beyond_policy: bool,
     pub(crate) workers: crate::chunk_api::Workers,
+    /// The published workers that decode pictures, in the order of their modules' names.
+    pub(crate) image_decoders: Vec<String>,
     /// The page loads the app's trusted module, which can hold file handlers.
     pub(crate) app_sources: bool,
+    /// The trusted provider was bundled from app.ts.
+    pub(crate) bundled_app_ts: bool,
     pub(crate) file_picker: bool,
     pub(crate) file_input: bool,
     /// An action can share files, and the app has a module to supply them.
@@ -243,6 +247,15 @@ impl Modules {
             .iter()
             .find(|v| plan.str(v.package) == MEDIA_PROVIDER);
         let finder = camera.is_some();
+        let rate = camera
+            .is_some_and(|view| contract::uses_view_prop(plan, plan.str(view.tag), "frameRate"));
+        let reports = camera.is_some_and(|view| {
+            exact_core_plan::native_tables::handles_view_event(
+                plan,
+                plan.str(view.tag),
+                "settingschange",
+            )
+        });
         let local = packages.keys().any(|id| id.starts_with("local/"));
 
         // Standard streams share the typed resource path. Keeping them off the
@@ -373,6 +386,8 @@ impl Modules {
                         }
                         let source = std::str::from_utf8(bytes).unwrap();
                         let source = select_template(source, "levels", live(media::LEVEL));
+                        let source = select_template(&source, "reports", reports);
+                        let source = select_template(&source, "rate", rate);
                         let source = select_template(&source, "finder", finder);
                         // A choice inside another one is made first.
                         [
@@ -405,6 +420,10 @@ impl Modules {
                     } else if pkg == photos::PACKAGE_ID {
                         select_template(std::str::from_utf8(bytes).unwrap(), "crop", crop)
                             .into_bytes()
+                    } else if pkg == vision::PACKAGE_ID {
+                        let source = std::str::from_utf8(bytes).unwrap();
+                        let source = select_template(source, "cut", calls("cropImage"));
+                        select_template(&source, "resize", calls("resizeImage")).into_bytes()
                     } else if pkg == CLIPBOARD {
                         let (html, link) = (calls(WRITE_HTML), calls(WRITE_URL));
                         let source = std::str::from_utf8(bytes).unwrap();
@@ -420,16 +439,12 @@ impl Modules {
                     };
                     assets.insert(path(name), bytes);
                 }
-                if let Some(camera) = camera.filter(|_| pkg == media::PACKAGE_ID) {
+                if finder && pkg == media::PACKAGE_ID {
                     let view = include_str!("../../modules/packages/media/web/viewfinder.mjs");
-                    let reports = exact_core_plan::native_tables::handles_view_event(
-                        plan,
-                        plan.str(camera.tag),
-                        "settingschange",
-                    );
+                    let view = select_template(view, "reports", reports);
                     assets.insert(
                         path("viewfinder"),
-                        select_template(view, "reports", reports).into_bytes(),
+                        select_template(&view, "rate", rate).into_bytes(),
                     );
                 }
                 loaders.insert(ext.to_owned(), path(files[0].0));
@@ -520,7 +535,8 @@ impl Modules {
                 }
             }
         } else if trusted && app.join("app.ts").is_file() {
-            let (text, names) = crate::app_data::types::signatures(plan, map)?;
+            let exclude = exact_library_build::sources(app).unwrap_or_default();
+            let (text, names) = crate::app_data::types::signatures_excluding(plan, map, &exclude)?;
             if file_picker || shares_files || shows_file || saves_file || !names.is_empty() {
                 account_named = account;
                 let handlers: Vec<_> = [
@@ -573,6 +589,7 @@ impl Modules {
                 for (name, bytes) in files {
                     assets.insert(format!("exact-app-modules/{name}"), bytes);
                 }
+                modules.bundled_app_ts = true;
                 loaders.insert("app".into(), "exact-app-modules/index.mjs".into());
             }
         }
@@ -594,6 +611,10 @@ impl Modules {
                 .press_free
                 .extend(free.map(|op| (ext.to_owned(), op)));
             modules.workers.own |= bundle.workers;
+            if let Some(path) = local::image_decoder(plan, app, pkg, assets)? {
+                modules.workers.own = true;
+                modules.image_decoders.push(path);
+            }
             if bundle.runs_wasm {
                 modules.workers.verified = true;
                 in_rust.push(format!(
@@ -632,6 +653,9 @@ impl Modules {
             .values()
             .all(|api| api["streams"][media::PLAYBACK_LEVEL].is_null());
         let mut runtime = select_template(include_str!("modules.js"), "streams", has_streams);
+        let script_streams =
+            map.imports_module_stream() && !crate::app_data::source_names(plan).is_empty();
+        runtime = select_template(&runtime, "script-streams", script_streams);
         // `answers` and `clips` stand inside `local`, so they are chosen first.
         runtime = select_template(&runtime, "clips", plays_clips(plan));
         runtime = select_template(&runtime, "answers", command_answers(plan));
@@ -1160,7 +1184,8 @@ pub(crate) fn source_name(app: &Path, published: &str) -> Option<String> {
     if let Some(path) = published.strip_prefix("exact-pkg/") {
         let (package, path) = path.split_once('/')?;
         let (_, file) = path.split_once('/').filter(|(part, _)| digest(part))?;
-        return (package != "local").then(|| format!("@exact/{package}/{file}"));
+        return (!["local", "image-decoder"].contains(&package))
+            .then(|| format!("@exact/{package}/{file}"));
     }
     let name = published.strip_prefix(APP_FILES)?;
     let moved = name.split_once('/').filter(|(part, _)| digest(part));

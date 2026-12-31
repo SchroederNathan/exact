@@ -127,5 +127,64 @@ pub fn ios_info_keys(manifest: &Value) -> Result<BTreeMap<String, Value>, String
         }
         items.push(item);
     }
+    for (k, v) in swift_code_dict(manifest, "ios", "infoPlist")? {
+        keys.insert(k, v);
+    }
     Ok(keys)
+}
+
+/// Reads plist dictionary entries declared under `code.swift.<field>` and
+/// `code.swift.<host>.<field>` in `app.json` (used for `infoPlist` and `entitlements`).
+pub fn swift_code_dict(
+    manifest: &Value,
+    host: &str,
+    field: &str,
+) -> Result<BTreeMap<String, Value>, String> {
+    fn validate_value(val: &Value, ctx: &str) -> Result<(), String> {
+        match val {
+            Value::Null => Err(format!("app.json: `{ctx}` cannot be null.")),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+            Value::Array(items) => {
+                for item in items {
+                    validate_value(item, ctx)?;
+                }
+                Ok(())
+            }
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if k.trim().is_empty() {
+                        return Err(format!("app.json: `{ctx}` cannot contain an empty key."));
+                    }
+                    validate_value(v, &format!("{ctx}.{k}"))?;
+                }
+                Ok(())
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (pointer, ctx) in [
+        (
+            format!("/code/swift/{field}"),
+            format!("code.swift.{field}"),
+        ),
+        (
+            format!("/code/swift/{host}/{field}"),
+            format!("code.swift.{host}.{field}"),
+        ),
+    ] {
+        let Some(val) = manifest.pointer(&pointer) else {
+            continue;
+        };
+        let map = val
+            .as_object()
+            .ok_or_else(|| format!("app.json: `{ctx}` must be an object of plist values."))?;
+        for (k, v) in map {
+            if k.trim().is_empty() {
+                return Err(format!("app.json: `{ctx}` cannot contain an empty key."));
+            }
+            validate_value(v, &format!("{ctx}.{k}"))?;
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Ok(out)
 }

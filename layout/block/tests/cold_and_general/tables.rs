@@ -109,12 +109,22 @@ const fn keyword(size: SizeKeyword) -> LengthValue {
 
 /// Checks a table with a ratio, whose cell is 48px to 96px wide. Its parent is 60px wide, or with a
 /// width of its own as wide as the ratio makes the table.
-fn assert_ratio_table(parent: &BoxStyle, table: &BoxStyle, ratio: f32, [width, height]: [f32; 2]) {
+fn assert_ratio_table(parent: &BoxStyle, table: &BoxStyle, ratio: f32, size: [f32; 2]) {
+    assert_ratio_table_in(parent, ratio * size[1], table, ratio, size);
+}
+
+/// Checks the same table where a parent with a width of its own is `within` wide.
+fn assert_ratio_table_in(
+    parent: &BoxStyle,
+    mut within: f32,
+    table: &BoxStyle,
+    ratio: f32,
+    [width, height]: [f32; 2],
+) {
     let mut table = table.clone();
     table.grid.columns = vec![GridTrackSize::Auto];
     table.aspect_ratio = Some(AspectRatio::new(ratio, 1.));
     let mut parent = parent.clone();
-    let mut within = ratio * height;
     if parent.size[0] == LengthValue::Auto {
         (parent.size[0], within) = (px(60.), 60.);
     }
@@ -212,5 +222,25 @@ fn the_greatest_height_of_a_table_goes_through_its_ratio_in_a_column() {
         table.min_size[0] = px(50.);
         (table.size[1], table.max_size[1]) = (px(15.), px(5.));
         assert_ratio_table(&column, &table, 4., [50., 20.]);
+    }
+}
+
+/// A column as narrow as its content is as wide as the cells of its table. The width that the ratio
+/// gives the table can be larger than its maximum, or smaller than its cells. The sizes are those of
+/// Chromium and Firefox.
+#[test]
+fn a_column_as_narrow_as_its_content_holds_the_cells_of_a_table() {
+    let mut column = style(Display::Flex);
+    column.flex_direction = FlexDirection::Column;
+    column.size[0] = keyword(SizeKeyword::MinContent);
+    let auto = LengthValue::Auto;
+    for (least, most, ratio, height) in [
+        (auto, px(20.), 2., 30.),
+        (keyword(SizeKeyword::MinContent), auto, 0.5, 96.),
+    ] {
+        let mut table = style(Display::Table);
+        table.size[1] = px(30.);
+        (table.min_size[0], table.max_size[0]) = (least, most);
+        assert_ratio_table_in(&column, 48., &table, ratio, [48., height]);
     }
 }

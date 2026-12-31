@@ -1,0 +1,33 @@
+keyframes hold:
+  from translate="0px 0"
+  to translate="1000px 0"
+
+style Pinned:
+  animation="hold 1s linear both"
+  animation-timeline="--sheet"
+  animation-range="0px 1000px"
+
+component App:
+  state x = 0
+  state gap = 0
+  state pinned = true
+  action tap:
+    gap = 0
+  action wider:
+    gap = 20
+  action follow:
+    x = 150
+  action free:
+    pinned = false
+    x = 0
+  view:
+    column:
+      text (x == 0 ? "Rests" : "Follows") testId="x"
+      button "Wider" press=wider testId="wider"
+      button "Follow" press=follow testId="follow"
+      button "Free" press=free testId="free"
+      scroll testId="sheet" width=200 height=80 overflow-x="scroll" overflow-y="hidden" scroll-timeline="--sheet inline":
+        row width=900:
+          view width=gap flex-shrink=0
+          button "Name" class=(pinned ? Pinned : none) translate=`${x}px 0` press=tap appearance="none" z-index=1 width=80 height=40 flex-shrink=0 background-color="#ff0000" testId="name"
+          text "Amount" width=300 testId="amount"

@@ -9,13 +9,19 @@ pub struct CssList(pub Cow<'static, [(u32, TransitionTiming)]>);
 impl Eq for CssList {}
 
 impl CssList {
+    // The scene clock owns visibility. Keep it in the choice key even when
+    // the two lists give the layer exactly the same timings.
+    pub(super) fn layer(&self) -> impl Iterator<Item = &(u32, TransitionTiming)> {
+        self.0.iter().filter(|(bit, _)| *bit != VISIBILITY)
+    }
+
     pub(super) fn compatible(&self, other: &Self) -> bool {
         let delays = |&(bit, timing): &(u32, TransitionTiming)| (bit, timing.delay);
-        self.0.iter().map(delays).eq(other.0.iter().map(delays))
+        self.layer().map(delays).eq(other.layer().map(delays))
     }
 
     pub fn apply(&self, policy: &mut Presentation) {
-        for &(bit, timing) in self.0.iter() {
+        for &(bit, timing) in self.layer() {
             match bit {
                 64 => policy.background = timing,
                 128 | LIST_TRANSITION => policy.rotate = timing,
@@ -35,6 +41,7 @@ pub(crate) fn transitions(text: &str) -> Option<Transitions> {
 
 /// A list owns the whole layer transform, so it can use the rotation clock.
 pub const LIST_TRANSITION: u32 = 256;
+const VISIBILITY: u32 = 512;
 
 pub fn transition_properties(plan: &Plan, binding: &BindingsRow) -> u32 {
     if !binding.is_style(StyleId::Transition) {
@@ -47,7 +54,11 @@ pub fn transition_properties(plan: &Plan, binding: &BindingsRow) -> u32 {
         // reserve their clocks even when their duration is zero.
         let mut moving = false;
         for row in list.0 {
-            if row.property == TransitionProperty::Transform {
+            if row.property == TransitionProperty::All {
+                // The canvas expands all to individual properties, including rotation.
+                found |= 128;
+                moving = false;
+            } else if row.property == TransitionProperty::Transform {
                 moving = row.starts();
             } else {
                 found |= box_transition(row.property).unwrap_or(0);
@@ -90,22 +101,77 @@ fn is_svg_transition(property: TransitionProperty) -> bool {
 }
 
 pub fn css_declaration(_: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
+    declaration(value, false)
+}
+
+pub fn canvas_transition(value: &Value) -> Option<Declaration> {
+    declaration(value, true)
+}
+
+fn declaration(value: &Value, canvas: bool) -> Option<Declaration> {
+    let list = transitions(transition_text(value)?)?;
+    // A final immediate change cancels earlier visibility timings. Every easing
+    // must still be supported before the canvas can play the list.
+    let immediate = list
+        .matching(Property::Visibility)
+        .is_some_and(|row| !row.starts());
     let mut timings = BTreeMap::new();
-    for row in transitions(transition_text(value)?)?.0 {
+    for row in list.0 {
         // The box of an `svg` leaves these to its drawing. `names_svg` finds them on other boxes.
         if is_svg_transition(row.property) {
             continue;
         }
-        let bit = box_transition(row.property)?;
-        timings.insert(bit, Presentation::timing(&row)?);
+        let timing = Presentation::timing(&row)?;
+        if canvas && row.property == TransitionProperty::All {
+            // A later all supersedes any explicit transform timing.
+            timings.remove(&LIST_TRANSITION);
+            for property in [
+                Property::Scale,
+                Property::Opacity,
+                Property::Translate,
+                Property::Rotate,
+            ] {
+                timings.insert(
+                    box_transition(TransitionProperty::Property(property))?,
+                    timing,
+                );
+            }
+            if !immediate {
+                if !cfg!(exact_visibility_motion) || timing.curve > 4 {
+                    return None;
+                }
+                timings.insert(VISIBILITY, timing);
+            }
+            continue;
+        }
+        // An immediate transform must leave the shared clock to rotate.
+        if canvas
+            && row.property == TransitionProperty::Transform
+            && !row.starts()
+            && timings.contains_key(&128)
+        {
+            timings.remove(&LIST_TRANSITION);
+            continue;
+        }
+        if immediate && row.property == TransitionProperty::Property(Property::Visibility) {
+            continue;
+        }
+        if row.property == TransitionProperty::Property(Property::Visibility) {
+            if !cfg!(exact_visibility_motion) || timing.curve > 4 {
+                return None;
+            }
+            timings.insert(VISIBILITY, timing);
+        } else {
+            timings.insert(box_transition(row.property)?, timing);
+        }
     }
     Some(Declaration::Transition(CssList(Cow::Owned(
         timings.into_iter().collect(),
     ))))
 }
 
-/// The CSS names in a refused transition that a box cannot transition. An `svg` can own the
-/// drawing properties, so they are named only when nothing else explains the refusal.
+/// Properties an Apple host cannot animate on a box. An `svg` can own the drawing
+/// properties, so name them only when nothing else explains the refusal.
 pub fn refused_transitions(plan: &Plan, binding: &BindingsRow) -> Vec<&'static str> {
     let (mut refused, mut drawing, mut timed) = (Vec::new(), Vec::new(), true);
     crate::binding_closed_values(plan, binding, |value| {
@@ -122,6 +188,14 @@ pub fn refused_transitions(plan: &Plan, binding: &BindingsRow) -> Vec<&'static s
         }
         Some(())
     });
+    // Visibility can fail the node check even when the list itself is valid.
+    // If the list fails, report its unsupported properties or timing instead.
+    if cfg!(exact_visibility_motion)
+        && refused.contains(&"visibility")
+        && !uikit_carries(plan, binding)
+    {
+        refused.retain(|name| *name != "visibility");
+    }
     if refused.is_empty() && timed {
         return drawing;
     }
@@ -135,12 +209,12 @@ pub(crate) fn names_svg(plan: &Plan, binding: &BindingsRow) -> bool {
 
 /// Whether a box animates its `height`.
 pub fn uses_height_transition(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         b.is_style(StyleId::Transition) && names(plan, &b, |p| matches!(p, Property::Height))
     })
 }
 
-fn names(plan: &Plan, binding: &BindingsRow, wanted: impl Fn(Property) -> bool) -> bool {
+pub(super) fn names(plan: &Plan, binding: &BindingsRow, wanted: impl Fn(Property) -> bool) -> bool {
     let mut named = false;
     crate::binding_closed_values(plan, binding, |value| {
         let list = transitions(transition_text(&value)?)?;

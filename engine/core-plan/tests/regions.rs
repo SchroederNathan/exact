@@ -356,21 +356,67 @@ fn each_host_windows_the_strips_that_it_presents() {
         .unwrap()
         .missing;
     assert_eq!(gaps.get("list.window-axis"), Some(&1), "{gaps:?}");
-    let strip = |links: exact_core_plan::Links, host, view: &str| {
-        let source = format!("component App:\n  view:\n    column{view}:\n      list virtualized=true height=72 display=\"flex\" gap=8 estimated-item-width=90:\n        for i in range(2000) key=i:\n          text `${{i}}` width=90\n");
-        let admission = links.in_column(Column::Web).admit_on(
-            host,
-            &contract::compile(&source).unwrap(),
-            |_, _| {},
-        );
-        admission.unwrap().missing
+}
+
+#[test]
+fn a_host_that_does_not_mirror_a_strip_refuses_only_one_that_can_start_at_the_right() {
+    let windows = exact_core_plan::Links {
+        native: Some(
+            &const { exact_core_plan::native_tables::NativeTables::DYNAMIC.with_windows_display(true) },
+        ),
+        ..exact_core_link::DYNAMIC
     };
-    for (links, host) in [
-        (exact_core_link::DYNAMIC, Host::Gtk),
-        (windows, Host::Portable),
+    let app = |around: &str, own: &str, beside: &str, arabic: bool| {
+        let source = format!(
+            r#"component App:
+  state turned = false
+  action turn:
+    turned = !turned
+  view:
+    column width=390:
+      button "Turn" press=turn
+      text "Beside"{beside}
+      column{around}:
+        list virtualized=true height=72 display="flex" gap=8 estimated-item-width=90{own}:
+          for i in range(2000) key=i:
+            text `${{i}}` width=90
+"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        if arabic {
+            std::fs::create_dir(dir.path().join("strings")).unwrap();
+            for tag in ["en", "ar"] {
+                std::fs::write(dir.path().join(format!("strings/{tag}.json")), "{}").unwrap();
+            }
+        }
+        let path = dir.path().join("app.contract");
+        std::fs::write(&path, source).unwrap();
+        contract::compile_path(&path).unwrap()
+    };
+    let (ltr, rtl) = (r#" direction="ltr""#, r#" direction="rtl""#);
+    let turned = r#" direction=(turned ? "rtl" : "ltr")"#;
+    for (plan, mirrored) in [
+        (app("", "", "", false), false),
+        (app("", "", rtl, false), false),
+        (app(ltr, "", "", true), false),
+        (app(rtl, ltr, rtl, true), false),
+        (app("", "", "", true), true),
+        (app(rtl, "", "", false), true),
+        (app(ltr, rtl, "", false), true),
+        (app(turned, "", "", false), true),
     ] {
-        assert!(!strip(links, host, "").contains_key("list.window-axis"));
-        assert!(strip(links, host, " direction=\"rtl\"").contains_key("list.window-axis"));
+        for (links, column, host, mirrors) in [
+            (exact_core_link::DYNAMIC, Column::Web, Host::Gtk, false),
+            (exact_core_link::DYNAMIC, Column::Mac, Host::AppKit, false),
+            (exact_core_link::DYNAMIC, Column::Ios, Host::UIKit, false),
+            (windows, Column::Neutral, Host::Portable, true),
+        ] {
+            let missing = (links.in_column(column).admit_on(host, &plan, |_, _| {}))
+                .unwrap()
+                .missing;
+            let refused = missing.contains_key("list.window-axis");
+            assert_eq!(refused, mirrored && !mirrors, "{column:?} {missing:?}");
+        }
     }
 }
 
@@ -420,14 +466,25 @@ fn window_start_requires_a_literal_and_a_presenter_that_places_the_end() {
     if !places {
         refused(&end);
     }
+    // A desktop display keeps the scroll offset, so it can open a list at its end.
+    let windows = exact_core_plan::Links {
+        native: Some(
+            &const { exact_core_plan::native_tables::NativeTables::DYNAMIC.with_windows_display(true) },
+        ),
+        ..exact_core_link::DYNAMIC
+    };
+    for (links, host) in [
+        (exact_core_link::DYNAMIC, Host::Gtk),
+        (windows, Host::Portable),
+    ] {
+        let admission = links.in_column(Column::Neutral);
+        let missing = admission.admit_on(host, &end, |_, _| {}).unwrap().missing;
+        assert!(!missing.contains_key("list.window-policy"), "{missing:?}");
+    }
     refused(&contract::compile(&source.replace(start, r#"scroll-restoration="manual""#)).unwrap());
     let pinned = contract::compile(&source.replace(start, "keep-mounted=[79]")).unwrap();
     let gaps = admit(&pinned).unwrap().missing;
-    assert_eq!(
-        gaps.contains_key("list.keep-mounted"),
-        !matches!(Host::CURRENT, Host::AppKit | Host::UIKit),
-        "{gaps:?}"
-    );
+    assert_eq!(gaps.contains_key("list.keep-mounted"), !places, "{gaps:?}");
 
     // Contract checks the start keyword and estimate axis before producing a plan.
     for value in [r#""block""#, r#"(rows.length > 0 ? "start" : "end")"#] {

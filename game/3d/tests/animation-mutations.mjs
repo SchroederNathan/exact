@@ -168,7 +168,7 @@ const cases = [
   ['turn-restored', ['joint_turns', 'a_rolled_back_turn_is_a_cut', false],
     [layer, 'if restart || tick < self.tick {', 'if tick < self.tick {']],
   ['turn-stale-node', ['joint_turns', 'a_replaced_model_finds_the_names_again', false],
-    [layer, 'if !kept {', 'if false {']],
+    [layer, 'if !kept || record.is_none() {', 'if record.is_none() {']],
   ['turn-value', ['joint_turns', 'faults_name_their_cause_and_leave_the_other_joints_turning', false],
     [layer, 'filter(|_| self.valid())', 'filter(|_| true)']],
   ['turn-socket', ['joint_turns', 'a_socket_follows_a_turned_joint_between_ticks', false],

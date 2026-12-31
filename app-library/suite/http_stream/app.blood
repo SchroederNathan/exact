@@ -1,0 +1,16 @@
+// Blood gap stub for `http_stream` (LLP 1279 D1, step 5).
+namespace app
+
+pub const EXACT_SOURCES: str = "streamOp"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn streamOp(mut app: App, call: exact.Call, op: str) needs { exact.Host } {
+    exact.fail(call, "E_UNSUPPORTED", "http_stream gap in Blood")
+}

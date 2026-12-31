@@ -160,7 +160,7 @@ public final class ShowFileTest {
             @Override public boolean isOpen() { return true; }
             @Override public void close() {}
         }) {
-            ShowFileKt.copyWhole(file, copy);
+            ShowFileKt.copyWhole(file, copy, 16 << 20);
             return true;
         } catch (IllegalStateException refused) {
             return false;

@@ -66,6 +66,7 @@ fn emit_checked(
 ) -> Result<(), Box<Diagnostic>> {
     let Some(OpenElement {
         close,
+        place_after,
         collect_links,
         interactive,
         label,
@@ -77,9 +78,17 @@ fn emit_checked(
     else {
         return Ok(());
     };
+    let close = |page: &mut Page, context: &mut Context<'_>| {
+        if let Some(after) = place_after {
+            context
+                .pending_offsets
+                .push((page.html.len() + after, super::Opening::Place));
+        }
+        page.html.push_str(&close);
+    };
     if let Some(window) = window.filter(|_| context.live) {
         emit_window(node, page, context, collect_links, interactive, window)?;
-        page.html.push_str(&close);
+        close(page, context);
         return Ok(());
     }
     let outer = page.disabled_fieldset;
@@ -126,7 +135,7 @@ fn emit_checked(
     if let Some(len) = saved_preloads {
         page.hero_preloads.truncate(len);
     }
-    page.html.push_str(&close);
+    close(page, context);
     if let Some(script) = literal_press {
         page.inline_press |= enabled && !script.is_empty();
         page.has_inline_script |= !script.is_empty();
@@ -163,12 +172,13 @@ fn emit_window(
     } else {
         "height"
     };
-    // A page is as wide as the list, which only the browser knows.
+    // A page is as long as the list, which only the browser knows.
     let length = if window.share {
         "100%".into()
     } else {
         format!("{}px", total as f64 * window.pitch)
     };
+    page.keyed += 1;
     page.html.push_str(&format!(
         "<div data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;{size}:{length}{gap}\">"
     ));
@@ -214,6 +224,8 @@ fn emit_window(
                 .push_str(" style=\"display:flex;flex:none;align-items:inherit");
             page.html.push_if(window.share, ";width:100%");
             page.html.push('"');
+        } else if window.share {
+            page.html.push_str(" style=\"height:100%\"");
         } else if crate::list_window::contains_margin(child) {
             page.html.push_str(" style=\"display:flow-root\"");
         }

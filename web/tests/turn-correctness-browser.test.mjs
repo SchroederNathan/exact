@@ -104,7 +104,7 @@ test('stateless cache entries are bounded by mounted rows after eightfold distin
 });
 
 test('unreleased cache entries fail the same mounted-row bound',async()=>{
- const rows=[];for(const n of [8,64])rows.push(await page('lifetime',e=>churn(e,n),s=>cacheProbe(once(s,'.delete(k.slice(2));',';'))));
+ const rows=[];for(const n of [8,64])rows.push(await page('lifetime',e=>churn(e,n),s=>cacheProbe(once(s,".delete(k[0]==='d'?k:k.slice(2));",';'))));
  expect(lifetimeFailures(rows).length).toBe(2);console.info('TURN_SEED_REFUSED=unreleased stateless cache entries');
 });
 
@@ -654,8 +654,10 @@ for(const name of ['blur-guard-save','blur-guard-save-release']){
   expect(signedOut).toEqual(['/login','/login','/',['home','login'],'false',true,published('/login'),[]]);
   const [wrong]=await run('reset-save',s=>once(s,'n:routeTabNonce,u:routeTop()[2]',"n:routeTabNonce,u:'/'"));
   expect(wrong[6]).toEqual([['store','/login','/',true],['message','/login','/',true]]);
-  const [advanced]=await run('prepare',s=>once(s,'routeFenceNext=null;}','void 0;}'));
-  expect(advanced).toEqual(['/','/','/login',['home'],'true',true,published('/'),[]]);
+  // Skipping the check on an unchanged router also clears the guard's answer.
+  const [advanced]=await run('prepare',s=>once(s,'if(routeFenceNext&&published){const {next}=',
+   'if(routeFenceNext&&published&&nav.next>published.next){const {next}='));
+  expect(advanced).toEqual(['/','/','/login',['home'],'false',true,published('/'),[]]);
   const [retained]=await run('prepare-visit',s=>once(s,'nav.next<=next||','nav.next<=next||false&&'));
   expect(retained[5]).toBe(true);
   expect(retained[6]).toEqual(published('/detail'));
@@ -696,7 +698,7 @@ for(const name of ['blur-guard-button','blur-guard-button-release']){
   const reset=['/',true,'false','/',true,[['store','/','/',true],['message','/','/',true]],[]];
   for(const arrives of [false,true])expect(await run(arrives)).toEqual([held,reset,reset,arrives]);
   const lost=['/more',true,'false','/more',false,[],[]];
-  expect(await run(false,s=>once(s,'!routeFenceNext&&(pending||routeTarget(top))','(pending||routeTarget(top))')))
+  expect(await run(false,s=>once(s,'&&!routeFenceNext,target=pop',',target=pop')))
    .toEqual([held,lost,lost,false]);
  });
  test(name+' publishes sign-out once if the destination record needs a retry',async()=>{

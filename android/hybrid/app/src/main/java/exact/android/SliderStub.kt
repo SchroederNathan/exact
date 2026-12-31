@@ -13,6 +13,7 @@ internal const val SLIDERS = false
 internal typealias SliderOwner = ToggleOwner
 
 internal val SceneState.keyed: SceneNode? get() = null
+internal val SceneState.slides: SceneNode? get() = null
 internal fun SceneState.sliderOf(node: SceneNode): Any? = null
 internal fun SceneState.keySlider(canvas: ExactCanvasView, node: SceneNode?) {}
 internal fun SceneState.readSlider(node: SceneNode, buf: ByteBuffer): FieldHints? = null

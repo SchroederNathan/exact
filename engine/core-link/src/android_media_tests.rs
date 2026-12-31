@@ -159,6 +159,10 @@ fn android_admits_sounds_and_app_json_names_their_session() {
     };
     let playback = r#","audio_session":"playback""#;
     assert_eq!(session(&plan, ""), Ok(Some("ambient".into())));
+    assert_eq!(
+        session(&plan, r#","host":{"android":{"fastSound":true}}"#),
+        Ok(Some("ambient+fast".into()))
+    );
     assert_eq!(session(&plan, playback), Ok(Some("playback".into())));
     assert!(session(&plan, r#","audio_session":"loud""#).is_err());
     assert_eq!(session(&app("haptic(\"success\")"), playback), Ok(None));

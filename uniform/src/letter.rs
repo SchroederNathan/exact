@@ -61,6 +61,7 @@ impl Letter {
                     Lowered::Image(Image {
                         key,
                         enlarged: None,
+                        tint: None,
                         shape,
                         group,
                     })

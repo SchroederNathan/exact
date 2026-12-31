@@ -1,7 +1,7 @@
 //! `captureScreenshot` on its way to the host's canvas, and the answer (LLP 1020.002 D7).
 use super::*;
 use exact_core_plan::vocab::NodeType;
-#[cfg(exact_canvas_capture)]
+#[cfg(any(exact_canvas_capture, exact_engine_development))]
 use exact_plan::Value;
 
 /// What to write of a canvas.
@@ -15,7 +15,7 @@ pub struct CanvasCapture {
     pub surface: bool,
 }
 
-#[cfg(exact_canvas_capture)]
+#[cfg(any(exact_canvas_capture, exact_engine_development))]
 impl CanvasCapture {
     pub(super) fn new(args: &[Value]) -> Option<Self> {
         let [path, clip] = args else {
@@ -75,11 +75,22 @@ fn answer(value: &str) -> Option<Value> {
     let mut line = || lines.next();
     let [width, height] = [line()?.parse::<u32>().ok()?, line()?.parse::<u32>().ok()?];
     let [error, message, path] = [line()?, line()?, line()?];
-    Some(Value::record(vec![
+    Some(frame_capture(path, width, height, error, message))
+}
+
+#[cfg(any(all(exact_native, exact_canvas_capture), exact_engine_development))]
+pub(super) fn frame_capture(
+    path: &str,
+    width: u32,
+    height: u32,
+    error: &str,
+    message: &str,
+) -> Value {
+    Value::record(vec![
         Value::str(path),
         Value::Number(width.into()),
         Value::Number(height.into()),
         Value::str(error),
         Value::str(message),
-    ]))
+    ])
 }

@@ -103,7 +103,7 @@ impl TextPresentation {
         }
         if stopped(P::WEIGHT) {
             self.start.weight = 0;
-            self.start.weight_said = false;
+            self.start.set_weight_said(false);
             *inherits &= !32;
         }
         if written & bit(P::WEIGHT) == 0 {

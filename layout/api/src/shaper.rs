@@ -14,6 +14,10 @@ impl FeatureSetId {
     pub const SPACED: Self = Self(1);
     /// Digits of one width, `tnum` (CSS Fonts 4 §6.7, `tabular-nums`).
     pub const TABULAR: Self = Self(2);
+    /// Small capitals for lowercase letters, `smcp` (CSS Fonts 4 §6.6, `small-caps`).
+    pub const SMALL_CAPS: Self = Self(4);
+    /// Small capitals for capitals too, `c2sc` (`all-small-caps`).
+    pub const ALL_SMALL_CAPS: Self = Self(4 | 8);
 
     pub const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -422,6 +426,15 @@ pub trait Shaper {
         Lang::default()
     }
     fn capabilities(&self) -> ShaperCapabilities;
+    /// The height of a font's capitals.
+    fn cap_height(&mut self, font: FontId) -> f32 {
+        self.metrics(font).ascent
+    }
+    /// Whether the glyphs of this shaper show every text. Without them, the platform draws the
+    /// texts that only its own paragraph can lay out as it does.
+    fn shows_every_text(&self) -> bool {
+        false
+    }
 }
 #[derive(Clone, Debug)]
 pub struct DeterministicShaper {

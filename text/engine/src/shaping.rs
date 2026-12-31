@@ -549,6 +549,13 @@ impl SafeBits {
         Self::Heap(words.into_boxed_slice())
     }
 
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Heap(words) => words.len() * 8,
+            _ => 0,
+        }
+    }
+
     #[inline]
     pub fn is_safe(&self, idx: usize) -> bool {
         match self {
@@ -567,7 +574,10 @@ pub struct CachedRun {
     pub run: Run,
     pub glyphs: Box<[Glyph]>,
     pub font: FontId,
+    /// Where these glyphs can stand beside a run shaped apart from them, as after an edit.
     pub safe: SafeBits,
+    /// Where a line can cut the run: each side keeps its glyphs.
+    pub cuts: SafeBits,
     /// Distinct logical cluster byte offsets plus `run.bytes.end`.
     /// `None` when `!rtl` and `glyphs` already has strictly ascending 1-to-1
     /// cluster offsets (zero extra heap bytes for plain LTR runs).
@@ -623,23 +633,21 @@ impl CachedRun {
             None => n,
             Some(c) => c.len().saturating_sub(1),
         };
-        let safe = SafeBits::from_run(
-            shaped.unsafe_to_break.as_deref(),
-            shaped.unsafe_to_concat.as_deref(),
-            cluster_count,
-            work,
-        )
-        .await;
+        let breaks = shaped.unsafe_to_break.as_deref();
+        let concats = shaped.unsafe_to_concat.as_deref();
+        let safe = SafeBits::from_run(breaks, concats, cluster_count, work).await;
+        let cuts = SafeBits::from_run(breaks, breaks, cluster_count, work).await;
         Self {
             run,
             glyphs: shaped.glyphs,
             font: shaped.font,
             safe,
+            cuts,
             clusters,
         }
     }
     pub fn clear_safety(&mut self) {
-        self.safe = SafeBits::AllUnsafe;
+        (self.safe, self.cuts) = (SafeBits::AllUnsafe, SafeBits::AllUnsafe);
     }
     pub fn cluster_start(&self, byte: usize) -> usize {
         let key = byte as u32;
@@ -659,16 +667,19 @@ impl CachedRun {
         }
     }
     pub fn safe_at(&self, byte: usize) -> bool {
-        self.safe_cut(byte).is_some()
+        self.cut_at(&self.safe, byte).is_some()
     }
-    fn safe_cut(&self, byte: usize) -> Option<usize> {
+    pub fn cuts_at(&self, byte: usize) -> bool {
+        self.cut_at(&self.cuts, byte).is_some()
+    }
+    fn cut_at(&self, bits: &SafeBits, byte: usize) -> Option<usize> {
         if byte == self.run.bytes.start {
             return Some(0);
         }
         if byte == self.run.bytes.end {
             return Some(self.glyphs.len());
         }
-        if matches!(self.safe, SafeBits::AllUnsafe) {
+        if matches!(bits, SafeBits::AllUnsafe) {
             return None;
         }
         // The byte offset is often the glyph index. A ligature or a
@@ -680,7 +691,7 @@ impl CachedRun {
             None if self.glyphs.get(i).is_some_and(|g| g.cluster == key) => i,
             None => self.glyphs.binary_search_by_key(&key, |g| g.cluster).ok()?,
         };
-        self.safe.is_safe(index).then_some(index)
+        bits.is_safe(index).then_some(index)
     }
     fn glyph_range(&self, range: Range<usize>) -> Range<usize> {
         let gs = &self.glyphs;
@@ -724,8 +735,8 @@ impl CachedRun {
         let whole = joining == Joining::WholeRun && (edges.join_start || edges.join_end);
         let (start, end) = (self.run.bytes.start, self.run.bytes.end);
         let cut = |b, edge| {
-            if b == edge || caps.unsafe_to_break && caps.unsafe_to_concat {
-                self.safe_cut(b)
+            if b == edge || caps.unsafe_to_break {
+                self.cut_at(&self.cuts, b)
             } else {
                 None
             }

@@ -281,7 +281,7 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
                     RowValue::Number(0.) if id == StyleId::Perspective => false,
                     RowValue::Filter(f) => !f.is_none(),
                     RowValue::BackdropFilter(f) => !f.is_none(),
-                    RowValue::Transform(t) => !t.0.is_empty(),
+                    RowValue::Transform(t) => !t.is_none(),
                     _ => true,
                 }
         }) || matches!(s.get(StyleId::Transition), RowValue::Transitions(t) if exact_core_plan::fixed_transition(t))

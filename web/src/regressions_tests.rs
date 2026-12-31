@@ -1467,6 +1467,7 @@ fn css_keeps_missing_colour_components() {
 fn a_web_preview_refuses_the_settings_of_a_browser_tab_by_name() {
     for (settings, name) in [
         (r#"partition="persist:work""#, "partitioned"),
+        (r#"-exact-navigation="all""#, "-exact-navigation"),
         (
             r#"sandbox="allow-scripts allow-same-origin" messageOrigins="https://pay.example.com" message=heard"#,
             "`messageOrigins`",

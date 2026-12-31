@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn ordinary_menu_action_can_repeat_until_disabled() {
+    let source = r#"component App:
+  state zoom = 0
+  action increase:
+    zoom = zoom + 1
+  action reset:
+    zoom = 0
+  view:
+    main:
+      button "Zoom" popovertarget="zoom"
+      column id="zoom" popover="auto" role="menu":
+        button "Increase" role="menuitem" press=increase disabled=(zoom == 2)
+        button "Reset" press=reset popovertarget="zoom" popovertargetaction="hide"
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+}
+
+#[test]
 fn page_button_opens_the_menu_beside_it() {
     let source = r#"component App:
   state picked = "First"

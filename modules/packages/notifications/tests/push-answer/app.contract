@@ -18,8 +18,8 @@ component Home:
     send login = signIn()
   view:
     column padding=80 gap=20:
-      button "Enable" press=enable height=48
-      button "Sign in" press=enter height=48
+      button "Enable" press=enable min-height=48
+      button "Sign in" press=enter min-height=48
       if login == some(true):
         text "Signed in"
 

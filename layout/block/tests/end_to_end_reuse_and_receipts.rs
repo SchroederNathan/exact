@@ -105,7 +105,7 @@ fn rehydrate(input: &SimpleTree, root: NodeKey) -> SimpleTree {
 /// The boxes and lines of a layout, without the questions that they answer and the marks of their
 /// heights. The solvers keep a layout of the content height by different rules, so these depend on
 /// who laid out a box: a job in small slices leaves more to the general solver.
-fn boxes(tree: &CanonicalTree) -> Vec<(Fragment, LayoutPoint, Option<Vec<LineRecord>>)> {
+pub(crate) fn boxes(tree: &CanonicalTree) -> Vec<(Fragment, LayoutPoint, Option<Vec<LineRecord>>)> {
     let mut result = vec![];
     let mut stack = vec![(tree.root, LayoutPoint::default())];
     while let Some((id, offset)) = stack.pop() {

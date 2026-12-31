@@ -196,10 +196,14 @@ struct Picture {
       _ = try ClipboardPicture.png(wide)
       fatalError("Oversized image accepted")
     } catch ModuleCallError.custom(code: "PAYLOAD_TOO_LARGE", message: _) {}
-    do {
-      _ = try ClipboardPicture.png(Data([0]))
-      fatalError("Damaged picture accepted")
-    } catch ModuleCallError.custom(code: "INVALID_IMAGE", message: _) {}
+    // The PNG has valid chunk checksums but its pixels cannot be decompressed.
+    let damaged = try Data(contentsOf: bundle.appendingPathComponent("damaged.png"))
+    for data in [Data([0]), damaged] {
+      do {
+        _ = try ClipboardPicture.png(data)
+        fatalError("Damaged picture accepted")
+      } catch ModuleCallError.custom(code: "INVALID_IMAGE", message: _) {}
+    }
   }
 
   @MainActor static func checkPNG(_ board: NSPasteboard, _ badge: Data) async throws {

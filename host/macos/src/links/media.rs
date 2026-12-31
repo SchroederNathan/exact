@@ -18,7 +18,8 @@ pub(super) fn emit_media_and_vector_links(
                 .unwrap();
             }
         }
-        swift.push_str(include_str!("../../swift/SelectionColours.swift"));
+        swift_sources!(swift; selected.uniform => [include_str!("../../swift/UniformSelection.swift")]
+            else include_str!("../../swift/SelectionColours.swift"));
     }
     if selected.system_backgrounds || selected.vector_colours {
         use std::fmt::Write;
@@ -92,6 +93,14 @@ pub(super) fn emit_media_and_vector_links(
         ));
         swift.push_str(include_str!("../../swift/ImageReports.swift"));
 
+        swift_sources!(swift; selected.preferred_symbol => [
+            include_str!("../../swift/PreferredSymbol.swift")
+        ]);
+        let tint = if selected.preferred_symbol {
+            "imgView.preferredInk(macImageTint(style, dark), host, snapshot, id, drawing)"
+        } else {
+            "macImageTint(style, dark)"
+        };
         let image_scale = optional(
             selected.share_template,
             "macTemplateImageScale(snapshot, id) ?? ",
@@ -154,14 +163,13 @@ pub(super) fn emit_media_and_vector_links(
   // New rows request images before attachment. Use the same display as recycled rows.
   let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)
   let dark = drawing.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-  let tint: NSColor? =
-    (style?.tint == 1) ? packedNSColor(dark ? (style?.dark ?? 0) : (style?.light ?? 0)) : nil
+  let tint = {tint}
   let revision = snapshot.header.revision
   let sessionId = snapshot.header.session
   let gen = node.generation
   let paint: ExactScenePaint? = snapshot.row(id, .paint)
   imgView.axHidden = snapshot.isAccessibilityHidden(id)
-  imgView.symbolPaintConfiguration = symbolPaint(style, tint)
+  imgView.symbolPaintConfiguration = row?.kind == 2 ? symbolPaint(style, tint, source, imgView) : nil
   imgView.userInterfaceLayoutDirection =
     node.flags & SceneFlag.layoutRtl != 0 ? .rightToLeft : .leftToRight
   {sync}

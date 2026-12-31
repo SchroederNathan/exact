@@ -376,16 +376,16 @@ Unless the line says otherwise, these are gaps and not choices.
 
 - A border that an author writes on a checkbox: Chromium and Firefox draw their own checkbox and leave
   the border out. A web page made by Exact does so too, and a native host should show the border.
-- A height limit of a canvas does not reach its automatic width: `max-height: 30px` gives 300 by 30 px,
-  and 60 by 30 px in both browsers; `min-height: 200px` gives 300 by 200 px, not 400 by 200. With
-  `box-sizing: border-box` its limits are off by the padding. Without a width it is not stretched across
-  a flex column, and a width of `min-content` or another keyword differs.
+- A canvas with boxes in it is not sized as an empty one. Without a size it is 300px wide whatever the limits
+  of its height are, no flex column stretches it, and a width of `min-content` or another keyword is that of
+  its boxes. They can also enlarge it: around a box of 20 by 400px it is 300 by 400px. In both browsers the
+  content of a canvas does not count.
 - By choice, a range 10px wide at 2:1 keeps the height of the platform's range. The browsers make it 5px
   high.
 - An absolute box with a width, a height and a ratio is at least as wide as its content:
   `width: 10px; height: 20px` at 16:9 around a box 44px wide is 44px wide. Chromium does this too, and
-  Firefox gives 10px, as CSS Sizing 4 §4.3 does, since the ratio does not set the width. For a control,
-  and with `overflow: clip`, both browsers give 10px.
+  Firefox gives 10px, as CSS Sizing 4 §4.3 does, since the ratio does not set the width. For a control
+  both browsers give 10px.
 - By choice, an absolute control with `top`, `bottom` and a ratio but no width is at least as wide as its
   content, as other boxes are in Chromium. Both browsers give the control the width from the ratio.
 
@@ -485,6 +485,10 @@ Here Exact follows Chromium and not the specification. This is not settled.
   row 20px high, and in a second `tbody` a cell 12px high over two empty rows, the first row is 29px high here. The
   browsers have different reasons: the table is 25px high in Chromium, which has no height to share out, and Firefox
   counts the cell first (LLP 1186.000 S12.3 has both rules). The table is 38px high in Firefox and here.
+- In a column, a table with a height of its own keeps it, whatever its ratio: its automatic minimum is at most that
+  height (CSS Flexbox 1 §4.5). With `width: 70px; height: 30px; aspect-ratio: 1/2` in a column with
+  `align-items: flex-start`, around two words of 40px, it is 30px high here, 92px in Chromium and 140px in Firefox.
+  With `max-height: 50px` it is 50px high in both. In a block it is 30px high in all three.
 
 ## Out of an app's reach
 

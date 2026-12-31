@@ -19,5 +19,9 @@ component App:
           button "Body" aria-keyshortcuts="Meta+Shift+S" display=(owner == 1 ? "flex" : "none") press=hear("B")
           column display=(owner == 2 ? "flex" : "none"):
             button "Group" aria-keyshortcuts="Meta+Shift+S" press=hear("G")
+          button "Hidden" aria-keyshortcuts="Mod+[" display="none" press=hear("H")
+          column direction=(owner == 0 ? "rtl" : "ltr"):
+            button "Left" aria-keyshortcuts="Physical+Mod+[" press=hear("L")
+            button "Back" -exact-menu="go" aria-keyshortcuts="Mod+Alt+[" press=hear("B")
           button "Next" press=next height=44
           text `Owner ${owner} heard ${log}.`

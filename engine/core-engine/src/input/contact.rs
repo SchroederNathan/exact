@@ -1,6 +1,6 @@
 //! The pointer events and the selections that a host takes from its native widgets.
 use super::*;
-use exact_engine_api::{Contact, ContactEdge, Crossing, PointerType, TextSelection};
+use exact_engine_api::{Contact, ContactEdge, PointerType, TextSelection};
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -72,48 +72,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         under.map(|slot| reader.get(slot).map_or(id, |_| slot))
     }
 
-    /// The innermost element under a point of the border box of `node`, also outside `node`.
-    fn under(&self, node: u32, aim: [f32; 2]) -> Option<SlotId> {
-        let (aim, session) = (aim.map(f64::from), self.session.as_ref()?);
-        match self.points()?.over(node, aim) {
-            Some(over) => self.view.numbers.resolve(&session.reader(), over?),
-            // Only the host knows where it shows an open popover.
-            None => Self::event_target(&self.view, session, node, Some(aim)),
-        }
-    }
-
     /// Tell an element of the shown scene about the pointer.
     pub fn contact(&mut self, node: u32, contact: &Contact) -> Result<bool, String> {
         let event = self.contact_event(node, contact);
         self.tell_shown(event)
-    }
-
-    /// The `PointerEvent` of a `hover` action that takes one. Without a crossing the pointer has no
-    /// place, and the record has zeros.
-    pub(super) fn crossing_record(&self, node: u32, crossing: Option<&Crossing>) -> Option<Value> {
-        let (session, id) = self.mounted_node(node)?;
-        let handler = session.handler_row(id, EventKind::Hover)?;
-        if !self.plan.hover_pointer(&handler) {
-            return None;
-        }
-        let at = crossing.map(|c| c.at);
-        let offset = at.map_or([0.; 2], |at| {
-            Self::release_offset(&self.view, session, node, at)
-        });
-        let flags = at.map_or(0, |at| at.modifiers);
-        let buttons = crossing.map_or(0, |c| c.buttons);
-        // A mouse has no sensor, and reports half while a button is down.
-        let pressure = if buttons == 0 { 0. } else { 0.5 };
-        Some(pointer_record(
-            ("mouse", 1.),
-            offset,
-            at.map_or([0.; 2], |at| at.client.map(f64::from)),
-            -1.,
-            buttons.into(),
-            pressure,
-            flags,
-            session.pointer_facts(|| Some(id), [0.; 2], offset, flags),
-        ))
     }
 
     /// The `selectionchange` handler of a paragraph, and its `Selection`.

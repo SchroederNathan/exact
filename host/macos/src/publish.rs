@@ -42,7 +42,7 @@ fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
         });
     let app = [".exact/dev-macos", ".exact/build/macos"]
         .iter()
-        .any(|dir| output.ends_with(dir));
+        .any(|dir| output.ends_with(contract::for_variant(dir)));
     let source_app = (app || checkout_app) && workspace.join("loop/tables/units.toml").is_file();
     (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
 }

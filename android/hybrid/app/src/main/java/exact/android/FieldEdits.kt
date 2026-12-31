@@ -133,13 +133,20 @@ internal fun EditText.replaceText(value: String, selection: Pair<Int, Int>): Boo
     for (type in arrayOf(CharacterStyle::class.java, ParagraphStyle::class.java)) {
         text.getSpans(0, text.length, type).forEach(text::removeSpan)
     }
-    // The key listener limits what a person types, not what the app writes.
+    withoutKeyFilter { text.replace(0, text.length, value) }
+    return true
+}
+
+// The keyboard filter applies only to typing. App writes and Undo must keep punctuation.
+internal inline fun <T> EditText.withoutKeyFilter(write: () -> T): T {
+    val text = text ?: return write()
     val filters = text.filters
-    text.filters = filters.filter { it !== keyListener }.toTypedArray()
+    val listener = keyListener
+    if (filters.none { it === listener }) return write()
+    text.filters = filters.filter { it !== listener }.toTypedArray()
     try {
-        text.replace(0, text.length, value)
+        return write()
     } finally {
         text.filters = filters
     }
-    return true
 }

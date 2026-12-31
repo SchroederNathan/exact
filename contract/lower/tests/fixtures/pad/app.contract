@@ -1,0 +1,14 @@
+component App:
+  view:
+    column:
+      Pad(gain=2, tag="left")
+      Pad(gain=5, tag="right")
+
+component Pad(gain: number, tag: string):
+  state n = 0
+  action move(v0: number):
+    n = v0
+  action run:
+    move(3 * gain)
+  view:
+    button `${n}` press=run testId=tag

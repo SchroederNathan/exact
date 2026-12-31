@@ -142,6 +142,8 @@ fn report_write(
 /// (A14). The session owns it, so a save outlives the frame thread that wrote it.
 #[derive(Default)]
 pub(crate) struct Status {
+    #[cfg(feature = "models")]
+    models: Mutex<Option<Box<exact_game_hosted::Models>>>,
     pub(crate) ready: AtomicBool,
     /// Odd while Shake is bound. Rebinding invalidates queued callbacks.
     pub(crate) shake_generation: AtomicU32,
@@ -163,6 +165,11 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    #[cfg(feature = "models")]
+    pub(crate) fn models(&self) -> MutexGuard<'_, Option<Box<exact_game_hosted::Models>>> {
+        lock(&self.models)
+    }
+
     /// Builds an already-ended status holding one synchronous mount refusal (LLP 1225.004 D3).
     pub(crate) fn ended_refused(reason: String) -> Self {
         let status = Self::default();

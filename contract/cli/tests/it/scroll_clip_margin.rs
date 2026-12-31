@@ -93,3 +93,55 @@ fn scroller_style_is_a_macos_scroll_preference() {
         assert!(contract::compile(&bad).is_err());
     }
 }
+
+#[test]
+fn bottom_bar_names_the_scroll_and_the_hosts_that_reserve_it() {
+    let source = r##"component App:
+  state compact = true
+  state computed = "bottom #books"
+  view:
+    column position="relative" height=160:
+      scroll id=(compact ? "books" : "detail-books") flex=1
+      row position="absolute" bottom=0:
+        -exact-scroll-content-inset=(compact ? "bottom #books 8px" : "bottom #detail-books 8px")
+        text "Review"
+"##;
+    let path = std::path::Path::new("app.contract");
+    let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, source);
+    for &host in contract::MODULE_TARGETS {
+        let built = contract::check_plan_target(&plan, host, Some(&map), path);
+        let saved = contract::check_plan_target(&plan, host, None, path);
+        let checked = session.check_target(path, Some(host), &mut Default::default());
+        if matches!(host, "ios" | "macos") {
+            built.unwrap();
+            saved.unwrap();
+            checked.unwrap();
+        } else {
+            let refusal = &checked.err().unwrap()[0];
+            assert_eq!(refusal.span.line, 8);
+            for part in [host, "-exact-scroll-content-inset", "below"] {
+                assert!(refusal.message.contains(part), "{refusal}");
+            }
+            assert_eq!(built.unwrap_err()[0].message, refusal.message);
+            assert_eq!(saved.unwrap_err()[0].message, refusal.message);
+        }
+    }
+    for invalid in [
+        "bottom",
+        "bottom #",
+        "bottom #books -3px",
+        "bottom #books 2",
+        "bottom #books 3px 4px",
+    ] {
+        assert!(contract::compile(&source.replace("bottom #books 8px", invalid)).is_err());
+    }
+    for invalid in [r#""bottom #detail-books -1px""#, "computed"] {
+        let bad = source.replace(r#""bottom #detail-books 8px""#, invalid);
+        assert_eq!(
+            contract::compile(&bad).err().unwrap().id,
+            "lower-attr-value"
+        );
+    }
+}

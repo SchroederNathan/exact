@@ -286,6 +286,22 @@ const APPKIT_WHEEL_KEYS: &str =
     "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
 
 #[test]
+fn writing_tools_follow_the_selected_reader_and_repairs_stay_in_tools() {
+    assert_eq!(
+        catalog::PROPS
+            .iter()
+            .any(|&(_, name)| name == "writingTools"),
+        crate::support::WRITING_SUGGESTIONS
+    );
+    for key in ["prop.writingTools", "prop.writingSuggestions"] {
+        assert_eq!(
+            crate::lists::repair_for(key).is_some(),
+            !cfg!(exact_core_product)
+        );
+    }
+}
+
+#[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     use exact_core::style_ir::StylePropId;
     let format: serde_json::Value =
@@ -750,7 +766,9 @@ component App:
         if host != AdmissionHost::UIKit {
             for key in ["style.filter", "style.text_shadow", "style.scroll_behavior"] {
                 // The Android canvas blurs images and shades the text of a label.
-                if host == AdmissionHost::AndroidCanvas && key != "style.scroll_behavior" {
+                if host == AdmissionHost::AndroidCanvas && key != "style.scroll_behavior"
+                    || host == AdmissionHost::AppKit && key == "style.text_shadow"
+                {
                     assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
                     continue;
                 }
@@ -781,7 +799,7 @@ component App:
             }
         }
         let stop = "style.scroll_snap_stop";
-        if apple || host == AdmissionHost::AndroidCanvas {
+        if apple || matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Gtk) {
             assert_eq!(
                 lookup(stop),
                 Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
@@ -790,25 +808,20 @@ component App:
             assert!(expected.remove(stop));
             assert_eq!(lookup(stop), None);
         }
-        if !matches!(
-            host,
-            AdmissionHost::AppKit
-                | AdmissionHost::UIKit
-                | AdmissionHost::Gtk
-                | AdmissionHost::AndroidCanvas
-        ) {
+        if apple || matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Gtk) {
+            assert!(expected.insert("prop.decorations".into()));
+        } else {
             assert!(expected.remove("style.caret_color"));
         }
         if host == AdmissionHost::AndroidCanvas {
             assert!(expected.insert("prop.screencapture".into()));
         }
-        if apple || matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Gtk) {
-            assert!(expected.insert("prop.decorations".into()));
-        }
-        if matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::UIKit) {
+        let mobile = matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::UIKit);
+        if mobile {
             assert!(expected.insert("prop.screenbrightness".into()));
         }
-        if apple || host == AdmissionHost::AndroidCanvas {
+        let apple_canvas = apple || host == AdmissionHost::AndroidCanvas;
+        if apple_canvas {
             assert!(expected.insert("prop.textAxis".into()));
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
@@ -817,14 +830,18 @@ component App:
         let offset = matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Portable);
         assert_eq!(lookup("style.text_underline_offset").is_some(), offset);
         assert!(offset || expected.remove("style.text_underline_offset"));
-        assert_eq!(lookup("style.max_text_size").is_some(), apple);
-        assert!(apple || expected.remove("style.max_text_size"));
+        let start = "style.animation_start_time";
+        assert_eq!(lookup(start).is_some(), apple_canvas);
+        assert!(apple_canvas || expected.remove(start));
         for key in [
+            "style.max_text_size",
             "style.content_transition",
             "style.font_variant_caps",
             "style.symbol_variant",
             "style.symbol_effect",
             "style.symbol_scale",
+            "style.symbol_color_rendering_mode",
+            "style.symbol_variable_value_mode",
             "style.symbol_value",
             "style.allows_tightening",
         ] {
@@ -838,6 +855,7 @@ component App:
             assert!(expected.insert("prop.keyboardAccessory".into()));
         }
         if apple && crate::support::WRITING_SUGGESTIONS {
+            assert!(expected.insert("prop.writingTools".into()));
             assert!(expected.insert("prop.writingSuggestions".into()));
         }
         for key in ["stdlib.rangeFrame", "stdlib.scrollMetrics"]
@@ -1407,51 +1425,6 @@ component App:
 }
 
 #[test]
-fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_together() {
-    for (gesture, found) in [
-        (r#""swipe(both, knee=25%, commit=200)""#, true),
-        (
-            r#""tap(taps=2); swipe(left, resistance=0.4, knee = 25%)""#,
-            true,
-        ),
-        (r#"(n > 1 ? "swipe(both, knee=25%)" : "swipe(both)")"#, true),
-        ("`swipe(both, knee=${n}%)`", true),
-        (r#""swipe(both, knee=64)""#, false),
-        (r#""pan""#, false),
-    ] {
-        let source = format!(
-            "component App:\n  state n = 0\n  action more:\n    n = n + 1\n  view:\n    column width=\"50%\" gesture={gesture}:\n      button \"25% off, knee\" press=more\n"
-        );
-        let plan = contract::compile(&source).unwrap();
-        let found_there = crate::presentation::percent_knees(&plan);
-        assert_eq!(found_there, found, "{gesture}");
-    }
-}
-
-#[test]
-fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
-    use crate::presentation::appkit_clauses;
-    assert_eq!(appkit_clauses("long-press"), (false, false, true));
-    assert_eq!(
-        appkit_clauses("long-press(duration=0.2); pan; sequence(0, 1)"),
-        (false, true, true)
-    );
-    for (spec, swipe, pan) in [
-        ("swipe(both, knee=64)", true, false),
-        ("tap(taps=2); swipe(left); exclusive(0, 1)", true, false),
-        ("tap(taps=2);swipe(left)", true, false),
-        ("tap(taps=2), swipe(left)", true, false),
-        ("tap(taps=2), pan(x)", false, true),
-        ("swipe(right); pan(y)", true, true),
-        ("pan", false, true),
-        ("detents(translate, 0, 300)", false, false),
-        ("", false, false),
-    ] {
-        assert_eq!(appkit_clauses(spec), (swipe, pan, false), "{spec}");
-    }
-}
-
-#[test]
 fn departure_alone_needs_no_pane_requests() {
     let plan = contract::compile(
         r#"
@@ -1475,4 +1448,22 @@ component Editor:
     let session = boot(&plan, 1, Constraints::new(20480, 40960)).unwrap();
     let (routes, _) = session.route().unwrap();
     assert!(session.split_panes(routes).requests.is_none());
+}
+
+#[test]
+fn input_keeps_caret_affinity_separate_from_selection_direction() {
+    for (wire, direction, affinity) in [
+        ("upstream", "none", "upstream"),
+        ("downstream", "none", "downstream"),
+        ("none", "none", "automatic"),
+        ("backward", "backward", "automatic"),
+    ] {
+        let Value::Record(fields) =
+            input_record(&Value::str("a"), false, [1, 1], wire, "", None, false)
+        else {
+            panic!()
+        };
+        assert_eq!(fields[4].as_str(), Some(direction));
+        assert_eq!(fields[9].as_str(), Some(affinity));
+    }
 }

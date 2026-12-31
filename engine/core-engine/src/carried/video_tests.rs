@@ -177,13 +177,14 @@ fn stacked_frames_and_best_start_set_independent_bits() {
 }
 
 #[test]
-fn story_metadata_keeps_the_source_and_empty_fields_distinct() {
+fn video_lists_and_metadata_keep_the_source_and_empty_fields_distinct() {
     use exact_core::scene_delta::{columns::Kind, Operand};
     use exact_core_plan::vocab::PropId::*;
     let mut core = exact_core::CoreSession::new(1);
     core.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let node = core.turn(|turn| turn.create_text("")).unwrap();
     for (id, text) in [
+        (VideoCuts, "1:5,7:10"),
         (MediaTitle, "One\0Two"),
         (MediaAlbum, "夜"),
         (MediaArtwork, "assets/a.png"),
@@ -202,6 +203,9 @@ fn story_metadata_keeps_the_source_and_empty_fields_distinct() {
     let properties = core.reader().get(node).unwrap().properties;
     let set = properties.carried().unwrap();
     let mut src = String::from("a.mp4");
+    let mut video = src.clone();
+    assert_eq!(super::append_cuts(&mut video, set.as_ref()).unwrap(), 8192);
+    assert_eq!(video, "a.mp4\01:5,7:10");
     assert_eq!(super::append_metadata(&mut src, set.as_ref()).unwrap(), 128);
     assert_eq!(src, "a.mp4\0One�Two\0\0夜\0assets/a.png");
 }

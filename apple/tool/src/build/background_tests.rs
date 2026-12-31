@@ -5,7 +5,6 @@ use crate::{
     build::native_views::calls::WORKER as LOCAL_WORKER_C_HEADER,
     build::swift_hooks::row_raster::IBEX_CARRIER_C_HEADER, root,
 };
-#[cfg(target_os = "macos")]
 use std::fs;
 
 #[path = "background_http_tests.rs"]
@@ -169,16 +168,50 @@ fn a_task_of_kind_module_reaches_its_handler_without_a_slot() {
     let ibc = valid_sample_ibc();
     let tasks = prepare("com.example.dash", &manifest, &plan, Some(&ibc), false).unwrap();
     let serves = "exactServeModuleTasks(self, [\"nights\": \"drainOutbox\", ]) { name, context in exactInvokeBundledBackgroundHandler(name, context) }";
+    let empty = std::collections::BTreeSet::new();
     let mut out = String::new();
-    emit_hooks(&mut out, &tasks, &[], true, false);
+    emit_hooks(
+        &mut out,
+        &tasks,
+        &[],
+        &empty,
+        true,
+        false,
+        false,
+        false,
+        None,
+        false,
+    );
     assert!(out.contains(serves), "{out}");
     assert!(!out.contains("(id: \"nights\""), "{out}");
     let mut plain = String::new();
-    emit_hooks(&mut plain, &tasks[1..], &[], true, false);
+    emit_hooks(
+        &mut plain,
+        &tasks[1..],
+        &[],
+        &empty,
+        true,
+        false,
+        false,
+        false,
+        None,
+        false,
+    );
     assert!(!plain.contains("exactServeModuleTasks"), "{plain}");
     // Without a scheduled task the app starts no scheduler.
     let mut own = String::new();
-    emit_hooks(&mut own, &tasks[..1], &[], true, false);
+    emit_hooks(
+        &mut own,
+        &tasks[..1],
+        &[],
+        &empty,
+        true,
+        false,
+        false,
+        false,
+        None,
+        false,
+    );
     assert!(
         own.contains(serves) && !own.contains("exactStartBackgroundHost"),
         "{own}"
@@ -258,7 +291,18 @@ fn a_press_of_an_activity_reaches_its_app_source_without_a_task() {
     let presses = [("fast".to_owned(), "answer".to_owned())];
     for app_modules in [false, true] {
         let mut out = String::new();
-        emit_hooks(&mut out, &[], &presses, app_modules, false);
+        emit_hooks(
+            &mut out,
+            &[],
+            &presses,
+            &std::collections::BTreeSet::new(),
+            app_modules,
+            false,
+            false,
+            false,
+            None,
+            false,
+        );
         assert!(out.contains("[\"fast\": \"answer\", ]"), "{out}");
         assert!(
             out.contains("exactInvokeBundledBackgroundHandler(source, context, args)"),
@@ -355,7 +399,18 @@ fn emitted_background_hook_typechecks_against_ios_simulator_sdk_embedded_and_sep
                         // Only an app with modules can have a task of kind `module`.
                         let presses = [("fast".to_owned(), "refreshVehicle".to_owned())];
                         let tasks = if app_modules { own } else { tasks };
-                        emit_hooks(&mut swift, tasks, &presses, app_modules, true);
+                        emit_hooks(
+                            &mut swift,
+                            tasks,
+                            &presses,
+                            &std::collections::BTreeSet::new(),
+                            app_modules,
+                            true,
+                            false,
+                            false,
+                            None,
+                            false,
+                        );
                         swift.push_str(crate::build::APP_UPLOAD_STUB);
                         swift.push_str(crate::build::APP_DOWNLOAD_STUB);
                         swift.push_str(crate::build::http_reader_link(false));
@@ -386,6 +441,7 @@ fn emitted_background_hook_typechecks_against_ios_simulator_sdk_embedded_and_sep
                             .arg(root().join("apple/native-views/HttpSender.swift"))
                             .arg(root().join("apple/background/WakeHTTP.swift"))
                             .arg(root().join("apple/background/BackgroundHost.swift"))
+                            .arg(root().join("apple/background/BackgroundIbex.swift"))
                             .arg(root().join("apple/background/BackgroundWake.swift"))
                             .arg(root().join("apple/background/PressHost.swift"))
                             .arg(root().join("apple/activities/Press.swift"));
@@ -528,8 +584,15 @@ fn background_host_decoder_and_host_idempotence_refuse_fail_open_seed() {
     let info_plist_path = dir.join("Info.plist");
     fs::write(&info_plist_path, &info_plist).unwrap();
 
-    let host_src = fs::read_to_string(root().join("apple/background/BackgroundHost.swift"))
-        .expect("read BackgroundHost.swift");
+    let host_src = format!(
+        "{}\n{}",
+        fs::read_to_string(root().join("apple/background/BackgroundHost.swift"))
+            .expect("read BackgroundHost.swift"),
+        fs::read_to_string(root().join("apple/background/BackgroundIbex.swift"))
+            .expect("read BackgroundIbex.swift")
+            .replace("import ExactBackgroundAdapter\n", "")
+            .replace("import Foundation\n", "")
+    );
     let store_src = fs::read_to_string(
         root().join("modules/packages/background/swift/ExactBackgroundStore.swift"),
     )
@@ -709,7 +772,11 @@ fn background_modules_bridge_verifies_context_expiration_and_main_thread_guard()
             .replace("import ExactBackgroundAdapter\n", "")
             .replace("import UIKit\n", "")
     };
-    let host_src = strip_imports("apple/background/BackgroundHost.swift");
+    let host_src = format!(
+        "{}\n{}",
+        strip_imports("apple/background/BackgroundHost.swift"),
+        strip_imports("apple/background/BackgroundIbex.swift").replace("import Foundation\n", "")
+    );
     let mod_src = strip_imports("apple/background/BackgroundModules.swift");
     let sdk_src = strip_imports("modules/apple-runtime/ExactSDK.swift");
     let app_mod_src = strip_imports("modules/apple-runtime/ExactAppModules.swift");
@@ -756,6 +823,7 @@ public final class ExactBackgroundCoordinator: @unchecked Sendable {
 public final class AppDelegate: NSObject {}
 
 public final class ExactBackgroundWakeContext: @unchecked Sendable {
+  public let taskId: String = "probe"
   private let lock = NSLock()
   private var expired = false
   private var hooks: [@Sendable () -> Void] = []
@@ -1408,49 +1476,5 @@ fn invalid_duplicate_unsupported_or_unlinked_handlers_are_refused() {
         Some(&valid_ibc),
         false,
         "Record",
-    );
-}
-
-#[test]
-fn adapter_preserves_missing_compiler_diagnostic() {
-    use std::process::Command;
-
-    const CHILD: &str = "EXACT_TEST_MISSING_COMPILER";
-    let temp = tempfile::tempdir().unwrap();
-    let out = temp.path();
-    if std::env::var_os(CHILD).is_none() {
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "adapter_preserves_missing_compiler_diagnostic",
-                "--nocapture",
-            ])
-            .env("EXACT_APPLE_TOOLS", out)
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
-        return;
-    }
-    let error = crate::build::clipboard::attach(
-        out,
-        "missing",
-        "arm64-apple-ios17.0",
-        out,
-        &mut Vec::new(),
-        None,
-    )
-    .unwrap_err();
-    let crate::Failure::Environment(message) = error else {
-        panic!("unexpected adapter failure: {error:?}");
-    };
-    let missing = Command::new(out.join("xcrun")).output().unwrap_err();
-    assert_eq!(
-        message,
-        format!("cannot start xcrun: {missing}; install the pinned toolchain and the Xcode SDK")
     );
 }

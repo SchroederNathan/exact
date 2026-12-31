@@ -1,4 +1,11 @@
 use super::*;
+
+#[path = "binding_row_tests.rs"]
+mod rows;
+
+#[path = "binding_resource_tests.rs"]
+mod resources;
+
 fn covered_view() -> String {
     let compiled = contract::compile(
         "component App\n  state count = 0\n  view\n    column\n      text `${count}`\n",
@@ -61,6 +68,13 @@ fn a_count_does_not_retain_the_list_or_text() {
   derive raw = query
   derive heading = query.toUpperCase()
   derive width = heading.length
+  derive total = [1].map(n => [n].map(m => m)).length + tags.length
+  derive both = [1].map(n => tags).length + tags.length
+  derive atLeastTwo = tags.length >= 2
+  derive one = tags.length == 1
+  derive others = tags.length != 1
+  derive long = query.length > 5
+  derive mixed = tags.length > 1 && tags.length == 3
   action add:
     tags = tags.concat([2])
     query = "pen"
@@ -88,18 +102,26 @@ fn a_count_does_not_retain_the_list_or_text() {
     };
     assert_eq!(read(&[0, 1]), ["s0?.length"]);
     assert_eq!(read(&[1]), ["s0?.length>0"]);
-    assert_eq!(read(&[0, 2]), ["s0"]);
-    assert_eq!(read(&[2, 0]), ["s0"]);
+    assert_eq!(read(&[2]), ["s0?.[0]"]);
     assert_eq!(read(&[4]), ["d3('')?.length"]);
     assert_eq!(read(&[4, 5]), ["d3('')"]);
     assert_eq!(read(&[5, 4]), ["d3('')"]);
     assert_eq!(read(&[6]), ["s0"]);
-    assert_eq!(read(&[7]), ["s0?.length"]);
+    assert_eq!(read(&[7, 16]), ["s0?.length>1"]);
+    assert_eq!(read(&[17, 18]), ["s0?.length===1"]);
+    assert_eq!(read(&[0, 7]), ["s0?.length"]);
+    assert_eq!(read(&[20]), ["s0?.length"]);
+    assert_eq!(read(&[19]), ["s1?.length"]);
     assert_eq!(read(&[8]), ["d3('')?.length>0"]);
     assert_eq!(read(&[9]), ["s1?.length>0"]);
     assert_eq!(read(&[10, 9]), ["s1?.length"]);
     assert_eq!(read(&[9, 11]), ["s1"]);
     assert_eq!(read(&[13]), ["d12('')?.length"]);
+    assert_eq!(read(&[14]), ["s0?.length"]);
+    assert_eq!(
+        crate::derive::inputs(&plan, plan.derives[15].body, &Scope::default()).unwrap(),
+        ["s0"]
+    );
 }
 
 #[test]
@@ -167,6 +189,11 @@ component App:
         column:
           for product in catalog.products key=product:
             text product
+            match some("In stock"):
+              some(label):
+                text label
+              none:
+                text catalog.label width=(catalog.updated ? 100 : 50)
 "#,
     )
     .unwrap();
@@ -375,6 +402,9 @@ fn split_navigation_omits_the_row_index_only_when_active() {
         let site = crate::prepare(&request).unwrap();
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
         assert!(html.contains("Pick 1"));
+        assert_eq!(html.contains("routeSplitPanes"), !fragment);
+        assert_eq!(html.contains("[data-route-top=false]"), !fragment);
+        assert_eq!(html.contains("[data-exact-visit="), !fragment);
         assert_eq!(html.contains("function viewportList("), fragment);
         assert_eq!(html.contains("function viewportEach("), fragment);
     }
@@ -400,7 +430,9 @@ fn viewport_rollback_leaves_list_captions_intact() {
         assert!(emitted(&format!(r#"text:"{caption}""#)));
         assert!(emitted("const saved=snapshot();viewportBegin();"));
         assert!(emitted("function cacheRefuse(){viewportRollback();"));
-        assert!(emitted("turn.error=error;}viewportEnd();return verdict;}"));
+        assert!(emitted(
+            "turn.error=error;}finally{viewportEnd();}return verdict;}"
+        ));
     }
 }
 
@@ -1140,6 +1172,31 @@ component Dot(name: string, tone: string):
 }
 
 #[test]
+fn a_view_reads_the_answer_and_its_status_while_the_query_changes() {
+    let compiled = contract::compile(
+        r#"source lookup(term: string) -> string:
+  url "https://example.org/items/{term}"
+component App:
+  state query = ""
+  resource result = lookup(query)
+  action search:
+    query = "rain"
+  view:
+    column:
+      button "Search" press=search
+      text (pending(result) ? "Waiting" : result)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let (body, _) = codes(&plan, None, None);
+    assert_eq!(
+        inputs(&plan, body, &Scope::default()).unwrap(),
+        ["resources[0].pending", "resources[0].value"]
+    );
+}
+
+#[test]
 fn adjacent_styles_share_their_cache_only_for_matching_inputs() {
     use crate::component_factories::component_dom;
     let (_dir, request) = crate::regressions_tests::fixture(
@@ -1147,6 +1204,7 @@ fn adjacent_styles_share_their_cache_only_for_matching_inputs() {
   state n = 0
   state mark = 0
   derive wide = n > 0
+  derive narrow = n == 0
   derive dark = mark > 0
   action grow:
     n = 1
@@ -1156,18 +1214,35 @@ fn adjacent_styles_share_their_cache_only_for_matching_inputs() {
     column:
       button "Grow" press=grow
       button "Paint" press=paint
-      row height=(wide ? 36 : 28) width=(wide ? 88 : 70) color=(dark ? "#000000" : "#ff0000")
+      row(
+        height=(wide ? 36 : 28), width=(narrow ? 70 : 88),
+        min-width=(wide ? 5 : 9), color=(dark ? "#000000" : "#ff0000")
+      )
 "##,
     );
     let html = crate::tests::publish(&request.app, &request.out);
     let js = component_dom::extract_scripts(&html);
-    assert_eq!(js.matches("kept(\"binding:").count(), 2);
+    assert_eq!(
+        js.matches("d0('')?").count(),
+        1,
+        "read the shared condition once"
+    );
+    let bindings = js
+        .split("kept(")
+        .skip(1)
+        .filter(|call| call.starts_with(|c: char| c.is_ascii_digit()));
+    assert_eq!(bindings.count(), 2);
     component_dom::run(
         &js,
         r#"
 const css=()=>root.firstElementChild.children[2].getAttribute('style');
+const check=(w,h,m)=>{
+  for(const rule of [`width:${w}px;`,`height:${h}px;`,`min-width:${m}px;`])
+    if(!css().includes(rule))throw Error(css());
+};
+check(70,28,9);
 buttons(root)[0].onclick(ev());
-if(!css().includes('width:88px;') || !css().includes('height:36px;'))throw Error(css());
+check(88,36,5);
 const before=css();
 buttons(root)[1].onclick(ev());
 if(css()===before || !css().includes('width:88px;'))throw Error(css());
@@ -1208,6 +1283,7 @@ component App:
   state picked = 0
   state another = 1
   derive next = picked + 1
+  derive visible = picked == another ? next : picked
   state stations = [Station(id=0, channel=Channel(id=1)), Station(id=1, channel=Channel(id=0))]
   action selectStation(id: number):
     picked = id
@@ -1217,9 +1293,13 @@ component App:
         let active = picked == station.channel.id
         let upcoming = station.id == next || station.id == another
         let channel = station.channel
-        let later = channel.id != next
+        let later = visible != channel.id && another + 1 == station.id
+        let passed = picked >= station.id
+        let waiting = station.id > next
         text (upcoming ? "Next" : "")
         text (later ? "Later" : "")
+        text (passed ? "Passed" : "")
+        text (waiting ? "Waiting" : "")
         button press=selectStation(station.channel.id) aria-pressed=active:
           text (active ? "Playing" : "Listen")
         text `Picked ${picked}`
@@ -1244,10 +1324,18 @@ component App:
     let (upcoming, _) = plan.nodes_at(None, arm).next().unwrap();
     assert_eq!(
         row_plan(&plan, upcoming, &scope).unwrap().deps,
-        ["s1", "v[0]===d0('')"]
+        ["v[0]===d0('')", "v[0]===s1"]
     );
     let (mut all, _) = codes(&plan, None, arm);
-    let expected = ["s0", "s1", "v[0]===d0('')", "v[1][0]===d0('')"];
+    let (passed, _) = plan.nodes_at(None, arm).nth(2).unwrap();
+    assert_eq!(row_plan(&plan, passed, &scope).unwrap().deps, ["s0>=v[0]"]);
+    let expected = [
+        "s0",
+        "s1",
+        "v[0]===d0('')",
+        "v[0]>d0('')",
+        "v[1][0]===d1('')",
+    ];
     assert_eq!(inputs_for(all.clone()), expected);
     all.reverse();
     assert_eq!(inputs_for(all), expected);
@@ -1256,8 +1344,16 @@ component App:
 #[test]
 fn a_local_selection_keeps_other_tracks_and_players() {
     use crate::component_factories::component_dom;
-    let page = crate::expr_tests::build(
-        r#"type Track = { id: number }
+    for (tracks, id, name) in [
+        (
+            "[Track(id=0), Track(id=1), Track(id=2)]",
+            "track.id",
+            "trackId",
+        ),
+        ("[0, 1, 2]", "track", "track"),
+    ] {
+        let page = crate::expr_tests::build(&format!(
+            r#"type Track = {{ id: number }}
 component App:
   view:
     column:
@@ -1266,30 +1362,32 @@ component App:
 
 component Player(start: number):
   state picked = start
+  state other = 2
   action play(id: number):
     picked = id
   view:
     column:
-      for track in [Track(id=0), Track(id=1), Track(id=2)] key=track.id:
-        let trackId = track.id
-        let idle = picked != trackId
-        button press=play(track.id):
+      for track in {tracks} key={id}:
+        let trackId = {id}
+        let idle = other != {name} && picked != {name}
+        button press=play({id}):
           text (idle ? "Play" : "Playing")
-"#,
-    )
-    .unwrap();
-    component_dom::run(
-        &component_dom::extract_scripts(&page),
-        r#"
+"#
+        ))
+        .unwrap();
+        component_dom::run(
+            &component_dom::extract_scripts(&page),
+            r#"
 const assert = require('node:assert/strict');
 const tracks = buttons(root);
 const before = tracks.map(n => n._row);
 assert.ok(before.every(Boolean));
 tracks[1].onclick(ev());
-assert.deepEqual(walk(root), ['Play', 'Playing', 'Play', 'Play', 'Play', 'Playing']);
+assert.deepEqual(walk(root), ['Play', 'Playing', 'Playing', 'Play', 'Play', 'Playing']);
 assert.deepEqual(buttons(root).map((n,i) => n._row === before[i]), [false,false,true,true,true,true]);
 "#,
-    );
+        );
+    }
 }
 
 #[test]
@@ -1306,7 +1404,7 @@ component App:
         let label = sensor.name
         text label
         text `${label} ${sensor.reading}`
-        text `Unit ${suffix}`
+        text `Unit ${suffix}/${suffix}`
 "#,
     )
     .unwrap();
@@ -1352,75 +1450,10 @@ for (const [row,want] of [[['Roof',1],'1,2,kg1'],[['Roof',2],'1,3,kg1'],[['Door'
   if (got!==want) throw Error(got+' expected '+want);
 }}
 s1="lb";
-if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
+// The direct reading runs again. The forwarded label still hits its cache.
+if(read([['Door',2]]).join()!=="4,6,lb2") throw Error("stale label, reading or unit");"#,
         cache_runtime(&plan, false, false, false, false),
         census.view_functions.take(),
         reads.join(",")
     ));
-}
-
-#[test]
-fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
-    for (read, input) in [
-        ("next.length", "?undefined:d0('')?.length"),
-        ("next.isEmpty()", "?undefined:d0('')?.length>0"),
-    ] {
-        let source = include_str!("../tests/fixtures/reply-visits.contract")
-            .replace(
-                "  state asked",
-                "  derive next = list.rows.map(id => id + 1)\n  state asked",
-            )
-            .replace(
-                "                button press=open",
-                &format!("                text `${{{read}}}`\n                button press=open"),
-            );
-        let (_dir, mut request) = crate::regressions_tests::fixture(&source);
-        request.development = false;
-        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(
-            site.files
-                .values()
-                .any(|file| String::from_utf8_lossy(file).contains(input)),
-            "{read}"
-        );
-    }
-}
-
-#[test]
-fn position_selection_follows_the_index_after_a_move() {
-    use crate::component_factories::component_dom;
-    let page = crate::expr_tests::build(
-        r#"component App:
-  state tracks = ["A", "B", "C"]
-  state picked = 0
-  action play(i: number):
-    picked = i
-  action move():
-    tracks = ["C", "A", "B"]
-  view:
-    column:
-      button "Move" press=move
-      for track, i in tracks key=track:
-        let active = picked == i
-        let idle = i != picked
-        button press=play(i) aria-pressed=active:
-          text (idle ? track : `Playing ${track}`)
-"#,
-    )
-    .unwrap();
-    component_dom::run(
-        &component_dom::extract_scripts(&page),
-        r#"
-const assert = require('node:assert/strict');
-const [move,a,b,c] = buttons(root);
-const before = c._row;
-b.onclick(ev());
-assert.deepEqual(walk(root), ['Move','A','Playing B','C']);
-assert.ok(before && c._row === before);
-move.onclick(ev());
-assert.deepEqual(walk(root), ['Move','C','Playing A','B']);
-c.onclick(ev());
-assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
-"#,
-    );
 }

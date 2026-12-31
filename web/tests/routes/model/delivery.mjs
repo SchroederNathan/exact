@@ -144,7 +144,7 @@ function instrument(source, id, profile, archived, seed) {
   if (seed === 'memory') source = once(source, /requests\.delete\(key\);\s*(?=if\(active\))/, '');
   if (seed === 'always-push') source = once(source,
     'stamp(url,nav.tabs.some(([,stack])=>stack.some(e=>e===request.visit)));', 'stamp(url,true);');
-  if (seed === 'forward') source = once(source, 'routeRestore();', 'globalThis.dropForward();routeRestore();');
+  if (seed === 'forward') source = once(source, /routeRestore\((?:request)?\);/, 'globalThis.dropForward();$&');
   source = once(source, /function routeCommit\((?:visit)?\)\{publishing\+\+;try\{if\(publishing>1\)return;/,
     `globalThis.requestsRemembered=()=>typeof requests==='undefined'?Number(typeof pending!=='undefined'&&!!pending):requests.size;
      globalThis.routeVisits=()=>({
@@ -276,6 +276,7 @@ function countWalk(result, run, events) {
 
 async function walkSet(cases, factory, count, browser) {
   const results = {}, rows = [], failures = [], mismatches = [];
+  let seeds = 0;
   for (const profile of ['development','release']) {
     const previousTotal = results['previous/'+profile] = totals();
     const currentTotal = results['current/'+profile] = totals();
@@ -308,6 +309,7 @@ async function walkSet(cases, factory, count, browser) {
       const pushed = await walk(factory(fixture, profile, 'current', 'always-push'), events);
       assert.deepEqual(compareForward(pushed, previous, events), [], 'the replaced visit cannot excuse a corrective push');
       assert.equal(pushed.failures.forward, events.length - 1, 'an unconditional push loses the existing Forward entry');
+      seeds++;
     }
     if (browser) for (const [name, seed, laws] of [
       ['toolbar-control', 'toolbar', {person:2, agreement:2}],
@@ -321,6 +323,7 @@ async function walkSet(cases, factory, count, browser) {
       const seeded = await walk(factory(fixture,profile,'current',seed),events);
       if (seed === 'forward') assert.deepEqual(compareForward(seeded, control, events), [], 'plain Back owes Forward');
       assert.deepEqual(seeded.failures, laws, name + ' refuses the seed on its own invariant');
+      seeds++;
     }
   }
   for (const [name, result] of Object.entries(results)) {
@@ -328,7 +331,7 @@ async function walkSet(cases, factory, count, browser) {
     assert.ok(result.accepted >= count && result.accepted >= 0.9 * result.offered,
       `${name} accepts ${result.accepted} of ${result.offered} authored requests and edits`);
   }
-  return {results, rows, failures, mismatches};
+  return {results, rows, failures, mismatches, seeds};
 }
 
 export async function delivery(make) {
@@ -352,7 +355,7 @@ export async function delivery(make) {
   }
   const browserCases = [...browserNamed, ...Array.from({length:count}, (_, seed) => browserGenerated(seed))];
   const browser = await walkSet(browserCases, factory, count, true);
-  console.info('ROUTE_DELIVERY_BROWSER ' + JSON.stringify({...browser, seeds:8, ms:Math.round(performance.now()-started)}));
+  console.info('ROUTE_DELIVERY_BROWSER ' + JSON.stringify({...browser, ms:Math.round(performance.now()-started)}));
   if (length >= 3) {
     const informational = await walkSet(scriptCases(count, authored), factory, count, false);
     console.info('ROUTE_DELIVERY_PAGE_SCRIPT ' + JSON.stringify(informational));

@@ -12,12 +12,7 @@ use support::{click, open, pixel, send};
 type Display = exact_windows::Display<Standard>;
 
 const RED: u32 = 0xff0000;
-const NONE: Held = Held {
-    control: false,
-    alt: false,
-    shift: false,
-    meta: false,
-};
+const NONE: Held = Held::NONE;
 /// How long the display of these tests shows a frame, in milliseconds.
 const FRAME: f64 = 10.;
 
@@ -29,7 +24,10 @@ struct Window {
 
 impl Window {
     fn open(source: &str) -> Self {
-        let mut display = open(source);
+        Self::with_display(open(source))
+    }
+
+    fn with_display(mut display: Display) -> Self {
         let now = Rc::new(Cell::new(1e6));
         let clock = now.clone();
         display.motion_clock(move || clock.get());
@@ -38,7 +36,7 @@ impl Window {
 
     fn wait(&mut self, ms: f64) {
         // The window asks for its next frame before it sleeps.
-        self.due();
+        self.display.motion_due(|| FRAME.min(ms));
         self.now.set(self.now.get() + ms);
         send(&mut self.display, Tick);
     }
@@ -345,6 +343,9 @@ fn a_press_and_the_pointer_follow_the_box() {
     send(&mut window.display, MouseMove(180, 60, NONE, Button::Up));
     assert_eq!(window.text("log"), "in ");
     window.press(110, 60);
+    // A press outside ends the hover. Only a move enters the button again.
+    send(&mut window.display, MouseMove(180, 60, NONE, Button::Up));
+    assert_eq!(window.text("log"), "in out in ");
     window.press(180, 60);
     // A person pressed on the last frame, and the next one came first.
     let targets = window.display.targets();
@@ -615,6 +616,7 @@ fn a_page_whose_boxes_only_rest_has_no_player() {
         Rc::strong_count(&window.now) == 2
     };
     assert!(played(r#"scale=2 transition="scale 1s""#));
+    assert!(!played(r#"-exact-exit-animation="none""#));
     assert!(!played(r#"transform="skewX(5deg)" scale=(on ? 2 : 1)"#));
     assert!(!played(r#"scale=2 transition="none" animation="none""#));
 }
@@ -776,4 +778,722 @@ fn a_dialog_with_a_color_fades_whole() {
     window.wait(500.);
     let blue = pixel(&window.display, 200, 230) & 0xff;
     assert!(blue.abs_diff(behind / 2) <= 1, "{blue} over {behind}");
+}
+
+#[test]
+fn visibility_keeps_the_drawer_interactive_until_the_last_frame() {
+    let page = r##"component Drawer:
+  state open = true
+  state log = ""
+  action toggle:
+    open = !open
+  action hit:
+    log = `${log}x`
+  view:
+    column background-color="white":
+      button "Menu" testId="menu" press=toggle height=40
+      column(width=200, height=80, background-color="#ff0000", visibility=(open ? "visible" : "hidden"), translate=(open ? "0 0" : "min(100px, 50%) 0"), transition=(open ? "translate 600ms linear" : "translate 600ms linear, visibility 0s 600ms")):
+        button "Settings" press=hit width=100 height=40
+      button "After" press=toggle height=40
+      text log testId="log"
+"##;
+    for timing in ["0s 600ms", "600ms", "0s"] {
+        let mut w = Window::open(&page.replace("0s 600ms", timing));
+        let watch = w.display.targets().watch();
+        let item = |name: &str| {
+            watch
+                .tree()
+                .items
+                .iter()
+                .find(|i| i.name == name)
+                .map(|i| i.bounds)
+        };
+        w.click("menu");
+        if timing != "0s" {
+            w.wait(599.);
+            assert_eq!(pixel(&w.display, 150, 100), RED);
+            assert_eq!(item("Settings").unwrap().x, 99);
+            w.press(140, 60);
+            assert_eq!(w.text("log"), "x");
+            assert!(watch
+                .tree()
+                .items
+                .iter()
+                .any(|i| i.name == "Settings" && i.focused));
+            w.wait(1.);
+        }
+        assert_eq!(pixel(&w.display, 150, 100), 0xffffff);
+        assert!(item("Settings").is_none());
+        assert_eq!(item("After").unwrap().y, 120);
+        assert!(w.display.host.focus().is_none() || timing == "0s");
+        let log = w.text("log");
+        w.press(140, 60);
+        assert_eq!(w.text("log"), log);
+        w.click("menu");
+        w.wait(600.);
+        assert!(item("Settings").is_some());
+        w.click("menu");
+        w.wait(300.);
+        if timing != "0s" {
+            assert_eq!(item("Settings").unwrap().x, 50);
+        }
+        w.click("menu");
+        w.wait(300.);
+        assert_eq!(pixel(&w.display, 150, 100), RED);
+        assert!(item("Settings").is_some());
+    }
+}
+
+#[test]
+fn visibility_keyframes_hide_a_button_until_the_animation_ends() {
+    let mut w = Window::open(
+        r#"keyframes late:
+  from visibility="hidden"
+  to visibility="hidden"
+component App:
+  state start = false
+  action play:
+    start = true
+  view:
+    column:
+      button "Menu" testId="menu" press=play
+      button "Settings" press=play animation=(start ? "late 600ms" : "none")
+"#,
+    );
+    let watch = w.display.targets().watch();
+    let shown = || watch.tree().items.iter().any(|i| i.name == "Settings");
+    w.click("menu");
+    w.wait(599.);
+    assert!(!shown());
+    w.wait(1.);
+    assert!(shown());
+}
+
+#[test]
+fn visibility_alone_needs_no_frame_clock() {
+    let mut w = Window::open(
+        r#"component Drawer:
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column:
+      button "Menu" testId="menu" press=toggle
+      column visibility=(open ? "visible" : "hidden"):
+        button "Settings" press=toggle
+"#,
+    );
+    let watch = w.display.targets().watch();
+    for visible in [true, false, true] {
+        w.click("menu");
+        assert_eq!(
+            watch.tree().items.iter().any(|i| i.name == "Settings"),
+            visible
+        );
+        assert_eq!(w.due(), None);
+    }
+}
+
+#[test]
+fn visibility_removes_the_last_accessible_element() {
+    let mut w = Window::open(
+        r#"component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    button "Hide" testId="hide" press=hide visibility=(shown ? "visible" : "hidden")
+"#,
+    );
+    let watch = w.display.targets().watch();
+    send(&mut w.display, Expose);
+    assert!(watch.tree().items.iter().any(|i| i.name == "Hide"));
+    w.click("hide");
+    assert!(watch.tree().items.is_empty());
+}
+
+#[test]
+fn visibility_delay_on_a_label_without_other_paint() {
+    let mut w = Window::open(
+        r#"component App:
+  state open = true
+  action close:
+    open = false
+  view:
+    column:
+      button "Close" testId="close" press=close
+      text "x" visibility=(open ? "visible" : "hidden") transition="visibility 0s 600ms"
+"#,
+    );
+    let watch = w.display.targets().watch();
+    let shown = || watch.tree().items.iter().any(|i| i.name == "x");
+    w.click("close");
+    w.wait(599.);
+    assert!(shown());
+    w.wait(1.);
+    assert!(!shown());
+}
+
+#[test]
+fn visibility_literal_keyframes_start_on_mount() {
+    let mut w = Window::open(
+        r#"keyframes late:
+  from visibility="hidden"
+  to visibility="hidden"
+component App:
+  state active = false
+  action play:
+    active = true
+  view:
+    column:
+      button "Menu" testId="menu" press=play
+      button "First" press=play animation="late 600ms"
+      if active:
+        button "Settings" press=play animation="late 600ms"
+"#,
+    );
+    let watch = w.display.targets().watch();
+    let shown = |name: &str| watch.tree().items.iter().any(|i| i.name == name);
+    // Read the opening frame before the test clock advances past the first animation.
+    w.now.set(0.);
+    send(&mut w.display, Expose);
+    assert!(shown("Menu"));
+    assert!(!shown("First"));
+    w.now.set(1e6);
+    w.click("menu");
+    w.wait(599.);
+    assert!(shown("First"));
+    assert!(!shown("Settings"));
+    w.wait(1.);
+    assert!(shown("Settings"));
+}
+
+#[test]
+fn visibility_of_an_opaque_overlay_controls_coverage() {
+    let mut w = Window::open(
+        r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column width=300 height=200:
+      button "Page" press=toggle testId="page"
+      column position="absolute" inset=0 z-index=1 background-color="white" visibility=(open ? "visible" : "hidden") transition="visibility 0s 600ms":
+        button "Close" press=toggle testId="close"
+"#,
+    );
+    let watch = w.display.targets().watch();
+    w.click("close");
+    w.wait(599.);
+    assert!(watch.tree().items.iter().any(|i| i.name == "Close"));
+    assert!(!watch.tree().items.iter().any(|i| i.name == "Page"));
+    w.wait(1.);
+    assert!(watch.tree().items.iter().any(|i| i.name == "Page"));
+    w.click("page");
+    w.wait(600.);
+    assert!(watch.tree().items.iter().any(|i| i.name == "Close"));
+}
+
+#[test]
+fn visibility_hides_a_painted_color_input() {
+    let mut w = Window::open(
+        r#"component App:
+  state open = true
+  action hide:
+    open = false
+  view:
+    column:
+      button "Hide" testId="hide" press=hide
+      column visibility=(open ? "visible" : "hidden"):
+        input type="color" aria-label="Accent"
+      input type="color" aria-label="Tint" visibility=(open ? "visible" : "hidden")
+"#,
+    );
+    let watch = w.display.targets().watch();
+    send(&mut w.display, Expose);
+    let shown = |name: &str| watch.tree().items.iter().any(|i| i.name == name);
+    assert!(shown("Accent") && shown("Tint"));
+    w.click("hide");
+    assert!(!shown("Accent") && !shown("Tint"));
+}
+
+#[test]
+fn visibility_reveal_keeps_the_inactive_tab_covered() {
+    let mut w = Window::open(
+        r#"routes nav:
+  tab people "/"
+  tab places "/places"
+component App:
+  state shown = false
+  action reveal:
+    shown = true
+  view:
+    main navigationKey=`${top(nav).id}` position="absolute" inset=0:
+      column:
+        button "Reveal" testId="reveal" press=reveal
+        row role="tablist" aria-label="Sections":
+          for tab in nav.tabs key=tab.name:
+            button tab.name role="tab" aria-controls=`panel-${tab.name}` aria-selected=(nav.tab == tab.name) press=reveal
+        for tab in nav.tabs key=tab.name:
+          column role="tabpanel" id=`panel-${tab.name}` visibility=(shown ? "visible" : "hidden") transition="visibility 0s 600ms":
+            h1 `About ${tab.name}`
+"#,
+    );
+    let watch = w.display.targets().watch();
+    w.click("reveal");
+    w.wait(599.);
+    assert!(!watch
+        .tree()
+        .items
+        .iter()
+        .any(|i| i.name.starts_with("About")));
+    w.wait(1.);
+    let tree = watch.tree();
+    assert!(tree.items.iter().any(|i| i.name == "About people"));
+    assert!(!tree.items.iter().any(|i| i.name == "About places"));
+}
+
+#[test]
+fn visibility_leaves_hidden_words_out_of_accessible_names() {
+    let mut w = Window::open(
+        r#"component App:
+  state busy = false
+  action toggle:
+    busy = !busy
+  view:
+    column:
+      button testId="save" press=toggle aria-describedby="help":
+        text "Save"
+        text "now" visibility=(busy ? "visible" : "hidden") transition="visibility 0s 600ms"
+      row role="heading" aria-level=2:
+        text "Files"
+        row visibility=(busy ? "visible" : "hidden") transition="visibility 0s 600ms":
+          box role="img" aria-label="Busy" width=8 height=8
+          text "2 left"
+      column id="help":
+        text "Saves the file"
+        text "Wait" visibility=(busy ? "visible" : "hidden") transition="visibility 0s 600ms"
+"#,
+    );
+    let watch = w.display.targets().watch();
+    send(&mut w.display, Expose);
+    let read = || {
+        let tree = watch.tree();
+        let name = |start: &str| {
+            let mut items = tree.items.iter();
+            let item = items.find(|i| i.name.starts_with(start)).unwrap();
+            [item.name.clone(), item.description.clone()]
+        };
+        [name("Save"), name("Files")].concat()
+    };
+    let hidden = ["Save", "Saves the file", "Files", ""];
+    let shown = ["Save now", "Saves the file Wait", "Files Busy 2 left", ""];
+    assert_eq!(read(), hidden);
+    w.click("save");
+    w.wait(599.);
+    assert_eq!(read(), hidden);
+    w.wait(1.);
+    assert_eq!(read(), shown);
+    w.click("save");
+    w.wait(599.);
+    assert_eq!(read(), shown);
+    w.wait(1.);
+    assert_eq!(read(), hidden);
+}
+
+#[test]
+fn a_removed_button_leaves_only_its_picture() {
+    let source = format!(
+        r#"keyframes leave:
+  to opacity=0 translate="100px 0px"
+{}"#,
+        boxed(r#"-exact-exit-animation="leave 1s linear both""#)
+            .replace("      button id=", "      if !on:\n        button id=")
+    );
+    for reduced in [false, true] {
+        let mut window = Window::open(&source);
+        let watch = window.display.targets().watch();
+        window.display.reduce_motion(reduced, false).unwrap();
+        window.click("then");
+        assert!(!watch.tree().items.iter().any(|item| item.name == "Box"));
+        if !reduced {
+            window.wait(500.);
+            assert_eq!(window.text("ended"), "0");
+            let pink = pixel(&window.display, 160, 60);
+            assert!(matches!(pink, 0xff8080 | 0xff7f7f), "{pink:06x}");
+            window.press(160, 60);
+            assert_eq!(window.text("log"), "");
+            window.wait(500.);
+            assert_eq!(window.text("ended"), "1");
+            assert_eq!(window.due(), None);
+            assert_eq!(pixel(&window.display, 210, 60), 0xffffff);
+            window.click("turn");
+            window.click("turn");
+            window.wait(250.);
+            window.click("turn");
+            assert_eq!(pixel(&window.display, 120, 60), RED);
+            assert_ne!(pixel(&window.display, 150, 60), 0xffffff);
+            window.press(120, 60);
+            assert_eq!(window.text("log"), "hit ");
+            window.wait(750.);
+            assert_eq!(pixel(&window.display, 150, 60), 0xffffff);
+        } else {
+            assert_eq!(pixel(&window.display, 120, 60), 0xffffff);
+        }
+        assert_eq!(window.due(), None);
+    }
+}
+
+#[test]
+fn one_action_skips_only_its_transitions() {
+    let source =
+        boxed(r#"translate=(on ? "100px 0px" : "0px 0px") transition="translate 1s linear""#)
+            .replace(
+                "  action turnThen:",
+                "  action turnThen:\n    motion(transition=\"none\")",
+            );
+    let mut window = Window::open(&source);
+    window.click("then");
+    assert_eq!(pixel(&window.display, 220, 60), RED);
+    assert_eq!(window.text("ended"), "1");
+    assert_eq!(window.due(), None);
+    window.click("turn");
+    window.wait(500.);
+    assert_eq!(pixel(&window.display, 170, 60), RED);
+}
+
+#[test]
+fn the_outer_exit_holds_its_children_only_while_the_parent_stays() {
+    let source = r##"keyframes leave:
+  to translate="100px 50%" background-color="#0000ff"
+keyframes vanish:
+  to opacity=0
+component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column width=400 height=400 background-color="white":
+      if step < 2:
+        column width=200:
+          if step == 0:
+            box width=100 height=40 background-color="#ff0000" -exact-exit-animation="leave 1s linear":
+              box width=100 height=20 background-color="#00ff00" -exact-exit-animation="vanish 100ms linear"
+          else:
+            box width=200 height=100 background-color="black"
+      button "Next" press=next testId="next" position="absolute" top=300
+"##;
+    let mut window = Window::open(source);
+    window.click("next");
+    window.wait(500.);
+    assert_eq!(pixel(&window.display, 25, 20), 0);
+    assert_eq!(pixel(&window.display, 125, 20), 0x00ff00);
+    assert_eq!(pixel(&window.display, 125, 40), 0x800080);
+    window.click("next");
+    assert_eq!(pixel(&window.display, 125, 20), 0xffffff);
+    assert_eq!(window.due(), None);
+}
+
+#[test]
+fn a_departing_box_keeps_its_icons_drawing_and_photo() {
+    let source = r##"keyframes leave:
+  to translate="100px 0"
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column width=400 height=400 background-color="white":
+      if shown:
+        row -exact-exit-animation="leave 1s linear" align-items="start":
+          image "symbol:sf/star.fill" width=30 height=30 color="red" testId="star"
+          button width=40 height=40 testId="add" aria-label="Add":
+            image "symbol:sf/star.fill" -exact-tint-color="#008000"
+          svg width=24 height=24 viewBox="0 0 24 24" fill="blue" testId="drawing":
+            rect x=0 y=0 width=24 height=24
+          image "assets/sample.png" width=40 height=20 testId="photo"
+      button "Hide" testId="hide" press=hide position="absolute" top=300
+"##;
+    let mut window = Window::open(source);
+    let boxes = ["star", "add", "drawing", "photo"].map(|id| support::bounds(&window.display, id));
+    let ink = |window: &Window, shift| {
+        std::array::from_fn::<_, 4, _>(|i| {
+            let [x, y, w, h] = boxes[i];
+            let colors = support::colours(&window.display, [x + shift, y, w, h]);
+            colors
+                .into_iter()
+                .find(|(c, _)| *c == [RED, 0x008000, 0xff, RED][i])
+                .map_or(0, |(_, n)| n)
+        })
+    };
+    let seen = ink(&window, 0);
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    window.click("hide");
+    window.wait(500.);
+    assert_eq!(ink(&window, 50), seen);
+    window.wait(500.);
+    assert_eq!(ink(&window, 100), [0; 4]);
+}
+
+#[test]
+fn a_departing_box_covers_the_live_editor_until_its_last_frame() {
+    for change in [r#"translate="100px 0""#, r#"transform="skewX(10deg)""#] {
+        let source = format!(
+            r##"keyframes leave:
+  to {change}
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column width=400 height=400 background-color="white":
+      input aria-label="Name" testId="field" position="absolute" left=100 top=50 width=200 height=30
+      if shown:
+        box position="absolute" left=120 top=40 width=40 height=60 background-color="red" -exact-exit-animation="leave 1s linear"
+      button "Hide" testId="hide" press=hide position="absolute" top=300
+"##
+        );
+        let mut window = Window::open(&source);
+        let covers = |window: &Window| window.display.forms().active.expect("the field").covers;
+        window.click("hide");
+        window.click("field");
+        window.wait(500.);
+        let x = if change.starts_with("translate") {
+            190
+        } else {
+            140
+        };
+        assert_eq!(pixel(&window.display, x, 60), RED);
+        assert_eq!(covers(&window).len(), 1, "{change}");
+        window.wait(500.);
+        assert_eq!(covers(&window), []);
+    }
+}
+
+#[test]
+fn a_still_update_keeps_an_unchanged_transition_and_keyframes_running() {
+    let source = r##"keyframes slide:
+  to translate="100px 0"
+component App:
+  state moving = false
+  state shifted = false
+  action start:
+    moving = true
+  action jump:
+    motion(transition="none")
+    shifted = true
+  view:
+    column width=400 height=400 background-color="white":
+      box width=20 height=20 background-color="red" translate=(moving ? "100px 0" : "0 0") transition="translate 1s linear"
+      box width=20 height=20 background-color="red" animation=(moving ? "slide 1s linear both" : "none")
+      box width=20 height=20 background-color="red" translate=(shifted ? "100px 0" : "0 0") transition="translate 1s linear"
+      button "Start" press=start testId="start"
+      button "Jump" press=jump testId="jump"
+"##;
+    let mut window = Window::open(source);
+    let left = |w: &Window| [10, 30, 50].map(|y| w.row(y, |c| c == RED).unwrap()[0]);
+    window.click("start");
+    window.wait(250.);
+    assert_eq!(left(&window), [25, 25, 0]);
+    window.click("jump");
+    assert_eq!(left(&window), [25, 25, 100]);
+    window.wait(500.);
+    assert_eq!(left(&window), [75, 75, 100]);
+}
+
+#[cfg(feature = "video")]
+#[test]
+fn a_departing_box_covers_native_windows_where_it_is_drawn() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../web/tests/fixtures/video-part");
+    for change in [r#"translate="200px 0""#, r#"transform="translateX(200px)""#] {
+        let source = format!(
+            r##"keyframes leave:
+  to {change}
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column width=400 height=400:
+      iframe src="data:text/html,<p>Page" sandbox="" width=50 height=40 position="absolute" left=100 top=0
+      video "assets/numbers.mp4" width=50 height=40 position="absolute" left=100 top=50
+      if shown:
+        box position="absolute" left=0 top=0 width=40 height=100 background-color="red" -exact-exit-animation="leave 1s linear"
+      button "Hide" testId="hide" press=hide position="absolute" top=300
+"##
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut window = Window::with_display(support::launch(
+            &root,
+            Default::default(),
+            plan,
+            None,
+            || {},
+        ));
+        let covered = |window: &Window| {
+            let painted = window.display.host.presented().unwrap();
+            (
+                !painted.pages[0].above.is_empty(),
+                painted.video.unwrap().covered,
+            )
+        };
+        window.click("hide");
+        assert_eq!(covered(&window), (false, false));
+        window.wait(500.);
+        assert_eq!(covered(&window), (true, true), "{change}");
+        window.wait(500.);
+        assert_eq!(covered(&window), (false, false));
+    }
+}
+
+#[test]
+fn hiding_an_ancestor_retires_a_departing_picture() {
+    let source = r#"keyframes leave:
+  to opacity=0
+component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column width=400 height=400 background-color="white":
+      column display=(step == 2 ? "none" : "flex"):
+        column width=100 height=100:
+          if step == 0:
+            box width=40 height=40 background-color="red" -exact-exit-animation="leave 1s linear"
+      button "Next" testId="next" press=next position="absolute" top=300
+"#;
+    let visibility = source.replace(
+        r#"display=(step == 2 ? "none" : "flex")"#,
+        r#"visibility=(step == 2 ? "hidden" : "visible")"#,
+    );
+    for source in [source, &visibility] {
+        let mut window = Window::open(source);
+        window.click("next");
+        window.wait(250.);
+        assert_ne!(pixel(&window.display, 10, 10), 0xffffff);
+        window.click("next");
+        let due = window.due();
+        window.click("next");
+        assert_eq!((due, pixel(&window.display, 10, 10)), (None, 0xffffff));
+    }
+}
+
+#[test]
+fn closing_a_dialog_retires_exits_inside_it() {
+    let source = r#"keyframes leave:
+  to opacity=0
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column:
+      button "Open" testId="open" commandfor="d" command="show-modal"
+      dialog id="d" aria-label="Draft" width=200 height=200:
+        button "Hide" testId="hide" press=hide
+        button "Close" testId="close" commandfor="d" command="close"
+        if shown:
+          box width=40 height=40 background-color="red" -exact-exit-animation="leave 1s linear"
+"#;
+    let mut window = Window::open(source);
+    window.click("open");
+    window.click("hide");
+    window.wait(250.);
+    assert!(window.due().is_some());
+    window.click("close");
+    assert_eq!(window.due(), None);
+}
+
+#[test]
+fn a_departing_picture_keeps_covered_children_hidden() {
+    let source = r#"keyframes leave:
+  to translate="100px 0"
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column width=400 height=400 background-color="white":
+      if shown:
+        column width=40 height=40 -exact-exit-animation="leave 1s linear":
+          box width=80 height=40 background-color="red"
+          box position="absolute" inset=0 z-index=1 background-color="blue"
+      button "Hide" testId="hide" press=hide position="absolute" top=300
+"#;
+    let mut window = Window::open(source);
+    let colors = |w: &Window, x| [10, 60].map(|dx| pixel(&w.display, x + dx, 10));
+    assert_eq!(colors(&window, 0), [0xff, 0xffffff]);
+    window.click("hide");
+    window.wait(500.);
+    assert_eq!(colors(&window, 50), [0xff, 0xffffff]);
+}
+
+#[test]
+fn visibility_in_a_departing_picture() {
+    let mut window = Window::open(
+        r#"keyframes leave:
+  from visibility="visible"
+  40% visibility="hidden"
+  to visibility="hidden"
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column background-color="white":
+      if shown:
+        row width=80 height=40 -exact-exit-animation="leave 1s linear":
+          box width=40 height=40 background-color="red"
+          box width=40 height=40 background-color="blue" visibility="hidden"
+      button "Hide" testId="hide" press=hide position="absolute" top=300
+"#,
+    );
+    window.click("hide");
+    window.wait(200.);
+    assert_eq!(pixel(&window.display, 10, 10), RED);
+    assert_eq!(pixel(&window.display, 60, 10), 0xffffff);
+    window.wait(300.);
+    assert_eq!(pixel(&window.display, 10, 10), 0xffffff);
+}
+
+#[test]
+fn a_press_and_pointer_name_the_child_in_the_frame_that_was_pressed() {
+    let mut window = Window::open(
+        r##"component App:
+  state on = false
+  state log = ""
+  action turn:
+    on = !on
+  action down(e: PointerEvent):
+    log = `${log}down ${e.target} `
+  action hit(e: MouseEvent):
+    log = `${log}press ${e.target} `
+  view:
+    column width=400 height=400:
+      button aria-label="Card" id="card" width=300 height=120 padding=0 border-width=0 align-items="start" justify-content="start" pointerdown=down press=hit:
+        box id="handle" width=40 height=40 background-color="#ff0000" translate=(on ? "100px 0px" : "0px 0px") transition="translate 1s linear"
+      button "Turn" press=turn testId="turn"
+      text log testId="log"
+"##,
+    );
+    window.click("turn");
+    window.wait(500.);
+    assert_eq!(window.row(60, |c| c == RED), Some([50, 89]));
+    let targets = window.display.targets();
+    let queued = [MouseDown(60, 60, NONE), MouseUp(60, 60, NONE)].map(|i| targets.capture(i));
+    window.wait(500.);
+    assert_eq!(window.row(60, |c| c == RED), Some([100, 139]));
+    for message in queued {
+        assert!(window
+            .display
+            .deliver(message, |frame, _| Ok(frame))
+            .unwrap());
+    }
+    window.press(60, 60);
+    window.press(110, 60);
+    assert_eq!(
+        window.text("log"),
+        "down handle press handle down card press card down handle press handle "
+    );
 }

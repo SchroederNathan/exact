@@ -982,14 +982,14 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
 /// The roster appends `formatShortcut` with its hidden platform argument, then `firstGraphemes`,
 /// `formatDateRange`, `scrollMetrics`, `timestampAt`, `formatDuration`, `relativeTime`,
 /// `canonicalLocale`, `langOf` with its hidden page language, `normalize`, `foldAccents`,
-/// `graphemes` and `isIdeographic`.
+/// `graphemes`, `isIdeographic` and `foldLatinAccents`.
 /// The opcode roster holds `CallActionProp`, which every reader has, before the opcodes of extensions.
 /// The event roster appends `-exact-detent-change` after `pinchrelease`.
 /// All Format 7 readers and writers share this core digest (LLP 1248 D4).
 #[test]
 fn the_format_digest_is_pinned() {
     assert_eq!(
-        FORMAT_DIGEST, 0xd8e2aae1ad5da887,
+        FORMAT_DIGEST, 0x2a2bf12369b8fcfb,
         "the plan format digest moved: if intended, name the break and the hosts that move"
     );
 }

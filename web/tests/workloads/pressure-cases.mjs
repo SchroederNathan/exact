@@ -324,7 +324,7 @@ test('inbox load puts plain row labels directly on buttons and keeps authored ch
     [false, '', ''],
     [true, '', 'flex'],
     [false, ' display="flex"', 'flex'],
-    [false, ' width=74', 'flex'],
+    [false, ' width=74', ''],
   ]) {
     await suite.run('pressure', async ({evaluate}) => {
       const result = await evaluate(`(async () => {
@@ -344,17 +344,26 @@ test('inbox load puts plain row labels directly on buttons and keeps authored ch
           const label = button.firstElementChild;
           return [button.textContent, button.childElementCount, label?.dataset.testid, declared(label, "fontWeight"), declared(button, "display")];
         });
-        const initial = read(document);
-        node('expand-3').click();
-        const expanded = read(document);
         const more = node('expand-3'), before = more.style.display;
+        const centered = () => {
+          const box = more.getBoundingClientRect(), range = new Range();
+          range.selectNodeContents(more);
+          const text = range.getBoundingClientRect();
+          return box.width === 74 && text.width > 0 &&
+            Math.abs((text.left + text.right - box.left - box.right) / 2) < 1;
+        };
+        const initial = read(document), positions = [centered()];
+        more.click();
+        const expanded = read(document);
+        positions.push(centered());
         more.style.display = declared(more, 'display') ? 'block' : 'flex';
         const changedDisplay = read(document);
+        positions.push(centered());
         more.style.display = before;
         const button = node('pick-3'), extra = document.createElement('div');
         extra.append(button.firstChild);
         button.append(extra);
-        return {cold: read(cold), initial, expanded, changedDisplay, seeded: read(document)};
+        return {cold: read(cold), initial, expanded, changedDisplay, positions, seeded: read(document)};
       })()`);
       const labels = value => authored
         ? [['<Thread & 3>', 1, 'nested-3', '', ''], [value, 1, null, '700', display]]
@@ -362,6 +371,7 @@ test('inbox load puts plain row labels directly on buttons and keeps authored ch
       expect(result.cold).toEqual(labels('More'));
       expect(result.initial).toEqual(labels('More'));
       expect(result.expanded).toEqual(labels('Less'));
+      if (style === ' width=74') expect(result.positions).toEqual([true, true, false]);
       expect(result.changedDisplay).not.toEqual(labels('Less'));
       expect(result.seeded).not.toEqual(labels('Less'));
       return result;
@@ -403,13 +413,14 @@ test('inbox load reuses descriptions across a filter only while their source and
       const restored = await evaluate(`(() => {
         const rows = descriptions();
         const changed = list => list.flatMap((row,i) => row === initial[i] ? [] : [i]);
+        const removed = rows => Array.from(rows.values()).filter(row => !row.isConnected).length;
         const extra = rows.slice();
         extra[5] = {...extra[5]};
         previous.click();
         survivor.click();
         return {
           changed:changed(rows), seeded:changed(extra),
-          unused:outgoing.size, seededUnused:copied.size, live:slots().size, current:text('current'),
+          held:removed(outgoing), seededHeld:removed(copied), live:slots().size, current:text('current'),
           colors:[0,2].map(i=>node('row-'+i).style.backgroundColor),
           heights:[2,3].map(i=>node('row-'+i).offsetHeight),
           fresh:!previous.isConnected && previous !== node('pick-5') && !survivor.isConnected,
@@ -424,9 +435,10 @@ test('inbox load reuses descriptions across a filter only while their source and
         node('pick-5').click();
         return {stale, first:descriptions()[0].attrs['data-testid'], current:text('current')};
       })()`);
+      const kept = Array.from({length:size}, (_,i)=>i).filter(i=>String(i).includes('22')).length;
       expect(restored).toEqual({
         changed:[0,2,3], seeded:[0,2,3,5], current:'2', heights:[64,32],
-        unused:0, seededUnused:size, live:size,
+        held:0, seededHeld:size-kept, live:size,
         colors:['rgb(255, 255, 255)','rgb(199, 227, 252)'], fresh:true, focused:true
       });
       const count = Array.from({length:size}, (_,i)=>i).filter(i=>String(i).includes('2')).length;

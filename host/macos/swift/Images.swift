@@ -256,7 +256,7 @@ final class MacImageLoader {
     let clean = raw.lowercased().filter {
       ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "." || $0 == "-" || $0 == "_"
     }
-    return clean.isEmpty ? "exact-macos" : String(clean.prefix(64))
+    return clean.isEmpty ? "exact-macos" : clean
   }
 
   private func unlink(_ entry: Entry) {
@@ -1166,7 +1166,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       drawing.tint
       ?? (drawing.appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         ? Self.darkSymbolInk : Self.lightSymbolInk)
-    let tint = icon != nil || drawing.paint == nil ? effectiveTint : nil
+    let tint = icon != nil || symbolIsTemplate(drawing.paint) ? effectiveTint : nil
     if replace, icon == nil,
       macReplacingSymbol(
         self, nil, img, resolved, nodeId, imageGeneration, tint, value: drawing.value)
@@ -1268,16 +1268,20 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     }
   }
 
-  /// Gives the uniform renderer the decoded picture, once this view is on a page.
-  func givePicture() {
-    guard kind != 2, let currentImage else { return }
+  /// Gives the uniform renderer the decoded picture. A view that is on no page needs to be told whose
+  /// it is.
+  func givePicture(to host: SessionView? = nil) {
+    let shown = currentImage.map { (source, $0) } ?? standIn(self).map { ($0.2, $0.0) }
+    guard kind != 2, let (name, image) = shown else { return }
     let above = sequence(first: self as NSView, next: \.superview)
-    guard let host = above.first(where: { $0 is SessionView }) as? SessionView else { return }
-    giveMacUniform(host, source, currentImage)
+    guard let host = host ?? above.first(where: { $0 is SessionView }) as? SessionView
+    else { return }
+    giveMacUniform(host, name, image)
   }
 
   func applyImageLayer() {
-    if macosIsUniform { return givePicture() }
+    // A symbol is AppKit's own drawing.
+    if macosIsUniform && kind != 2 { return givePicture() }
     let preview = standIn(self)
     let currentImage = self.currentImage ?? preview?.0
     let natural = preview?.1 ?? self.natural
@@ -1328,6 +1332,7 @@ func mountImageEdges<T: NSView>(_: T, _: UInt32) -> (NSView, NSView)? { nil }
 
 @inline(__always) private func macSVGSize<T>(_: T, _ measured: CGSize) -> CGSize { measured }
 
+@inline(__always) private func symbolIsTemplate<T>(_ paint: T?) -> Bool { paint == nil }
 private func variableSymbol<T>(_: String, _: T, _: String?) -> NSImage? { nil }
 
 func macSymbol(_ name: String, _ value: UInt32, _ label: String?) -> NSImage? {
@@ -1340,7 +1345,7 @@ func macSymbol(_ name: String, _ value: UInt32, _ label: String?) -> NSImage? {
   value: UInt32 = 0
 ) -> Bool { false }
 
-@inline(__always) private func standIn<T>(_: T) -> (CGImage, CGSize)? { nil }
+@inline(__always) private func standIn<T>(_: T) -> (CGImage, CGSize, String)? { nil }
 @inline(__always) private func clearArrival<T>(_: T) {}
 @inline(__always) private func awaitPicture<T>(_: T, _: CGSize, _: UInt32, _: CGFloat) {}
 @inline(__always) private func pictureArrived<T>(_: T) {}

@@ -1,0 +1,11 @@
+// Laser S gap program for `files` (LLP 1279 step 5).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "fileOp"
+
+record App:
+	_unused: u32
+
+fn fileOp(edit app: App, call: u64, op: u8[]):
+	answer_fileOp(call, "unsupported")

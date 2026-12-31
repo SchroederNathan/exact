@@ -19,6 +19,88 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use crate::components_admit::{prepare, AdmissionWork};
 pub(crate) use crate::components_admit::{prepare_with_expanded_tier, Prepared};
 
+pub(super) const DIRECTION: &str = "$shortcutDirection";
+
+pub(super) fn directed_children<'a, 's>(
+    node: &'a Node,
+    style: &dyn Fn(&str) -> Option<&'s [Attr]>,
+) -> Option<&'a [Node]> {
+    let (Node::Element {
+        attrs, children, ..
+    }
+    | Node::WithStyle {
+        attrs,
+        body: children,
+        ..
+    }) = node
+    else {
+        return None;
+    };
+    let direction = |a: &Attr| a.name == "direction";
+    (attrs.iter().any(direction)
+        || attrs.iter().any(|a| a.name == "class")
+            && crate::class::rows(attrs, style, &[])
+                .ok()
+                .flatten()
+                .is_some_and(|(_, rows)| rows.iter().any(direction)))
+    .then_some(children)
+}
+
+/// A shared body needs the caller's direction only on paths from a
+/// direction declaration to a directional shortcut or its label.
+fn directional_calls<'a, 's>(
+    components: &'a [Component],
+    style: &dyn Fn(&str) -> Option<&'s [Attr]>,
+) -> BTreeSet<&'a str> {
+    let mut under = BTreeSet::new();
+    let mut readers = BTreeSet::new();
+    let mut edges = Vec::new();
+    for c in components {
+        let name = c.name.as_str();
+        for node in Node::walk(&c.view) {
+            if let Node::Use { name: child, .. } = node {
+                edges.push((name, child.as_str()));
+            }
+            if let Some(children) = directed_children(node, style) {
+                under.extend(Node::walk(children).filter_map(|n| match n {
+                    Node::Use { name, .. } => Some(name.as_str()),
+                    _ => None,
+                }));
+            }
+            if let Node::Element { attrs, .. } = node {
+                if attrs.iter().any(|a| {
+                    a.name == "aria-keyshortcuts" && a.value.walk().any(directional_literal)
+                }) {
+                    readers.insert(name);
+                }
+            }
+            if node.exprs().flat_map(Expr::walk).any(|e| matches!(e, Expr::Call(f, args, _) if f == "formatShortcut" && args.iter().any(directional_literal))) {
+                readers.insert(name);
+            }
+        }
+    }
+    loop {
+        let before = (under.len(), readers.len());
+        for &(caller, child) in &edges {
+            if under.contains(caller) {
+                under.insert(child);
+            }
+            if readers.contains(child) {
+                readers.insert(caller);
+            }
+        }
+        if before == (under.len(), readers.len()) {
+            break;
+        }
+    }
+    under.retain(|name| readers.contains(name));
+    under
+}
+
+fn directional_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Str(text, _) if text.split_whitespace().any(|key| crate::menus::opposite(key).is_some()))
+}
+
 /// Context key distinguishing compiled-once lowering variants of one component
 /// (`LLP 1243.002` D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -62,6 +144,7 @@ pub(crate) struct CompiledDef<'a> {
     pub(crate) instance: u32,
     pub(crate) context: ContextKey,
     group: Option<DerivesId>,
+    direction: Option<DerivesId>,
     props: Vec<Option<DerivesId>>,
     /// Action placeholders in the same order as the value inputs.
     action_props: Vec<Option<ActionsId>>,
@@ -309,6 +392,13 @@ impl<'a> Lowerer<'a> {
             .skip(1)
             .map(|(ci, c)| (c.name.as_str(), (ci, c)))
             .collect();
+        let directional = if matches!(self.cx.shortcut_platform, Some("ios" | "macos")) {
+            directional_calls(called_comps, &|name| {
+                self.styles.get(name).map(Vec::as_slice)
+            })
+        } else {
+            BTreeSet::new()
+        };
         let grouped =
             crate::components_frames::grouped_calls(self.root, &comp_by_name, self.cx.native_scene);
         let styled = self.styled_defs(&comp_by_name, defs, owners, keyed)?;
@@ -356,6 +446,16 @@ impl<'a> Lowerer<'a> {
                 let id = self.b.derive(&group, ty, unit);
                 self.b.set_derive_unsettled(id, Some(arm));
                 self.derive_site(group, c.span, instance);
+                Some(id)
+            } else {
+                None
+            };
+            let direction = if directional.contains(name.as_str()) {
+                let ty = self.ty_id(&Ty::String)?;
+                let key = format!("{def_name}::{DIRECTION}");
+                let id = self.b.derive(&key, ty, unit);
+                self.b.set_derive_unsettled(id, Some(arm));
+                self.derive_site(key, c.span, instance);
                 Some(id)
             } else {
                 None
@@ -480,6 +580,7 @@ impl<'a> Lowerer<'a> {
                     instance,
                     context: *context,
                     group,
+                    direction,
                     props,
                     action_props,
                     slots,
@@ -650,7 +751,7 @@ impl<'a> Lowerer<'a> {
             }
             // Compile def-local derives.
             for &di in &def.derives {
-                let code = self.expr_code(&c.derives[di].expr, &scope, 0)?;
+                let code = self.sharing_general(|l| l.expr_code(&c.derives[di].expr, &scope, 0))?;
                 self.b.set_derive_body(self.derives[di], code);
             }
             // Compile def-local actions.
@@ -704,7 +805,15 @@ impl<'a> Lowerer<'a> {
             let view = self.scene_view(&view);
             // A run lowers alike in a `text` and in a `p`.
             let parent_tag = def.context.in_text.then_some("text");
+            let inherited = def.direction.map(|direction| {
+                let i = self.derives.len() as u32;
+                self.derives.push(direction);
+                scope.push(vec![(DIRECTION.into(), Ref::Derive(i), Ty::String)]);
+                std::rc::Rc::new((Expr::Ident(DIRECTION.into(), c.span), scope.clone()))
+            });
+            let outer = std::mem::replace(&mut self.shortcut_direction, inherited);
             self.nodes(&view, None, Some(def.arm), &scope, 0, parent_tag);
+            self.shortcut_direction = outer;
             self.sharing.svg_arm_owners = outer_arm_owners;
             self.swap_mappings(&mut tables);
             self.components.mappings.insert(def.id.0, tables);
@@ -778,6 +887,7 @@ impl<'a> Lowerer<'a> {
             );
         };
         let grouped = def.group.is_some();
+        let directional = def.direction.is_some();
         let (id, component, props, action_props) = (
             def.id,
             def.component,
@@ -797,11 +907,22 @@ impl<'a> Lowerer<'a> {
                     span,
                 );
             };
-            codes.push(self.expr_code(&arg.value, scope, locals)?);
+            codes.push(self.sharing_general(|l| l.expr_code(&arg.value, scope, locals))?);
         }
         if grouped {
             let group = fieldset::condition(scope, span).unwrap_or(Expr::Bool(false, span));
             codes.push(self.expr_code(&group, scope, locals)?);
+        }
+        if directional {
+            let code = if let Some(dir) = self.shortcut_direction.take() {
+                let outer = Self::direction_scope(&dir.1, scope);
+                let code = self.expr_code(&dir.0, &outer, locals)?;
+                self.shortcut_direction = Some(dir);
+                code
+            } else {
+                self.b.constant(&Value::str(""))
+            };
+            codes.push(code);
         }
         let use_id = self.b.component_use(
             ComponentUsesRow {

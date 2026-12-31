@@ -27,6 +27,7 @@ pub(in crate::desktop) fn at_a_desk(path: &str, check: impl FnOnce()) {
   <schema id="org.gnome.desktop.interface" path="/org/gnome/desktop/interface/">
     <key name="color-scheme" type="s"><default>'default'</default></key>
     <key name="font-name" type="s"><default>'Sans 10'</default></key>
+    <key name="accent-color" type="s"><default>'blue'</default></key>
     <key name="clock-format" enum="Clock"><default>'24h'</default></key>
   </schema>
 </schemalist>"#;

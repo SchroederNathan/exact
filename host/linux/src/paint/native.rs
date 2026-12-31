@@ -101,6 +101,18 @@ pub trait Native {
         false
     }
 
+    /// A field can paint ranges whose colours have their own alpha.
+    fn field_label(
+        &mut self,
+        view: &View<'_>,
+        frame: &mut Frame,
+        label: Label<'_>,
+        _opacity: u32,
+        batch: &mut Option<&mut Vec<Quad>>,
+    ) -> bool {
+        self.label(view, frame, label, batch)
+    }
+
     /// The height of a dialog's title in a column of this width.
     #[cfg(feature = "dialogs")]
     fn title_height(&mut self, _view: &View<'_>, _id: u32, _text: &str, _width: f32) -> f32 {
@@ -150,6 +162,34 @@ pub trait Native {
     /// dialog or a popover, each with the place of its left top corner. They are above all that was
     /// drawn so far.
     fn lift(&mut self, _frame: &mut Frame, _boxes: &[(u32, (f32, f32))]) {}
+
+    /// Tells one that composes that a node shows something in this part of the page, and whether that hides all
+    /// that is under it. The delegate says whether the frame has to [turn](Self::turn) before the node is drawn.
+    #[cfg(feature = "drawn-elsewhere")]
+    fn shows(&mut self, _id: u32, _kind: Kind, _seen: Rect, _hides: bool) -> bool {
+        false
+    }
+
+    /// As [`Self::shows`], for a box that is turned, scaled or moved with all that is in it. `_paints` is whether
+    /// the host paints some of that itself.
+    #[cfg(all(feature = "drawn-elsewhere", feature = "poses"))]
+    fn shows_posed(&mut self, _id: u32, _seen: Rect, _paints: bool) -> bool {
+        false
+    }
+
+    /// Gives the frame the pixels that the node of the last [`Self::shows`] is drawn on.
+    #[cfg(feature = "drawn-elsewhere")]
+    fn turn(&mut self, _frame: &mut Frame) {}
+
+    /// Tells one that composes that a sticky box shows at `to`, and not at `from`, where its scroller has it. Both
+    /// are how far its top is from the window's.
+    #[cfg(feature = "drawn-elsewhere")]
+    fn sticks(&mut self, _id: u32, _from: f32, _to: f32) {}
+
+    /// Tells one that composes that what comes next, until it is told so again, is a box that has left the page,
+    /// or the page again.
+    #[cfg(all(feature = "drawn-elsewhere", feature = "motion-ends"))]
+    fn leaves(&mut self, _left: Option<&crate::host::motion::exits::Leaving>) {}
 
     /// Whether the delegate shows a node otherwise under the pointer.
     #[cfg(feature = "drawn-elsewhere")]

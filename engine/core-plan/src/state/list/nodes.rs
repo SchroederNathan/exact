@@ -36,7 +36,12 @@ pub(super) fn fields(list: &List, child: Child) -> Vec<(Field, Option<Value>)> {
         true => ("100%", "row"),
         false => ("100%", "column"),
     };
-    let width = style(P::WIDTH, Value::str(width));
+    let width = if list.options.fit_count().is_some() {
+        Value::Number(list.options.estimate)
+    } else {
+        Value::str(width)
+    };
+    let width = style(P::WIDTH, width);
     let shrink = style(P::SHRINK, Value::Number(0.));
     match child {
         Child::Space(_, height) => spacer_fields(height, across),

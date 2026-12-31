@@ -1069,6 +1069,9 @@ mod large {
     use super::*;
     use photos::{framed, jpeg, near, padded, png, turned, TURNED};
 
+    #[path = "waiting.rs"]
+    mod waiting;
+
     const PAGE: &str = r#"type Row = { id: number }
 source rows() -> Row[]:
   url "https://photos.example/rows"
@@ -1239,6 +1242,25 @@ component App:
         }
     }
 
+    /// An icon, which never makes room for another picture.
+    const OTHER: &str = "\0other";
+
+    /// A picture of which the window keeps a file of `file` bytes and `pixels` bytes of pixels.
+    fn other(cache: &mut Cache, file: usize, pixels: usize) {
+        let larger = Larger {
+            source: String::new(),
+            serial: 0,
+            cover: (0, 0),
+            file: Some(vec![0; file].into()),
+            events: cache.events.clone(),
+            asked: false.into(),
+        };
+        let pixels = (8, 8, vec![0; pixels]);
+        let other = State::Ready(Asset::Pixels(Decoded::sized(pixels, (8, 8), Some(larger))));
+        cache.current.insert(OTHER.into(), other);
+        cache.displayed.insert((u32::MAX, 0), OTHER.into());
+    }
+
     /// The stand-in is shown until the photo is here, or for good when it fails. Only the photo
     /// has a size and runs a handler.
     #[test]
@@ -1380,14 +1402,11 @@ component App:
     fn seeded_a_growing_photo_is_not_counted_beside_the_one_it_replaces() {
         const MIB: usize = 1 << 20;
         let mut sources = Sources::default();
-        // Two copies of this file are above `KEPT`.
+        // Beside the other file, two copies of this one are above `KEPT`.
         let files = vec![padded(&jpeg(4000, 3000), 17 * MIB), vec![]];
         let mut window = Window::open(URL, files, None);
         // The largest of the three pictures fits beside this one only alone.
-        let pixels = (8, 8, vec![0; HELD - 13 * MIB]);
-        let other = State::Ready(Asset::Pixels(Decoded::sized(pixels, (8, 8), None)));
-        window.cache.current.insert("other".into(), other);
-        window.cache.displayed.insert((u32::MAX, 0), "other".into());
+        other(&mut window.cache, KEPT - 20 * MIB, HELD - 13 * MIB);
         let url = URL.to_owned();
         window.cache.start(&window.web, &url, (80, 60), &mut None);
         window.arrive();
@@ -1408,21 +1427,9 @@ component App:
         let mut sources = Sources::default();
         let mut file = jpeg(4000, 3000);
         // Too large to keep beside its pixels, so a larger box fetches it again.
-        file.resize(KEPT, 0);
+        file.resize(32 << 20, 0);
         let mut window = Window::open(URL, vec![file.clone(), b"gone".to_vec()], None);
-        window.cache.current.insert("other".into(), {
-            let larger = Larger {
-                source: String::new(),
-                serial: 0,
-                cover: (0, 0),
-                file: Some(vec![0].into()),
-                events: window.cache.events.clone(),
-                asked: false.into(),
-            };
-            let pixels = (1, 1, vec![0; 4]);
-            State::Ready(Asset::Pixels(Decoded::sized(pixels, (8, 8), Some(larger))))
-        });
-        window.cache.displayed.insert((u32::MAX, 0), "other".into());
+        other(&mut window.cache, KEPT - file.len() + 1, 4);
         let url = URL.to_owned();
         window.cache.start(&window.web, &url, (80, 60), &mut None);
         window.arrive();
@@ -1459,4 +1466,17 @@ component App:
             assert_eq!(window.told(), told);
         }
     }
+}
+
+#[cfg(any(feature = "providers", feature = "query-files"))]
+#[test]
+fn worker_pictures_require_a_matching_read_grant() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    std::fs::create_dir(root.join("icons")).unwrap();
+    std::fs::write(root.join("icons/build.png"), b"picture").unwrap();
+    std::fs::write(root.join("other.png"), b"private").unwrap();
+    let read = |source| saved(root, source, Some("fs.read app:/data/icons"));
+    assert_eq!(read("app:/data/icons/build.png").unwrap(), b"picture");
+    assert!(read("app:/data/other.png").is_err());
 }

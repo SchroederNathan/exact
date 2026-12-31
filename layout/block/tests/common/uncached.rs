@@ -8,17 +8,28 @@ pub fn solve(
     space: ConstraintSpace,
     registry: &SolverRegistry,
 ) -> CanonicalTree {
-    let arena = FragmentArena::default();
-    let answer = question(
+    solve_with(
+        &mut DeterministicShaper::default(),
         tree,
-        &arena,
+        root,
+        space,
         registry,
-        Question {
-            node: root,
-            solver: Solver::Block,
-            kind: QuestionKind::Layout(space),
-        },
-    );
+    )
+}
+pub fn solve_with(
+    shaper: &mut dyn Shaper,
+    tree: &SimpleTree,
+    root: NodeKey,
+    space: ConstraintSpace,
+    registry: &SolverRegistry,
+) -> CanonicalTree {
+    let arena = FragmentArena::default();
+    let question = Question {
+        node: root,
+        solver: Solver::Block,
+        kind: QuestionKind::Layout(space),
+    };
+    let answer = ask(shaper, tree, &arena, registry, question, true);
     let FrameAnswer::Layout(id) = answer else {
         unreachable!()
     };
@@ -32,10 +43,12 @@ pub fn question(
     registry: &SolverRegistry,
     q: Question,
 ) -> FrameAnswer {
-    ask(tree, arena, registry, q, true)
+    let shaper = &mut DeterministicShaper::default();
+    ask(shaper, tree, arena, registry, q, true)
 }
 
 fn ask(
+    shaper: &mut dyn Shaper,
     tree: &SimpleTree,
     arena: &FragmentArena,
     registry: &SolverRegistry,
@@ -81,12 +94,12 @@ fn ask(
             FrameStep::Refuse(error) => panic!("uncached solver refused the layout: {error:?}"),
             FrameStep::Ask(q) => {
                 release(child.take());
-                child = Some(ask(tree, arena, registry, q, false));
+                child = Some(ask(shaper, tree, arena, registry, q, false));
             }
             FrameStep::Shape(inputs) => {
                 shaping = inputs
                     .into_iter()
-                    .map(|(_, i)| Ok(Rc::new(DeterministicShaper::default().shape(&i.request()))))
+                    .map(|(_, i)| Ok(Rc::new(shaper.shape(&i.request()))))
                     .collect();
             }
             FrameStep::Finish(a) => {

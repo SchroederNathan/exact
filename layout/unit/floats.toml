@@ -117,6 +117,13 @@ reason = "Length resolution turns authored pixels, binary percentages, and calc 
 "resolve_length" = "named 1, local 2, call 3"
 "resolve_length_slow" = "named 1, local 4, call 7, field 2"
 
+["layout/api/src/style/root_size.rs"]
+class = "style"
+reason = "A window's new width and height are written into its computed style, which holds pixels as f32, and the ones before are kept as they were for a rollback."
+"RootSize" = "stored 1"
+"resize_root" = "local 1, call 1, constant 1"
+"restore_root_size" = "call 1, field 1"
+
 ["layout/api/src/style/undo.rs"]
 class = "distribution"
 reason = "The flex factors are tested against zero to find whether an edit of an item's edges changes how far it shrinks, and which items grow."
@@ -185,6 +192,7 @@ reason = "The shaping boundary: glyph advances and offsets, font metrics and a f
 "accepts_font" = "call 4"
 "accepts_glyph" = "call 3, field 3"
 "at_size" = "named 1, local 1, call 1"
+"cap_height" = "named 1, field 1"
 "clone" = "call 1, field 1"
 "default" = "constant 1"
 "eq" = "comparison 10, field 20"
@@ -200,18 +208,24 @@ class = "advance"
 reason = "The batch shaper keeps the font's em and checks ascent and descent for NaN. For vertical text it rounds each to the nearest pixel with half ties down. A central baseline gives the odd pixel to the right (LLP 1186.000 S11.3)."
 "BatchShaper" = "stored 2"
 "answer" = "local 1, call 5, constant 1"
-"configure" = "call 2, field 2"
+"configure" = "call 1, field 1"
 "default" = "call 2"
 "deterministic" = "call 2, constant 1"
 "em_get" = "named 1, local 1, call 2, field 2"
 "em_set" = "named 1, local 1, call 1, field 4"
+"know" = "call 1, field 1"
 "metrics" = "named 4, local 1, arithmetic 1, comparison 1, cast 4, call 4, constant 1, field 6"
+"with_style" = "call 1, field 1"
 
 ["layout/block/src/line_output.rs"]
 class = "advance"
 reason = "A line's content area projects the font's ascent toward negative infinity and its descent toward positive infinity (LLP 1186 §1.2, line content area); the ascent is negated before its conversion."
-"font_extents" = "arithmetic 1, call 4, field 2"
-"impl" = "named 2"
+"extents" = "named 2, arithmetic 1, call 4, field 2"
+
+["layout/block/src/plain_text.rs"]
+class = "advance"
+reason = "A text that needs no paragraph is measured by its face in the style's font size where the frame has no font services, and refuses an ascent or a descent that is NaN, as the batch shaper does."
+"write" = "local 1, call 2, field 3"
 
 ["layout/block/src/clamp.rs"]
 class = "advance"
@@ -302,6 +316,7 @@ reason = "A polygon edge's position at a band and its reach under a shape margin
 class = "style"
 reason = "An amount in layout units is added to an authored pixel length in layout units, and to the pixel term of a calc() in binary64 before its one resolution. A sum that binary32 does not hold exactly is kept in binary64."
 "add_length" = "named 1, arithmetic 1, cast 1, call 4, field 4"
+"txn_resize_root" = "named 1, local 1, call 1"
 "txn_set_text_style" = "call 1, field 1"
 
 ["layout/api/src/incremental/calculations.rs"]

@@ -19,8 +19,16 @@ use std::{
 };
 use wasmparser::{ExternalKind, Parser as WasmParser, Payload, Validator};
 
-const CARRIER_JS: &[u8] = include_bytes!("../../app-library/web/carrier.mjs");
+#[path = "app_data_code_link.rs"]
+mod link;
+pub(crate) use link::{build_direct_module, combine_all_modules};
+
+const CARRIER_JS: &str = include_str!("../../app-library/web/carrier.mjs");
+const ABI_JS: &[u8] = include_bytes!("../../app-library/web/abi.mjs");
+const SERVICES_JS: &str = include_str!("../../app-library/web/services.mjs");
+const NET_JS: &str = include_str!("../../app-library/web/net.mjs");
 const DIRECT_RUNTIME_JS: &str = include_str!("../../app-library/web/direct.mjs");
+const DIRECT_POOL_JS: &str = include_str!("../../app-library/web/direct_pool.mjs");
 const KOTLIN_ADAPTER_JS: &[u8] = include_bytes!("../../app-library/kotlin/web/adapter.mjs");
 const KOTLIN_HOST_STUB_JS: &[u8] =
     b"export function wake(){}\nexport function read(){return 1;}\nexport function grow(){return 0;}\n";
@@ -57,20 +65,20 @@ pub(crate) enum CompiledCode {
     },
 }
 
-/// Keeps the compiled WebAssembly between the builds of `exact dev web`, so that an edit to none
-/// of the files it was compiled from does not recompile.
+/// Keeps the compiled WebAssembly per language between builds of `exact dev web`, so that an
+/// edit to none of the files a language was compiled from does not recompile it.
 #[derive(Default)]
 pub(crate) struct Cache {
-    last: Option<Compiled>,
+    entries: BTreeMap<Language, Compiled>,
     builds: usize,
 }
 
 struct Compiled {
     app: PathBuf,
     release: bool,
-    /// Digest of generated `exact_types/src/lib.rs` (tracks Contract types/sources + direct sigs).
+    /// Digest of generated `exact_types` (tracks Contract types/sources + direct sigs).
     types_digest: Option<[u8; 32]>,
-    /// Digest of optional `Cargo.toml` and `Cargo.lock` beside `app.rs` (`None` when absent).
+    /// Digest of optional language manifest (`Cargo.toml` / `app.json`) and `Cargo.lock`.
     manifest_digest: Option<[u8; 32]>,
     lock_digest: Option<[u8; 32]>,
     /// Every compiled file excluding `.contract` files (whose type/source effects live in `types_digest`).
@@ -90,6 +98,7 @@ impl Cache {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FetchGrants {
     pub(crate) rules: Vec<FetchRule>,
+    pub(crate) ws_rules: Vec<RuleTarget>,
     pub(crate) csp_origins: Vec<String>,
 }
 
@@ -115,18 +124,31 @@ pub(crate) fn has_app_rs(app: &Path) -> bool {
     exact_library_build::file(app).is_some()
 }
 
-pub(crate) fn read_app_code(app: &Path) -> Result<(Language, Vec<u8>), String> {
-    let Some((lang, path)) = exact_library_build::detect_for(app, Host::Web)? else {
+pub(crate) fn read_all_app_code(app: &Path) -> Result<Vec<(Language, Vec<u8>)>, String> {
+    let found = exact_library_build::detect_all_for(app, Host::Web)?;
+    if found.is_empty() {
         return Err(format!("no compiled app code file in {}", app.display()));
-    };
-    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let _ = std::str::from_utf8(&bytes)
-        .map_err(|_| format!("{} must be valid UTF-8", lang.file_name()))?;
-    Ok((lang, bytes))
+    }
+    let mut out = Vec::with_capacity(found.len());
+    for (lang, path) in found {
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = std::str::from_utf8(&bytes)
+            .map_err(|_| format!("{} must be valid UTF-8", lang.file_name()))?;
+        out.push((lang, bytes));
+    }
+    Ok(out)
 }
 
-/// Parses `net.fetch` lines from `app.json` `"grants"` using `exact_grants`.
+/// Parses `net.fetch` lines from `app.json` `"grants"` using `exact_grants`, and refuses
+/// native-only grants (`secret.keep`, `background.sync`, `background_tasks`) on the web using the
+/// table's refusal sentences (P15).
 pub(crate) fn parse_fetch_grants(manifest: &serde_json::Value) -> Result<FetchGrants, String> {
+    if manifest["background_tasks"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        return Err(exact_library_build::capabilities::host_refusal("web_background").into());
+    }
     let mut out = FetchGrants::default();
     let lines = manifest["grants"]
         .as_array()
@@ -136,7 +158,48 @@ pub(crate) fn parse_fetch_grants(manifest: &serde_json::Value) -> Result<FetchGr
     for raw in lines {
         let line = raw.trim();
         let mut words = line.split_whitespace();
-        if words.next() != Some("net.fetch") {
+        let cap = words.next();
+        if cap == Some("secret.keep") {
+            return Err(exact_library_build::capabilities::host_refusal("web_secrets").into());
+        }
+        if cap == Some("background.sync") {
+            return Err(exact_library_build::capabilities::host_refusal("web_background").into());
+        }
+        if cap == Some("net.websocket") {
+            let rest: Vec<&str> = words.collect();
+            if rest.first().copied() == Some("self") {
+                if rest.len() != 1 {
+                    return Err(format!(
+                        "Invalid net.websocket grant `{line}`; use `net.websocket self` or one origin per line."
+                    ));
+                }
+                out.ws_rules.push(RuleTarget::SelfOrigin);
+                continue;
+            }
+            let parsed = GrantSet::parse(line)?;
+            for grant in parsed.iter() {
+                match grant {
+                    Grant::WebSocket(origin) => {
+                        push_ws_target(&mut out, FetchTarget::Origin(origin.clone()))?
+                    }
+                    Grant::WebSocketSubdomains(origin) => {
+                        push_ws_target(&mut out, FetchTarget::Subdomains(origin.clone()))?
+                    }
+                    Grant::WebSocketScheme(scheme) => {
+                        push_ws_target(&mut out, FetchTarget::Scheme(scheme.clone()))?
+                    }
+                    Grant::WebSocketLocalNetwork { .. } => {
+                        return Err(exact_library_build::capabilities::host_refusal(
+                            "web_ws_local_network",
+                        )
+                        .into());
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if cap != Some("net.fetch") {
             continue;
         }
         let rest: Vec<&str> = words.collect();
@@ -183,10 +246,51 @@ pub(crate) fn parse_fetch_grants(manifest: &serde_json::Value) -> Result<FetchGr
 
 fn format_origin(origin: &Origin) -> String {
     let port = match (origin.scheme.as_str(), origin.port) {
-        ("http", 80) | ("https", 443) => String::new(),
+        ("http", 80) | ("https", 443) | ("ws", 80) | ("wss", 443) => String::new(),
         (_, port) => format!(":{port}"),
     };
     format!("{}://{}{port}", origin.scheme, origin.host)
+}
+
+fn push_ws_target(out: &mut FetchGrants, target: FetchTarget) -> Result<(), String> {
+    let rule_target = match target {
+        FetchTarget::Origin(origin) => {
+            let formatted = format_origin(&origin);
+            if !out.csp_origins.contains(&formatted) {
+                out.csp_origins.push(formatted.clone());
+            }
+            RuleTarget::Origin(formatted)
+        }
+        FetchTarget::Subdomains(origin) => {
+            let port = match (origin.scheme.as_str(), origin.port) {
+                ("ws", 80) | ("wss", 443) => String::new(),
+                (_, port) => format!(":{port}"),
+            };
+            let formatted = format!("{}://*.{}{port}", origin.scheme, origin.host);
+            if !out.csp_origins.contains(&formatted) {
+                out.csp_origins.push(formatted);
+            }
+            RuleTarget::Subdomains {
+                proto: format!("{}:", origin.scheme),
+                host: origin.host,
+                port: origin.port.to_string(),
+            }
+        }
+        FetchTarget::Scheme(scheme) => {
+            let formatted = format!("{scheme}:");
+            if !out.csp_origins.contains(&formatted) {
+                out.csp_origins.push(formatted.clone());
+            }
+            RuleTarget::Scheme(formatted)
+        }
+        FetchTarget::LocalNetwork { .. } => {
+            return Err(
+                exact_library_build::capabilities::host_refusal("web_ws_local_network").into(),
+            );
+        }
+    };
+    out.ws_rules.push(rule_target);
+    Ok(())
 }
 
 fn push_target(
@@ -358,37 +462,52 @@ fn digest(file: &Path) -> Option<[u8; 32]> {
 
 fn compile_types_digest(
     app: &Path,
+    lang: Language,
     plans: &exact_library_build::ContractPlans,
 ) -> Option<[u8; 32]> {
-    let src = exact_library_build::codegen::types_source(app, plans).ok()?;
+    let src = match lang {
+        Language::Rust => exact_library_build::codegen::types_source(app, plans).ok()?,
+        Language::C => exact_library_build::c_types_source(app, plans).ok()?,
+        Language::Cpp => exact_library_build::cpp_types_source(app, plans).ok()?,
+        Language::Zig => exact_library_build::zig_types_source(app, plans).ok()?,
+        Language::Laser => exact_library_build::laser_types_source(app, plans).ok()?,
+        Language::Blood => exact_library_build::blood_types_source(app, plans).ok()?,
+        Language::Kotlin => exact_library_build::kotlin_types_source(app, plans).ok()?,
+        _ => return None,
+    };
     Some(Sha256::digest(src.as_bytes()).into())
 }
 
-/// Compiles `app.rs`, `app.c`, or `app.kt` to WebAssembly, unless `cache` holds the result for the
-/// same files. Shows each of those files to `resolve`, so that development watches it.
-pub(crate) fn compile_code(
+/// Compiles one compiled language in `app` to WebAssembly, unless `cache` holds the result for
+/// the same files. Shows each of those files to `resolve`, so that development watches it.
+pub(crate) fn compile_code_lang(
     app: &Path,
+    lang: Language,
     plan: Option<&Plan>,
     release: bool,
     cache: Option<&mut Cache>,
     resolve: &mut crate::ResolveInput,
 ) -> Result<CompiledCode, String> {
-    let Some((lang, _)) = exact_library_build::detect_for(app, Host::Web)? else {
-        return Err(format!("no compiled app code file in {}", app.display()));
-    };
-    let plans = if lang == Language::Rust {
+    lang.check_host(Host::Web)?;
+    let plans = if lang.needs_plans() {
         Some(contract::app_code_plans(app, plan, Some("web"))?)
     } else {
         None
     };
-    let current_types = plans.as_ref().and_then(|p| compile_types_digest(app, p));
-    let current_manifest = (lang == Language::Rust)
-        .then(|| digest(&app.join("Cargo.toml")))
-        .flatten();
+    let current_types = plans
+        .as_ref()
+        .and_then(|p| compile_types_digest(app, lang, p));
+    let current_manifest = match lang {
+        Language::Rust => digest(&app.join("Cargo.toml")),
+        Language::C | Language::Cpp | Language::Zig | Language::Laser | Language::Blood => {
+            digest(&app.join("app.json"))
+        }
+        _ => None,
+    };
     let current_lock = (lang == Language::Rust)
         .then(|| digest(&app.join("Cargo.lock")))
         .flatten();
-    let last = cache.as_deref().and_then(|cache| cache.last.as_ref());
+    let last = cache.as_deref().and_then(|cache| cache.entries.get(&lang));
     if let Some(last) = last.filter(|last| {
         last.app == app
             && last.release == release
@@ -413,6 +532,10 @@ pub(crate) fn compile_code(
         for file in exact_library_build::c_headers(app, &root, TARGET, &[]) {
             let _ = resolve(&file);
         }
+    } else if lang == Language::Cpp {
+        for file in exact_library_build::cpp_headers(app, &root, TARGET, &[]) {
+            let _ = resolve(&file);
+        }
     }
     let work = work_dir(app);
     let lock = exact_library_build::lock_work(&work)?;
@@ -426,7 +549,7 @@ pub(crate) fn compile_code(
         env: &[],
         plans: plans.as_ref(),
     }
-    .build_with_lock(release, &lock)?;
+    .build_lang_with_lock(lang, release, &lock)?;
     for file in &built.files {
         let _ = resolve(file);
     }
@@ -469,16 +592,19 @@ pub(crate) fn compile_code(
         let updated_lock = (lang == Language::Rust)
             .then(|| digest(&app.join("Cargo.lock")))
             .flatten();
-        cache.last = Some(Compiled {
-            app: app.to_owned(),
-            release,
-            types_digest: current_types,
-            manifest_digest: current_manifest,
-            lock_digest: updated_lock,
-            files: files.collect(),
-            contract_files,
-            code: code.clone(),
-        });
+        cache.entries.insert(
+            lang,
+            Compiled {
+                app: app.to_owned(),
+                release,
+                types_digest: current_types,
+                manifest_digest: current_manifest,
+                lock_digest: updated_lock,
+                files: files.collect(),
+                contract_files,
+                code: code.clone(),
+            },
+        );
         cache.builds += 1;
     }
     Ok(code)
@@ -532,11 +658,7 @@ pub(crate) fn check_plain_wasm(module: &[u8], lang: Language) -> Result<(), Stri
             "{file} produced {memories} WebAssembly memories and requires one."
         ));
     }
-    let hint = match lang {
-        Language::Rust => "exact_app::export!",
-        Language::C => "EXACT_EXPORT",
-        _ => "exactExport",
-    };
+    let hint = lang.export_hint();
     for &(name, kind) in REQUIRED_EXPORTS {
         if exports.get(name) != Some(&kind) {
             return Err(format!(
@@ -635,23 +757,108 @@ fn verify_kotlin_js(source: &str, allowed_imports: &[&str], label: &str) -> Resu
     Ok(())
 }
 
-fn hash12(bytes: &[u8]) -> String {
+pub(super) fn hash12(bytes: &[u8]) -> String {
     let hex = format!("{:x}", Sha256::digest(bytes));
     hex[..12].to_owned()
 }
 
-#[path = "app_data_code_direct.rs"]
-mod direct;
-pub(crate) use direct::build_direct_module;
-
-fn direct_runtime_js(carrier_file: &str) -> String {
+pub(super) fn direct_runtime_js(carrier_file: &str) -> String {
     DIRECT_RUNTIME_JS.replace("'./carrier.mjs'", &quote(&format!("./{carrier_file}")))
+}
+
+pub(super) fn direct_pool_js(runtime_file: &str) -> String {
+    DIRECT_POOL_JS.replace("'./direct.mjs'", &quote(&format!("./{runtime_file}")))
+}
+
+pub(super) fn add_mjs_asset(
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    extra_modules: &mut Vec<String>,
+    stem: &str,
+    bytes: Vec<u8>,
+) -> String {
+    let file = format!("{stem}.{}.mjs", hash12(&bytes));
+    let path = format!("assets/{file}");
+    assets.insert(path.clone(), bytes);
+    if !extra_modules.contains(&path) {
+        extra_modules.push(path);
+    }
+    file
+}
+
+pub(super) fn add_carrier_assets(
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    extra_modules: &mut Vec<String>,
+) -> String {
+    let mut add = |stem: &str, bytes: Vec<u8>| add_mjs_asset(assets, extra_modules, stem, bytes);
+    let link = |js: &str, from: &str, file: &str| {
+        js.replace(&format!("'./{from}.mjs'"), &quote(&format!("./{file}")))
+    };
+    let abi_file = add("exact-abi", ABI_JS.to_vec());
+    let services_src = link(SERVICES_JS, "abi", &abi_file);
+    let services_file = add("exact-services", services_src.into_bytes());
+    let net_src = link(&link(NET_JS, "abi", &abi_file), "services", &services_file);
+    let net_file = add("exact-net", net_src.into_bytes());
+    let carrier_src = link(
+        &link(CARRIER_JS, "abi", &abi_file),
+        "services",
+        &services_file,
+    );
+    let carrier_src = link(&carrier_src, "net", &net_file);
+    add("exact-library", carrier_src.into_bytes())
+}
+
+pub(super) fn stage_kotlin_browser_assets(
+    import_object: &[u8],
+    js_builtins: &[u8],
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    extra_modules: &mut Vec<String>,
+) -> Result<(String, String), String> {
+    let adapter_file = add_mjs_asset(
+        assets,
+        extra_modules,
+        "exact-kotlin",
+        KOTLIN_ADAPTER_JS.to_vec(),
+    );
+    let host_file = add_mjs_asset(
+        assets,
+        extra_modules,
+        "exact-host",
+        KOTLIN_HOST_STUB_JS.to_vec(),
+    );
+    let builtins_str = std::str::from_utf8(js_builtins)
+        .map_err(|_| "Kotlin/Wasm js-builtins is not UTF-8".to_owned())?;
+    verify_kotlin_js(builtins_str, &[], "js-builtins")?;
+    let builtins_file = add_mjs_asset(assets, extra_modules, "app-builtins", js_builtins.to_vec());
+
+    let raw_imports = std::str::from_utf8(import_object)
+        .map_err(|_| "Kotlin/Wasm import object is not UTF-8".to_owned())?;
+    let host_spec = format!("./{host_file}");
+    let builtins_spec = format!("./{builtins_file}");
+    let rewritten_imports = raw_imports
+        .replace("from './exact-host.mjs'", &format!("from '{host_spec}'"))
+        .replace(
+            "from './exact_app_code.js-builtins.mjs'",
+            &format!("from '{builtins_spec}'"),
+        );
+    verify_kotlin_js(
+        &rewritten_imports,
+        &[host_spec.as_str(), builtins_spec.as_str()],
+        "import object",
+    )?;
+    let imports_file = add_mjs_asset(
+        assets,
+        extra_modules,
+        "app-imports",
+        rewritten_imports.into_bytes(),
+    );
+    Ok((adapter_file, imports_file))
 }
 
 /// Generates the ES module for compiled app code sources alongside content-addressed assets.
 /// `rust_sources` are the exports exposed to the web plan; `rust_offered` are every source the
 /// compiled file exports, verified when the library opens.
 pub(crate) fn build_code_module(
+    app: Option<&Path>,
     plan: &Plan,
     rust_sources: &[String],
     rust_offered: &[String],
@@ -659,21 +866,15 @@ pub(crate) fn build_code_module(
     grants: &FetchGrants,
     account: bool,
     module_prefix: &str,
+    wasm_prefix: &str,
 ) -> Result<AppModule, String> {
     let mut assets = BTreeMap::new();
     let mut extra_modules = Vec::new();
-    let mut add_mjs = |stem: &str, bytes: Vec<u8>| -> String {
-        let file = format!("{stem}.{}.mjs", hash12(&bytes));
-        let path = format!("assets/{file}");
-        assets.insert(path.clone(), bytes);
-        extra_modules.push(path);
-        file
-    };
-    let carrier_file = add_mjs("exact-library", CARRIER_JS.to_vec());
+    let carrier_file = add_carrier_assets(&mut assets, &mut extra_modules);
 
     let (wasm_bytes, wasm_file, kotlin_files) = match code {
         CompiledCode::Plain(wasm) => {
-            let file = format!("app.{}.wasm", hash12(&wasm));
+            let file = format!("{wasm_prefix}.{}.wasm", hash12(&wasm));
             (wasm, file, None)
         }
         CompiledCode::KotlinBrowser {
@@ -681,31 +882,14 @@ pub(crate) fn build_code_module(
             import_object,
             js_builtins,
         } => {
-            let wasm_file = format!("app.{}.wasm", hash12(&wasm));
-            let adapter_file = add_mjs("exact-kotlin", KOTLIN_ADAPTER_JS.to_vec());
-            let host_file = add_mjs("exact-host", KOTLIN_HOST_STUB_JS.to_vec());
-            let builtins_str = std::str::from_utf8(&js_builtins)
-                .map_err(|_| "Kotlin/Wasm js-builtins is not UTF-8".to_owned())?;
-            verify_kotlin_js(builtins_str, &[], "js-builtins")?;
-            let builtins_file = add_mjs("app-builtins", js_builtins);
-
-            let raw_imports = String::from_utf8(import_object)
-                .map_err(|_| "Kotlin/Wasm import object is not UTF-8".to_owned())?;
-            let host_spec = format!("./{host_file}");
-            let builtins_spec = format!("./{builtins_file}");
-            let rewritten_imports = raw_imports
-                .replace("from './exact-host.mjs'", &format!("from '{host_spec}'"))
-                .replace(
-                    "from './exact_app_code.js-builtins.mjs'",
-                    &format!("from '{builtins_spec}'"),
-                );
-            verify_kotlin_js(
-                &rewritten_imports,
-                &[host_spec.as_str(), builtins_spec.as_str()],
-                "import object",
+            let wasm_file = format!("{wasm_prefix}.{}.wasm", hash12(&wasm));
+            let pair = stage_kotlin_browser_assets(
+                &import_object,
+                &js_builtins,
+                &mut assets,
+                &mut extra_modules,
             )?;
-            let imports_file = add_mjs("app-imports", rewritten_imports.into_bytes());
-            (wasm, wasm_file, Some((adapter_file, imports_file)))
+            (wasm, wasm_file, Some(pair))
         }
     };
 
@@ -713,6 +897,7 @@ pub(crate) fn build_code_module(
     let runtime_js = direct_runtime_js(&carrier_file);
     let runtime_file = format!("exact-direct-rt.{}.mjs", hash12(runtime_js.as_bytes()));
     let (js, uses_direct_rt) = generate_esm(
+        app,
         plan,
         rust_sources,
         rust_offered,
@@ -730,7 +915,12 @@ pub(crate) fn build_code_module(
     let js_hash = hash12(js.as_bytes());
     let asset_path = format!("assets/{module_prefix}.{js_hash}.mjs");
     if uses_direct_rt {
-        let _ = add_mjs("exact-direct-rt", runtime_js.into_bytes());
+        let _ = add_mjs_asset(
+            &mut assets,
+            &mut extra_modules,
+            "exact-direct-rt",
+            runtime_js.into_bytes(),
+        );
     }
     assets.insert(asset_path.clone(), js.into_bytes());
     assets.insert(wasm_path.clone(), wasm_bytes);
@@ -739,140 +929,16 @@ pub(crate) fn build_code_module(
         asset_path,
         exports: rust_sources.iter().cloned().collect(),
         assets,
-        wasm_path: Some(wasm_path),
+        wasm_paths: vec![wasm_path],
         extra_modules,
         fetch_origins: grants.csp_origins.clone(),
         ..AppModule::default()
     })
 }
 
-/// Combines a prepared `app.ts` `AppModule` with an `app.rs` `AppModule` into one ES module.
-pub(crate) fn combine_modules(
-    ts: AppModule,
-    ts_sources: &[String],
-    rs: AppModule,
-    rust_sources: &[String],
-    account: bool,
-) -> Result<AppModule, String> {
-    let ts_rel = ts
-        .asset_path
-        .strip_prefix("assets/")
-        .ok_or("unexpected app.ts asset path")?;
-    let rs_rel = rs
-        .asset_path
-        .strip_prefix("assets/")
-        .ok_or("unexpected app.rs asset path")?;
-
-    let mut js = String::new();
-    if ts.local_imports {
-        writeln!(
-            js,
-            "import {{bind as $b}} from {};",
-            quote(&format!("./{ts_rel}"))
-        )
-        .unwrap();
-        let mut names = Vec::with_capacity(rust_sources.len() + 1);
-        let mut bindings = Vec::with_capacity(rust_sources.len() + 1);
-        for (i, name) in rust_sources.iter().enumerate() {
-            let local = format!("$r{i}");
-            names.push(format!("{} as {local}", quote(name)));
-            bindings.push(format!("[{}]:{local}", quote(name)));
-        }
-        names.push(format!("{} as $rw", quote(WITH)));
-        bindings.push(format!("[{}]:$rw", quote(WITH)));
-        writeln!(
-            js,
-            "import {{{}}} from {};",
-            names.join(","),
-            quote(&format!("./{rs_rel}"))
-        )
-        .unwrap();
-        writeln!(
-            js,
-            "export function bind(c){{return Object.assign($b(c),{{{}}});}}",
-            bindings.join(",")
-        )
-        .unwrap();
-        writeln!(
-            js,
-            "export {{{0} as {0}}} from {1};",
-            quote(CLOSE),
-            quote(&format!("./{rs_rel}"))
-        )
-        .unwrap();
-    } else if account {
-        writeln!(js, "import * as $t from {};", quote(&format!("./{ts_rel}"))).unwrap();
-        writeln!(js, "import * as $r from {};", quote(&format!("./{rs_rel}"))).unwrap();
-        writeln!(
-            js,
-            "export async function create(c){{return Object.assign(await $t.create(c),$r.create());}}"
-        )
-        .unwrap();
-    } else {
-        if !ts_sources.is_empty() {
-            let list = ts_sources
-                .iter()
-                .map(|s| quote(s))
-                .collect::<Vec<_>>()
-                .join(",");
-            writeln!(
-                js,
-                "export {{{list}}} from {};",
-                quote(&format!("./{ts_rel}"))
-            )
-            .unwrap();
-        }
-        let mut list: Vec<String> = rust_sources.iter().map(|s| quote(s)).collect();
-        list.push(quote(CLOSE));
-        list.push(quote(WITH));
-        writeln!(
-            js,
-            "export {{{}}} from {};",
-            list.join(","),
-            quote(&format!("./{rs_rel}"))
-        )
-        .unwrap();
-    }
-    verify_esm(&js)?;
-
-    let hash = hash12(js.as_bytes());
-    let asset_path = format!("assets/app.{hash}.mjs");
-
-    let ts_local_imports = ts.local_imports;
-    let mut exports = ts.exports;
-    exports.extend(rs.exports);
-
-    let mut extra_modules = Vec::new();
-    let mut assets = ts.assets;
-    for path in assets.keys() {
-        if path.ends_with(".mjs") {
-            extra_modules.push(path.clone());
-        }
-    }
-    let wasm_path = rs.wasm_path;
-    let fetch_origins = rs.fetch_origins;
-    for (path, bytes) in rs.assets {
-        if path.ends_with(".mjs") && !extra_modules.contains(&path) {
-            extra_modules.push(path.clone());
-        }
-        assets.insert(path, bytes);
-    }
-    assets.insert(asset_path.clone(), js.into_bytes());
-
-    Ok(AppModule {
-        asset_path,
-        exports,
-        assets,
-        local_imports: ts_local_imports,
-        wasm_path,
-        extra_modules,
-        fetch_origins,
-        ..AppModule::default()
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 fn generate_esm(
+    app: Option<&Path>,
     plan: &Plan,
     rust_sources: &[String],
     rust_offered: &[String],
@@ -914,10 +980,30 @@ fn generate_esm(
         rows.push((name.as_str(), row));
     }
 
+    let mut pkg_rows = Vec::new();
+    let mut seen_pkgs = BTreeSet::new();
+    let view = crate::plan::Plan::new(plan);
+    for mrow in &plan.modules {
+        if !(mrow.send || mrow.live) {
+            continue;
+        }
+        let pkg = plan.str(mrow.package);
+        let decl = plan.str(mrow.declared);
+        if !seen_pkgs.insert((pkg, decl)) {
+            continue;
+        }
+        let ext = crate::modules::row_name(&view, mrow);
+        let src = &plan.sources[mrow.source.0 as usize];
+        pkg_rows.push((pkg, decl, ext, mrow.live, src));
+    }
+    if !pkg_rows.is_empty() {
+        needs_writer = true;
+    }
+
     let mut js = String::new();
     writeln!(
         js,
-        "import {{start}} from {};",
+        "import {{start,createWebNetService as $net}} from {};",
         quote(&format!("./{carrier_file}"))
     )
     .unwrap();
@@ -971,11 +1057,8 @@ fn generate_esm(
         js.push_str(WRITER_JS);
     }
     js.push_str(READER_JS);
-    if grants.rules.is_empty() {
-        js.push_str(NO_FETCH_JS);
-    } else {
-        emit_fetch_service(&mut js, grants);
-    }
+    emit_net_service(&mut js, grants);
+    emit_pkg_service(app, plan, &pkg_rows, &mut js)?;
     if kotlin.is_some() {
         js.push_str(
             "let $mod;const $load=()=>$mod??=WebAssembly.compileStreaming(fetch($W),$KO).then($m=>$KA($m,$KI)).catch(e=>{$mod=null;throw e;});\n",
@@ -1022,11 +1105,15 @@ fn generate_esm(
             format!(",[{}]", table_exprs.join(","))
         };
         let decode = decode_value(plan, row.ty, 0)?;
+        let raw_expr = match plan.type_(row.ty).kind {
+            TypeKind::String => "if($raw)return $b64($b);",
+            _ => "if($raw)throw $bad('a string');",
+        };
         if let Some(ret_layout) = exact_slab::flat_list_layout(plan, row.ty) {
             let spec = ibsl_spec_js(plan, row.ty, &ret_layout)?;
             writeln!(
                 body,
-                "async function $f{i}({}){{{encode}const $b=await $ask({},{args_expr}{tables_arg});if($b.byteLength>=64&&$b[0]===73&&$b[1]===66&&$b[2]===83&&$b[3]===76)return $dibsl($b,{spec});const $r=new $Rd($b),$v={decode};$r.end();return $v;}}",
+                "async function $f{i}({}){{{encode}const $dec=($b,$raw)=>{{{raw_expr}if($b.byteLength>=64&&$b[0]===73&&$b[1]===66&&$b[2]===83&&$b[3]===76)return $dibsl($b,{spec});const $r=new $Rd($b),$v={decode};$r.end();return $v;}};const $res=await $ask({},{args_expr}{tables_arg});if($res&&$res.__exactStream)return $strm($res,s=>$dec(s.bytes,s.isBytes));return $dec($res,false);}}",
                 params.join(","),
                 quote(name),
             )
@@ -1034,7 +1121,7 @@ fn generate_esm(
         } else {
             writeln!(
                 body,
-                "async function $f{i}({}){{{encode}const $r=new $Rd(await $ask({},{args_expr}{tables_arg})),$v={decode};$r.end();return $v;}}",
+                "async function $f{i}({}){{{encode}const $dec=($b,$raw)=>{{{raw_expr}const $r=new $Rd($b),$v={decode};$r.end();return $v;}};const $res=await $ask({},{args_expr}{tables_arg});if($res&&$res.__exactStream)return $strm($res,s=>$dec(s.bytes,s.isBytes));return $dec($res,false);}}",
                 params.join(","),
                 quote(name),
             )
@@ -1046,13 +1133,14 @@ fn generate_esm(
     js.push_str(&body);
     let close = quote(CLOSE);
     let with = quote(WITH);
+    let host = quote(HOST);
     if account {
         let sources = rows.iter().enumerate();
         let sources = sources.map(|(i, (name, _))| format!("[{}]:of($f{i})", quote(name)));
         let sources: Vec<String> = sources.collect();
         writeln!(
             js,
-            "export function create(){{const g=$g,of=f=>async(...a)=>{{if(g!==$g)throw $gone();return f(...a);}};return {{{},{close}:$close,{with}:$with}};}}",
+            "export function create(){{const g=$g,of=f=>async(...a)=>{{if(g!==$g)throw $gone();return f(...a);}};return {{{},{close}:$close,{with}:$with,{host}:$host}};}}\nexport {{$close as {close},$host as {host}}};",
             sources.join(",")
         )
         .unwrap();
@@ -1062,7 +1150,7 @@ fn generate_esm(
         let sources: Vec<String> = sources.collect();
         writeln!(
             js,
-            "export {{{},$close as {close},$with as {with}}};",
+            "export {{{},$close as {close},$with as {with},$host as {host}}};",
             sources.join(",")
         )
         .unwrap();
@@ -1070,47 +1158,81 @@ fn generate_esm(
     Ok((js, needs_ibsl))
 }
 
-fn emit_fetch_service(js: &mut String, grants: &FetchGrants) {
-    let checks: Vec<String> = grants
-        .rules
-        .iter()
-        .map(|rule| {
-            let target = match &rule.target {
-                RuleTarget::SelfOrigin => {
-                    "u.origin===globalThis.location?.origin".to_owned()
+#[path = "app_data_code_pkg.rs"]
+pub(super) mod pkg;
+use pkg::{emit_pkg_service, BytesShape};
+
+fn emit_net_service(js: &mut String, grants: &FetchGrants) {
+    if grants.rules.is_empty() {
+        js.push_str("const $allow=()=>false;\n");
+    } else {
+        let checks: Vec<String> = grants
+            .rules
+            .iter()
+            .map(|rule| {
+                let target = match &rule.target {
+                    RuleTarget::SelfOrigin => "u.origin===globalThis.location?.origin".to_owned(),
+                    RuleTarget::Origin(origin) => format!("u.origin==={}", quote(origin)),
+                    RuleTarget::Subdomains { proto, host, port } => {
+                        let dot_host = format!(".{host}");
+                        format!(
+                            "(u.protocol==={}&&(u.port||(u.protocol==='https:'?'443':'80'))==={}&&!/^\\.|\\.\\./.test(u.hostname)&&u.hostname.endsWith({}))",
+                            quote(proto),
+                            quote(port),
+                            quote(&dot_host),
+                        )
+                    }
+                    RuleTarget::Scheme(scheme) => format!("u.protocol==={}", quote(scheme)),
+                };
+                match &rule.methods {
+                    Some(methods) => {
+                        let list = methods
+                            .iter()
+                            .map(|m| quote(m))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("({target}&&[{list}].includes(m))")
+                    }
+                    None => target,
                 }
+            })
+            .collect();
+        writeln!(
+            js,
+            "function $allow(u,m){{return (u.protocol==='http:'||u.protocol==='https:')&&({});}}",
+            checks.join("||")
+        )
+        .unwrap();
+    }
+    if grants.ws_rules.is_empty() {
+        js.push_str("const $allowWs=()=>false;\n");
+    } else {
+        let ws_checks: Vec<String> = grants
+            .ws_rules
+            .iter()
+            .map(|target| match target {
+                RuleTarget::SelfOrigin => "(globalThis.location&&u.host===globalThis.location.host&&((globalThis.location.protocol==='https:'&&u.protocol==='wss:')||(globalThis.location.protocol==='http:'&&u.protocol==='ws:')))".to_owned(),
                 RuleTarget::Origin(origin) => format!("u.origin==={}", quote(origin)),
                 RuleTarget::Subdomains { proto, host, port } => {
                     let dot_host = format!(".{host}");
                     format!(
-                        "(u.protocol==={}&&(u.port||(u.protocol==='https:'?'443':'80'))==={}&&!/^\\.|\\.\\./.test(u.hostname)&&u.hostname.endsWith({}))",
+                        "(u.protocol==={}&&(u.port||(u.protocol==='wss:'?'443':'80'))==={}&&!/^\\.|\\.\\./.test(u.hostname)&&u.hostname.endsWith({}))",
                         quote(proto),
                         quote(port),
                         quote(&dot_host),
                     )
                 }
                 RuleTarget::Scheme(scheme) => format!("u.protocol==={}", quote(scheme)),
-            };
-            match &rule.methods {
-                Some(methods) => {
-                    let list = methods
-                        .iter()
-                        .map(|m| quote(m))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("({target}&&[{list}].includes(m))")
-                }
-                None => target,
-            }
-        })
-        .collect();
-    writeln!(
-        js,
-        "function $allow(u,m){{return (u.protocol==='http:'||u.protocol==='https:')&&({});}}",
-        checks.join("||")
-    )
-    .unwrap();
-    js.push_str(FETCH_JS);
+            })
+            .collect();
+        writeln!(
+            js,
+            "function $allowWs(u){{return (u.protocol==='ws:'||u.protocol==='wss:')&&({});}}",
+            ws_checks.join("||")
+        )
+        .unwrap();
+    }
+    js.push_str("const $netSvc=$net({allowHttp:$allow,allowWs:$allowWs});\n");
 }
 
 fn encode_value(plan: &Plan, ty: TypesId, expr: &str, depth: usize) -> Result<String, String> {
@@ -1150,6 +1272,15 @@ fn encode_value(plan: &Plan, ty: TypesId, expr: &str, depth: usize) -> Result<St
 }
 
 fn decode_value(plan: &Plan, ty: TypesId, depth: usize) -> Result<String, String> {
+    decode_value_with_bytes(plan, ty, None, depth)
+}
+
+fn decode_value_with_bytes(
+    plan: &Plan,
+    ty: TypesId,
+    bytes: Option<&BytesShape>,
+    depth: usize,
+) -> Result<String, String> {
     if depth > 64 {
         return Err("a source answer type nests deeper than 64".into());
     }
@@ -1157,29 +1288,48 @@ fn decode_value(plan: &Plan, ty: TypesId, depth: usize) -> Result<String, String
     Ok(match row.kind {
         TypeKind::Number => "$r.f()".into(),
         TypeKind::Bool => "$r.o()".into(),
-        TypeKind::String => "$r.s()".into(),
+        TypeKind::String => if matches!(bytes, Some(BytesShape::Bytes)) {
+            "$r.y()"
+        } else {
+            "$r.s()"
+        }
+        .into(),
         TypeKind::Unit => "$r.u()".into(),
         TypeKind::Option => {
             let elem = row.elem.ok_or("option element")?;
-            let inner = decode_value(plan, elem, depth + 1)?;
+            let child = match bytes {
+                Some(BytesShape::Option(inner)) => Some(inner.as_ref()),
+                other => other,
+            };
+            let inner = decode_value_with_bytes(plan, elem, child, depth + 1)?;
             format!("$r.q(()=>({inner}))")
         }
         TypeKind::List => {
             let elem = row.elem.ok_or("list element")?;
-            let inner = decode_value(plan, elem, depth + 1)?;
+            let child = match bytes {
+                Some(BytesShape::List(inner)) => Some(inner.as_ref()),
+                _ => None,
+            };
+            let inner = decode_value_with_bytes(plan, elem, child, depth + 1)?;
             format!("$r.l(()=>({inner}))")
         }
         TypeKind::Record => {
+            let rec = match bytes {
+                Some(BytesShape::Record(map)) => Some(map),
+                _ => None,
+            };
             let fields = row
                 .fields
                 .iter()
                 .map(|fid| {
                     let field = plan.field(fid);
+                    let name = plan.str(field.name);
+                    let child = rec.and_then(|m| m.get(name));
                     // `__proto__` is a field like any other in a computed key.
                     Ok(format!(
                         "[{}]:{}",
-                        quote(plan.str(field.name)),
-                        decode_value(plan, field.ty, depth + 1)?
+                        quote(name),
+                        decode_value_with_bytes(plan, field.ty, child, depth + 1)?
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -1223,7 +1373,7 @@ fn ibsl_spec_js(
     ))
 }
 
-fn verify_esm(js: &str) -> Result<(), String> {
+pub(super) fn verify_esm(js: &str) -> Result<(), String> {
     let alloc = Allocator::default();
     let parsed = OxcParser::new(&alloc, js, SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {
@@ -1233,25 +1383,41 @@ fn verify_esm(js: &str) -> Result<(), String> {
 }
 
 /// What the page calls as a login ends. No source can have this name.
-const CLOSE: &str = "exact:close";
+pub(super) const CLOSE: &str = "exact:close";
 /// Scopes an `AbortSignal` to one compiled call so dropping a resource or mutation cancels it.
-const WITH: &str = "exact:with";
+pub(super) const WITH: &str = "exact:with";
+/// Connects page-level refresh and package host callbacks to the compiled module.
+pub(super) const HOST: &str = "exact:host";
 
 /// One library for the page. Closing ends its calls and requests, also those that still wait for
 /// the file, and the next call opens a new one. A page that the browser keeps for Back keeps its library.
 const LIBRARY_JS: &str = "\
-let $car=null,$g=0,$s=null;\n\
+let $car=null,$g=0,$s=null,$ns=false,$h=null;\n\
 const $gone=()=>Error('the session closed'),$drop=()=>Error('the call was dropped');\n\
 function $close(){$g++;const c=$car;$car=null;c?.close();}\n\
-function $with(s,f){const p=$s;$s=s;try{return f();}finally{$s=p;}}\n\
+function $with(s,f,ns=false){const p=$s,pn=$ns;$s=s;$ns=!!ns;try{return f();}finally{$s=p;$ns=pn;}}\n\
+function $host(h){$h=h;}\n\
+function $b64(u){let s='';for(let i=0;i<u.length;i+=16384)s+=String.fromCharCode(...u.subarray(i,i+16384));return btoa(s);}\n\
+function $strm(h,fn){const rd=h.readable.getReader();return new ReadableStream({async pull(c){const{done,value}=await rd.read();if(done){c.close();return;}try{c.enqueue(fn(value));}catch(e){c.error(e);rd.cancel().catch(()=>{});}},cancel(r){return rd.cancel(r);}});}\n\
+function $open(mod){\
+const pkgAborts=new Map(),pkgSubs=new Map();\
+return start(mod,(replies,opfs)=>{\
+const base=$netSvc(replies,opfs);\
+return {\
+...base,\
+stop(token){base.stop(token);const k=token.opening+':'+token.request,ac=pkgAborts.get(k);if(ac){pkgAborts.delete(k);ac.abort();}},\
+onRefresh(names){$h?.refresh?.(names);},\
+...$pkgSvc(replies,pkgAborts,pkgSubs),\
+};\
+});}\n\
 function $check(c){\
 const o=new Set(c.exports.filter(e=>!e.function).map(e=>e.name));\
 for(const n of $T)if(!o.has(n)){c.close();throw Error('the compiled library does not export expected source `'+n+'`');}\
 for(const n of o)if(!$T.includes(n)){c.close();throw Error('the compiled library exports unexpected source `'+n+'`');}\
 return c;}\n\
 globalThis.addEventListener?.('pagehide',e=>{if(!e.persisted)$close();});\n\
-async function $ask(s,a,t){const g=$g,sig=$s;if(sig?.aborted)throw $drop();const m=await $load();if(g!==$g)throw $gone();if(sig?.aborted)throw $drop();\
-const car=($car??=$check($open(m))),p=car.ask(s,a,t);\
+async function $ask(s,a,t){const g=$g,sig=$s,ns=$ns;if(sig?.aborted)throw $drop();const m=await $load();if(g!==$g)throw $gone();if(sig?.aborted)throw $drop();\
+const car=($car??=$check($open(m))),p=car.ask(s,a,t,ns?{stream:false}:undefined);\
 try{if(!sig)return await p;return await new Promise((ok,no)=>{const on=()=>{car.drop(p.id);no($drop());};sig.addEventListener('abort',on,{once:true});p.then(v=>{sig.removeEventListener('abort',on);ok(v);},e=>{sig.removeEventListener('abort',on);no(e);});});}\
 catch(e){if(e?.unknown)e.code='E_UNKNOWN';throw e;}}\n";
 
@@ -1272,73 +1438,18 @@ out(){return this.b.subarray(0,this.n);}\n\
 const READER_JS: &str = "\
 function $bad(exp,got){return Object.assign(Error('the answer does not fit its type: expected '+exp+(got===undefined?'':', got '+($K[got]??'tag '+got))),{code:'shape'});}\n\
 class $Rd{\n\
-constructor(b){this.b=b;this.v=new DataView(b.buffer,b.byteOffset,b.byteLength);this.i=0;}\n\
+constructor(b,u){this.b=b;this.v=new DataView(b.buffer,b.byteOffset,b.byteLength);this.i=0;this.u=u||null;}\n\
 t(e){if(this.i>=this.b.length)throw $bad($K[e]);const g=this.b[this.i++];if(g!==e)throw $bad($K[e],g);}\n\
 k(){if(this.i+4>this.b.length)throw $bad('a length');const n=this.v.getUint32(this.i,true);this.i+=4;return n;}\n\
 f(){this.t(0);if(this.i+8>this.b.length)throw $bad($K[0]);const n=this.v.getFloat64(this.i,true);this.i+=8;return n;}\n\
 o(){this.t(1);if(this.i>=this.b.length)throw $bad($K[1]);const b=this.b[this.i++];if(b>1)throw $bad($K[1]);return b===1;}\n\
 s(){this.t(2);const n=this.k();if(this.i+n>this.b.length)throw $bad($K[2]);try{const s=$d.decode(this.b.subarray(this.i,this.i+n));this.i+=n;return s;}catch{throw $bad($K[2]);}}\n\
+y(){const s=this.s();if(this.u&&this.u.length&&s.charCodeAt(0)===64){const idx=Number(s.slice(1));if(Number.isInteger(idx)&&idx>=0&&idx<this.u.length)return $b64(this.u[idx]);}return s;}\n\
 u(){this.t(3);return undefined;}\n\
 q(f){if(this.i>=this.b.length)throw $bad($K[5]);const g=this.b[this.i++];if(g===4)return null;if(g===5)return f();throw $bad($K[5],g);}\n\
 l(f){this.t(6);const n=this.k(),a=[];for(let j=0;j<n;j++)a.push(f());return a;}\n\
 r(e){this.t(7);const n=this.k();if(n!==e)throw $bad('a record of '+e+' fields');}\n\
 end(){if(this.i!==this.b.length)throw $bad('end of value');}\n\
-}\n";
-
-const NO_FETCH_JS: &str = "\
-function $open(mod){\n\
-return start(mod,(replies)=>({\n\
-send(token,req){let o=req.url;try{o=new URL(req.url,globalThis.location?.href).origin;}catch{}replies.give(token,{ok:false,reason:'Grant net.fetch for '+o});},\n\
-stop(){},\n\
-}));\n\
-}\n";
-
-/// A browser follows a redirect before a page can compare it with the grants, so none is followed.
-const FETCH_JS: &str = "\
-const $FH=/^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via|proxy-.*|sec-.*)$/;\n\
-const $MO=/^(x-http-method|x-http-method-override|x-method-override)$/;\n\
-const $FM=/^(CONNECT|TRACE|TRACK)$/;\n\
-const $MT=/^[!#$%&'*+\\-.^_`|~0-9A-Z]+$/;\n\
-async function $read(res){\n\
-const limit=16<<20;\n\
-if(!res.body){const b=new Uint8Array(await res.arrayBuffer());if(b.byteLength>limit)throw RangeError('The reply is larger than '+limit+' bytes');return b;}\n\
-const reader=res.body.getReader(),chunks=[];let size=0;\n\
-for(;;){const {done,value}=await reader.read();if(done){const out=new Uint8Array(size);let at=0;for(const c of chunks){out.set(c,at);at+=c.byteLength;}return out;}\n\
-size+=value.byteLength;if(size>limit){reader.cancel().catch(()=>{});throw RangeError('The reply is larger than '+limit+' bytes');}chunks.push(value);}\n\
-}\n\
-function $open(mod){\n\
-const active=new Map();\n\
-return start(mod,(replies)=>({\n\
-send(token,req){\n\
-let target;try{target=new URL(req.url,globalThis.location?.href);}catch{replies.give(token,{ok:false,reason:'Invalid URL: '+req.url});return;}\n\
-const method=String(req.method).toUpperCase();\n\
-if(!$MT.test(method)||$FM.test(method)){replies.give(token,{ok:false,reason:'Invalid or forbidden HTTP method: '+req.method});return;}\n\
-if(!$allow(target,method)){replies.give(token,{ok:false,reason:'Grant net.fetch for '+target.origin});return;}\n\
-let headers;\n\
-if(req.headers&&req.headers.length){\n\
-headers=new Headers();\n\
-for(const [name,value] of req.headers){\n\
-const lower=name.toLowerCase();\n\
-if($FH.test(lower)||($MO.test(lower)&&value.split(',').some(v=>$FM.test(v.trim().toUpperCase())))){replies.give(token,{ok:false,reason:'The browser forbids the `'+name+'` request header'});return;}\n\
-try{if(/[\\0-\\x08\\n-\\x1f\\x7f]/.test(value))throw 0;headers.append(name,value);}catch{replies.give(token,{ok:false,reason:'Invalid request header `'+name+'`'});return;}\n\
-}\n\
-}\n\
-const key=token.opening+':'+token.request,ac=new AbortController();\n\
-let timedOut=false,timer=null;\n\
-if(typeof req.timeout==='number'&&req.timeout>0){timer=setTimeout(()=>{timedOut=true;ac.abort();},req.timeout);}\n\
-active.set(key,{ac,timer});\n\
-const body=req.body&&req.body.byteLength?req.body:undefined;\n\
-fetch(target,{method,headers,body,credentials:'omit',redirect:'error',signal:ac.signal}).then(async(res)=>{\n\
-const bytes=await $read(res);\n\
-if(timer!==null)clearTimeout(timer);\n\
-if(active.delete(key))replies.give(token,{ok:true,status:res.status,headers:[...res.headers],body:bytes});\n\
-}).catch((err)=>{\n\
-if(timer!==null)clearTimeout(timer);\n\
-if(active.delete(key))replies.give(token,{ok:false,reason:timedOut?'The request timed out.':String(err?.message??err)});\n\
-});\n\
-},\n\
-stop(token){const key=token.opening+':'+token.request,entry=active.get(key);if(entry){active.delete(key);if(entry.timer!==null)clearTimeout(entry.timer);entry.ac.abort();}},\n\
-}));\n\
 }\n";
 
 #[cfg(test)]

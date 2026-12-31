@@ -101,7 +101,7 @@ async function carrier(mode, fixture = 'scalar', mutate) {
     body = document.body = new RouteNode('body', document);
     document.currentScript = {parentNode:body, parentElement:body, replaceWith(){}, remove(){}};
     const context = vm.createContext({
-      document, location, navigation, history, URL, crypto, console, performance, structuredClone, setTimeout,
+      document, location, navigation, history, URL, crypto, console, performance, structuredClone, setTimeout, queueMicrotask,
       Element:RouteNode, CSS:routeCSS, matchMedia:routeMedia,
       requestAnimationFrame(){}, scrollTo(){}, addEventListener(){}, scrollX:0, scrollY:0,
       MutationObserver: class { observe() {} disconnect() {} takeRecords(){return [];} },

@@ -172,13 +172,19 @@ pub struct PresenterRefusal {
 pub fn check_android_commands(
     plan: &Plan,
     fields: bool,
+    replacements: bool,
     reveals: bool,
     captures: bool,
 ) -> Result<(), &'static str> {
     let mut check = Ok(());
     exact_core_plan::any_command(plan, |name, arity| {
         check = match (name, arity) {
-            ("focus" | "selectText", 1) | ("blur", 0 | 1) | ("setSelectionRange" | "format", _) if fields => Ok(()),
+            ("setRangeText", _) if fields && replacements => Ok(()),
+            ("setRangeText", _) => {
+                Err("setRangeText requires --cfg exact_field_commands --cfg exact_set_range_text")
+            }
+            ("setSelectionRange", 5) => Err("Remove `affinity` from `setSelectionRange` on Android."),
+            ("focus" | "selectText", 1) | ("blur", 0 | 1) | ("setSelectionRange", 3 | 4) | ("format", _) if fields => Ok(()),
             ("focus" | "selectText" | "blur" | "setSelectionRange" | "format", _) => {
                 Err("Use focus(id), selectText(id), blur(), blur(id), setSelectionRange(id, start, end) or format(id, command) with --cfg exact_field_commands")
             }
@@ -402,8 +408,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
     // The list shares rotation's clock. A gesture or a keyframe player owns its own sample.
     use exact_core_plan::presentation::{transition_properties, LIST_TRANSITION};
     let mut conflicts = BTreeSet::new();
+    let mut invalid_panels = BTreeSet::new();
     for (i, node) in p.nodes.iter().enumerate() {
         let bindings = || exact_core_plan::node_bindings(p, &node);
+        for (id, b) in node.bindings.iter().zip(bindings()) {
+            if b.is_style(StyleId::Transition)
+                && !exact_core_plan::visibility::apple_transition(p, &node, &b, || true)
+            {
+                invalid_panels.insert(id);
+            }
+        }
         if exact_core_plan::vocab::NodeType::from_wire(node.node_type)
             .is_some_and(|ty| ty.svg_tag().is_some())
             || !bindings().any(|b| b.is_style(StyleId::Transform))
@@ -552,10 +566,17 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         } else if b.id == StyleId::Transition as u16 {
             // One entry the row cannot carry drops the whole list.
+            let supported = exact_core_plan::presentation::transition_supported(
+                p,
+                &b,
+                exact_core_plan::AdmissionHost::AndroidCanvas,
+                crate::open_colours::android,
+            );
             let plays = |property| {
-                carries(p, &b)
+                supported
                     && match property {
                         Property::Translate => !pivots.contains(&id) && !percents.contains(&id),
+                        Property::Visibility => !invalid_panels.contains(&id),
                         Property::Rotate => !photos.contains(&id),
                         Property::Scale => true,
                         _ => !gestured.contains(&id) && !photos.contains(&id),
@@ -572,7 +593,8 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                     .is_some_and(|row| {
                         row.starts()
                             && (row.property == Transform || listed.contains(&id))
-                            && (!carries(p, &b)
+                            && (row.property == All
+                                || !supported
                                 || conflicts.contains(&id)
                                 || gestured.contains(&id)
                                 || photos.contains(&id))
@@ -609,12 +631,17 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 "Android hides a canvas box and all its contents together.".into(),
                 repair,
             ),
+            Gap::Transition(Property::Visibility) => (
+                "host.android.transition.visibility".into(),
+                "Android cannot time `visibility` on this box.".into(),
+                "Set visibility on the same box, choose visible or hidden and use a keyword easing such as linear. Omit a motion wait on the box. For an immediate change, append `visibility 0s`.".into(),
+            ),
             Gap::Transition(property) => {
                 let name = property.name();
                 (
                     format!("host.android.transition.{name}"),
                     format!("Android cannot animate `{name}` with this `transition`."),
-                    format!("Remove `{name}` from the `transition`, or give every entry an easing that Android plays: a keyword such as `linear`, `cubic-bezier()` or `-exact-spring()`. One entry with another easing or property stops the whole list. Android animates `opacity`, `rotate`, `scale` and `translate`, except `opacity` on a box with a `gesture`, `opacity` and `rotate` on a photo that `transformDragFor` moves, and `translate` beside `transform-origin` on a box without a `transform` list. On such a photo, write the lengths of `translate` in px, not as a percentage."),
+                    format!("If the list uses `all`, replace it with the properties to animate. Remove `{name}` from the `transition`, or give every entry an easing that Android plays: a keyword such as `linear`, `cubic-bezier()` or `-exact-spring()`. One entry with another easing or property stops the whole list. Android animates `opacity`, `rotate`, `scale` and `translate`, except `opacity` on a box with a `gesture`, `opacity` and `rotate` on a photo that `transformDragFor` moves, and `translate` beside `transform-origin` on a box without a `transform` list. On such a photo, write the lengths of `translate` in px, not as a percentage."),
                 )
             }
             Gap::ListExit => (

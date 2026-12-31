@@ -7,13 +7,17 @@ component App:
     changed = !changed
   view:
     column width="100%" height="100%":
+      button "Notice" commandfor="notice" command="show-modal" testId="ask-notice"
+      dialog id="notice" role="alertdialog" aria-label="Save failed" testId="notice" -exact-prevents-app-termination=true:
+        text "The last change could not be saved."
+        button "OK" commandfor="notice" command="close"
       button "Replace" commandfor="replace" command="show-modal" testId="ask-replace"
       button "Erase" commandfor="erase" command="show-modal" testId="ask-erase"
       button "Rename" commandfor="rename" command="show-modal" testId="ask-rename"
       button "Change" press=change testId="change"
       button "Keep" press=keep testId="keep"
       text `${kept}` testId="kept"
-      dialog id="replace" role="alertdialog" aria-label="Replace the dictionary?" testId="replace":
+      dialog id="replace" role="alertdialog" aria-label="Replace the dictionary?" testId="replace" -exact-prevents-app-termination=false:
         image (changed ? "assets/back.png" : "assets/cover.png") alt="Second edition" width=48 height=72 object-fit="contain"
         text "The old edition is deleted."
         button "Replace" press=keep commandfor="replace" command="close"

@@ -30,10 +30,9 @@ import UIKit
   private var hit = CGPoint.zero
   private var captured = false
   private var size: CGFloat = 1
-  private var modifiers = 0
 
   mutating func sample(
-    _ touch: UITouch, _ event: UIEvent, _ local: CGPoint, _ client: CGPoint, _ began: Bool,
+    _ touch: UITouch, _ local: CGPoint, _ client: CGPoint, _ began: Bool,
     on recognizer: UIGestureRecognizer
   ) {
     if began {
@@ -48,13 +47,9 @@ import UIKit
     }
     current = client
     size = diameter(touch)
-    let held = event.modifierFlags
-    modifiers = held.contains(.alphaShift) ? 64 : 0
-    for (bit, key) in [UIKeyModifierFlags.shift, .control, .alternate, .command].enumerated()
-    where held.contains(key) { modifiers |= 1 << bit }
   }
 
-  func flags(_ device: Int) -> Int { device | modifiers }
+  static func locks(_ held: UIKeyModifierFlags) -> Int { held.contains(.alphaShift) ? 64 : 0 }
 
   mutating func value(_ point: String, _ drags: Bool) -> String {
     var value = "\(point)|\(size),\(current.x - previous.x),\(current.y - previous.y)"

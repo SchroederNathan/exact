@@ -50,8 +50,10 @@ pub(crate) struct Census {
     pub input: bool,
     pub(crate) shared_buttons: BTreeSet<usize>,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
+    pub(crate) view_outlet: Option<std::sync::Arc<str>>,
     pub(crate) emitted_component_defs: BTreeSet<u32>,
-    pub(crate) preemitted_arms: std::collections::HashMap<exact_plan::ArmsId, String>,
+    pub(crate) preemitted_arms:
+        std::collections::HashMap<exact_plan::ArmsId, crate::shapes::ViewPart>,
     pub(crate) member_tables: Option<String>,
     pub(crate) literal_regions: bool,
     pub(crate) region_view_code: String,
@@ -75,6 +77,9 @@ pub(crate) struct Census {
     pub(crate) data_regions: bool,
     /// A split client shell shares the opening URL reader with its activation.
     pub(crate) shell_codec: Option<String>,
+    /// A release shell names this entry on the script tag so editing a module
+    /// does not invalidate the whole script.
+    pub(crate) shell_entry: Option<String>,
     /// A route module hands the loader a continuation after preparing its first view.
     pub(crate) cooperative_boot: bool,
     /// What the early input and media events of each document of a data split need.
@@ -102,6 +107,8 @@ pub(crate) struct Census {
     pub defer_cover: bool,
     /// A request takes its scripts from the published page (`request_document.rs`).
     pub(crate) markup_only: bool,
+    /// The published shell places scroll boxes within the markup it replaces.
+    pub(crate) request_placement: bool,
     /// The view shows the answers of a request, not the first values that a build starts from.
     pub(crate) answered: bool,
     pub pattern_cover: bool,
@@ -304,6 +311,7 @@ impl Census {
             tx_split,
             sdui_document,
             data_regions,
+            shell_entry,
             shared_region_url,
             deferred_route_hrefs,
             route_launch,
@@ -328,13 +336,21 @@ impl Census {
 
     pub(crate) fn worker(&self) -> impl Fn() -> Self + Send + Sync + '_ {
         let inputs = self.inputs();
+        let sites = self.sites.len();
+        let selections = self
+            .selections
+            .as_ref()
+            .map(crate::provenance::Selections::worker);
+        let documents = self.inspector_documents;
         let sheet = &self.css_sheet;
         let shared_cache = self.activation_cache.as_ref();
-        move || {
-            let mut local = inputs();
-            local.css_sheet = sheet.for_thread();
-            local.activation_cache = shared_cache.cloned();
-            local
+        move || Self {
+            css_sheet: sheet.for_thread(),
+            activation_cache: shared_cache.cloned(),
+            sites: vec![serde_json::Value::Null; sites],
+            selections: selections.as_ref().map(|selections| selections()),
+            inspector_documents: documents,
+            ..inputs()
         }
     }
 
@@ -356,16 +372,11 @@ impl Census {
     /// [`Self::worker`] for a part of the view of this page.
     pub(crate) fn view_worker(&self) -> impl Fn() -> Self + Send + Sync + '_ {
         let worker = self.worker();
-        let sites = self.sites.len();
-        let selections = self
-            .selections
-            .as_ref()
-            .map(crate::provenance::Selections::worker);
         let (mounted_shadows, inline_ground) = (&self.mounted_shadows, self.inline_ground);
         let unreachable_destructive = &self.unreachable_destructive;
+        let view_outlet = &self.view_outlet;
         move || Self {
-            sites: vec![serde_json::Value::Null; sites],
-            selections: selections.as_ref().map(|selections| selections()),
+            view_outlet: view_outlet.clone(),
             mounted_shadows: mounted_shadows.clone(),
             unreachable_destructive: unreachable_destructive.clone(),
             inline_ground,

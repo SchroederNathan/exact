@@ -801,7 +801,7 @@ pub(in crate::desktop) fn beside_a_collection(
                 font,
                 channels,
                 false,
-                #[cfg(any(feature = "script", feature = "providers"))]
+                #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
                 None,
             )
         })
@@ -1322,4 +1322,72 @@ fn a_button_opens_the_dialog_of_a_hidden_file_input_in_a_real_window() {
 fn a_button_opens_the_dialog_of_a_hidden_file_input_beside_a_collection() {
     let name = "forms::tests::a_button_opens_the_dialog_of_a_hidden_file_input_beside_a_collection";
     beside_a_collection(name, IMPORT, use_hidden_file_input());
+}
+
+const KEYS: &str = r##"component App:
+  state heard = ""
+  action hear(k: string):
+    heard = heard + k
+    if k == "o" || k == "Escape":
+      showPicker("docs")
+    if k == "d":
+      showPicker("day")
+    if k == "c":
+      showPicker("tint")
+    if k == "k":
+      showPicker("kind")
+  view:
+    column width=400 height=300 keydown=hear:
+      button "Go"
+      text `Heard${heard}`
+      input id="docs" type="file" display="none" aria-label="Import document"
+      input id="day" type="date" aria-label="Day"
+      input id="tint" type="color" value="#336699" aria-label="Tint"
+      select id="kind" value="tea" aria-label="Kind":
+        option "Tea" value="tea"
+        option "Rice" value="rice"
+"##;
+
+async fn open_with_keys() {
+    let hand = Hand::opened("Heard").await;
+    let others = || {
+        let all = Window::list_toplevels().into_iter();
+        let all = all.filter_map(|w| w.downcast::<Window>().ok());
+        all.filter(|w| *w != hand.0 && w.is_visible())
+            .collect::<Vec<_>>()
+    };
+    // The window has just opened, so no control has the focus.
+    hand.key("Escape").await;
+    hand.shows("HeardEscape").await;
+    // The page has done what Escape asked once it shows the next key.
+    hand.key("x").await;
+    hand.shows("HeardEscapex").await;
+    assert!(others().is_empty(), "Escape opens nothing");
+    for (key, title) in [
+        ("o", "Import document"),
+        ("d", "Choose date"),
+        ("c", "Pick a Color"),
+    ] {
+        hand.key(key).await;
+        until("the picker opens", || others().len() == 1).await;
+        let picker = others().remove(0);
+        assert_eq!(picker.title().unwrap(), title);
+        // GTK reads the folder of a file dialog and reports an error in a window of its own.
+        until("the picker is ready", || picker.cursor().is_none()).await;
+        picker.close();
+        until("the picker closes", || others().is_empty()).await;
+        // Without a window manager, X gives the keyboard to no window after a dialog.
+        hand.run(&["windowfocus", "--sync", "%1"]).await;
+    }
+    hand.shows("HeardEscapexodc").await;
+    hand.key("k").await;
+    hand.shows("Rice").await;
+    hand.0.close();
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn a_key_opens_a_picker_in_a_real_window() {
+    let name = "forms::tests::a_key_opens_a_picker_in_a_real_window";
+    in_window(name, contract::compile(KEYS).unwrap(), open_with_keys());
 }

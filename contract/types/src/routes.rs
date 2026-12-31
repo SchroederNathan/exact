@@ -7,8 +7,8 @@ use contract_syntax::RouteParamKindAst;
 mod reserved;
 use reserved::Pattern;
 pub use reserved::{
-    capture_admits, check_reserved_paths, conflict, listed_table, reservations, shared_urls,
-    shares_pages, Reservation,
+    capture_admits, check_reserved_paths, conflict, listed_table, origin, reservations,
+    shared_urls, shares_pages, Reservation,
 };
 #[path = "routes_guards.rs"]
 mod guards;
@@ -344,98 +344,19 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                     row.span,
                 );
             }
-            let mut width: u32 = 320;
-            let mut min_width: u32 = 600;
-            let mut min_pane: Option<(u32, Span)> = None;
-            let mut max_pane: Option<(u32, Span)> = None;
-            let parse_pos_u32 =
-                |field_name: &str, f: &contract_syntax::Attr| -> Result<u32, TypeError> {
-                    let Expr::Number(n, _) = f.value else {
-                        return err(
-                            "route-split-width",
-                            format!(
-                                "`{field_name}=` on split route `{}` must be a positive integer",
-                                row.name
-                            ),
-                            f.span,
-                        );
-                    };
-                    if !n.is_finite() || n <= 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 {
-                        return err(
-                            "route-split-width",
-                            format!(
-                                "`{field_name}=` on split route `{}` must be a positive integer",
-                                row.name
-                            ),
-                            f.span,
-                        );
-                    }
-                    Ok(n as u32)
-                };
+            let (width, min_width, min_pane) = sheets::pane_widths(row, "split")?;
             for field in &row.fields {
-                match field.name.as_str() {
-                    "width" => width = parse_pos_u32("width", field)?,
-                    "minWidth" => min_width = parse_pos_u32("minWidth", field)?,
-                    "minPane" => min_pane = Some((parse_pos_u32("minPane", field)?, field.span)),
-                    "maxPane" => max_pane = Some((parse_pos_u32("maxPane", field)?, field.span)),
-                    "empty" => {
-                        check_pure_component(
-                            if field.written { "empty" } else { "default" },
-                            "route-split-empty",
-                            &format!("split route `{}`", row.name),
-                            field,
-                        )?;
-                        if let contract_syntax::Expr::Ident(name, _) = &field.value {
-                            shapes.route_empties.insert(name.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            match (min_pane, max_pane) {
-                (Some((lo, lo_span)), Some((hi, _))) => {
-                    if lo >= hi {
-                        return err(
-                            "route-split-width",
-                            format!(
-                                "`minPane={lo}` on split route `{}` must be strictly less than `maxPane={hi}`",
-                                row.name
-                            ),
-                            lo_span,
-                        );
-                    }
-                    if width < lo || width > hi {
-                        return err(
-                            "route-split-width",
-                            format!(
-                                "`width={width}` on split route `{}` must lie within `minPane={lo}`..=`maxPane={hi}`",
-                                row.name
-                            ),
-                            row.span,
-                        );
+                if field.name == "empty" {
+                    check_pure_component(
+                        if field.written { "empty" } else { "default" },
+                        "route-split-empty",
+                        &format!("split route `{}`", row.name),
+                        field,
+                    )?;
+                    if let contract_syntax::Expr::Ident(name, _) = &field.value {
+                        shapes.route_empties.insert(name.clone());
                     }
                 }
-                (Some((_, sp)), None) => {
-                    return err(
-                        "route-split-field",
-                        format!(
-                            "`minPane=` on split route `{}` requires a paired `maxPane=`",
-                            row.name
-                        ),
-                        sp,
-                    );
-                }
-                (None, Some((_, sp))) => {
-                    return err(
-                        "route-split-field",
-                        format!(
-                            "`maxPane=` on split route `{}` requires a paired `minPane=`",
-                            row.name
-                        ),
-                        sp,
-                    );
-                }
-                (None, None) => {}
             }
             if min_width <= width {
                 return err(
@@ -459,7 +380,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                     );
                 }
             }
-            let eff_min_pane = min_pane.map_or(width, |(lo, _)| lo);
+            let eff_min_pane = min_pane.unwrap_or(width);
             if let Some(p_min_pane) = parent_min_pane {
                 if min_pane.is_some() && p_min_pane.saturating_add(eff_min_pane) >= min_width {
                     return err(
@@ -475,11 +396,11 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             split_min_widths[row_idx] = Some(min_width);
             split_min_panes[row_idx] = Some(eff_min_pane);
         } else {
+            let inspector = row.presentation.as_deref() == Some("inspector");
             for field in &row.fields {
-                if matches!(
-                    field.name.as_str(),
-                    "minWidth" | "minPane" | "maxPane" | "empty"
-                ) {
+                if matches!(field.name.as_str(), "minWidth" | "empty")
+                    || !inspector && matches!(field.name.as_str(), "minPane" | "maxPane")
+                {
                     return err(
                         "route-split-field",
                         format!(
@@ -489,6 +410,9 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                         field.span,
                     );
                 }
+            }
+            if inspector {
+                sheets::pane_widths(row, "inspector")?;
             }
         }
         sheets::check(row)?;

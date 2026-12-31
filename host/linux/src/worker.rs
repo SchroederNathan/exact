@@ -160,14 +160,26 @@ impl<const DURABLE: bool, S: Requests> Worker<DURABLE, S> {
         native: Option<(Vec<String>, Store)>,
         files: S,
     ) -> Result<Self, String> {
-        #[cfg(feature = "app-code-direct")]
-        {
-            Self::open_with_libraries(plan, module, native, files, Vec::new())
-        }
-        #[cfg(not(feature = "app-code-direct"))]
-        {
-            Self::open_inner(plan, module, native, files)
-        }
+        Self::open_with(plan, module, native, files, Ok)
+    }
+
+    /// As [`Worker::open`], with what `keep` gives the interpreter of a session actor.
+    pub(crate) fn open_with(
+        plan: Plan,
+        module: Vec<u8>,
+        native: Option<(Vec<String>, Store)>,
+        files: S,
+        keep: impl FnOnce(IbexAppCarrier) -> Result<IbexAppCarrier, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::open_inner(
+            plan,
+            module,
+            native,
+            files,
+            keep,
+            #[cfg(feature = "app-code-direct")]
+            Vec::new(),
+        )
     }
 
     #[cfg(feature = "app-code-direct")]
@@ -178,7 +190,7 @@ impl<const DURABLE: bool, S: Requests> Worker<DURABLE, S> {
         files: S,
         libraries: Vec<exact_library_session::Library>,
     ) -> Result<Self, String> {
-        Self::open_inner(plan, module, native, files, libraries)
+        Self::open_inner(plan, module, native, files, Ok, libraries)
     }
 
     fn open_inner(
@@ -186,6 +198,9 @@ impl<const DURABLE: bool, S: Requests> Worker<DURABLE, S> {
         module: Vec<u8>,
         mut native: Option<(Vec<String>, Store)>,
         files: S,
+        #[cfg_attr(not(feature = "data-actor"), allow(unused))] keep: impl FnOnce(IbexAppCarrier) -> Result<IbexAppCarrier, String>
+            + Send
+            + 'static,
         #[cfg(feature = "app-code-direct")] libraries: Vec<exact_library_session::Library>,
     ) -> Result<Self, String> {
         let (send, recv) = mpsc::sync_channel::<Request>(QUEUE_CAPACITY);
@@ -198,6 +213,8 @@ impl<const DURABLE: bool, S: Requests> Worker<DURABLE, S> {
             .spawn(move || {
                 let opened = IbexAppCarrier::from_plan(plan, module, Default::default());
                 let opened = opened.and_then(|app| sent.connect(app, &window));
+                #[cfg(feature = "data-actor")]
+                let opened = opened.and_then(keep);
                 #[cfg(feature = "app-code-direct")]
                 let opened = opened.and_then(|app| {
                     if libraries.is_empty() {

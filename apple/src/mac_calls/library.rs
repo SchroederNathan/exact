@@ -9,6 +9,13 @@ use exact_library_session::NoNetwork;
 use exact_library_session::{abi, Libraries as SessionLibraries};
 use std::sync::Arc;
 
+#[cfg(exact_app_http)]
+#[derive(Clone)]
+struct AppleHttpInstall {
+    hooks: crate::library_http::Hooks,
+    data_dir: Option<std::path::PathBuf>,
+}
+
 pub(super) struct Libraries {
     inner: SessionLibraries<Ticket>,
     epoch: u64,
@@ -16,12 +23,39 @@ pub(super) struct Libraries {
     /// The session's own, because the thread of the other calls can end earlier.
     _wake: Arc<Wake>,
     #[cfg(exact_app_http)]
-    http: Arc<std::sync::OnceLock<crate::library_http::Hooks>>,
+    http: Arc<std::sync::OnceLock<AppleHttpInstall>>,
+    #[cfg(exact_app_sockets)]
+    sockets: Arc<std::sync::OnceLock<crate::library_sockets::ExactLibrarySocketsHooks>>,
+    #[cfg(any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
+    services: Arc<std::sync::OnceLock<crate::library_services::AppleServiceConfig>>,
+    #[cfg(any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
+    life_targets: Arc<std::sync::Mutex<Vec<exact_library_session::Replies>>>,
+    #[cfg(any(test, exact_app_packages))]
+    packages_mailbox: crate::library_services::CompiledPackageMailbox,
 }
 
 impl Libraries {
     pub fn new(wake: &Arc<Wake>) -> Self {
-        // A library's thread can outlive the session.
         let weak = Arc::downgrade(wake);
         Self {
             inner: SessionLibraries::new(move || {
@@ -34,11 +68,39 @@ impl Libraries {
             _wake: wake.clone(),
             #[cfg(exact_app_http)]
             http: Arc::default(),
+            #[cfg(exact_app_sockets)]
+            sockets: Arc::default(),
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            services: Arc::default(),
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            life_targets: Arc::default(),
+            #[cfg(any(test, exact_app_packages))]
+            packages_mailbox: Arc::default(),
         }
     }
 
-    /// An empty sibling sharing this instance's wake target and HTTP pool hooks, used to stage
-    /// installation and roll back automatically if open-time checks fail.
+    /// An empty sibling sharing this instance's wake target, HTTP/WebSocket pool hooks, and
+    /// service configuration, used to stage installation and roll back automatically on failure.
     pub fn sibling(&self) -> Self {
         Self {
             inner: SessionLibraries::new({
@@ -54,6 +116,34 @@ impl Libraries {
             _wake: self._wake.clone(),
             #[cfg(exact_app_http)]
             http: self.http.clone(),
+            #[cfg(exact_app_sockets)]
+            sockets: self.sockets.clone(),
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            services: self.services.clone(),
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            life_targets: self.life_targets.clone(),
+            #[cfg(any(test, exact_app_packages))]
+            packages_mailbox: self.packages_mailbox.clone(),
         }
     }
 
@@ -77,30 +167,353 @@ impl Libraries {
     /// # Safety
     /// `app` is what the build linked for this app.
     pub unsafe fn install(&mut self, app: &AppLibraries) -> Result<(), String> {
-        #[cfg(exact_app_http)]
+        #[cfg(any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh,
+            exact_app_sockets
+        ))]
         {
+            #[cfg(exact_app_http)]
             let http = self.http.clone();
+            #[cfg(exact_app_sockets)]
+            let sockets_cell = self.sockets.clone();
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            #[cfg_attr(not(any(test, exact_app_packages)), allow(unused_mut))]
+            let mut config = self.services.get().cloned().unwrap_or_default();
+            #[cfg(any(test, exact_app_packages))]
+            if config.packages.is_none() {
+                let weak_wake = Arc::downgrade(&self._wake);
+                let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    if let Some(wake) = weak_wake.upgrade() {
+                        wake.post(false);
+                    }
+                });
+                config.packages = Some((self.packages_mailbox.clone(), wake));
+            }
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            let staged_targets: Arc<
+                std::sync::Mutex<Vec<exact_library_session::Replies>>,
+            > = Arc::default();
             self.inner.install(app, &abi::Platform::NONE, |grants| {
-                let http = http.clone();
-                exact_library_session::network::Network::new(
-                    grants,
-                    Arc::new(move || {
-                        let hooks = http.get().ok_or("the host installed no HTTP pool")?;
-                        hooks.open_client()
-                    }),
-                )
-            })
+                #[cfg(exact_app_http)]
+                let (make_http, http_closes) = {
+                    let installed = http.get().cloned();
+                    let file_root = installed
+                        .as_ref()
+                        .and_then(|i| i.data_dir.as_ref().map(|d| d.join("private")));
+                    let transfers = installed.as_ref().and_then(|i| {
+                        let th = i.hooks.transfers?;
+                        let store_dir = i
+                            .data_dir
+                            .as_ref()
+                            .map(|d| d.join("exact-transfers").to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        crate::library_http::AppleTransferBackend::open(th, "", &store_dir)
+                            .ok()
+                            .map(|b| b as Arc<dyn exact_service_http::BackgroundTransferBackend>)
+                    });
+                    let http_cell = http.clone();
+                    exact_library_session::network::Network::new_with_options(
+                        grants,
+                        Arc::new(move || {
+                            let inst = http_cell.get().ok_or("the host installed no HTTP pool")?;
+                            inst.hooks.open_client()
+                        }),
+                        file_root,
+                        transfers,
+                    )?
+                };
+                #[cfg(not(exact_app_http))]
+                let (make_http, http_closes) = (NoNetwork, ());
+
+                #[cfg(exact_app_sockets)]
+                let grants_owned = grants.to_owned();
+                #[cfg(exact_app_sockets)]
+                let ws_cell = sockets_cell.clone();
+                #[cfg(exact_app_sockets)]
+                let ws_closes_slot: Arc<
+                    std::sync::Mutex<Option<exact_library_session::sockets::SocketCloses>>,
+                > = Arc::default();
+                #[cfg(exact_app_sockets)]
+                let ws_closes_keep = ws_closes_slot.clone();
+
+                #[cfg(any(
+                    exact_app_timers,
+                    exact_app_life,
+                    exact_app_library_secrets,
+                    exact_app_files,
+                    exact_app_background,
+                    exact_app_packages,
+                    exact_app_platform,
+                    exact_app_streams,
+                    exact_app_refresh
+                ))]
+                let prepared =
+                    crate::library_services::PreparedAppleServices::new(grants, &config)?;
+                #[cfg(any(
+                    exact_app_timers,
+                    exact_app_life,
+                    exact_app_library_secrets,
+                    exact_app_files,
+                    exact_app_background,
+                    exact_app_packages,
+                    exact_app_platform,
+                    exact_app_streams,
+                    exact_app_refresh
+                ))]
+                let targets = staged_targets.clone();
+
+                let make = move |replies: exact_library_session::Replies| {
+                    #[cfg(any(
+                        exact_app_timers,
+                        exact_app_life,
+                        exact_app_library_secrets,
+                        exact_app_files,
+                        exact_app_background,
+                        exact_app_packages,
+                        exact_app_platform,
+                        exact_app_streams,
+                        exact_app_refresh
+                    ))]
+                    targets
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(replies.clone());
+                    let base = make_http(replies.clone());
+                    #[cfg(any(
+                        exact_app_timers,
+                        exact_app_life,
+                        exact_app_library_secrets,
+                        exact_app_files,
+                        exact_app_background,
+                        exact_app_packages,
+                        exact_app_platform,
+                        exact_app_streams,
+                        exact_app_refresh
+                    ))]
+                    let mut bundle = prepared.compose(base, replies.clone());
+                    #[cfg(not(any(
+                        exact_app_timers,
+                        exact_app_life,
+                        exact_app_library_secrets,
+                        exact_app_files,
+                        exact_app_background,
+                        exact_app_packages,
+                        exact_app_platform,
+                        exact_app_streams,
+                        exact_app_refresh
+                    )))]
+                    let mut bundle =
+                        exact_library_session::services::ServiceBundle::new(base, replies.clone());
+
+                    #[cfg(exact_app_sockets)]
+                    {
+                        let ws_cell = ws_cell.clone();
+                        let (ws_backend, ws_closes) =
+                            exact_library_session::sockets::SocketsBackend::new(
+                                &grants_owned,
+                                Arc::new(move || {
+                                    let hooks = ws_cell
+                                        .get()
+                                        .ok_or("the host installed no WebSocket pool")?;
+                                    crate::library_sockets::open_client(*hooks)
+                                }),
+                                replies,
+                            )
+                            .expect("valid Apple net.websocket grants");
+                        *ws_closes_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(ws_closes);
+                        bundle = bundle.with_sockets(ws_backend);
+                    }
+                    bundle
+                };
+
+                #[cfg(exact_app_sockets)]
+                let closes = (http_closes, ws_closes_keep);
+                #[cfg(not(exact_app_sockets))]
+                let closes = http_closes;
+                Ok((make, closes))
+            })?;
+
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            {
+                let new_targets =
+                    std::mem::take(&mut *staged_targets.lock().unwrap_or_else(|e| e.into_inner()));
+                *self.life_targets.lock().unwrap_or_else(|e| e.into_inner()) = new_targets;
+            }
+            Ok(())
         }
-        #[cfg(not(exact_app_http))]
+        #[cfg(not(any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh,
+            exact_app_sockets
+        )))]
         {
-            self.inner
-                .install(app, &abi::Platform::NONE, |_| Ok((NoNetwork, ())))
+            #[cfg(exact_app_http)]
+            {
+                let http = self.http.clone();
+                self.inner.install(app, &abi::Platform::NONE, |grants| {
+                    let installed = http.get().cloned();
+                    let file_root = installed
+                        .as_ref()
+                        .and_then(|i| i.data_dir.as_ref().map(|d| d.join("private")));
+                    let transfers = installed.as_ref().and_then(|i| {
+                        let th = i.hooks.transfers?;
+                        let store_dir = i
+                            .data_dir
+                            .as_ref()
+                            .map(|d| d.join("exact-transfers").to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        crate::library_http::AppleTransferBackend::open(th, "", &store_dir)
+                            .ok()
+                            .map(|b| b as Arc<dyn exact_service_http::BackgroundTransferBackend>)
+                    });
+                    let http = http.clone();
+                    exact_library_session::network::Network::new_with_options(
+                        grants,
+                        Arc::new(move || {
+                            let inst = http.get().ok_or("the host installed no HTTP pool")?;
+                            inst.hooks.open_client()
+                        }),
+                        file_root,
+                        transfers,
+                    )
+                })
+            }
+            #[cfg(not(exact_app_http))]
+            {
+                self.inner
+                    .install(app, &abi::Platform::NONE, |_| Ok((NoNetwork, ())))
+            }
         }
     }
 
     #[cfg(exact_app_http)]
-    pub fn send_with(&self, hooks: crate::library_http::Hooks) {
-        let _ = self.http.set(hooks);
+    pub fn send_with(
+        &self,
+        hooks: crate::library_http::Hooks,
+        data_dir: Option<String>,
+        _caches_dir: Option<String>,
+    ) {
+        let _ = self.http.set(AppleHttpInstall {
+            hooks,
+            data_dir: data_dir.map(std::path::PathBuf::from),
+        });
+    }
+
+    #[cfg(exact_app_sockets)]
+    pub fn sockets_with(&self, hooks: crate::library_sockets::ExactLibrarySocketsHooks) {
+        let _ = self.sockets.set(hooks);
+    }
+
+    #[cfg(any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
+    pub fn install_services(
+        &self,
+        config: crate::library_services::AppleServiceConfig,
+    ) -> crate::library_services::bridge::LifePusher {
+        let _ = self.services.set(config);
+        crate::library_services::bridge::LifePusher::new(self.life_targets.clone())
+    }
+
+    /// Clears shared lifecycle delivery targets when the owning session closes.
+    pub fn clear_life_targets(&self) {
+        #[cfg(any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh
+        ))]
+        self.life_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    #[cfg(any(test, exact_app_packages))]
+    pub fn take_package_requests(&self) -> Vec<crate::library_services::CompiledPackageRequest> {
+        std::mem::take(
+            &mut *self
+                .packages_mailbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    #[cfg(any(test, exact_app_streams))]
+    pub fn drain_streams(
+        &mut self,
+        flush_latest: bool,
+        visit: impl FnMut(exact_library_session::StreamNotice<'_, Ticket>),
+    ) {
+        self.inner.drain_streams(flush_latest, visit);
+    }
+
+    #[cfg(any(test, exact_app_streams))]
+    pub fn has_pending_latest_streams(&self) -> bool {
+        self.inner.has_pending_latest_streams()
+    }
+
+    #[cfg(any(test, exact_app_refresh))]
+    pub fn take_refreshes(&mut self) -> Vec<String> {
+        self.inner.take_refreshes()
     }
 
     /// Asks the libraries for the calls that are theirs, and leaves the others in `calls`.
@@ -108,12 +521,10 @@ impl Libraries {
         self.inner.take(calls, |cap| Interim::info(cap).ticket);
     }
 
-    /// The answers that came since the last time, without those that the session dropped.
     pub fn answers(&mut self) -> Answers {
         self.inner.answers()
     }
 
-    /// Drops the calls that `live` refuses, which also stops their requests.
     pub fn retain(&mut self, live: impl Fn(&Ticket) -> bool) {
         self.inner.retain(live);
     }
@@ -123,8 +534,6 @@ impl Libraries {
         self.account = account.map(str::to_owned);
     }
 
-    /// Closes open libraries (stopping their requests and failing waiting calls) whenever the
-    /// session's auth fence or navigation epoch advances, or the signed-in account changes.
     pub fn sync_account(&mut self, epoch: u64, account: Option<&str>, fenced: bool) {
         let changed = fenced || epoch != self.epoch || self.account.as_deref() != account;
         self.epoch = epoch;

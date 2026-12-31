@@ -166,6 +166,7 @@ fn the_answer_to_a_selection_runs_its_action_with_the_range() {
         r#"component App
   state log = ""
   state last = 2
+  state side = "invalid"
   action selected(ticket: number, outcome: string, start: number, end: number)
     log = `${log}${ticket} ${outcome} ${start} ${end}, `
   action pick
@@ -173,6 +174,10 @@ fn the_answer_to_a_selection_runs_its_action_with_the_range() {
     setSelectionRange("draft", 0, 1)
     setSelectionRange("nowhere", 1, 2, then=selected(9))
     setSelectionRange("draft", 0 / 0, 2, then=selected(10))
+    setSelectionRange("draft", last, last, affinity="upstream")
+    setSelectionRange("draft", last, last, affinity="downstream")
+    setSelectionRange("draft", 1, last, affinity="upstream", then=selected(11))
+    setSelectionRange("draft", last, last, affinity=side, then=selected(12))
     last = 3
   task loaded mount
     after(10, pick)
@@ -189,13 +194,22 @@ fn the_answer_to_a_selection_runs_its_action_with_the_range() {
     assert_eq!(host.acknowledge(ack), Verdict::Accepted);
     assert_eq!(host.clock_due(Some(10.)), Some(Verdict::Accepted));
     let commands = host.take_host_commands();
-    let [HostCommand::TextRange(field, first), HostCommand::TextRange(_, plain), HostCommand::TextRange(0, missing), HostCommand::TextRange(0, invalid)] =
+    use HostCommand::TextRange;
+    let [TextRange(field, first), TextRange(_, plain), TextRange(0, missing), TextRange(0, invalid), TextRange(a, upper), TextRange(b, lower), TextRange(0, unequal), TextRange(0, unknown)] =
         &commands[..]
     else {
         panic!("wrong commands: {commands:?}");
     };
     assert_eq!((first.offsets, first.revision), ([1, 2], h.revision));
     assert_eq!(plain.ticket, 0);
+    assert_eq!(
+        (a, upper.offsets, upper.mode),
+        (field, [2, 2], RangeMode::Upstream)
+    );
+    assert_eq!(
+        (b, lower.offsets, lower.mode),
+        (field, [2, 2], RangeMode::Downstream)
+    );
     let mut answer = |ticket: u32, outcome: &str| {
         host.post(Event::Native {
             target: exact_scene::Target::new(h.revision, *field, 1),
@@ -213,6 +227,8 @@ fn the_answer_to_a_selection_runs_its_action_with_the_range() {
         (first.ticket, "selected 1 2", "2 selected 1 2, "),
         (missing.ticket, "unavailable", "9 unavailable -1 -1, "),
         (invalid.ticket, "composing", "10 composing -1 -1, "),
+        (unequal.ticket, "unavailable", "11 unavailable -1 -1, "),
+        (unknown.ticket, "unavailable", "12 unavailable -1 -1, "),
     ] {
         assert_eq!(answer(ticket, "caret").0, Verdict::AppRefused);
         log += line;

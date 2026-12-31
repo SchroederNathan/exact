@@ -60,7 +60,8 @@ internal object VideoPlaybackTest {
             scene.roots = intArrayOf(1)
             host.sync()
             val shown = layout.getChildAt(0)
-            val view = (if (shown is FrameLayout) shown.getChildAt(0) else shown) as TextureView
+            val view = (if (shown is FrameLayout) shown.getChildAt(0) else shown) as? TextureView
+                ?: error("the video has no view")
             val place = view.layoutParams as FrameLayout.LayoutParams
             check(place.gravity == (Gravity.LEFT or Gravity.TOP)) { "a right-to-left window mirrors the video's place" }
             view.surfaceTextureListener.onSurfaceTextureAvailable(SurfaceTexture(), 100, 100)
@@ -128,6 +129,89 @@ internal object VideoPlaybackTest {
         }
     }
 
+    /** A video on a page whose last box covers all of it while [covered]. */
+    private class Boxed(flags: Int, covered: Boolean) {
+        val page = SceneNode(2).apply {
+            width = 100f
+            height = 100f
+        }
+        val clip = Clip {
+            scene.nodes[2] = page
+            scene.nodes[3] = SceneNode(3).apply {
+                parentId = 2
+                width = 100f
+                height = 100f
+                bgColor = -1
+            }
+            scene.nodes.getValue(1).parentId = 2
+            page.children = if (covered) intArrayOf(1, 3) else intArrayOf(1)
+            hear()
+            row(flags or TICKS)
+        }
+
+        fun cover(covered: Boolean) {
+            page.children = if (covered) intArrayOf(1, 3) else intArrayOf(1)
+            clip.host.sync()
+        }
+
+        /** The answer by which the canvas clears the place of the video. */
+        val hole get() = clip.host.isVideoVisible(1)
+        val hasControls get() = clip.scene.videoControls?.invoke(1) != null
+    }
+
+    private fun underABox() {
+        val boxed = Boxed(PLAYING or CONTROLS, covered = true)
+        val clip = boxed.clip
+        val player = clip.player
+        player.prepare()
+        clip.told("volume 1.0,1.0 start", "a video under a box")
+        player.runs(1f)
+        clip.heard.expect("durationchange 60.0, play, playing 0.0", "a video under a box")
+        check(!boxed.hole && !boxed.hasControls) { "a covered video shows" }
+        boxed.page.renderDirty = false
+        val drawn = clip.canvas.invalidateCount
+        boxed.cover(false)
+        check(boxed.hole && boxed.hasControls == ExactVideoControls.ENABLED) { "the video stays hidden" }
+        check(clip.canvas.invalidateCount > drawn) { "the canvas keeps its last picture" }
+        check(boxed.page.renderDirty || !EXACT_NATIVE_VIEWS_ENABLED) { "the page keeps its recording" }
+        if (ExactVideoControls.ENABLED) {
+            ExactVideoControls.latest.onToggleMute()
+            clip.told("volume 0.0,0.0", "Mute in the controls")
+        }
+        boxed.cover(true)
+        check(!boxed.hole && !boxed.hasControls) { "a video shows over its new box" }
+        clip.row(PLAYING or CONTROLS or TICKS, rate = 2f)
+        clip.told("speed 2.0", "a box over a video that plays")
+        check(MediaPlayer.latest === player && !player.released) { "the box takes the player" }
+        clip.scene.nodes.getValue(1).flags = FLAG_COVERED
+        clip.host.sync()
+        check(player.released) { "a video on a covered page keeps its decoder" }
+        clip.host.onDestroy()
+    }
+
+    private fun pausedUnderABox() {
+        val boxed = Boxed(PAUSED, covered = false)
+        val clip = boxed.clip
+        clip.player.prepare()
+        clip.player.position = 3_000
+        boxed.cover(true)
+        check(clip.player.released) { "a paused video under a box keeps its decoder" }
+        clip.row(PLAYING or TICKS)
+        clip.show()
+        clip.player.prepare()
+        clip.told("volume 1.0,1.0 seek 3000 closest start", "Play under the box")
+        clip.host.onDestroy()
+
+        if (!ExactVideoControls.ENABLED) return
+        val chosen = Boxed(PLAYING or CONTROLS, covered = false)
+        chosen.clip.player.prepare()
+        ExactVideoControls.latest.onTogglePlayPause()
+        chosen.cover(true)
+        chosen.cover(true)
+        check(chosen.clip.player.released && chosen.clip.layout.childCount == 1) { "Pause in the controls ends with the box" }
+        chosen.clip.host.onDestroy()
+    }
+
     /** A video with every handler, and its player ready. */
     private fun heardClip(flags: Int) = Clip {
         hear()
@@ -168,6 +252,8 @@ internal object VideoPlaybackTest {
         fastSeeksWithoutAPlayer()
         fromTheAppsFolders()
         insideAList()
+        underABox()
+        pausedUnderABox()
         events()
         eventsOfALoop()
         eventsOfABrokenSource()

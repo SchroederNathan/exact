@@ -15,6 +15,22 @@ pub use fonts::{BundledFaceSpec, Fonts, StackMember};
 pub use shaper::CoreTextShaper;
 pub use typesetter::CoreTextTypesetter;
 
+/// Where the platform's dictionary divides a word of a language, in bytes. An empty tag is the
+/// device's language.
+pub fn hyphens(word: &str, language: &str) -> Vec<usize> {
+    let locale = match language {
+        "" => ffi::CfLocale::current(),
+        tag => ffi::CfLocale::new(&ffi::CfString::of(tag)),
+    };
+    let Some(locale) = locale else {
+        return vec![];
+    };
+    let utf16 = ffi::Utf16::new(word);
+    let places = ffi::divisions(&ffi::CfString::new(&utf16.units), &locale);
+    let bytes = |at: &isize| utf16.byte(*at);
+    places.iter().rev().map(bytes).collect()
+}
+
 pub(crate) type FastBuildHasher =
     std::hash::BuildHasherDefault<exact_layout::no_std_collections::DefaultHasher>;
 pub(crate) type FastHashMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;

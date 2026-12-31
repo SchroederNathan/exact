@@ -512,7 +512,7 @@ impl Lowerer<'_> {
         let shared_subj: Option<DerivesId> = if outcome.is_none()
             && !matches!(subject, Expr::Ident(..))
         {
-            let (code, ty) = self.typed_code(subject, scope, locals)?;
+            let (code, ty) = self.sharing_general(|l| l.typed_code(subject, scope, locals))?;
             let (_, row) =
                 self.push_unsettled_derive("__match_subj".into(), &ty, code, arm, subject.span())?;
             Some(row)
@@ -751,7 +751,7 @@ impl Lowerer<'_> {
             // without adding a dead derive row to the plan (`P9`).
             let _ = self.typed_code(value, scope, locals)?;
         } else {
-            let (code, ty) = self.typed_code(value, scope, locals)?;
+            let (code, ty) = self.sharing_general(|l| l.typed_code(value, scope, locals))?;
             let (d_idx, _) =
                 self.push_unsettled_derive(format!("__let_{name}"), &ty, code, arm, span)?;
             inner.push(vec![(name.to_owned(), Ref::Derive(d_idx), ty)]);
@@ -812,6 +812,8 @@ impl Lowerer<'_> {
                     true
                 } else if TEXT_CONTROL_INHERITED.contains(&attr.name.as_str()) {
                     is_text_or_control
+                } else if crate::drawn::CAPTION.contains(&attr.name.as_str()) {
+                    tag == "text" && parent_tag == Some("button")
                 } else {
                     false
                 };

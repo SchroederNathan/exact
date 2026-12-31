@@ -301,7 +301,7 @@ pub(super) struct PaneStyleState {
 /// Whether a binding of `navigationSplit` can ask for the width of a column.
 pub(super) fn asks_width(plan: &Plan) -> bool {
     use crate::sites::BindingKey;
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         let value = || crate::native_tables::literal_string(plan, b.expr);
         b.is_prop(crate::vocab::PropId::NavigationSplit)
             && !matches!(value(), Some("none" | "placeholder"))

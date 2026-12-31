@@ -121,6 +121,23 @@ extension ExactMacAppDelegate {
     beside(2)
     expect(window.toolbar!.items[0] === button, "the page replaced the button of the sidebar")
     expect(main.items[2].rawValue == "exact.nav.back", "\(main.items)")
+    expect(owner.toolbarDefaultItemIdentifiers(toolbar) == main.items, "incomplete default set")
+    toolbar.runCustomizationPalette(nil)
+    expect(toolbar.customizationPaletteIsRunning, "no palette")
+    guard let palette = NSApp.windows.first(where: { $0.sheetParent === window }) else {
+      fatalError("no palette window")
+    }
+    func done(_ view: NSView) -> NSButton? {
+      if let button = view as? NSButton, button.title == "Done" { return button }
+      return view.subviews.lazy.compactMap(done).first
+    }
+    palette.contentView.flatMap(done)?.performClick(nil)
+    let deadline = Date().addingTimeInterval(10)
+    while toolbar.customizationPaletteIsRunning, Date() < deadline {
+      _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
+    expect(!toolbar.customizationPaletteIsRunning, "the palette stayed open")
+    beside(2)
     _ = main.buttons()[1].view.accessibilityPerformPress()
     expect(main.shows("library"), "Back does nothing")
     beside(1)

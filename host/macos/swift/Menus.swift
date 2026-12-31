@@ -170,6 +170,7 @@ struct MacProjectedMenuItem: Equatable {
   let checked: Bool
   let startsSection: Bool
   let toolTip: String?
+  var physical = false
   var inDock = false
   var inSearch = false
   var inStatusBar: Bool { menuTitle == nil && !inDock && !inSearch }
@@ -178,7 +179,8 @@ struct MacProjectedMenuItem: Equatable {
   func sameCommand(as other: Self) -> Bool {
     nodeId == other.nodeId && generation == other.generation
       && menuTitle == other.menuTitle && startsSection == other.startsSection
-      && chord == other.chord && isDefaultSettings == other.isDefaultSettings
+      && physical == other.physical && chord == other.chord
+      && isDefaultSettings == other.isDefaultSettings
   }
 }
 
@@ -236,7 +238,7 @@ final class MacMainMenuController: NSObject {
     if activeHost !== menuHost {
       activeHost?.removeProjectedMenusFromMainMenu()
       activeHost = menuHost
-      menuHost.offerSidebarKey(main)
+      menuHost.offerStandardKeys(main)
       activateMacDock(self, menuHost)
     }
     menuHost.syncMountedProjection()
@@ -412,7 +414,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   @MainActor private func installProjectionOnMainMenu() {
     guard let mainMenu = NSApp?.mainMenu else { return }
     removeProjectedMenusFromMainMenu()
-    offerSidebarKey(mainMenu)
+    offerStandardKeys(mainMenu)
     guard !projectedItems.isEmpty else {
       if macMenuSubmenus { updateShortcutIndex(currentCommands) }
       return
@@ -462,6 +464,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
         let item = NSMenuItem(
           title: entry.title, action: #selector(handleProjectedMenuItem(_:)),
           keyEquivalent: "")
+        if entry.physical { item.allowsAutomaticKeyEquivalentMirroring = false }
         item.keyEquivalentModifierMask = entry.chord?.modifiers ?? []
         item.target = self
         item.tag = Int(entry.nodeId)
@@ -493,7 +496,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   @MainActor func refreshMenuKeys() {
     guard let main = NSApp.mainMenu else { return }
     removeMenuKeys()
-    offerSidebarKey(main)
+    offerStandardKeys(main)
     installMenuKeys(main)
   }
 
@@ -524,11 +527,17 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     syncEditorKeys(refresh: true)
   }
 
-  // A command of the app takes the sidebar's shortcut also when it has no menu item.
-  @MainActor func offerSidebarKey(_ mainMenu: NSMenu) {
-    guard let item = macSidebarItem(mainMenu) else { return }
-    keyItems[.sidebar] = KeyItems(standard: item)
-    syncKey(.sidebar)
+  // A shortcut can belong to a command with no menu item.
+  @MainActor func offerStandardKeys(_ mainMenu: NSMenu) {
+    if let item = macSidebarItem(mainMenu) {
+      keyItems[.sidebar] = KeyItems(standard: item)
+      syncKey(.sidebar)
+    }
+    if let item = macCollectionBackItem() {
+      let back = MacKeyChord(key: "[", modifiers: .command)
+      keyItems[back] = KeyItems(standard: item)
+      syncKey(back)
+    }
   }
 
   // The menus stay in the bar while the app is inactive and the window is not key.
@@ -966,11 +975,10 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       return false
     }
     if item.action == #selector(handleProjectedMenuItem(_:)) {
-      guard item.isEnabled, let main = NSApp.mainMenu,
+      guard macListAllows(self, snapshot, id, item), let main = NSApp.mainMenu,
         item.menu?.supermenu === main || macSubmenuAttached(item, host, snapshot, main),
         host.hasCommandLayout(node, in: snapshot)
       else { return false }
-      guard macListAllows(self, snapshot, id) else { return false }
     }
     return (node.flags & SceneFlag.disabled) == 0 && reachable(node, snapshot)
       && snapshotEffectRow(snapshot, id)?.interactive != 0

@@ -1,3 +1,4 @@
+import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {fixtureReady} from './browser.mjs';
 import {expect, test} from 'bun:test';
 
@@ -641,6 +642,43 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       ${body}
     })()`));
     const exactRow = 'width:24ch;height:100px;font:16px/20px monospace;padding:0;border:0;scrollbar-width:none;overflow-wrap:anywhere';
+    for (const engine of ['chromium', 'firefox', 'webkit']) {
+      test(`${mode} ${engine} a bordered textarea keeps the active end in view`, async () => {
+        const {html} = await publish(mode, source);
+        const host = await suiteBrowser(engine);
+        try {
+          const p = await host.newPage();
+          await p.setContent(html);
+          const results = await p.locator('#entry').evaluate(async (field, style) => {
+            const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            const resize = async (box, width) => {
+              field.style.cssText = style + box;
+              field.focus();
+              const end = field.value.length;
+              field.setSelectionRange(end - 2, end, 'backward');
+              field.scrollTop = field.scrollHeight;
+              await frame();
+              field.style.width = width;
+              await frame();
+              const gap = field.scrollHeight - field.clientHeight - field.scrollTop;
+              field.blur();
+              return [gap, field.selectionStart, field.selectionEnd, field.selectionDirection];
+            };
+            return [
+              await resize(';box-sizing:content-box;border:1px solid', '16ch'),
+              // Missing the right border would leave room for the last letter.
+              await resize(';box-sizing:border-box;border:1px solid;border-right-width:12px;width:calc(24ch + 13px)', 'calc(23ch + 13px)'),
+            ];
+          }, exactRow);
+          for (const result of results) {
+            expect(result.slice(1)).toEqual([text.length - 2, text.length, 'backward']);
+            expect(result[0]).toBeLessThanOrEqual(4);
+          }
+        } finally {
+          await host.close();
+        }
+      });
+    }
     test(`${mode} a textarea measures through the active line and skips later paragraphs`, async () => {
       const {copies, gap, away} = await resizeProbe(`
         const copies = [];
@@ -667,11 +705,15 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         await frame();
         entry.style.width = '16ch';
         await frame();
-        return {copies, gap:entry.scrollHeight - entry.scrollTop - entry.clientHeight, away};
+        const gap = entry.scrollHeight - entry.scrollTop - entry.clientHeight;
+        entry.setSelectionRange(entry.value.length - 2, entry.value.length, 'backward');
+        entry.style.width = '24ch';
+        await frame();
+        return {copies, gap, away};
       `);
-      // At the end only the marker is needed, even when the field must scroll.
+      // At the end only the marker is needed. Inside "end", copy those three letters too.
       const throughLine = 9 * row.length + 1;
-      expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1]});
+      expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1, 4, 4]});
     });
     test(`${mode} a resize checks whether an edit moved the end offscreen without a scroll`, async () => {
       const {gap, moved} = await resizeProbe(`
@@ -703,7 +745,12 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       document.head.append(sheet);
       const kept = {};
       // With an exact fit, rounding the content width down wraps each preceding row twice.
-      for (const [name, box] of [['content', 'box-sizing:content-box'], ['padded', 'box-sizing:border-box;width:calc(24ch + 10px);padding:4px']]) {
+      for (const [name, box] of [
+        ['content', 'box-sizing:content-box'],
+        ['padded', 'box-sizing:border-box;width:calc(24ch + 10px);padding:4px'],
+        ['track', 'box-sizing:border-box;width:calc(24ch + 17px);scrollbar-width:auto'],
+      ]) {
+        entry.className = name === 'track' ? 'bar' : '';
         entry.style.cssText = '${exactRow};border:1px solid;' + box;
         entry.setSelectionRange(${caret}, entry.value.length, 'backward');
         entry.scrollTop = 120;
@@ -720,25 +767,26 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         // A row fits exactly without the edge and wraps with it.
         entry.style.cssText = 'box-sizing:border-box;width:24ch;height:100px;font:16px/20px monospace;padding:0;overflow-wrap:anywhere;' + edge;
         entry.focus();
-        entry.setSelectionRange(${text.length - 1}, ${text.length - 1});
+        // Keep one more paragraph below the caret so it is measured from the top.
+        entry.setSelectionRange(${text.length - 5}, ${text.length - 5});
         entry.scrollTop = entry.scrollHeight;
         await frame();
         const taken = entry.offsetWidth - entry.clientWidth;
         entry.style.width = '12ch';
         await frame();
-        kept[name] = [taken, entry.scrollHeight - entry.scrollTop - entry.clientHeight <= 4];
+        kept[name] = [taken, entry.scrollHeight - entry.scrollTop - entry.clientHeight <= 24];
         entry.blur();
       }
       return kept;
     })()`), seed && {seed});
     test(`${mode} a resized textarea keeps the caret beside a border or a scrollbar`, async () => {
-      expect(await keepsEdges()).toEqual({content:['backward', true], padded:['backward', true],
+      expect(await keepsEdges()).toEqual({content:['backward', true], padded:['backward', true], track:['backward', true],
         hairline:[0, true], scrollbar:[15, true]});
     });
     for (const [name, part, change, lost] of [
-      ['fractional width beside a border', 'const sameBox=', 'const sameBox=!border&&', ['content', 'padded']],
-      ['border', 'sameBox&&border', 'false', ['hairline']],
-      ['scrollbar', 'Math.abs(n.offsetWidth-width-border)<1', 'true', ['scrollbar']],
+      ['fraction of the width', 'px(s.width)', 'parseInt(s.width)', ['content', 'padded', 'track', 'hairline']],
+      ['border', '-px(s.borderLeftWidth)-px(s.borderRightWidth)', '0', ['hairline']],
+      ['scrollbar', 'Math.round(inner-width)', '0', ['scrollbar']],
     ]) test(`${mode} seed: a copy that ignores the ${name}`, async () => {
       const kept = await keepsEdges(patch(part, change));
       expect(Object.keys(kept).filter(key => !kept[key][1])).toEqual(lost);

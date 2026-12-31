@@ -116,6 +116,7 @@ impl Driver {
         let package = Package {
             schema,
             open: Box::new(move || service(entered, held)),
+            library: None,
         };
         let grants = SessionGrants::default();
         let mut services =
@@ -427,7 +428,10 @@ export function __exactLocalPump() {
 
     let mut d = open();
     assert_eq!(d.asked("leave").unwrap(), "saw 1");
-    assert_eq!([next(&d), next(&d)], ["1", "closed"]);
+    // The reader can take the value and close the stream before `send` returns to the counter.
+    let mut said = [next(&d), next(&d)];
+    said.sort();
+    assert_eq!(said, ["1", "closed"]);
 
     // The function waits for a second number when the page no longer wants its answer.
     let mut d = open();
@@ -435,4 +439,246 @@ export function __exactLocalPump() {
     assert_eq!(next(&d), "1");
     d.services.cancel(1);
     assert_eq!(next(&d), "closed");
+}
+
+/// The function goes on only when the page has its last value, and stops with its resource.
+#[test]
+fn a_page_shows_each_value_while_app_ts_reads_a_stream() {
+    const MODULE: &str = "module:\n  stream counts(room: string): number lossless(8)\n";
+    const PAGE: &str = r#"component App:
+  state room = "birds"
+  resource total = totals(room) as shape number else empty()
+  action move:
+    room = "trees"
+  view:
+    column:
+      button "Move" press=move testId="move"
+      text `${total}` testId="total"
+      text (failed(total) ? "failed" : "well") testId="state"
+"#;
+    const IMPORT: &str = r#"import { counts } from "local/meter";
+export async function* totals(room: string) {
+  let total = 0;
+  for await (const count of counts({ room })) yield total += count;
+}
+"#;
+    const BUNDLE: &str = r#"
+const pending = new Map();
+function ask(op, text) {
+    let id;
+    const reply = new Promise((done) => pending.set(id = String(__exact_turn_host(op, text)), done));
+    return [id, reply];
+}
+export async function* totals(room) {
+    let [stream, reply] = ask("@stream local/meter#counts", JSON.stringify({ room }));
+    for (let total = 0; ; reply = ask("@next", stream)[1]) {
+        const counts = await reply;
+        if (!counts.length) return;
+        for (const count of counts) {
+            if (count < 0) throw new Error("below zero");
+            yield total += count;
+        }
+    }
+}
+export function __exactLocalPump() {
+    const text = __exact_turn_host("poll", "");
+    if (!text) return false;
+    const [, id, body] = /^(\d+):.(.*)$/.exec(text);
+    pending.get(id)(JSON.parse(body));
+    return true;
+}
+"#;
+    struct Counts(mpsc::Sender<(String, Sender<Json>)>);
+    impl Service for Counts {
+        fn invoke(&mut self, ctx: &Context, _: &str, args: &Fields) -> Result<Json, String> {
+            let room = args["room"].as_str().unwrap().to_owned();
+            self.0.send((room, ctx.sender()?)).unwrap();
+            Ok(Json::Null)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("modules/meter/linux")).unwrap();
+    for (file, text) in [
+        ("modules/meter/linux/lib.rs", "// boundary double"),
+        ("modules/meter/module.contract", MODULE),
+        (
+            "app.json",
+            r#"{"app":{"id":"test.meter","name":"Meter"},"packages":["local/meter"]}"#,
+        ),
+        ("app.contract", PAGE),
+        ("app.ts", IMPORT),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let plan = contract::compile_path(&root.join("app.contract")).unwrap();
+    let (opened, streams) = mpsc::channel();
+    let package = Package {
+        schema: local::load(root, "local/meter", Target::Linux).unwrap(),
+        open: Box::new(move || Box::new(Counts(opened))),
+        library: None,
+    };
+    let grants = SessionGrants::default();
+    let mut services = Services::start(&plan, vec![package], grants, None, Target::Linux).unwrap();
+    let module = exact_js_ibex_compile::compile_module("app.ts", BUNDLE).unwrap();
+    services.run_script(&plan, module.bytes).unwrap();
+    let mut host = crate::Host::<Services, ()>::boot(plan, "/", services, (), (480, 360)).unwrap();
+    let (notify, ready) = mpsc::channel();
+    host.wake_with(Box::new(move || {
+        let _ = notify.send(());
+    }));
+    host.frame().unwrap();
+    let until = |host: &mut crate::Host<Services, ()>, name: &str, shown: &str| {
+        host.settle().unwrap();
+        host.frame().unwrap();
+        while host.text(name).as_deref() != Some(shown) {
+            let woken = ready.recv_timeout(LIMIT);
+            woken.unwrap_or_else(|_| panic!("{name}: {:?}, not {shown}", host.text(name)));
+            host.settle().unwrap();
+            host.frame().unwrap();
+        }
+    };
+    let next = || streams.recv_timeout(LIMIT).unwrap();
+
+    let (room, birds) = next();
+    assert_eq!(room, "birds");
+    for (count, total) in [(3, "3"), (4, "7"), (5, "12")] {
+        birds.send(count.into()).unwrap();
+        until(&mut host, "total", total);
+    }
+    host.press(host.find("move").unwrap()).unwrap();
+    host.settle().unwrap();
+    let (room, trees) = next();
+    assert_eq!(room, "trees");
+    let (told, closed) = mpsc::channel();
+    birds.on_close(move || told.send(()).unwrap());
+    closed.recv_timeout(LIMIT).unwrap();
+    // Each value waits for the page, so none is lost and the last one stays.
+    let sending = std::thread::spawn(move || {
+        for _ in 0..20 {
+            trees.send(1.into()).unwrap();
+        }
+        trees
+    });
+    until(&mut host, "total", "20");
+    let trees = sending.join().unwrap();
+    assert_eq!(host.text("state").as_deref(), Some("well"));
+    trees.send((-1).into()).unwrap();
+    until(&mut host, "state", "failed");
+}
+
+#[cfg(feature = "reminder-clicks")]
+#[test]
+#[ignore = "compiles app.ts with the installed TypeScript tools"]
+fn desktop_reminders_from_app_ts_answer_the_worker_and_open_the_window() {
+    use exact_js_ts_build::{build_with_default_tools, compile_to_ibc, BuildMode, BuildRequest};
+
+    struct Notices(mpsc::Sender<(String, Fields, Opener)>);
+    impl Service for Notices {
+        fn invoke(&mut self, ctx: &Context, name: &str, args: &Fields) -> Result<Json, String> {
+            self.0
+                .send((name.into(), args.clone(), ctx.opener()?))
+                .unwrap();
+            Ok(Json::Null)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let page = r#"component App:
+  mutation result as shape string
+  action call(show: bool):
+    send result = review("42", show)
+  view:
+    column:
+      button "Post" press=call(true)
+      button "Dismiss" press=call(false)
+"#;
+    let package = exact_pkg_notifications::PACKAGE_ID;
+    let script = r#"import { scheduleLocal, cancelLocal } from "PACKAGE";
+export async function review(id: string, show: boolean): Promise<string> {
+  if (show) {
+    await Promise.all([
+      scheduleLocal({ id, title: "First draft" }),
+      scheduleLocal({ id, title: "Review " + id }),
+    ]);
+  } else {
+    await cancelLocal({ id });
+  }
+  return id;
+}
+"#;
+    let manifest = serde_json::json!({
+        "app": {"id":"test.notes", "name":"Notes"},
+        "packages": [package], "grants": ["notifications.deliver"]
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    fs::write(app.join("app.contract"), page).unwrap();
+    fs::write(app.join("app.ts"), script.replace("PACKAGE", package)).unwrap();
+    for (host, target) in [("linux", Target::Linux), ("windows", Target::Windows)] {
+        let compiled =
+            contract::compile_path_ported_for_target(&app.join("app.contract"), host).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+            panic!()
+        };
+        let bundle = build_with_default_tools(&BuildRequest {
+            app_dir: app,
+            entry_file: "app.ts",
+            contract_dts: &contract::typescript(&plan).unwrap(),
+            expected_sources: &["review".into()],
+            dep_root: None,
+            grants: Default::default(),
+            mode: BuildMode::Release,
+        })
+        .unwrap();
+        let id = local::provider_ids(&plan).next().unwrap();
+        let mut schema =
+            local::reminder_provider(&plan, id, exact_pkg_notifications::schema()).unwrap();
+        local::finish_selection(id, &mut schema).unwrap();
+        let (send, notices) = mpsc::channel();
+        let package = Package::linked(&serde_json::to_vec(&schema).unwrap(), move || {
+            Box::new(Notices(send))
+        })
+        .unwrap();
+        let mut grants = SessionGrants::default();
+        grants.allow_capability("notifications.deliver");
+        let mut services =
+            Services::start(&plan, vec![package], grants, Some(app), target).unwrap();
+        services
+            .run_script(&plan, compile_to_ibc(&bundle).unwrap())
+            .unwrap();
+        let mail = Arc::new(Mailbox::default());
+        let (notify, ready) = mpsc::channel();
+        mail.wake_with(Box::new(move || notify.send(()).unwrap()));
+        for (key, op) in [(1, local::SCHEDULE), (2, local::CANCEL)] {
+            services.call(
+                "review",
+                &[Value::str("42"), Value::Bool(key == 1)],
+                Answer::to(key, mail.clone()),
+            );
+            ready.recv_timeout(LIMIT).unwrap();
+            let Some(Mail::Called(k, reply)) = mail.take(true).pop() else {
+                panic!()
+            };
+            assert_eq!(k, key);
+            assert_eq!(
+                Value::from_bytes(&reply.unwrap()).unwrap(),
+                Value::str("42")
+            );
+            let (name, args, opener) = notices.try_recv().unwrap();
+            assert_eq!(name, op);
+            assert!(notices.try_recv().is_err());
+            assert_eq!(args["id"], "42");
+            if key == 1 {
+                assert_eq!(args["title"], "Review 42");
+                opener.open(None);
+                assert!(
+                    matches!(&mail.take(true)[..], [Mail::Reminder(None)]),
+                    "{host}"
+                );
+                ready.recv_timeout(LIMIT).unwrap();
+            }
+        }
+    }
 }

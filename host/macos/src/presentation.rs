@@ -140,15 +140,13 @@ impl PresentedApp {
             selected.no_std = false;
             selected.styled_measure = true;
             selected.captured = None;
+            selected.archive_plan.account_windows = selected.multi_window;
             selected.archive_plan.piece = if let Some(account) = &self.account {
                 // The account door owns the carrier and supplies exactTime.
                 let mut account = account.clone();
                 account.windows = selected.multi_window;
-                selected.archive_plan.account_windows = account.windows;
                 selected.account = Some(account);
                 selected.transport = false;
-                selected.archive_plan.wall_clock = false;
-                selected.archive_plan.localized = self.plan.locale.is_some();
                 "account-origin".into()
             } else {
                 "origin".into()
@@ -181,6 +179,9 @@ impl PresentedApp {
         let write = |name: &str, bytes: &[u8]| {
             fs::write(dir.join(name), bytes).map_err(|e| format!("write {name}: {e}"))
         };
+        if let Some(now) = self.map.preview_launch().and_then(|sample| sample.now) {
+            write("preview.now", now.to_string().as_bytes())?;
+        }
         match &self.origin_envelope {
             Some(envelope) => write("origin.plan", envelope)?,
             None => write("plan.bin", &self.plan_bytes)?,

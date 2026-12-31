@@ -3,7 +3,7 @@ import AppKit
 extension MacGlyphTextView {
   /// Whether `term` is in sight here and its definition shows. Nil if this text does not have it.
   func define(_ term: String) -> Bool? {
-    guard let session = host?.session, let found = macTermRange(sourceText, term),
+    guard let found = macTermRange(sourceText, term),
       let range = Range(found, in: sourceText)
     else { return nil }
     let start = sourceText.utf8.distance(from: sourceText.startIndex, to: range.lowerBound)
@@ -12,7 +12,7 @@ extension MacGlyphTextView {
       let run = line.runs.first {
         zip($0.sourceStarts, $0.sourceEnds).contains { $0 <= start && start < $1 }
       }
-      guard let run, let face = macTier2FontRef(session, run.faceIndex, run.sizeBits) else {
+      guard let run, let face = font(run.faceIndex, run.sizeBits) else {
         continue
       }
       var left = CGFloat.infinity

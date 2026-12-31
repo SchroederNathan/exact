@@ -566,7 +566,7 @@ fn a_platform_colour_is_a_plan_literal_never_data() {
     named = v
   view
     column
-      text "a" testId="chosen" color=(on ? "-exact-platform-color(ios lintTestOnColor, #010203)" : "-exact-platform-color(ios lintTestOffColor, #040506)")
+      text "a" testId="chosen" color=(on ? "-exact-platform-color(ios systemPinkColor, #010203)" : "-exact-platform-color(ios systemMintColor, #040506)")
       text "b" testId="named" color=named
 "##;
     let mut live = Live::new(contract::compile(source).unwrap(), |id, _| {
@@ -581,12 +581,12 @@ fn a_platform_colour_is_a_plan_literal_never_data() {
     };
     assert_eq!(
         platform(color(&live, "chosen")).as_deref(),
-        Some("lintTestOffColor")
+        Some("systemMintColor")
     );
     live.runner.act("toggle", vec![]).unwrap();
     assert_eq!(
         platform(color(&live, "chosen")).as_deref(),
-        Some("lintTestOnColor")
+        Some("systemPinkColor")
     );
     let data = Value::str("-exact-platform-color(ios lintTestDataColor, #070809)");
     live.runner.act("name", vec![data.clone()]).unwrap();

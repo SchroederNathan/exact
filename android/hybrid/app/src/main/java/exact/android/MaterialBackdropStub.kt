@@ -16,6 +16,7 @@ internal fun SceneNode.resetBackdrop(stamp: Long) {}
 internal fun SceneState.readBackdrops(buf: ByteBuffer) {}
 internal fun BackdropCanvas.observeMaterialBackdrop(view: View, scene: SceneState) {}
 internal fun BackdropCanvas.takeCoverageChange() = false
+internal fun BackdropCanvas.addBlurred(view: ExactCanvasView, to: MutableSet<Int>) {}
 internal fun BackdropCanvas.drawBackdrop(
     canvas: Canvas, node: SceneNode, density: Float, width: Float, height: Float, path: Path?,
 ) = false

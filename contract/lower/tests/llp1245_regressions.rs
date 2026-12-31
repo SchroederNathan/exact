@@ -1308,15 +1308,17 @@ fn a_selection_names_an_action_that_takes_its_outcome_and_range() {
             "{args} with {params}: {errors:?}"
         );
     }
-    for args in [
-        r#", then="picked""#,
-        r#", then=picked, "backward""#,
-        ", done=picked",
+    for (args, hint) in [
+        (r#", affinity="upstream""#, "equal offsets"),
+        (r#", then="picked""#, "then"),
+        (r#", then=picked, "backward""#, "then"),
+        (", done=picked", "affinity"),
     ] {
         let file = contract_syntax::parse(&source(args, result)).unwrap();
         let checked = contract_types::check(&file, contract_lower::tags::style);
         let error = checked.err().expect(args);
         assert_eq!(error.id, "type-set-selection-range", "{args}: {error}");
+        assert!(error.message.contains(hint), "{args}: {error}");
     }
 }
 

@@ -1191,6 +1191,8 @@ impl Session {
             &self.snapshot,
             if whole { None } else { _rev },
             node_entries,
+            #[cfg(any(test, exact_android_animation_start))]
+            self.deadline.clock.origin_ms(),
             |id| material::effective_dark(&self.snapshot, id, host_dark, ignore_colour_scope),
         );
         crate::gestures::encode_gesture_tail(

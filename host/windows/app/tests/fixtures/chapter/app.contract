@@ -4,7 +4,7 @@ component App:
   state said = "nothing"
   action follow(e: FrameNavigation):
     links = links + 1
-    link = `${e.destination} from ${e.url}`
+    link = `${e.navigationType} ${e.destination} from ${e.url}`
     postMessage("Noted", "notes")
     if e.destination == "https://pages.test/open"
       openURL(e.destination)

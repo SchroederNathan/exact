@@ -124,6 +124,9 @@ fn keys_move_in_every_kind_of_group() {
             // A cell that is a link is a cell.
             ("Tab", "Left page"),
             ("ArrowRight", "Right page"),
+            ("Tab", "Medium"),
+            ("ArrowLeft", "Thick"),
+            ("ArrowDown", "Thin"),
             ("Tab", "Start"),
             ("ArrowRight", "Finish"),
             ("Tab", "Alpha"),
@@ -513,4 +516,64 @@ fn a_turned_toolbar_takes_the_other_arrows_and_says_so() {
     walk(&mut display, &[("Enter", "Turn"), ("ArrowDown", "Two")]);
     walk(&mut display, &[("ArrowRight", "Two"), ("ArrowUp", "Turn")]);
     assert!(upright(&watch.tree()));
+}
+
+#[test]
+fn radio_arrows_press_once_and_tab_enters_at_the_checked_button() {
+    let mut display = open(
+        r#"component App:
+  state tool = "Pen"
+  state log = ""
+  action choose(name: string):
+    tool = name
+    log = log + name
+  action own(key: string):
+    if key == "ArrowRight":
+      log = log + "own"
+  view:
+    column:
+      row role="radiogroup" aria-label="Tools":
+        button "Move" role="radio" aria-checked=(tool == "Move") press=choose("Move")
+        button "Off" role="radio" aria-checked=false disabled=true press=choose("Off")
+        button "Pen" background-color="transparent" role="radio" aria-checked=(tool == "Pen") press=choose("Pen")
+        button "Line" role="radio" aria-checked=(tool == "Line") press=choose("Line")
+      row role="radiogroup" aria-label="Widths" direction="rtl":
+        button "Thin" role="radio" aria-checked=false press=choose("Thin")
+        button "Mid" role="radio" aria-checked=false press=choose("Mid")
+        button "Wide" role="radio" aria-checked=false press=choose("Wide")
+      row role="radiogroup" aria-label="Own" keydown=own:
+        button "A" role="radio" aria-checked=true
+        button "B" role="radio" aria-checked=false press=choose("B")
+      text log testId="log"
+"#,
+    );
+    walk(
+        &mut display,
+        &[
+            ("Tab", "Pen"),
+            ("Tab", "Thin"),
+            ("shift+Tab", "Pen"),
+            ("Home", "Pen"),
+            ("End", "Pen"),
+            ("ArrowLeft", "Move"),
+            ("ArrowRight", "Pen"),
+            ("ArrowDown", "Line"),
+            ("ArrowRight", "Move"),
+            ("ArrowUp", "Line"),
+            ("Tab", "Thin"),
+            ("ArrowLeft", "Mid"),
+            ("ArrowRight", "Thin"),
+            ("ArrowRight", "Wide"),
+            ("Tab", "A"),
+            ("ArrowRight", "A"),
+            ("Tab", "B"),
+            ("shift+Tab", "A"),
+            ("shift+Tab", "Thin"),
+            ("shift+Tab", "Move"),
+        ],
+    );
+    assert_eq!(
+        display.host.text("log").unwrap(),
+        "MovePenLineMoveLineMidThinWideown"
+    );
 }

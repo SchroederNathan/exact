@@ -1,5 +1,5 @@
 //! The shell's product over a library's games (LLP 1183.014 N1, N5, N11): it
-//! chooses a registered game, opens its saves and the Vulkan executor, and on
+//! chooses a registered game, opens its saves and the renderer, and on
 //! the shell's frame thread carries each batch to the mount and turns it. The
 //! library that registers it (`libexact_surface.so`) supplies the two native
 //! calls it needs; this crate holds no unsafe code.
@@ -27,6 +27,12 @@ use std::sync::{Arc, Mutex};
 /// What a library registers: its games, the first when the intent names none,
 /// and its native calls.
 pub trait Library {
+    #[cfg(feature = "gles-fallback")]
+    /// Digest of the OpenGL ES bundle and the Android renderer log callback.
+    const GLES: Option<(Option<&'static str>, fn(&str))> = None;
+    #[cfg(feature = "models")]
+    /// Only a single-game library can reserve model places.
+    const PLACES: Option<crate::Places> = None;
     const GAMES: &'static [Registered];
     /// The view's window as the executor takes it: one more owned reference.
     fn window(owner: &Owner) -> AndroidWindow;
@@ -77,7 +83,7 @@ fn bundle(boot: &Boot, game: &str) -> Result<Vec<u8>, Refusal> {
     let path = CString::new(name.clone()).unwrap();
     let mut asset = boot.assets().open(&path).ok_or_else(|| {
         Refusal(format!(
-            "the package has no asset {name}; fix: package the game's Vulkan bundle"
+            "the package has no asset {name}; fix: package the game's baked shaders"
         ))
     })?;
     let mut bytes = Vec::new();
@@ -102,25 +108,65 @@ fn asset_bundle(boot: &Boot, game: &str) -> Result<Option<Vec<u8>>, Refusal> {
 }
 
 fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<(), Refusal> {
+    #[cfg(feature = "models")]
+    crate::hosted::check_places(L::GAMES.len(), L::PLACES.is_some())?;
     let game = chosen(L::GAMES, boot.game.as_deref())?;
-    let bundle = bundle(&boot, game.name)?;
+    #[cfg(not(feature = "gles-fallback"))]
+    let shaders = bundle(&boot, game.name)?;
+    let supported = VulkanAdapter::select(CAPABILITIES, Some(SurfacePlatform::Android))
+        .map(|a| a.supported_capabilities())
+        .unwrap_or(CAPABILITIES);
+    let optional = select_capabilities(supported);
+    let opened = exact_game_host::negotiate_capabilities(CAPABILITIES, optional, |caps| {
+        let mut executor = VulkanFrameExecutor::android(caps, false);
+        let device = executor.recover(None, 1)?;
+        Ok((executor, device))
+    });
+    #[cfg(feature = "gles-fallback")]
+    if let Some((pin, log)) = L::GLES {
+        if let Some((executor, device)) = gles::fallback(&opened, log)? {
+            let mut game = *game;
+            game.bundle_sha256 = pin;
+            let shaders = bundle(&boot, &format!("{}.gles", game.name))?;
+            return drive::<L, _, _, _>(
+                boot,
+                frame,
+                &game,
+                shaders,
+                (executor, device, GlesSurface::new(L::window), CAPABILITIES),
+            );
+        }
+    }
+    let ((executor, device), caps) = opened.map_err(Refusal)?;
+    #[cfg(feature = "gles-fallback")]
+    let shaders = bundle(&boot, game.name)?;
+    drive::<L, _, _, _>(
+        boot,
+        frame,
+        game,
+        shaders,
+        (executor, device, VulkanSurface::new(L::window), caps),
+    )
+}
+
+fn drive<
+    L: Library,
+    D: exact_gpu_device::Device,
+    E: FrameExecutor<D>,
+    S: crate::AndroidSurfaceOps<D, Window = Lease<Owner>>,
+>(
+    boot: Boot,
+    frame: &mut FrameHandle<NativeWindow>,
+    game: &Registered,
+    bundle: Vec<u8>,
+    (executor, device, surface, granted_caps): (E, D, S, exact_gpu_device::Capabilities),
+) -> Result<(), Refusal> {
     let assets = if game.hosted_with_assets.is_some() {
         asset_bundle(&boot, game.name)?
     } else {
         None
     };
     let (saves, mounted) = AtomicSaveWriter::open_mount(&boot.files_dir, game.name)?;
-    let supported = VulkanAdapter::select(CAPABILITIES, Some(SurfacePlatform::Android))
-        .map(|a| a.supported_capabilities())
-        .unwrap_or(CAPABILITIES);
-    let optional = select_capabilities(supported);
-    let ((executor, device), granted_caps) =
-        exact_game_host::negotiate_capabilities(CAPABILITIES, optional, |caps| {
-            let mut executor = VulkanFrameExecutor::android(caps, false);
-            let device = executor.recover(None, 1)?;
-            Ok((executor, device))
-        })
-        .map_err(Refusal)?;
     let (mut handle, notices) = channel::<DeviceEvent, Lease<Owner>>();
     let mut pump = Pump::new(L::api_level());
     if mounted.kept.is_some() {
@@ -135,7 +181,7 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
     };
     let host = AndroidFrameHost::new(
         executor,
-        VulkanSurface::new(L::window),
+        surface,
         PlatformClocks,
         boot.clock,
         saves,
@@ -170,34 +216,28 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
     let capture_audio = Arc::clone(&audio_slot);
     #[cfg(debug_assertions)]
     let readings = DevelopmentReadings::requested(&boot.files_dir, game.name)?;
+    #[cfg(feature = "models")]
+    let mut models = None;
+    #[cfg(feature = "models")]
+    let model_wake = notices.wake();
     #[cfg(debug_assertions)]
-    let make = {
-        let dev_prepare = readings.prepare();
-        game.make_with_assets(
-            Some(&bundle),
-            assets.as_deref(),
-            granted_caps,
-            Some(readings.frames()),
-            move |world| {
-                dev_prepare(world);
-                install_haptics(world, haptics_inbox);
-                world.set_shake(move |wanted| shake(wanted));
-                if let Some(bridge) = os_text_bridge {
-                    world.set_os_text_bridge(bridge);
-                }
-                if let Some(pull) = world.audio_output() {
-                    *capture_audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(pull);
-                }
-            },
-        )
-    };
+    let dev_prepare = readings.prepare();
+    #[cfg(debug_assertions)]
+    let frames = Some(readings.frames());
     #[cfg(not(debug_assertions))]
-    let make = game.make_with_assets(
+    let frames = None;
+    let make = game.try_make_with_assets(
         Some(&bundle),
         assets.as_deref(),
         granted_caps,
-        None,
-        move |world| {
+        frames,
+        |world| {
+            #[cfg(feature = "models")]
+            if let Some(places) = L::PLACES {
+                models = Some(world.reserve_models(places, model_wake)?);
+            }
+            #[cfg(debug_assertions)]
+            dev_prepare(world);
             install_haptics(world, haptics_inbox);
             world.set_shake(move |wanted| shake(wanted));
             if let Some(bridge) = os_text_bridge {
@@ -206,6 +246,7 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
             if let Some(pull) = world.audio_output() {
                 *capture_audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(pull);
             }
+            Ok(())
         },
     );
     let launch = Launch {
@@ -219,6 +260,8 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
     let Some(mut mount) = Mount::open(host, device, notices, launch)? else {
         return Ok(());
     };
+    #[cfg(feature = "models")]
+    let retry = models.map(|worker| crate::publish_models(&boot.models, worker));
     // P9: silent worlds leave `audio_slot` as `None` and never open AAudio.
     let mut audio = audio_slot
         .lock()
@@ -229,7 +272,7 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
             MobileAudioController::new(pull, move |p| L::open_audio(p, Arc::clone(&wake)))
         });
     let report = boot.report.clone();
-    let ran = pump.drive_with_surface_and_audio(
+    let ran = pump.drive_loop(
         &mut mount,
         frame,
         &mut handle,
@@ -237,8 +280,155 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
         &boot.posts,
         boot.record.as_deref(),
         audio.as_mut(),
+        || {
+            #[cfg(feature = "models")]
+            if let Some(retry) = &retry {
+                retry();
+            }
+        },
     );
     #[cfg(debug_assertions)]
     let ran = ran.and(readings.write(&boot.files_dir, game.name));
     ran
+}
+
+#[cfg(feature = "gles-fallback")]
+pub use gles::GlesSurface;
+
+#[cfg(feature = "gles-fallback")]
+mod gles {
+    use super::*;
+    use crate::SURFACE;
+    use exact_game_mount::Closure;
+    use exact_gpu_device::SurfaceId;
+    use exact_gpu_gles::{GlesDevice, GlesFrameExecutor};
+
+    pub(super) fn fallback<T>(
+        vulkan: &Result<T, String>,
+        log: impl Fn(&str),
+    ) -> Result<Option<(GlesFrameExecutor, GlesDevice)>, Refusal> {
+        let Err(why) = vulkan else {
+            log("Vulkan");
+            return Ok(None);
+        };
+        let mut executor = GlesFrameExecutor::default();
+        let device = executor.recover(None, 1).map_err(|error| {
+            let message = format!("Vulkan unavailable ({why}), OpenGL ES unavailable ({error})");
+            log(&message);
+            Refusal(message)
+        })?;
+        log(&format!(
+            "OpenGL ES on {} (Vulkan unavailable: {why})",
+            device.adapter()
+        ));
+        Ok(Some((executor, device)))
+    }
+
+    #[test]
+    fn gles_only_opens_after_a_vulkan_refusal() {
+        let messages = std::cell::RefCell::new(Vec::new());
+        let log = |message: &str| messages.borrow_mut().push(message.to_owned());
+        assert!(fallback(&Ok(()), log).unwrap().is_none());
+        let refused = Err::<(), _>("missing Vulkan 1.1".to_owned());
+        let (_, device) = fallback(&refused, log).unwrap().unwrap();
+        assert_eq!(
+            *messages.borrow(),
+            [
+                "Vulkan".to_owned(),
+                format!(
+                    "OpenGL ES on {} (Vulkan unavailable: missing Vulkan 1.1)",
+                    device.adapter()
+                ),
+            ]
+        );
+    }
+
+    pub struct GlesSurface {
+        window: crate::WindowOf,
+        pixels: Option<[u32; 2]>,
+    }
+
+    impl GlesSurface {
+        pub fn new(window: crate::WindowOf) -> Self {
+            Self {
+                window,
+                pixels: None,
+            }
+        }
+    }
+
+    fn window_end(detached: Option<Result<(), String>>, lost: bool) -> Result<Closure, Refusal> {
+        // A failed resize can release the window and lose the context in the same call.
+        match (lost, detached) {
+            (true, _) => Ok(Closure::DeviceLost),
+            (false, Some(Err(why))) => Err(Refusal(why)),
+            (false, _) => Ok(Closure::Released),
+        }
+    }
+
+    #[test]
+    fn gles_window_end_reports_loss_even_if_resize_already_released_the_window() {
+        assert_eq!(window_end(None, true).unwrap(), Closure::DeviceLost);
+        let failure = || Some(Err("eglMakeCurrent".to_owned()));
+        assert_eq!(window_end(failure(), true).unwrap(), Closure::DeviceLost);
+        assert_eq!(
+            window_end(failure(), false).unwrap_err().0,
+            "eglMakeCurrent"
+        );
+    }
+
+    impl crate::AndroidSurfaceOps<GlesDevice> for GlesSurface {
+        type Window = Lease<Owner>;
+
+        fn attach(
+            &mut self,
+            device: &mut GlesDevice,
+            window: &Self::Window,
+            pixels: [u32; 2],
+        ) -> Result<SurfaceId, Refusal> {
+            device
+                .attach_window(SURFACE, (self.window)(window.owner()))
+                .map_err(Refusal)?;
+            self.pixels = Some(pixels);
+            Ok(SURFACE)
+        }
+
+        fn resize(&mut self, device: &mut GlesDevice, pixels: [u32; 2]) -> Result<(), Refusal> {
+            if device.is_lost() {
+                self.close_lost(device);
+                return Ok(());
+            }
+            if self.pixels == Some(pixels) || pixels.contains(&0) {
+                return Ok(());
+            }
+            // Reconnecting releases the old window even if the new binding fails.
+            self.pixels = None;
+            match device.resize_window(SURFACE) {
+                Ok(()) => self.pixels = Some(pixels),
+                // The mount polls for DeviceLost after draining the notices.
+                Err(_) if device.is_lost() => {}
+                Err(why) => return Err(Refusal(why)),
+            }
+            Ok(())
+        }
+
+        fn fits(&mut self, device: &mut GlesDevice, _: [u32; 2]) -> bool {
+            self.pixels.is_some() && !device.is_lost()
+        }
+
+        fn detach(&mut self, device: &mut GlesDevice) -> Result<Closure, Refusal> {
+            let detached = self
+                .pixels
+                .take()
+                .map(|_| device.detach_android_surface(SURFACE));
+            window_end(detached, device.is_lost())
+        }
+
+        fn close_lost(&mut self, device: &mut GlesDevice) {
+            if self.pixels.take().is_some() {
+                // Detach releases the window even when the lost context cannot bind.
+                let _ = device.detach_android_surface(SURFACE);
+            }
+        }
+    }
 }

@@ -11,6 +11,20 @@ package exact.app
 import kotlin.wasm.WasmImport
 import kotlin.wasm.unsafe.Pointer
 
+class PlatformHandles internal constructor(val kind: PlatformKind)
+
+object Platform {
+    suspend fun <R> mainThread(body: (PlatformHandles) -> R): R {
+        @Suppress("UNUSED_EXPRESSION")
+        body
+        throw ExactError(
+            "E_UNSUPPORTED",
+            "A web page has no native window, activity, or view controller handles; " +
+                "use browser APIs or device packages instead.",
+        )
+    }
+}
+
 typealias RawBytes = ByteArray
 
 val RawBytes.byteLength: Int get() = size
@@ -31,6 +45,111 @@ fun RawBytes.getDoubleLE(at: Int): Double {
         ((this[at + 6].toLong() and 0xffL) shl 16) or
         ((this[at + 7].toLong() and 0xffL) shl 24)
     return Double.fromBits(lo or (hi shl 32))
+}
+
+private var currentAfterFailureFlagValue: Boolean = false
+
+internal fun currentAfterFailureFlag(): Boolean = currentAfterFailureFlagValue
+
+internal fun pushAfterFailureFlag(value: Boolean): Boolean {
+    val prev = currentAfterFailureFlagValue
+    currentAfterFailureFlagValue = value
+    return prev
+}
+
+internal fun popAfterFailureFlag(previous: Boolean) {
+    currentAfterFailureFlagValue = previous
+}
+
+internal fun discoverCoroutinesBridge(): CoroutinesBridge? = null
+
+/**
+ * Unified little-endian IBSL v1 byte reader over either a Kotlin [ByteArray] or zero-copy Wasm
+ * linear memory (`linearBase != 0`).
+ */
+class SlabAccess private constructor(
+    private val array: ByteArray?,
+    private val linearBase: Int,
+    val byteLength: Int,
+) {
+    fun getByte(offset: Int): Byte =
+        if (array != null) array[offset] else Pointer((linearBase + offset).toUInt()).loadByte()
+
+    fun getIntLE(offset: Int): Int {
+        val b = array
+        if (b != null) {
+            return (b[offset].toInt() and 0xff) or
+                ((b[offset + 1].toInt() and 0xff) shl 8) or
+                ((b[offset + 2].toInt() and 0xff) shl 16) or
+                ((b[offset + 3].toInt() and 0xff) shl 24)
+        }
+        return Pointer((linearBase + offset).toUInt()).loadInt()
+    }
+
+    fun getLongLE(offset: Int): Long {
+        val b = array
+        if (b != null) {
+            val lo = (b[offset].toLong() and 0xffL) or
+                ((b[offset + 1].toLong() and 0xffL) shl 8) or
+                ((b[offset + 2].toLong() and 0xffL) shl 16) or
+                ((b[offset + 3].toLong() and 0xffL) shl 24)
+            val hi = (b[offset + 4].toLong() and 0xffL) or
+                ((b[offset + 5].toLong() and 0xffL) shl 8) or
+                ((b[offset + 6].toLong() and 0xffL) shl 16) or
+                ((b[offset + 7].toLong() and 0xffL) shl 24)
+            return lo or (hi shl 32)
+        }
+        return Pointer((linearBase + offset).toUInt()).loadLong()
+    }
+
+    fun getDoubleLE(offset: Int): Double = Double.fromBits(getLongLE(offset))
+
+    fun readUtf8(offset: Int, length: Int): String {
+        if (length <= 0) return ""
+        val b = array
+        if (b != null) return b.decodeToString(offset, offset + length)
+        return readLinearBytes(linearBase + offset, length).decodeToString(0, length)
+    }
+
+    fun copyAllBytes(): ByteArray {
+        val b = array
+        if (b != null) return b.copyOf(byteLength)
+        return readLinearBytes(linearBase, byteLength)
+    }
+
+    companion object {
+        fun fromBytes(bytes: ByteArray): SlabAccess = SlabAccess(bytes, 0, bytes.size)
+
+        fun fromLinearMemory(addr: Int, length: Int): SlabAccess =
+            SlabAccess(null, addr, length)
+    }
+}
+
+internal class PlatformAutoHold(
+    private val runtime: Runtime,
+    private val originTurn: Long,
+    val handle: Long,
+) {
+    fun checkValid() {}
+    fun release() {}
+    fun passthroughValue(): Value? {
+        // Same-turn pass-through avoids copying the table back across linear memory.
+        return if (runtime.shared.isOnTurnThread() && runtime.currentTurn == originTurn) {
+            Value.TableHandle(handle)
+        } else {
+            null
+        }
+    }
+}
+
+internal fun <R : Any> openTypedTableFromRaw(schema: RowSchema<R, *>, raw: RawTable): Table<R> {
+    raw.validateTurn()
+    val bytes = raw.read { it }
+    val access = SlabAccess.fromBytes(bytes)
+    val header = SlabHeader.open(access, schema.schemaId, schema.rowStride, schema.hasNullMask)
+        ?: throw ExactError.code("E_TABLE", "table schema or framing does not match ${schema.contractName}")
+    val hold = PlatformAutoHold(raw.runtime, raw.turn, raw.handle)
+    return Table(schema, access, header, bytes, 0L, hold)
 }
 
 @WasmImport("./exact-host.mjs", "wake")
@@ -155,52 +274,118 @@ internal class SharedState(val opening: Long) {
     fun reapFinishedThreads() {}
     fun joinAllThreads() {}
     fun waitForAllHoldsReleased(drain: (List<() -> Unit>) -> Unit) {}
+    fun pollAutoHolds() {}
+    fun takePendingAutoKeeps(): List<Long> = emptyList()
+    fun consumeAutoKeepAck(handle: Long): Boolean = false
+    fun releaseAllAutoHoldsOnClose() {}
 }
 
 /**
  * Linear memory layout for one isolated Kotlin/Wasm instance:
- * - `[64..reserveBase)`: static `exact_library` table + encoded exports bytes (up to `EXACT_BYTES`)
- * - `[reserveBase..reserveEnd)`: host-reserved buffer returned by `exact_reserve`
- * - `[reserveEnd..)`: transient scratch for `exact.read` during a turn, or output work batch
- *   returned by `exact_turn` (non-overlapping with `exact_reserve` because Exact reads `work`
- *   after `exact_turn` and before `exact_release`)
+ * - `[64..heapBase)`: static `exact_library` table + encoded exports bytes
+ * - `[heapBase..)`: non-overlapping 8-byte-aligned free-list heap serving `exact_alloc`,
+ *   `exact_free`, `exact_drop_view`, `exact_reserve`, and turn scratch without ever colliding.
  *
  * Each `WebAssembly.Instance` gets its own `WebAssembly.Memory`, so sessions share nothing (P12).
  */
 internal object WasmArena {
     const val TABLE_ADDR = 64
     const val EXPORTS_ADDR = 128
-    private const val MIN_RESERVE_BASE = 4096
+    private const val MIN_HEAP_BASE = 4096
 
-    private var reserveBase: Int = MIN_RESERVE_BASE
-    var reserveEnd: Int = MIN_RESERVE_BASE
-        private set
+    private var heapEnd: Int = MIN_HEAP_BASE
+    private var reservePtr: Int = 0
+    private var reserveLen: Int = 0
+    private var scratchPtr: Int = 0
+    private var scratchLen: Int = 0
+    private val freeBlocks = ArrayList<Long>() // packed (addr << 32) | size
+    private val viewSizes = HashMap<Long, Int>()
 
     fun align8(n: Int): Int = (n + 7) and 7.inv()
 
     fun initExports(exportsSize: Int): Boolean {
         if (exportsSize < 0 || exportsSize > Abi.WASM_LIMIT_BYTES) return false
-        val base = align8(EXPORTS_ADDR + exportsSize).coerceAtLeast(MIN_RESERVE_BASE)
+        val base = align8(EXPORTS_ADDR + exportsSize).coerceAtLeast(MIN_HEAP_BASE)
         if (base < EXPORTS_ADDR || hostGrow(base) == 0) return false
-        reserveBase = base
-        reserveEnd = base
+        if (heapEnd < base) heapEnd = base
         return true
     }
 
-    fun reserve(length: Int): Int {
+    fun alloc(length: Int): Int {
         if (length < 0) return 0
         val aligned = align8(length.coerceAtLeast(8))
-        val end = reserveBase + aligned
-        if (end < reserveBase || hostGrow(end) == 0) return 0
-        reserveEnd = end
-        return reserveBase
+        for (i in freeBlocks.indices) {
+            val entry = freeBlocks[i]
+            val addr = (entry ushr 32).toInt()
+            val sz = (entry and 0xffff_ffffL).toInt()
+            if (sz >= aligned) {
+                val rem = sz - aligned
+                if (rem >= 16) {
+                    freeBlocks[i] = ((addr + aligned).toLong() shl 32) or (rem.toLong() and 0xffff_ffffL)
+                } else {
+                    freeBlocks.removeAt(i)
+                }
+                return addr
+            }
+        }
+        val addr = heapEnd
+        val nextEnd = addr + aligned
+        if (nextEnd < addr || hostGrow(nextEnd) == 0) return 0
+        heapEnd = nextEnd
+        return addr
+    }
+
+    fun free(ptr: Int, length: Int) {
+        if (ptr == 0 || length < 0) return
+        val aligned = align8(length.coerceAtLeast(8))
+        if (ptr + aligned == heapEnd) {
+            heapEnd = ptr
+            return
+        }
+        freeBlocks.add((ptr.toLong() shl 32) or (aligned.toLong() and 0xffff_ffffL))
+    }
+
+    fun reserve(length: Int): Int {
+        if (reservePtr != 0) {
+            free(reservePtr, reserveLen)
+            reservePtr = 0
+            reserveLen = 0
+        }
+        val ptr = alloc(length)
+        if (ptr != 0) {
+            reservePtr = ptr
+            reserveLen = length.coerceAtLeast(8)
+        }
+        return ptr
     }
 
     fun allocScratch(length: Int): Int {
-        val base = align8(reserveEnd)
-        val end = base + align8(length.coerceAtLeast(8))
-        if (end < base || hostGrow(end) == 0) return 0
-        return base
+        if (scratchPtr != 0) {
+            free(scratchPtr, scratchLen)
+            scratchPtr = 0
+            scratchLen = 0
+        }
+        val ptr = alloc(length)
+        if (ptr != 0) {
+            scratchPtr = ptr
+            scratchLen = length.coerceAtLeast(8)
+        }
+        return ptr
+    }
+
+    fun allocView(bytes: ByteArray): Pair<Long, Int> {
+        val len = bytes.size
+        val ptr = alloc(len)
+        if (ptr == 0) return Pair(0L, 0)
+        if (len > 0) writeLinearBytes(ptr, bytes, len)
+        val handle = ptr.toLong() and 0xffff_ffffL
+        viewSizes[handle] = len.coerceAtLeast(8)
+        return Pair(handle, ptr)
+    }
+
+    fun dropView(handle: Long) {
+        val sz = viewSizes.remove(handle) ?: return
+        free(handle.toInt(), sz)
     }
 }
 
@@ -300,6 +485,12 @@ class WasmLibrary(
 
     fun reserve(length: Int): Int = WasmArena.reserve(length)
 
+    fun alloc(length: Int): Int = WasmArena.alloc(length)
+
+    fun free(ptr: Int, length: Int) = WasmArena.free(ptr, length)
+
+    fun dropView(handle: Long) = WasmArena.dropView(handle)
+
     fun open(hostPtr: Int): Int {
         if (hostPtr == 0) return 0
         val opening = Pointer(hostPtr.toUInt()).loadLong()
@@ -385,5 +576,73 @@ class WasmLibrary(
     fun close(appHandle: Int) {
         val session = sessions.remove(appHandle) ?: return
         session.close()
+    }
+}
+
+/** Direct-function Wasm ABI marshaling helpers used by generated `ExactWasmEntry.kt`. */
+object WasmDirect {
+    fun readDouble(argsPtr: Int, index: Int): Double =
+        Double.fromBits(Pointer((argsPtr + index * 16).toUInt()).loadLong())
+
+    fun readBool(argsPtr: Int, index: Int): Boolean =
+        Pointer((argsPtr + index * 16).toUInt()).loadByte().toInt() != 0
+
+    fun readString(argsPtr: Int, index: Int): String? {
+        val slot = Pointer((argsPtr + index * 16).toUInt())
+        val ptr = slot.loadInt()
+        val len = (slot + 4).loadInt()
+        if (len == 0) return ""
+        if (ptr == 0 || len < 0) return null
+        val bytes = readLinearBytes(ptr, len)
+        return try {
+            bytes.decodeToString(0, len, throwOnInvalidSequence = true)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun <R : Any> readRows(schema: RowSchema<R, *>, argsPtr: Int, index: Int): Rows<R>? {
+        val slot = Pointer((argsPtr + index * 16).toUInt())
+        val ptr = (slot + 8).loadInt()
+        val len = (slot + 12).loadInt()
+        if (ptr == 0 || len < SLAB_HEADER_BYTES) return null
+        return Rows.openDirect(schema, SlabAccess.fromLinearMemory(ptr, len))
+    }
+
+    fun <R : Any> readTable(schema: RowSchema<R, *>, argsPtr: Int, index: Int): Table<R>? {
+        val slot = Pointer((argsPtr + index * 16).toUInt())
+        val ptr = (slot + 8).loadInt()
+        val len = (slot + 12).loadInt()
+        if (ptr == 0 || len < SLAB_HEADER_BYTES) return null
+        return Table.fromDirect(schema, 0L, SlabAccess.fromLinearMemory(ptr, len))
+    }
+
+    fun zeroOut(outPtr: Int, size: Int) {
+        var p = Pointer(outPtr.toUInt())
+        for (i in 0 until size) {
+            p.storeByte(0)
+            p += 1
+        }
+    }
+
+    fun writeDouble(outPtr: Int, offset: Int, value: Double): Boolean {
+        if (!value.isFinite()) return false
+        Pointer((outPtr + offset).toUInt()).storeLong(value.toRawBits())
+        return true
+    }
+
+    fun writeBool(outPtr: Int, offset: Int, value: Boolean) {
+        Pointer((outPtr + offset).toUInt()).storeByte(if (value) 1 else 0)
+    }
+
+    fun writeTable(outPtr: Int, table: Table<*>): Boolean {
+        val bytes = table.ownedBytes ?: table.access.copyAllBytes()
+        val (handle, ptr) = WasmArena.allocView(bytes)
+        if (handle == 0L) return false
+        val out = Pointer(outPtr.toUInt())
+        out.storeLong(handle)
+        (out + 8).storeInt(ptr)
+        (out + 12).storeInt(bytes.size)
+        return true
     }
 }

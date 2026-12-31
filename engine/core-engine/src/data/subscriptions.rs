@@ -462,7 +462,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub fn actor_epoch(&self, cap: &Capability) -> Option<u64> {
         self.session
             .as_ref()?
-            .keeps(cap.record)
+            .follows_reset(cap.record)
             .then(|| self.navigation_epoch())
     }
 
@@ -488,13 +488,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     pub fn open_actor_read(&mut self, cap: &Capability) -> Verdict {
+        self.open_stream_read(cap, false)
+    }
+
+    pub fn open_stream_read(&mut self, cap: &Capability, lossless: bool) -> Verdict {
         if let Err(verdict) = self.check_reply_admitted(cap) {
             return verdict;
         }
         if self
             .session
             .as_mut()
-            .is_some_and(|s| s.open_actor_read(cap.record))
+            .is_some_and(|s| s.open_stream_read(cap.record, lossless))
         {
             Verdict::Accepted
         } else {
@@ -560,13 +564,121 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let stream = &mut self.calls.streams.shared[at];
             (stream.sequence, stream.latest) = (sequence, Some(value));
         } else if !cfg!(exact_no_lossless_changes)
-            && resource.is_some_and(|index| {
-                self.lossless_source(self.plan.str(self.plan.resources[index].source))
-            })
+            && (self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.is_lossless_actor_read(cap.record))
+                || resource.is_some_and(|index| {
+                    self.lossless_source(self.plan.str(self.plan.resources[index].source))
+                }))
         {
             return self.stream_changes(false);
         }
         verdict
+    }
+
+    /// Publishes one plan-encoded sample of a compiled stream (LLP 1279 step 5c).
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(not(exact_core_product), exact_app_calls, exact_app_library)
+    ))]
+    pub fn publish_stream_value_bytes(
+        &mut self,
+        cap: &Capability,
+        sequence: u64,
+        bytes: &[u8],
+    ) -> Verdict {
+        if !DATA {
+            return Verdict::AppRefused;
+        }
+        if let Err(verdict) = self.check_reply_admitted(cap) {
+            return verdict;
+        }
+        match Value::from_bytes(bytes) {
+            Ok(value) => self.publish_module_value(cap, sequence, value),
+            Err(_) => {
+                let arrival = self.begin_arrival();
+                self.refuse_sample(cap, arrival);
+                Verdict::Accepted
+            }
+        }
+    }
+
+    /// Publishes one IBSL v1 table sample directly from a borrowed [`SharedBytes`] handle without
+    /// intermediate copies or plan-byte re-encoding (LLP 1279 step 5c).
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(not(exact_core_product), exact_app_calls, exact_app_library)
+    ))]
+    pub fn publish_stream_table(
+        &mut self,
+        cap: &Capability,
+        sequence: u64,
+        table: &SharedBytes,
+    ) -> Verdict {
+        if !DATA {
+            return Verdict::AppRefused;
+        }
+        if let Err(verdict) = self.check_reply_admitted(cap) {
+            return verdict;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return Verdict::OwnerGone;
+        };
+        if session.next_sample(cap.record) != Some(sequence) {
+            return Verdict::Dropped;
+        }
+        let Some(ty) = session.call_type(cap.record) else {
+            return Verdict::AppRefused;
+        };
+        match exact_slab::decode_table(&self.plan, ty, table, None) {
+            Ok(Some(value)) => self.publish_module_value(cap, sequence, value),
+            Ok(None) | Err(_) => {
+                let arrival = self.begin_arrival();
+                self.refuse_sample(cap, arrival);
+                Verdict::Accepted
+            }
+        }
+    }
+
+    /// Publishes one raw `Bytes` sample from a borrowed [`SharedBytes`] handle (LLP 1279 step 5c).
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(not(exact_core_product), exact_app_calls, exact_app_library)
+    ))]
+    pub fn publish_stream_bytes(
+        &mut self,
+        cap: &Capability,
+        sequence: u64,
+        bytes: &SharedBytes,
+    ) -> Verdict {
+        if !DATA {
+            return Verdict::AppRefused;
+        }
+        if let Err(verdict) = self.check_reply_admitted(cap) {
+            return verdict;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return Verdict::OwnerGone;
+        };
+        if session.next_sample(cap.record) != Some(sequence) {
+            return Verdict::Dropped;
+        }
+        let Some(ty) = session.call_type(cap.record) else {
+            return Verdict::AppRefused;
+        };
+        let value = match self.plan.type_(ty).kind {
+            exact_plan::TypeKind::String => {
+                use base64::Engine as _;
+                Value::str(&base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()))
+            }
+            _ => {
+                let arrival = self.begin_arrival();
+                self.refuse_sample(cap, arrival);
+                return Verdict::Accepted;
+            }
+        };
+        self.publish_module_value(cap, sequence, value)
     }
 
     fn refuse_sample(&mut self, reader: &Capability, arrival: Option<Arrival>) {

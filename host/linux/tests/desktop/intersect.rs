@@ -167,8 +167,8 @@ fn a_box_reports_in_a_plain_scroller_a_clip_and_the_window() {
     assert_eq!(Watched::new(window, "").log(), " w-0");
 }
 
-/// The native scroll port of the list, and what it sends.
-fn native(list: &Watched, observed: bool) -> (scroll::Scroll, Target, mpsc::Receiver<Action>) {
+/// The list as the window gets it.
+fn control(list: &Watched, observed: bool) -> Control {
     let node = list.host.find("rows").unwrap();
     let (_, controls, _) = project::<false>(
         &mut Vec::new(),
@@ -186,7 +186,12 @@ fn native(list: &Watched, observed: bool) -> (scroll::Scroll, Target, mpsc::Rece
     )
     .unwrap();
     let mut controls = controls.into_iter();
-    let control = controls.find(|c| c.target.node == node).unwrap();
+    controls.find(|c| c.target.node == node).unwrap()
+}
+
+/// The native scroll port of the list, and what it sends.
+fn native(list: &Watched, observed: bool) -> (scroll::Scroll, Target, mpsc::Receiver<Action>) {
+    let control = control(list, observed);
     let (sender, sent) = mpsc::channel();
     let scroll = scroll::Scroll::new(control.target, sender);
     scroll.apply(control.port.as_ref().unwrap());
@@ -194,10 +199,11 @@ fn native(list: &Watched, observed: bool) -> (scroll::Scroll, Target, mpsc::Rece
     (scroll, control.target, sent)
 }
 
-/// The engine does not follow such a scroller, and still learns that it is not at its start.
+/// The engine does not follow such a scroller. The pictures in it need to know where it is, also
+/// one that appears after it moved.
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
-fn seeded_a_scroller_that_nothing_observes_tells_once_that_it_moved() {
+fn seeded_a_scroller_with_pictures_tells_each_quarter_of_its_view() {
     let list = Watched::new(
         r#"scroll id="rows" height=60 flex-shrink=0:
         view height=400 flex-shrink=0"#,
@@ -205,11 +211,39 @@ fn seeded_a_scroller_that_nothing_observes_tells_once_that_it_moved() {
     );
     let (scroll, target, sent) = native(&list, false);
     assert!(sent.try_recv().is_err());
-    for offset in [5., 90., 300.] {
+    let mut port = control(&list, false).port.unwrap();
+    port.pictured = true;
+    scroll.window.vadjustment().set_value(200.);
+    assert!(sent.try_recv().is_err(), "there is no picture");
+    scroll.apply(&port);
+    let steps = [
+        (200., true),
+        (205., false),
+        (190., false),
+        (215., true),
+        (229., false),
+        (300., true),
+    ];
+    for (offset, told) in steps {
         scroll.window.vadjustment().set_value(offset);
+        let heard = match sent.try_recv() {
+            Ok(Action::Scrolled(t, at)) => {
+                assert!(t == target && at == Some([0., offset as f32]));
+                true
+            }
+            _ => false,
+        };
+        assert_eq!(heard, told, "at {offset}");
+        assert!(sent.try_recv().is_err());
     }
-    assert!(matches!(sent.try_recv(), Ok(Action::Scrolled(t)) if t == target));
-    assert!(sent.try_recv().is_err());
+    // The port of a page that comes back starts at its top.
+    let (scroll, _, sent) = native(&list, false);
+    scroll.apply(&port);
+    let first = sent.try_recv();
+    assert!(matches!(
+        first,
+        Ok(Action::Scrolled(_, Some([left, top]))) if left == 0. && top == 0.
+    ));
 }
 
 /// The same steps from the native scroll port, which a list with such a row reports one by one.
@@ -283,9 +317,9 @@ fn seeded_worker_reports_a_crossing_after_the_frame_that_shows_it() {
     assert!(frames[0].observed);
 }
 
-/// The window has 200 pixels, so what starts at most 400 below it is near.
+/// The window has 200 pixels, so what starts at most 400 below it is within two.
 #[test]
-fn seeded_a_picture_is_near_within_two_windows_or_until_it_has_a_size() {
+fn seeded_a_picture_is_near_within_some_windows_or_until_it_has_a_size() {
     let photos = |sizes: &[&str]| -> String {
         let photo = |size: &&str| {
             format!("\n        image \"https://photos.example/\" width=100 {size} flex-shrink=0")
@@ -293,8 +327,13 @@ fn seeded_a_picture_is_near_within_two_windows_or_until_it_has_a_size() {
         sizes.iter().map(photo).collect()
     };
     let near = |page: &Watched, at, moved: &[(u32, u32)]| -> Vec<bool> {
-        let (surface, moved) = (page.host.surface(), moved.iter().copied().collect());
-        let near = |row| crate::desktop::worker::intersect::near(&surface, row, at, &moved);
+        let surface = page.host.surface();
+        // Nobody can tell what these show.
+        let moved = moved
+            .iter()
+            .map(|&scroller| (Some(scroller), None))
+            .collect();
+        let near = |row| crate::desktop::worker::intersect::near(&surface, row, at, &moved, 2.);
         surface.media.unwrap().images.iter().map(near).collect()
     };
     let sizes = [&["height=190"; 6][..], &[""]].concat();
@@ -313,6 +352,17 @@ fn seeded_a_picture_is_near_within_two_windows_or_until_it_has_a_size() {
     );
     assert_eq!(near(&page, [0.; 2], &[]), [true, false]);
     assert_eq!(near(&page, [0., 600.], &[]), [true, true]);
+    // A fixed box stays where the window has it.
+    let bar = "\n        column position=\"fixed\" top=0 left=0:";
+    let photo = photos(&["height=40"]).replace('\n', "\n  ");
+    let page = Watched::new(
+        &format!(
+            "column flex-shrink=0:{}{bar}{photo}",
+            photos(&["height=900"; 2])
+        ),
+        "",
+    );
+    assert_eq!(near(&page, [0., 5000.], &[]), [false, false, true]);
     // A box that cuts its content off is a viewport too, and is as far away as its own place.
     let card = "\n        column height=900 flex-shrink=0 overflow=\"hidden\":";
     let photo = photos(&["height=900"]).replace('\n', "\n  ");
@@ -374,4 +424,192 @@ fn seeded_an_element_below_the_window_reports_when_the_page_scrolls_to_it() {
             hand.0.close();
         },
     );
+}
+
+/// Pictures of 40 pixels each on a page, in a list of 60 pixels at its top, and in a row at the end
+/// of that list.
+const PICTURES: &str = r#"component App:
+  view:
+    column align-items="start":
+      scroll id="rows" width=60 height=60 flex-shrink=0:
+        column align-items="start":
+          for i in range(30) key=i:
+            image `row${i}` width=40 height=40 flex-shrink=0
+          scroll id="across" width=60 height=40 flex-shrink=0 flex-direction="row":
+            for i in range(30) key=i:
+              image `item${i}` width=40 height=40 flex-shrink=0
+      for i in range(30) key=i:
+        image `page${i}` width=40 height=40 flex-shrink=0
+      view position="sticky" top=0:
+        image "pinned" width=40 height=40
+      image "unsized"
+"#;
+
+struct Gallery {
+    host: Host,
+    images: Vec<exact_core_engine::ImageNodeRow>,
+    moved: crate::desktop::worker::intersect::Moved,
+    page: [f32; 2],
+}
+
+impl Gallery {
+    fn open(source: &str) -> Self {
+        let mut host = open(contract::compile(source).unwrap());
+        host.frame().unwrap();
+        let mut pictures = Self {
+            images: host.engine.image_and_vector_rows().unwrap().0,
+            host,
+            moved: Default::default(),
+            page: [0.; 2],
+        };
+        pictures.near(true);
+        pictures
+    }
+
+    fn target(&self, name: &str) -> Target {
+        let node = self.host.find(name).unwrap();
+        let generation = self.host.snapshot().item(node).unwrap().node.generation;
+        Target {
+            node,
+            generation,
+            visit: 0,
+        }
+    }
+
+    /// The pictures near the view, as `row0` or `page3`.
+    fn near(&mut self, staged: bool) -> Vec<String> {
+        let mut cache = raster::Cache::new(api::Images::default(), mpsc::channel().0);
+        let surface = self.host.surface();
+        self.moved
+            .look(&mut cache, &surface, &self.images, self.page, staged);
+        let mut near = self
+            .images
+            .iter()
+            .map(|row| row.source.clone())
+            .collect::<Vec<_>>();
+        near.retain(|source| cache.nears(source));
+        near.sort();
+        near
+    }
+
+    /// Whether the window's worker would look again after `action`.
+    fn hear(&mut self, action: Action) -> bool {
+        if let Action::Page(at) = action {
+            self.page = at;
+        }
+        self.moved.hear(&action, (200, 200)).unwrap()
+    }
+}
+
+fn named(names: &[(&str, std::ops::RangeInclusive<u32>)]) -> Vec<String> {
+    let each = names
+        .iter()
+        .flat_map(|(name, i)| i.clone().map(move |i| format!("{name}{i}")));
+    let mut names = each
+        .chain(["pinned".into(), "unsized".into()])
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// A picture that touches the edge of what is one window away is near.
+#[test]
+fn pictures_are_near_up_to_a_window_from_what_shows() {
+    let mut window = Gallery::open(PICTURES);
+    let start = named(&[("row", 0..=6), ("page", 0..=8)]);
+    assert_eq!(window.near(true), start);
+    assert!(!window.hear(Action::Page([0., 49.])));
+    assert!(window.hear(Action::Page([0., 600.])));
+    // The list is more than a window above the view.
+    assert_eq!(window.near(false), named(&[("page", 8..=23)]));
+    assert!(window.hear(Action::Page([0., 0.])));
+    assert_eq!(window.near(false), start);
+    let (rows, across) = (window.target("rows"), window.target("across"));
+    assert!(window.hear(Action::Scrolled(rows, Some([0., 1160.]))));
+    let end = [("row", 23..=29), ("item", 0..=6), ("page", 0..=8)];
+    assert_eq!(window.near(false), named(&end));
+    // Nobody can tell which of them this shows.
+    assert!(window.hear(Action::Scrolled(across, None)));
+    let all = [("row", 23..=29), ("item", 0..=29), ("page", 0..=8)];
+    assert_eq!(window.near(false), named(&all));
+}
+
+/// Between two looks at every picture, a look at the closest ones finds the same.
+#[test]
+fn a_short_look_finds_what_a_whole_one_does() {
+    let window = Gallery::open(PICTURES);
+    let (rows, across) = (window.target("rows"), window.target("across"));
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut random = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) % below
+    };
+    let mut looks = 0;
+    let mut window = Gallery::open(PICTURES);
+    let mut places = [0f32; 3];
+    for _ in 0..4000 {
+        let i = random(3) as usize;
+        let step = [30, 150, 900][random(3) as usize];
+        let most = [1400, 1180, 1140][i] as f32;
+        places[i] = (places[i] + random(2 * step + 1) as f32 - step as f32).clamp(0., most);
+        let (scroller, at) = match i {
+            0 => (None, [0., places[0]]),
+            1 => (Some(rows), [0., places[1]]),
+            _ => (Some(across), [places[2], 0.]),
+        };
+        let action = match scroller {
+            None => Action::Page(at),
+            Some(target) => {
+                // The engine follows only some scrollers.
+                if random(2) == 0 {
+                    let (offset, maximum) = (places[i].into(), most.into());
+                    let position = ScrollPosition { offset, maximum };
+                    window.host.report_scroll(target.node, position).unwrap();
+                    assert!(!window.hear(Action::Scroll(target, position)));
+                }
+                Action::Scrolled(target, Some(at))
+            }
+        };
+        if window.hear(action) {
+            looks += 1;
+            let whole = window.moved.clone();
+            let short = window.near(false);
+            let kept = std::mem::replace(&mut window.moved, whole);
+            assert_eq!(short, window.near(true), "at {places:?}");
+            window.moved = kept;
+        }
+    }
+    assert!(looks > 1000, "{looks}");
+}
+
+/// The window can scroll before a frame shows that some pictures are gone.
+#[test]
+fn a_look_after_pictures_left_finds_those_that_stay() {
+    let source = r#"component App:
+  state all = true
+  action fewer():
+    all = false
+  view:
+    column align-items="start":
+      button press=fewer:
+        text "Fewer"
+      for i in range(all ? 30 : 12) key=i:
+        image `page${i}` width=40 height=40 flex-shrink=0
+"#;
+    let mut window = Gallery::open(source);
+    window.hear(Action::Page([0., 200.]));
+    assert!(window.near(false).contains(&"page12".into()));
+    let button = named_control(&window.host, "Fewer");
+    window.host.press(button).unwrap();
+    window.host.frame().unwrap();
+    window.images = window.host.engine.image_and_vector_rows().unwrap().0;
+    assert_eq!(window.images.len(), 12);
+    window.hear(Action::Page([0., 100.]));
+    assert_eq!(window.near(false).len(), 12);
+    // The list can be ahead of the scene.
+    window.images.truncate(3);
+    window.hear(Action::Page([0., 200.]));
+    assert_eq!(window.near(false).len(), 3);
 }

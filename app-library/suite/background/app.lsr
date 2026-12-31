@@ -1,0 +1,20 @@
+// Laser S gap program for `background` (LLP 1279 step 5).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "scheduleWork, readWork, cancelWork, bgTick"
+
+record App:
+	_unused: u32
+
+fn scheduleWork(edit app: App, call: u64):
+	answer_scheduleWork(call, "unsupported")
+
+fn readWork(edit app: App, call: u64):
+	answer_readWork(call, "unsupported")
+
+fn cancelWork(edit app: App, call: u64):
+	answer_cancelWork(call, "unsupported")
+
+fn bgTick(edit app: App, call: u64):
+	answer_bgTick(call, "unsupported")

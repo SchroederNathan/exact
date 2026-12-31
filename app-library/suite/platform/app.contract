@@ -1,0 +1,8 @@
+component App:
+  mutation output as shape string
+  action run:
+    send output = probePlatform()
+  view:
+    column:
+      text match output { case some(v) => v, case none => "none" } testId="output"
+      button "Probe" press=run testId="probe"

@@ -280,7 +280,7 @@ pub(crate) fn check_app_sources(
             let span = file.names.sources.get(&site).copied().unwrap_or(site);
             sources.resolve(refusal(
                 "contract-typescript-unsupported",
-                format!("The watch entry cannot run `app.ts` to answer `{name}`. Move this call to the phone or use Contract state or bundled data on the watch."),
+                format!("The watch entry cannot run `app.ts` to answer `{name}`. Export it from `watchos.ts` or use Contract state or bundled data on the watch."),
                 span,
             ))
         })

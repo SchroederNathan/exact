@@ -1,10 +1,8 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -138,7 +138,6 @@
-             #[cfg(test)]
-             hooks: tests::Hooks::default(),
-         };
--        store.check_embedded_path()?;
-         let lock = store.transaction()?;
-         let boot = match record::read_boot(&store.root, owner)? {
-             Some(mut boot) => {
+@@ -212,5 +212,4 @@
+     fn open_stream(&mut self) -> Result<(record::Lock, Option<BootRecord>)> {
+-        self.check_embedded_path()?;
+         if self.bundle.is_some() {
+             let name = format!("stream-{}", hex(self.owner));
+             let root = Directory::open(&self.root)?;

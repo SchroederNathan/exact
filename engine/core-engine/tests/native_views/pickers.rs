@@ -731,6 +731,95 @@ fn a_command_waits_for_the_projection_of_its_action() {
     }
 }
 
+#[cfg(any(exact_show_picker, not(exact_core_product)))]
+const KEYS: &str = r#"component App:
+  action inner(k: string, e: KeyboardEvent):
+    blur()
+  action outer(k: string):
+    showPicker(k == "t" ? "time" : "docs")
+    showPicker("docs")
+  view:
+    column keydown=outer keyup=outer testId="page":
+      button "Go" keydown=inner testId="go"
+      input id="docs" type="file" display="none" aria-label="Document" testId="docs"
+      input id="time" type="time" aria-label="Time" testId="time"
+"#;
+
+/// The key route of the Linux and Windows hosts.
+#[cfg(any(exact_show_picker, not(exact_core_product)))]
+#[test]
+fn a_display_key_opens_each_picker_as_a_press_does() {
+    use exact_core_engine::HostCommand::ShowPicker;
+    for event in ["keydown", "keycapture"] {
+        let source = KEYS.replace("keydown=outer", &format!("{event}=outer"));
+        let plan = contract::compile(&source).unwrap();
+        let (mut engine, mut scene, nodes) = mount(plan, &["page", "go", "docs", "time"]);
+        let [page, go, docs, time] = nodes[..] else {
+            unreachable!()
+        };
+        let opener = [page, scene.item(page).unwrap().node.generation];
+        let mut opened = |engine: &mut CoreEngine| {
+            apply_next(engine, &mut scene);
+            let commands = engine.take_host_commands().into_iter();
+            let pickers = commands.filter(|command| matches!(command, ShowPicker { .. }));
+            pickers.collect::<Vec<_>>()
+        };
+        for (key, repeat, opens) in [
+            ("Escape", false, None),
+            ("o", true, Some(docs)),
+            ("o", false, Some(docs)),
+            ("t", false, Some(time)),
+        ] {
+            let stroke = Some(([false; 4], repeat));
+            let heard = engine.dispatch_display_key(Some(go), None, key, stroke, 0);
+            assert_eq!(heard, Ok(true), "{key}");
+            let expected = opens.map(|id| ShowPicker {
+                id,
+                opener,
+                file_only: false,
+            });
+            assert_eq!(opened(&mut engine), Vec::from_iter(expected), "{key}");
+        }
+        let heard = engine.dispatch_display_release(None, None, "o", [false; 4], 0);
+        assert_eq!(heard, Ok(true));
+        assert_eq!(opened(&mut engine), []);
+    }
+}
+
+/// The key route of the iOS, macOS and Android hosts.
+#[cfg(any(exact_show_picker, not(exact_core_product)))]
+#[test]
+fn a_native_key_opens_a_file_picker_unless_it_is_escape() {
+    use exact_core_engine::HostCommand::ShowPicker;
+    let source = KEYS.replace(" keydown=inner", " keydown=outer");
+    let (mut engine, mut scene, nodes) = mount(contract::compile(&source).unwrap(), &["go"]);
+    engine.install_key_receiver();
+    let go = nodes[0];
+    for (stroke, opens) in [
+        ("Escape\nEscape\nfalse", false),
+        ("Shift+Escape\nEscape\nfalse", false),
+        ("o\nKeyO\nfalse", true),
+        ("o\nKeyO\ntrue", true),
+    ] {
+        let generation = scene.item(go).unwrap().node.generation;
+        let target = Target::new(scene.header.revision, go, generation);
+        assert_eq!(
+            engine.post(Event::Native {
+                target,
+                kind: NativeEvent::Key,
+                request: 0,
+                value: stroke.into(),
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted, "{stroke:?}");
+        apply_next(&mut engine, &mut scene);
+        let commands = engine.take_host_commands().into_iter();
+        let pickers = commands.filter(|command| matches!(command, ShowPicker { .. }));
+        assert_eq!(pickers.count(), usize::from(opens), "{stroke:?}");
+    }
+}
+
 #[test]
 fn multiple_dates_round_trip_local_days_in_range() {
     let plan = contract::compile(r#"component App:

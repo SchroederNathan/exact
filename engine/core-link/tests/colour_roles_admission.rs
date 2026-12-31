@@ -1072,3 +1072,48 @@ fn a_shared_mac_colour_has_one_reader_for_both_expressions() {
     assert!(arms.next().unwrap().contains("ColorRole(34)"));
     assert!(arms.next().is_none());
 }
+
+/// A product takes a platform colour wherever a design can give one: a token, one mode of a
+/// token, and a colour role.
+#[test]
+fn a_platform_colour_of_a_design_links() {
+    let dir = std::env::temp_dir().join(format!("exact-platform-colour-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.contract");
+    let platform = "-exact-platform-color(ios systemTealColor, web var(--ink), #30b0c7)";
+    for (token, before) in [
+        ("ink", ""),
+        ("ink", "#336699\n    when tone=loud: "),
+        ("Field", ""),
+        ("AccentColor", ""),
+    ] {
+        let theme = format!("{token} = {before}{platform}");
+        let design = format!("forma t\n\naxes\n  tone = calm | loud\n\ntheme\n  {theme}\n");
+        std::fs::write(dir.join("app.forma"), design).unwrap();
+        for node in [
+            "box width=8 height=8 background-color=\"INK\"",
+            "box width=8 height=8 border=\"1px solid INK\"",
+            "text \"Label\" color=\"INK\"",
+            "text \"Label\" text-decoration-line=\"underline\" text-decoration-color=\"INK\"",
+            "canvas surface=board(a=color(\"INK\")) width=8 height=8",
+            "box width=8 height=8 background-image=\"linear-gradient(INK, #000000)\"",
+        ] {
+            // No product links a gradient of `AccentColor`, whatever colour the design gives it.
+            if token == "AccentColor" && node.contains("gradient") {
+                continue;
+            }
+            let node = node.replace("INK", token);
+            let source = format!("component App:\n  view:\n    column:\n      {node}\n");
+            std::fs::write(&app, source).unwrap();
+            let plan = contract::compile_path(&app).unwrap();
+            for links in [
+                exact_core_link::emit_uikit(&plan, false, false, true, true),
+                exact_core_link::emit_appkit(&plan, false, false, true, true),
+                exact_core_link::emit_android(&plan),
+            ] {
+                links.unwrap_or_else(|why| panic!("{theme}\n{node}: {why}"));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

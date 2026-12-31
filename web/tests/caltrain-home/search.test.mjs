@@ -51,29 +51,27 @@ async function publish(publisher) {
   return built;
 }
 
-// The search field is under the route stack's `for`, so every document of this page is
-// outside admission to ordered early input (LLP 1172.011.000 §9). The publisher refuses it by
-// that clause's name, and text entered before the page's script arrives is delivered as the
-// reference publisher's page delivers it. Both publishers link activation's adoption by one
-// fact of a document's markup, so their agreement cannot say that choice is right; each
-// document says it here. `stations/index.html` mounts the field and its script names every
-// part of adoption; `index.html` and `404.html` mount no control and name none. The seeds of
-// that choice are the publisher's: the fact forced each way in
-// `seeded_reference_writer_adopts_only_what_its_cold_document_mounts`.
+// Both publishers decide whether to adopt early edits from the initial markup
+// (LLP 1172.011.000 §9). Check that decision independently on each document.
 const adoption = ['controlEarly','controlActivate','controlRelease','_hold'];
-const scriptOf = text => text.slice(text.lastIndexOf('<script'));
+// Development can append an external retry script after the inline activation.
+const activationStart = text => text.lastIndexOf('<script>');
 function adopts(text) {
-  const script = text.lastIndexOf('<script');
+  const script = activationStart(text);
   return [/<(input|select|textarea)[\s>]/.test(text.slice(0, script)), adoption.filter(part => text.slice(script).includes(part))];
 }
 
-// The names say what a document that mounts no control lost, not that it lost nothing else.
-// The three documents are one program, so the script of a document that mounts no control is
-// the script of the one that mounts the field with adoption's spans taken out, and nothing
-// more: the two declarations and the hold's test whole, the cold row's branch, the hold and
-// the debt in the repair, each store of either, and activation's call. A span that is absent
-// or repeated fails here; so do the seeds in the row, which take the editor or the history
-// return out of such a document as well and still name no part of adoption.
+// The release publisher can share repeated style literals within one document.
+function expandStyles(script) {
+  for (const [declaration, name, value] of script.matchAll(/const (j\d+)=("[^"]+;");/g)) {
+    const uses = new RegExp(`\\bstyle:${name}\\b`, 'g');
+    if (uses.test(script)) script = swap(script, declaration, '', 1).replace(uses, () => 'style:' + value);
+  }
+  return script;
+}
+
+// Removing adoption from the picker's script must leave the whole program
+// that Home and the fallback need, including the editor and history return.
 function close(script, open) {
   let depth = 0;
   for (let at = open; at < script.length; at++) {
@@ -104,7 +102,10 @@ function withoutAdoption(script, mode) {
   const end = close(script, listed + 4);
   script = script.slice(0, at) + script.slice(listed + 5, end - 1) + script.slice(end);
   script = swap(script, 'if(n.composing||n._hold){if(write)n._owed=true;return}', 'if(n.composing)return;', 1);
-  for (const [store, count] of [['n._hold=false;',2],['n._owed=false;',2],['c._hold=false;c._owed=false;',1]]) script = swap(script, store, '', count);
+  script = swap(script, 'if(n._owed){n._owed=false;controlRepair(n);}else{controlRepair(n);}', 'controlRepair(n);', 1);
+  script = swap(script, '{n._owed=false;return}', 'return;', 1);
+  script = swap(script, 'n._hold=false;', '', 2);
+  script = swap(script, 'c._hold=false;c._owed=false;', '', 1);
   if (mode === 'release') return swap(script, 'controlActivate();', '', 1);
   // A development page that resumes a session records the cold models where it does not activate.
   script = swap(script, 'if(!globalThis.exactSessionCold){turn(', 'if(!globalThis.exactSessionCold)turn(', 1);
@@ -134,7 +135,7 @@ test.skipIf(!publication)('a repeated search field keeps every document outside 
       // A cold page with covered panes carries this rule in its sheet. Home installs
       // the same rule on activation. Each document needs exactly one copy.
       const activation = file => {
-        const html = read(file), script = scriptOf(html);
+        const html = read(file), script = expandStyles(html.slice(activationStart(html)));
         const cover = '@layer{:where([data-route-pane=""][inert]){visibility:hidden}[data-route-pane]{transition-behavior:normal!important}[data-route-pane=""][inert]{clip-path:polygon(0 0)!important}}';
         expect(html.split(cover)).toHaveLength(2);
         if (file !== 'index.html') {
@@ -158,9 +159,7 @@ test.skipIf(!publication)('a repeated search field keeps every document outside 
 // The time covers building the publisher.
 }, 600_000);
 
-// Outside admission the publication is the reference publisher's, byte for byte, in both
-// modes: this tree's publisher built without the admitted writer, which links adoption by
-// the same fact. A run that names that publisher's binary compares every published file.
+// A run with the reference publisher compares every published file in both modes.
 test.skipIf(!publication || !reference)('the publication outside admission is the reference publisher\'s byte for byte', async () => {
   const built = await publish(reference);
   try {

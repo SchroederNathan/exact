@@ -176,6 +176,9 @@ def grants(profile, required, device, now):
         elif key in MEMORY:
             require(value is grant is True, field,
                     f"Enable {MEMORY[key]} for the App ID and regenerate the development profile.")
+        elif key == "com.apple.developer.declared-age-range":
+            require(value is grant is True, field,
+                    "Enable Declared Age Range for the App ID and regenerate the development profile.")
         elif key == PRIVATE_CLOUD:
             require(value is grant is True, field,
                     "Request Private Cloud Compute from Apple for the App ID and regenerate "

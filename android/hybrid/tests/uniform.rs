@@ -17,9 +17,12 @@ const GOLD: [u8; 3] = [255, 204, 0];
 const FIELD: &str = "        row height=40 flex-shrink=0 background-color=\"#ffcc00\":
           input value=\"Ada\" readonly=true width=120 aria-label=\"Name\" color=\"#000000\" \
     background-color=\"#ffcc00\"\n";
-/// What the host shows with views beneath the canvas.
-const BENEATH: &str =
-    "      iframe src=\"data:text/html,<body bgcolor=orange><span>Orange</span>\" \
+/// What the host shows with views beneath the canvas, and more boxes that have a surface of their own
+/// than the renderer keeps once they are gone.
+const BENEATH: &str = "      row height=1:
+        for at in range(6) key=at:
+          row width=1 height=1 background-color=\"#808080\" transform=\"rotate(8deg)\"
+      iframe src=\"data:text/html,<body bgcolor=orange><span>Orange</span>\" \
     title=\"Web\" sandbox=\"\" width=\"100%\" height=100
       tone-box words=\"Teal\" width=\"100%\" height=60\n";
 const TAN: [u8; 3] = [180, 140, 100];
@@ -35,12 +38,27 @@ const PLAIN: &str = "component App:
     background-color=\"transparent\" border=\"none\"
       button press=swap appearance=\"none\" testId=\"swap\":
         text \"Swap\"
+      row:
+        text \"Line\"
+        svg width=100 height=20 viewBox=\"0 0 100 20\":
+          line x1=0 y1=10 x2=100 y2=10 stroke=\"#ff0000\" stroke-width=20 stroke-dasharray=100 \
+    stroke-dashoffset=(away ? 0 : 100) transition=\"stroke-dashoffset 20s linear\"
       if away:
         text \"Away\"
       else:
         row:
           text \"Tan\"
           image \"assets/tan.png\" height=40 alt=\"\"\n";
+/// A box with a green material over the edge between a black and a white one.
+const GLASS: &str = "component App:
+  view:
+    column width=\"100%\" height=\"100%\" padding-top=200 background-color=\"#800080\":
+      row height=120:
+        box width=100 background-color=\"#000000\"
+        box width=100 background-color=\"#ffffff\"
+      box position=\"absolute\" top=220 left=20 width=160 height=80 backgroundMaterial=\"glass\" \
+    -exact-glass-tint=\"#00ff0040\" border-radius=20 testId=\"glass\":
+        text \"Clear\" color=\"#0000ff\"\n";
 /// A list of green rows with gold fields, the text of which changes by itself, but not so often that
 /// `uiautomator` gets no answer. That waits until nothing has changed for a second.
 fn list() -> String {
@@ -226,6 +244,49 @@ impl Drop for Turned<'_> {
     }
 }
 
+/// Whether windows are blurred on the device, which is as before at the end.
+struct Blurs<'a> {
+    serial: &'a str,
+    before: String,
+    can: bool,
+}
+
+const NO_BLURS: &str = "disable_window_blurs";
+
+impl<'a> Blurs<'a> {
+    fn new(serial: &'a str) -> Self {
+        let read = |command: &[&str]| adb(serial, command).1.trim().to_string();
+        let version = read(&["shell", "getprop", "ro.build.version.sdk_full"]);
+        let blur = "ro.surface_flinger.supports_background_blur";
+        Self {
+            serial,
+            before: read(&["shell", "settings", "get", "global", NO_BLURS]),
+            can: version.parse().is_ok_and(|version: f32| version >= 37.2)
+                && read(&["shell", "getprop", blur]) == "1",
+        }
+    }
+
+    fn set(&self, off: &str) {
+        let done = adb(
+            self.serial,
+            &["shell", "settings", "put", "global", NO_BLURS, off],
+        );
+        assert!(done.0, "{NO_BLURS} {off}");
+    }
+}
+
+impl Drop for Blurs<'_> {
+    fn drop(&mut self) {
+        match self.before.as_str() {
+            "null" => {
+                let delete = ["shell", "settings", "delete", "global", NO_BLURS];
+                adb(self.serial, &delete);
+            }
+            before => self.set(before),
+        }
+    }
+}
+
 /// Builds the app, has the device show it, and removes it at the end.
 fn open<'a>(serial: &'a str, app: &Path) -> InstalledApk<'a> {
     let (root, apk) = (repo_root(), app.with_extension("apk"));
@@ -249,6 +310,43 @@ fn open<'a>(serial: &'a str, app: &Path) -> InstalledApk<'a> {
     installed
 }
 
+/// Apple's page without what Android's host does not take.
+fn page_for_android(mut page: String) -> String {
+    let refused = [
+        " filter=\"drop-shadow(-52px 0 0 #ff8000)\"",
+        " filter=\"blur(1px)\"",
+        " -exact-safe-area-extend=\"bottom\" testId=\"bar\"",
+    ];
+    for attribute in refused {
+        assert!(page.contains(attribute), "{attribute}");
+        page = page.replace(attribute, "");
+    }
+    // A gradient, a clip path and a colour that plays, each in a row with an `svg`.
+    for words in ["Painted", "Turning"] {
+        let from = page
+            .find(&format!(
+                "      row:\n        text \"{words}\"\n        svg "
+            ))
+            .unwrap_or_else(|| panic!("{words}"));
+        let row = &page[from..];
+        let inner = row.split_inclusive('\n').skip(1);
+        let inner = inner.take_while(|line| line.starts_with("        "));
+        let end = "      row:\n".len() + inner.map(str::len).sum::<usize>();
+        page.replace_range(from..from + end, "");
+    }
+    // Android copies no picture of an element.
+    for (from, to) in [
+        ("use readImage", "routes nav:"),
+        ("  mutation pasted", "  view:"),
+        ("      row id=\"card\"", "      list listStyle"),
+    ] {
+        let from = page.find(from).unwrap();
+        let end = from + page[from..].find(to).unwrap();
+        page.replace_range(from..end, "");
+    }
+    page
+}
+
 #[test]
 #[ignore = "builds an APK and drives it on an Android emulator"]
 fn the_drawing_is_where_the_host_says() {
@@ -262,11 +360,15 @@ fn the_drawing_is_where_the_host_says() {
     fs::write(tone.join("module.contract"), TONE[0]).unwrap();
     fs::write(tone.join("android/Tone.kt"), TONE[1]).unwrap();
     let shared = root.join("apple/tool/tests/uniform/app.contract");
-    // The page that opens is the last of the file. It has a web page and a native view too, beneath the canvas.
-    let page = fs::read_to_string(shared).unwrap() + BENEATH;
+    let page = fs::read_to_string(shared).unwrap();
+    // The page that opens has a web page and a native view too, beneath the canvas.
+    let back = "      button \"Back\" id=\"back\" press=goBack testId=\"back\"\n";
+    assert_eq!(page.matches(back).count(), 1);
+    let page = page.replace(back, &format!("{back}{BENEATH}"));
     let blue = "          text \"Blue\"\n";
     assert_eq!(page.matches(blue).count(), 1);
     let page = page.replace(blue, &format!("{blue}{FIELD}"));
+    let page = page_for_android(page);
     // One text is in a font of the app.
     let font = root.join("uniform/text/fonts/InterVariable.ttf");
     fs::copy(font, app.join("assets/fonts/Own.ttf")).unwrap();
@@ -280,7 +382,7 @@ fn the_drawing_is_where_the_host_says() {
     );
     fs::write(app.join("app.contract"), page).unwrap();
     let manifest = format!(
-        r#"{{"name":"Uniform","app":{{"name":"Uniform","id":"{PKG}"}},"renderer":"uniform","packages":["local/tone"]}}"#
+        r#"{{"name":"Uniform","app":{{"name":"Uniform","id":"{PKG}"}},"renderer":"uniform","data":["markdown-links"],"packages":["local/tone"]}}"#
     );
     fs::write(app.join("app.json"), manifest).unwrap();
     let opened = open(serial, &app);
@@ -354,6 +456,9 @@ fn the_drawing_is_where_the_host_says() {
         tap(serial, "back");
         check(serial, [yellow, ("Purple", PURPLE)]);
     }
+    // The dialog takes the surface of a box of that page.
+    tap(serial, "ask-button");
+    check(serial, [("Cyan", [0, 255, 255])]);
     drop(opened);
 
     // Such a page is in whole frames, also when the device is turned and turned back. They show through the field.
@@ -376,7 +481,24 @@ fn the_drawing_is_where_the_host_says() {
     // At rest only the renderer has the pixels of a picture, until the picture leaves the page.
     check(serial, [("Tan", TAN)]);
     std::thread::sleep(Duration::from_secs(3));
+    // The dashes of a line go through all between.
+    let [[_, top, right, bottom]] = find(serial, ["text=\"Line\""]);
+    let reds = |screen: &Screen| {
+        let row = right + 1..screen.width as i32;
+        let red = |x: &i32| screen.at(*x, (top + bottom) / 2) == [255, 0, 0];
+        row.filter(red).count()
+    };
     tap(serial, "swap");
+    let (mut seen, end) = (vec![], Instant::now() + Duration::from_secs(90));
+    while Instant::now() < end && !matches!(seen[..], [.., last, now] if last == now && now > 0) {
+        seen.push(reds(&Screen::take(serial)));
+        // The line has grown by the next one, unless it is whole.
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let whole = *seen.last().unwrap();
+    assert!(seen.is_sorted() && whole > 100, "{seen:?}");
+    let is_between = |reds: &usize| (1..whole).contains(reds);
+    assert!(seen.iter().any(is_between), "{seen:?}");
     check(serial, [("Away", PURPLE)]);
     tap(serial, "swap");
     check(serial, [("Tan", TAN)]);
@@ -384,7 +506,7 @@ fn the_drawing_is_where_the_host_says() {
 
     // The fields of a list are in its whole frames, and the window draws none while the list scrolls.
     fs::write(app.join("app.contract"), list()).unwrap();
-    let _opened = open(serial, &app);
+    let opened = open(serial, &app);
     let [[left, top, right, bottom]] = find(serial, ["text=\"Row 5 "]);
     let (end, height) = (right - 20, bottom - top);
     let gold = |screen: &Screen| {
@@ -422,5 +544,41 @@ fn the_drawing_is_where_the_host_says() {
             Instant::now() < end,
             "the words of the fields stay the same"
         );
+    }
+    drop(opened);
+
+    // What is behind a tinted material is blurred while Android blurs, and shows through its colour otherwise.
+    fs::write(app.join("app.contract"), GLASS).unwrap();
+    let blurs = Blurs::new(serial);
+    let _opened = open(serial, &app);
+    for on in [true, false] {
+        blurs.set(if on { "0" } else { "1" });
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let id = format!("{PKG}:id/glass\"");
+            let [glass, words] = find(serial, [&id, "text=\"Clear\""]);
+            let [left, top, right, bottom] = glass;
+            let (edge, y, by) = (
+                (left + right) / 2,
+                (top + 3 * bottom) / 4,
+                (right - left) / 40,
+            );
+            let screen = Screen::take(serial);
+            let [black, white] = [edge - by, edge + by].map(|x| screen.at(x, y)[0]);
+            let is_right = match on && blurs.can {
+                true => black > 40 && white < 150 && black < white,
+                false => black == 0 && (190..=192).contains(&white),
+            };
+            let [left, top, right, bottom] = words;
+            let mut inside = (top..bottom).flat_map(|y| (left..right).map(move |x| [x, y]));
+            let has_ink = inside.any(|[x, y]| screen.at(x, y)[2] > 200 && screen.at(x, y)[1] < 100);
+            if is_right && has_ink {
+                break;
+            }
+            assert!(
+                Instant::now() < end,
+                "with blurs {on}: {black} and {white} beside the edge, and ink {has_ink}"
+            );
+        }
     }
 }

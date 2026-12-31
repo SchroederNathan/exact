@@ -1,4 +1,1 @@
-#[cfg(target_os = "linux")]
-mod samples;
-
-exact_linux::desktop_main!(samples::installed());
+exact_linux::desktop_main!(exact_linux::samples::installed());

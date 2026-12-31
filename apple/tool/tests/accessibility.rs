@@ -536,6 +536,16 @@ fn list_actions_return_to_the_surviving_row() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "asks the native scroll delegate for the status on the iOS simulator"]
+fn scroll_status_follows_the_destination() -> Result<()> {
+    assert_eq!(
+        accessibility_steps("scroll-status")?,
+        serde_json::json!([{"statuses": ["", "March 2027", "February", ""], "row": "July"}])
+    );
+    Ok(())
+}
+
 /// Runs the checks of one fixture in its app, and gives what they recorded.
 fn accessibility_steps(app: &str) -> Result<serde_json::Value> {
     let product = build::build_app_core_from(
@@ -1375,7 +1385,7 @@ fn keyboard_focus_on_ipad() -> Result<()> {
         app,
         &root().join("apple/tool/tests/accessibility/keyboard-focus.contract"),
     )?;
-    let mut device = Simulator::pad("f3-ipad-focus-visible")?;
+    let mut device = Simulator::pad("f3-ipad-rtl-grid-keys")?;
     device.install(&product)?;
     let report = device.launch_once(
         &product,
@@ -1385,7 +1395,7 @@ fn keyboard_focus_on_ipad() -> Result<()> {
     device.delete()?;
     eprintln!("{report}");
     assert_eq!(report["failures"], serde_json::json!([]));
-    assert_eq!(report["steps"].as_array().unwrap().len(), 27);
+    assert_eq!(report["steps"].as_array().unwrap().len(), 33);
     assert_eq!(report["steps"][0]["focused"], "Code");
     assert_eq!(report["announcements"], serde_json::json!([]));
     Ok(())
@@ -1401,4 +1411,40 @@ fn keyboard_recovery_does_not_post_to_voiceover() {
         assert!(!source.contains("UIAccessibility"));
         assert!(!source.contains("AccessibilityNotification"));
     }
+}
+
+#[test]
+#[ignore = "checks the accessibility tree and taps the same point twice in a release app"]
+fn bound_visibility_keeps_space_and_passes_presses_through() -> Result<()> {
+    observe_controls(
+        "bound-visibility",
+        "apple/tool/tests/accessibility/visibility.contract",
+        false,
+        include_str!("accessibility/BoundVisibility.swift"),
+        "BoundVisibility",
+    )
+}
+
+#[test]
+#[ignore = "observes the drawer in a stamped development app"]
+fn bound_visibility_on_the_resident_host() -> Result<()> {
+    let app = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let source = app.path().join("app.contract");
+    fs::copy(
+        root().join("apple/tool/tests/accessibility/visibility.contract"),
+        &source,
+    )
+    .map_err(|error| error.to_string())?;
+    fs::copy(
+        root().join("apps/hello/app.json"),
+        app.path().join("app.json"),
+    )
+    .map_err(|error| error.to_string())?;
+    let product = build::build_resident_from("visibility", &app.path().join("stamp"), &source)?;
+    observe_product(
+        "resident-visibility",
+        &product,
+        include_str!("accessibility/BoundVisibility.swift"),
+        "BoundVisibility",
+    )
 }

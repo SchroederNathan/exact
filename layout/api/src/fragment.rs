@@ -1319,7 +1319,7 @@ impl FragmentArena {
         self.set_natural_bits(node, gen, 1u32 << (slot * 2), value);
     }
     /// Stores `value` for each slot whose lower bit is in `known`.
-    #[inline(always)]
+    #[inline(never)]
     pub(crate) fn set_natural_bits(&self, node: NodeKey, gen: u64, known: u32, value: bool) {
         let mut store = self.store.borrow_mut();
         let val = if value { known << 1 } else { 0 };

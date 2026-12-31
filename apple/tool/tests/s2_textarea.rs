@@ -215,6 +215,13 @@ fn seeded_sources(
         "editor 1 has the wrong writing suggestions for 1",
     );
     seed(
+        "kept-writing-tools",
+        "Links.swift",
+        "let toolsOff = disabled & 32 != 0",
+        "let toolsOff = !$active && disabled & 32 != 0",
+        "editor 1 has the wrong writing suggestions for 40",
+    );
+    seed(
         "secure-quotes",
         "Links.swift",
         "r.secure != 0 ? 19 : r.substitutions_off",

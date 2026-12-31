@@ -109,6 +109,21 @@ structure Frame where
   bound : Option Value := .none
   deriving Inhabited
 
+/-- How a call runs a function's body, and the kind of the value it leaves. -/
+inductive FunctionForm where
+  /-- Number operators on number parameters. -/
+  | arithmetic
+  /-- Any steps that leave a number. -/
+  | number
+  /-- Any steps that leave a bool. -/
+  | bool
+  deriving Inhabited, BEq
+
+def FunctionForm.leaves : FunctionForm → Value → Bool
+  | .bool, .bool _ => true
+  | .arithmetic, .num _ | .number, .num _ => true
+  | _, _ => false
+
 /-- Everything a body may read, by index, as the runner's `Env` holds it. -/
 structure Env where
   /-- Slots by index. `none`: an owned slot with no instance in force. -/
@@ -141,8 +156,8 @@ structure Env where
   routes : Route.Table := []
   /-- The strings tables `t` reads (the plan's `locales`). -/
   strings : Format.Tables := []
-  /-- The plan's functions, (arity, body), by index. -/
-  functions : List (Nat × List Instr) := []
+  /-- The plan's functions, (form, arity, body), by index. -/
+  functions : List (FunctionForm × Nat × List Instr) := []
   deriving Inhabited
 
 /-- What a body asks for, in execution order. -/

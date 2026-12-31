@@ -25,7 +25,7 @@ impl ComponentScope {
         self.slot_arm.map_or(0, |a| (a.0 + 1) << 1) | u32::from(self.captured)
     }
 
-    fn unpack(bits: u32) -> Self {
+    pub(super) fn unpack(bits: u32) -> Self {
         Self {
             captured: bits & 1 != 0,
             slot_arm: (bits >> 1).checked_sub(1).map(exact_plan::ArmsId),

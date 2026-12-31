@@ -55,7 +55,7 @@ extension SceneNativeViewContainer: ExactButtonNavigation {
   }
 }
 
-private func macModule(_ view: NSView) -> NSView? {
+func macModule(_ view: NSView) -> NSView? {
   sequence(first: view, next: \.superview).first { $0 is SceneNativeViewContainer }
 }
 

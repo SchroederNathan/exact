@@ -85,9 +85,15 @@ pub fn app_evaluator(plan: &Plan) -> Result<Evaluator, String> {
         .and_then(Path::parent)
         .expect("apps/caltrain lives under workspace root");
     let plans = contract::app_code_plans(app_dir(), Some(plan), None)?;
-    let built = exact_library_build::build_host_library(app_dir(), root, Some(&plans))?;
-    let entry = exact_library_session::load_dynamic_entry(&built.library)?;
-    Evaluator::new(entry, plan).map_err(|e| e.to_string())
+    let built = exact_library_build::build_host_libraries(app_dir(), root, Some(&plans))?;
+    let mut entries = Vec::with_capacity(built.len());
+    for lib in &built {
+        entries.push(exact_library_session::load_dynamic_entry_named(
+            &lib.library,
+            lib.language.entry_symbol(),
+        )?);
+    }
+    Evaluator::new_all(&entries, plan).map_err(|e| e.to_string())
 }
 
 /// Answer all outstanding app calls using `answer` until the engine asks for nothing more.

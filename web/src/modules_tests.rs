@@ -337,3 +337,30 @@ assert.throws(() => api.setAppIcon(), refusal);
         assert!(html.contains(name), "{name}");
     }
 }
+
+#[test]
+fn pages_sharing_a_reader_check_their_own_inline_imports() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Pages\"\n").unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.modules.browser = true;
+    plan.facts.modules.host = "host.mjs".into();
+
+    let load = r#"import("./host.mjs")"#;
+    let reader = r#"<script src="/reader.js"></script>"#;
+    let inline = format!("<script>{load}</script>{reader}");
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("reader.js".into(), load.as_bytes().to_vec());
+    let mut docs = Vec::new();
+    for (i, body) in [reader, &inline, "", reader].iter().enumerate() {
+        let file = format!("{i}.html");
+        let html = format!("<html><head></head><body>{body}</body></html>");
+        files.insert(file.clone(), html.into_bytes());
+        docs.push((format!("/{i}"), file));
+    }
+    crate::startup_modules::request(&plan, &docs, &mut files);
+    let preload = r#"rel="modulepreload" href="./host.mjs""#;
+    for (i, (_, file)) in docs.iter().enumerate() {
+        let page = std::str::from_utf8(&files[file]).unwrap();
+        assert_eq!(page.contains(preload), i == 0 || i == 3);
+    }
+}

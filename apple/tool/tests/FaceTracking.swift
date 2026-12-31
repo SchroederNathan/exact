@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-struct CallContext {}
+struct CallContext { var requestId = 1 }
 struct LocalFaceTracking_StartFaceTrackingArgs {}
 struct LocalFaceTracking_StopFaceTrackingArgs {}
 @MainActor class ExactModule {
@@ -23,10 +23,59 @@ struct LocalFaceTracking_StopFaceTrackingArgs {}
 @MainActor struct Permission {
   enum Grant { case camera }
   var allowed = true
-  var beforeReply: (() async throws -> Void)?
+  var beforeReply: ((CallContext) async throws -> Void)?
   func request(_ grant: Grant, for call: CallContext) async throws -> Bool {
-    try await beforeReply?()
+    try await beforeReply?(call)
     return allowed
+  }
+}
+
+enum ModuleCallError: Error {
+  case cancelled(requestId: UInt64)
+}
+
+extension FaceTrackingModule {
+  func checkCancellation(running isRunning: (FaceTrackingModule) -> Bool) async throws {
+    for (cancelFirst, retire) in [(false, false), (true, false), (true, true)] {
+      var first: Task<Bool, Error>!
+      var second: Task<Bool, Error>!
+      var requests = 0
+      context.beforeReply = { call in
+        requests += 1
+        precondition(call.requestId == requests)
+        if retire && requests == 2 { return }
+        precondition(requests == 1)
+        await withCheckedContinuation { ready in
+          second = Task { @MainActor in
+            ready.resume()
+            return try await self.startFaceTracking(context: .init(requestId: 2), args: .init())
+          }
+        }
+        if retire { throw ModuleCallError.cancelled(requestId: 1) }
+        precondition(self.waiters.count == 2)
+        (cancelFirst ? first : second)!.cancel()
+        if cancelFirst {
+          // Keep the prompt open until the cancelled caller leaves.
+          let deadline = ContinuousClock.now + .seconds(5)
+          while self.waiters.count == 2 {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+          }
+          precondition(self.waiters.count == 1)
+        }
+      }
+      first = Task { try await startFaceTracking(context: .init(), args: .init()) }
+      let firstResult = await first.result
+      let secondResult = await second!.result
+      do {
+        _ = try (cancelFirst ? firstResult : secondResult).get()
+        preconditionFailure("Cancelled waiter succeeded")
+      } catch is CancellationError {}
+      let running = try (cancelFirst ? secondResult : firstResult).get()
+      precondition(running && isRunning(self) && requests == (retire ? 2 : 1))
+      try await stopFaceTracking(context: .init(), args: .init())
+    }
+    context.beforeReply = nil
   }
 }
 
@@ -92,7 +141,7 @@ struct ARFaceAnchor {
     func overlappingStarts(allowed: Bool) async throws {
       module.context.allowed = allowed
       var second: Task<Bool, Error>?
-      module.context.beforeReply = {
+      module.context.beforeReply = { _ in
         precondition(second == nil, "Duplicate permission request")
         await withCheckedContinuation { ready in
           second = Task { @MainActor in
@@ -109,12 +158,12 @@ struct ARFaceAnchor {
     }
     try await overlappingStarts(allowed: false)
     module.context.allowed = true
-    module.context.beforeReply = {
+    module.context.beforeReply = { _ in
       try await module.stopFaceTracking(context: CallContext(), args: .init())
     }
     let retired = try await start()
     precondition(!retired && module.capture == nil)
-    module.context.beforeReply = {
+    module.context.beforeReply = { _ in
       withUnsafeCurrentTask { $0?.cancel() }
     }
     do {
@@ -123,6 +172,7 @@ struct ARFaceAnchor {
     } catch is CancellationError {
       precondition(module.capture == nil)
     }
+    try await FaceTrackingModule().checkCancellation { $0.capture?.running == true }
     try await overlappingStarts(allowed: true)
     let first = module.capture!
     let repeated = try await start()

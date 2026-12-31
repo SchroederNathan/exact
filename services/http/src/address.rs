@@ -1,5 +1,5 @@
-//! Resolved-IP classification and local-network checks for HTTP requests.
-use crate::{CarrierError, LOCAL_NETWORK_GRANT};
+//! Resolved-IP classification and local-network checks for HTTP requests and WebSockets.
+use crate::{CarrierError, LOCAL_NETWORK_GRANT, SOCKET_LOCAL_NETWORK_GRANT};
 use exact_grants::policy::APP_PRINCIPAL;
 use exact_grants::{is_cloud_metadata, is_local_network, Grant, HttpMethod, Origin};
 use exact_service_authority::{sanitize_summary, CapSecSession, DenialReason, DenialRecord};
@@ -26,7 +26,12 @@ pub fn check_resolved_ips(
             let denial = DenialRecord {
                 turn_id: session.turn_id(),
                 principal: principal.to_string(),
-                cap: "net.fetch".into(),
+                cap: if socket(origin) {
+                    "net.websocket"
+                } else {
+                    "net.fetch"
+                }
+                .into(),
                 operation_summary: sanitize_summary(&format!(
                     "resolved-ip blocked {} -> {ip}",
                     origin.host
@@ -104,7 +109,10 @@ pub(crate) fn check_resolved_ip(
     let pkg_grants = session.policy().grants_for_principal(principal);
     let admits_ip = |grants: &exact_grants::GrantSet| {
         grants.iter().any(|g| match g {
-            Grant::Fetch(o) => o == &ip_origin,
+            Grant::Fetch(o) | Grant::WebSocket(o) => o == &ip_origin,
+            Grant::WebSocketLocalNetwork { loopback } => {
+                socket(&ip_origin) && is_local_network(&ip_host, *loopback)
+            }
             Grant::FetchLocalNetwork { loopback } => {
                 matches!(ip_origin.scheme.as_str(), "http" | "https")
                     && is_local_network(&ip_host, *loopback)
@@ -122,8 +130,12 @@ pub(crate) fn check_resolved_ip(
     };
     if !admits_ip(app_grants) {
         return Err(
-            (principal == APP_PRINCIPAL && needs_local_network(req_origin, ip))
-                .then(|| LOCAL_NETWORK_GRANT.into()),
+            (principal == APP_PRINCIPAL && needs_local_network(req_origin, ip)).then(
+                || match socket(req_origin) {
+                    true => SOCKET_LOCAL_NETWORK_GRANT.into(),
+                    false => LOCAL_NETWORK_GRANT.into(),
+                },
+            ),
         );
     }
     if !admits_ip(pkg_grants) || !admits_ip(&session_grant) {
@@ -139,7 +151,7 @@ pub(crate) fn choose_address(origin: &Origin, ips: &[IpAddr]) -> Result<IpAddr, 
     let place = |host: &str| is_local_network(host, true).then(|| is_local_network(host, false));
     let named = place(&origin.host);
     let allowed =
-        |ip: &&IpAddr| origin.scheme != "http" || named.is_some() && named == place(&host_of(**ip));
+        |ip: &&IpAddr| !plain(origin) || named.is_some() && named == place(&host_of(**ip));
     // The address of a link needs the interface, which `IpAddr` does not carry.
     let link = |ip: &&IpAddr| matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
     let ip = ips.iter().filter(allowed).min_by_key(link);
@@ -155,7 +167,16 @@ pub(crate) fn choose_address(origin: &Origin, ips: &[IpAddr]) -> Result<IpAddr, 
 /// refuses a public name in plain HTTP with the grant too.
 fn needs_local_network(origin: &Origin, ip: IpAddr) -> bool {
     is_local_network(&host_of(ip), false)
-        && (origin.scheme != "http" || is_local_network(&origin.host, false))
+        && (!plain(origin) || is_local_network(&origin.host, false))
+}
+
+fn socket(origin: &Origin) -> bool {
+    matches!(origin.scheme.as_str(), "ws" | "wss")
+}
+
+/// Whether the connection has no TLS.
+fn plain(origin: &Origin) -> bool {
+    matches!(origin.scheme.as_str(), "http" | "ws")
 }
 
 /// Whether a redirect leaves a device that answers in plain HTTP for anything outside the local

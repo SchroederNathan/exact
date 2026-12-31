@@ -138,19 +138,21 @@ fn a_delivered_list_is_selected_by_a_plan_that_has_one() {
     assert_eq!(selected(&nest(["item.id", "item.id"])), both);
     let stack = "main navigationKey=`${top(nav).id}` navigationBack=\"back\" position=\"relative\"";
     let pick = format!("{list}  action pick(name: string)\n    nav = select(nav, name)\n");
-    let tabbed = |inner: &[&str]| {
+    let over = |tabs: &str, inner: &[&str]| {
+        let each = format!("      for tab in {tabs} key=tab.name");
         let lines = [
             "      row role=\"tablist\"",
             "        button role=\"tab\" aria-controls=\"panel-t0\" aria-selected=(nav.tab == \"t0\") press=pick(\"t0\")",
             "          text \"0\"",
             "        button role=\"tab\" aria-controls=\"panel-t1\" aria-selected=(nav.tab == \"t1\") press=pick(\"t1\")",
             "          text \"1\"",
-            "      for tab in nav.tabs key=tab.name",
+            each.as_str(),
             "        column position=\"absolute\" inset=0 role=\"tabpanel\" id=`panel-${tab.name}`",
         ];
         let view = [&lines[..], inner, &[""]].concat().join("\n");
         rooted(panels, &pick, stack, &view)
     };
+    let tabbed = |inner: &[&str]| over("nav.tabs", inner);
     // A region reached through a panel is made with the panel's occurrence, shown or not, so
     // none is named: not one that is the only content of a node in the panel. Seed: the same
     // node beside the panel, in the row that holds both, is named, and its resource asks.
@@ -182,7 +184,9 @@ fn a_delivered_list_is_selected_by_a_plan_that_has_one() {
         "          for item in list key=item.id",
         "            text item.title",
     ];
-    let (mask, resources, arms, tabs) = selected(&tabbed(&beside));
+    // A page renders by its sites where the plan has panels, and they match the whole list.
+    assert_eq!(selected(&tabbed(&beside)), reached, "beside a page's panel");
+    let (mask, resources, arms, tabs) = selected(&over("nav.tabs.slice(0)", &beside));
     assert_eq!(
         (mask, resources, tabs),
         (true, Some("0".to_owned()), true),

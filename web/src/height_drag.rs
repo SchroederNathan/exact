@@ -61,9 +61,7 @@ fn shape(plan: &Plan) -> Checked {
         return Ok(selected);
     }
     for (site, node) in plan.view_nodes() {
-        if !crate::regions::included(plan, node.parent, node.arm)
-            || crate::bindings::dead_length_site(plan, &node)
-        {
+        if !crate::regions::included(plan, node.parent, node.arm) {
             continue;
         }
         let handle = NodesId(site as u32);

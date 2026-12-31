@@ -1,0 +1,8 @@
+test "calls device packages concurrently and surfaces refusals":
+  answer call "getInfo" with {"os":"mock-os","arch":"arm64","logicalCpus":8}
+  answer call "getNetwork" with {"connection":"wifi","isInternetReachable":true,"revision":1,"saveData":false}
+  tap "run"
+  expect text "summary" == "mock-os:8:wifi:1"
+  fail call "getNetwork" as error "E_DENIED" times 1
+  tap "refuse"
+  expect text "refusal" == "refused:E_DENIED"

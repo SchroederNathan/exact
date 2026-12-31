@@ -27,6 +27,11 @@ component App:
     let second = "            input type=\"search\" aria-label=\"Other\"\n";
     for (tag, source, projected) in [
         ("one field", source.to_owned(), true),
+        (
+            "button",
+            source.replace("value=query", r#"searchBarPlacement="button" value=query"#),
+            true,
+        ),
         ("two fields", format!("{source}{second}"), false),
         (
             "field in the header too",
@@ -53,7 +58,8 @@ component App:
             .filter_map(|id| h.scene.row::<ChromeItem>(id))
             .map(|(row, _)| (row.header, row.ordinal, row.flags))
             .collect();
-        let expected = [(tools, 0, 64), (tools, 1, 64), (tools, 2, 64)];
+        let placement = if tag == "button" { 1 << 28 } else { 0 };
+        let expected = [(tools, 0, 64), (tools, 1, 64 | placement), (tools, 2, 64)];
         assert_eq!(rows, if projected { &expected[..] } else { &[] }, "{tag}");
         assert_eq!(h.scene.row::<Covered>(tools).is_some(), projected, "{tag}");
         let id = h.node("find");

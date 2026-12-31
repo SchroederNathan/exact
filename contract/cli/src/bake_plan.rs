@@ -43,7 +43,7 @@ fn bake_inner<D: DataSource>(
     let plan = runner.plan();
     for (i, row) in plan.resources.iter().enumerate() {
         if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain")
-            || plan.str(plan.type_(row.ty).name) == Plan::SPLIT_READ
+            || plan.is_split_viewport(row.ty)
             || sources.get(i).is_some_and(|source| source.account_scoped())
             || !row.each.is_empty()
             || plan.pagination(ResourcesId(i as u32)).is_some()
@@ -206,8 +206,7 @@ fn fact_shape(
         }
         let name = plan.str(row.name);
         let ty = plan.type_(row.ty);
-        if (source == exact_plan_analysis::viewport::SOURCE
-            && plan.str(ty.name) == Plan::SPLIT_READ)
+        if (source == exact_plan_analysis::viewport::SOURCE && plan.is_split_viewport(row.ty))
             || (source == exact_plan::page::SOURCE && name == exact_plan::page::KEYBOARD)
         {
             continue;

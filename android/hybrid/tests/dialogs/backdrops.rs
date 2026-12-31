@@ -120,3 +120,59 @@ fn an_open_panel_sends_its_new_scheme() {
     pump_all(&mut session, &mut scene);
     assert_eq!(scheme(&scene), Some(true));
 }
+
+#[test]
+fn a_written_zero_radius_survives_the_dialog_tail() {
+    for (radius, written) in [
+        ("", false),
+        ("border-radius=0", true),
+        ("border-radius=12", true),
+        ("border-bottom-left-radius=12", false),
+    ] {
+        let panel = format!(
+            r##"position="absolute" top="auto" left=0 right=0 bottom=0 width="100%" background-color="#ffffff" {radius}"##
+        );
+        let (_, scene, _) = app(&panel, "");
+        let row = &scene.dialogs.as_ref().unwrap().dialogs[0];
+        assert_eq!(row.radius_written, written, "{radius}");
+    }
+}
+
+#[test]
+fn an_open_panel_changes_radius() {
+    let (mut session, mut scene, _) = open(
+        "border-radius=(square ? 0 : none)",
+        "        button \"Toggle\" press=change testId=\"change\"\n",
+        r#"  state square = false
+  action change:
+    square = !square
+"#,
+    );
+    let button = scene.any_by_test_id("change")[0];
+    for time in [2, 3] {
+        assert!(session.press(
+            scene.revision,
+            button,
+            scene.nodes[&button].generation,
+            time
+        ));
+        pump_all(&mut session, &mut scene);
+        assert_eq!(
+            scene.dialogs.as_ref().unwrap().dialogs[0].radius_written,
+            time == 2
+        );
+    }
+}
+
+#[test]
+fn a_bound_radius_can_clear_the_top_corners() {
+    for (radius, written) in [("", false), (" ", false), ("unset", false), ("0px", true)] {
+        let state = format!("  state radius = \"{radius}\"\n");
+        let (_, scene, _) = open("border-radius=radius", "", &state);
+        assert_eq!(
+            scene.dialogs.unwrap().dialogs[0].radius_written,
+            written,
+            "{radius:?}"
+        );
+    }
+}

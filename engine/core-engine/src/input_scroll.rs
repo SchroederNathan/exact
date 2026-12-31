@@ -79,7 +79,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return None;
         }
         // An action can ask for the position in the middle of a gesture.
-        if self.reads_offsets() || session.moves_visible_rows(id) {
+        if self.reads_offsets(node) || session.moves_visible_rows(id) {
             return None;
         }
         if const { SELECT & WINDOWS != 0 } && session.window_position(id).is_some() {
@@ -177,7 +177,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// The same for a host that keeps a list's offset when the end moves above it. `saved`
     /// gives that offset. The rows follow it as the end moves down again, which is no
-    /// scroll and fires no handler.
+    /// scroll and fires no handler. A list that opens at its end or follows it
+    /// is measured there.
     #[cfg(not(exact_core_no_std))]
     pub fn prepare_list_viewports_at(
         &mut self,
@@ -194,6 +195,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         for id in lists {
             let session = self.session.as_ref().ok_or(Verdict::Ended)?;
+            if let Some(end) = session.display_end(id) {
+                self.scroll_window(id, WindowTarget::PrepareEnd, end, &mut Vec::new())?;
+                let session = self.session.as_mut().ok_or(Verdict::Ended)?;
+                session.finish_display_opening(id);
+                continue;
+            }
             let saved = self.view.numbers.held(id).and_then(&saved);
             // Start at the target. A pass at the shorter offset could rearm the end event.
             if let Some(at) = saved.and_then(|at| session.window_short_of(id, at)) {
@@ -278,6 +285,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         session.list_shift(id)
     }
 
+    /// The first and last rows that a list with `keep-mounted` mounts for its port.
+    #[cfg(not(exact_core_no_std))]
+    pub fn port_rows(&self, node: u32) -> Option<[u32; 2]> {
+        let (session, id) = self.mounted_node(node)?;
+        let [first, last] = session
+            .port_rows(id)?
+            .map(|row| self.view.numbers.held(row));
+        first.zip(last).map(Into::into)
+    }
+
+    /// Whether a display goes to the end of this list, or of this sideways scroll once its content
+    /// is wider than its box.
+    #[cfg(not(exact_core_no_std))]
+    pub fn display_opens_at_end(&self, node: u32) -> bool {
+        let Some((session, id)) = self.mounted_node(node) else {
+            return false;
+        };
+        let plain =
+            |site| exact_core_plan::lists::plain_start_end(&self.plan, &self.plan.node(site));
+        session.opened_at_end(id) || session.node_site(id).is_some_and(plain)
+    }
+
     /// Resolve a keyed row in the current scene, including an enclosing row
     /// when the same list occurs more than once. A list on the open screen comes before one on
     /// a covered screen. Returns the list, the top and bottom of the row, and the offsets that
@@ -294,6 +323,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let (slot, row, edges) = self.session.as_ref()?.row_edges(name, key, outer)?;
         Some((self.view.numbers.held(slot)?, row, edges))
+    }
+
+    /// The furthest offset and the content width of a strip that starts at the right.
+    pub fn leftward_strip(&self, node: u32) -> Option<[f64; 2]> {
+        let (session, id) = self.mounted_node(node)?;
+        if !session.strip_leftward(id) {
+            return None;
+        }
+        let (_, most) = session.window_position(id)?;
+        Some([
+            most,
+            most + f64::from(session.core().scroll_port(id)?.width),
+        ])
     }
 
     /// The lists on the screens under the open one.
@@ -428,18 +470,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         id: exact_core::SlotId,
     ) -> [f64; 2] {
         if let Some((at, end)) = session.observed_window_position(id) {
-            return if session.lists_across(id) {
-                [
-                    if session.strip_leftward(id) {
-                        end - at
-                    } else {
-                        at
-                    },
-                    0.,
-                ]
-            } else {
-                [0., at]
-            };
+            if !session.lists_across(id) {
+                return [0., at];
+            }
+            if !session.strip_leftward(id) {
+                return [at, 0.];
+            }
+            // Before the first report the index holds estimates, and the frames are laid out.
+            let laid_out = session.core().scroll_port(id);
+            return [
+                laid_out.map_or(end, |port| port.horizontal_maximum) - at,
+                0.,
+            ];
         }
         let offset = numbers.scroll_offset(id);
         let core = session.core();
@@ -473,7 +515,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     || session.handler(id, Scrollend).is_some()
                     || session.handler(id, EventKind::Scrollsnapchange).is_some()
                     || Self::swipe_toggle(session, id).is_some());
-            listens || self.reads_offsets() || session.moves_visible_rows(id)
+            listens || self.reads_offsets(node) || session.moves_visible_rows(id)
         })
     }
 
@@ -538,11 +580,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         &mut self,
         node: u32,
         motion: ScrollMotion,
+        command: bool,
         writes: &mut Vec<Write>,
     ) -> Result<Option<ScrollPosition>, Verdict> {
         #[cfg(any(not(exact_native), not(exact_core_product)))]
         let writes_before = writes.len();
-        let Some(outcome) = self.scroll(node, motion, None, writes)? else {
+        let Some(outcome) = self.scroll(node, motion, None, command, writes)? else {
             return Ok(None);
         };
         #[cfg(any(not(exact_native), not(exact_core_product)))]
@@ -596,11 +639,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         &mut self,
         node: u32,
         motion: ScrollMotion,
-        native_range: Option<(f64, bool)>,
+        native_range: Option<(f64, bool, u64)>,
+        command: bool,
         writes: &mut Vec<Write>,
     ) -> Result<Option<ScrollOutcome>, Verdict> {
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
-        let native_maximum = native_range.map(|(maximum, _)| maximum);
+        let native_maximum = native_range.map(|(maximum, ..)| maximum);
         let reader = session.reader();
         let id = self
             .view
@@ -643,14 +687,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             None
         };
-        #[cfg(all(exact_native, exact_core_product))]
-        let outcome = |position, _, _| ScrollOutcome { position };
-        #[cfg(any(not(exact_native), not(exact_core_product)))]
-        let outcome = |position, moved, prior_action| ScrollOutcome {
-            position,
-            scrollend: scrollend_generation
-                .filter(|_| moved)
-                .map(|g| (g, prior_action)),
+        let outcome = |_engine: &mut Self, position, _moved: bool, _prior_action| {
+            #[cfg(exact_visible_visits)]
+            if _moved && _engine.scrolls_pane(node) {
+                _engine.publish_route_allocations();
+            }
+            ScrollOutcome {
+                position,
+                #[cfg(any(not(exact_native), not(exact_core_product)))]
+                scrollend: scrollend_generation
+                    .filter(|_| _moved)
+                    .map(|g| (g, _prior_action)),
+            }
         };
         #[cfg(test)]
         if self.tests.seed == Seed::ChildWalk {
@@ -668,32 +716,41 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             let remeasures = session.window_remeasures(id);
             if let Some((offset, maximum)) = session.observed_window_position(id) {
-                let mut at = apply(offset, maximum)?;
-                let axis = if session.lists_across(id) {
-                    // Host clip coordinates start at the left. Window offsets start at the first key.
-                    let left = session.strip_leftward(id);
-                    if left {
-                        if let Some(limit) = native_maximum {
-                            at = limit - at;
-                        }
+                let across = session.lists_across(id);
+                let left = across && session.strip_leftward(id);
+                // Hosts count from the left edge. A window counts from its first key.
+                let travel = |offset: f64, maximum: f64| match motion {
+                    ScrollMotion::Offset(_) if left => {
+                        Ok(native_maximum.unwrap_or(maximum) - apply(offset, maximum)?)
                     }
-                    Along::Row { left }
-                } else {
-                    Along::Column
+                    ScrollMotion::By(_) if left => Ok(2. * offset - apply(offset, maximum)?),
+                    _ => apply(offset, maximum),
+                };
+                let mut at = travel(offset, maximum)?;
+                let axis = match across {
+                    true => Along::Row { left },
+                    false => Along::Column,
                 };
                 #[cfg(exact_native)]
                 let reported = at;
                 // A window that nobody reads may be reporting a prefetch hint.
-                let native = native_maximum
+                let native = native_range
                     .filter(|_| {
                         (const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 })
                             && (session.handler(id, Scroll).is_some()
                                 || session.handler(id, Scrollend).is_some())
-                            || self.reads_offsets()
+                            || self.reads_offsets(node)
                     })
-                    .map(|maximum| ScrollPosition {
-                        offset: at.clamp(0., maximum),
-                        maximum,
+                    .map(|(limit, _, revision)| {
+                        let maximum = if across {
+                            limit
+                        } else {
+                            session.list_report_maximum(id, revision, limit)
+                        };
+                        ScrollPosition {
+                            offset: at.clamp(0., maximum),
+                            maximum,
+                        }
                     });
                 // A report of the previous clip can reach the worker after a keyed
                 // reveal mounted its row. The listener still sees the movement, but
@@ -707,21 +764,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .observe_native_offset(id, shown.offset);
                     self.view.forget_frames();
                     let dispatched = self.scroll_action(id, offset, shown, 0., axis, writes)?;
-                    return Ok(Some(outcome(shown, shown.offset != offset, dispatched)));
+                    let moved = shown.offset != offset;
+                    return Ok(Some(outcome(self, shown, moved, dispatched)));
                 }
                 if let Some(position) = native {
                     at = position.offset;
                 }
-                // AppKit owns the clip while a gesture runs, so a host that cannot
-                // place its rows keeps the clip through measurement. A settled jump
-                // to the end can instead follow the final measurement, provided
-                // the landing cannot request another page.
                 #[cfg(exact_native)]
                 let places = self.view.places_lists.is_some();
                 #[cfg(not(exact_native))]
                 let places = false;
+                // An absolute command has no host range. Preserve its full
+                // request in case measuring the destination grows the list.
+                // A host without a range that reports its own scrolling keeps
+                // the row under the reader instead.
+                let clip = at.clamp(0., native_maximum.unwrap_or(f64::MAX));
+                let jump = (command || native_range.is_some())
+                    && !remeasures
+                    && !across
+                    && matches!(motion, ScrollMotion::Offset(_))
+                    && session.jumps_past_rows(id, clip.min(maximum) - offset.min(maximum));
                 let target = match native_range {
-                    Some((limit, completed))
+                    Some((limit, completed, _))
                         if cfg!(exact_host_appkit)
                             && limit > 0.
                             && at == limit
@@ -730,23 +794,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     {
                         WindowTarget::NativeEnd { completed }
                     }
+                    _ if jump => WindowTarget::NativeJump(clip),
                     Some(_) if cfg!(exact_host_appkit) && !places => WindowTarget::NativeClip,
-                    Some((limit, _))
-                        if places
-                            && native.is_none()
-                            && !remeasures
-                            && matches!(axis, Along::Column)
-                            && session.jumps_past_rows(
-                                id,
-                                at.clamp(0., limit.min(maximum)) - offset.min(maximum),
-                            ) =>
-                    {
-                        WindowTarget::NativeJump(at.clamp(0., limit))
-                    }
                     _ if matches!(motion, ScrollMotion::End) => WindowTarget::End,
                     _ => WindowTarget::Anchor,
                 };
-                let shift = native.and_then(|_| session.list_shift(id));
+                let shift = native
+                    .filter(|_| !jump)
+                    .and_then(|_| session.list_shift(id));
                 #[cfg_attr(not(exact_native), allow(unused_mut))]
                 let mut drawn = 0.;
                 let session = self.session.as_mut().ok_or(Verdict::Ended)?;
@@ -775,7 +830,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .ok_or(Verdict::AppRefused)?;
                     maximum = measured;
                     if native_maximum.is_none() {
-                        at = apply(offset, maximum)?;
+                        at = travel(offset, maximum)?;
                     } else if !at.is_finite() {
                         return Err(Verdict::AppRefused);
                     }
@@ -785,16 +840,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 else {
                     return Ok(None);
                 };
-                // The index settles a window of real rows. The host can travel
-                // farther when it reserves space below the last one.
                 let mut shown = native.unwrap_or(position);
                 let session = self.session.as_mut().ok_or(Verdict::Ended)?;
-                // A reach action can move the reading row before the scroll
-                // listener runs. Preserve the host's extra trailing travel.
-                if let Some(before) = shift {
-                    if let Some(after) = session.list_shift(id).filter(|&now| now != before) {
-                        shown.maximum = (shown.maximum + position.maximum - maximum).max(0.);
-                        shown.offset = (shown.offset + (after - before)).clamp(0., shown.maximum);
+                // A reach action can move the reading row before delivery.
+                let moved = shift.and_then(|before| session.list_shift(id).map(|now| now - before));
+                if let Some(by) = moved.filter(|&by| by != 0.) {
+                    shown.maximum = (shown.maximum + position.maximum - maximum).max(0.);
+                    shown.offset = (shown.offset + by).clamp(0., shown.maximum);
+                } else if let (Some(_), Some((limit, _, revision))) = (native, native_range) {
+                    if jump && position.maximum < maximum.min(shown.maximum) {
+                        // Only the part beyond the old estimate belongs to the host.
+                        let extra = (shown.maximum - maximum).max(0.);
+                        shown.maximum = position.maximum + extra;
+                        shown.offset = shown.offset.min(shown.maximum);
+                        session.remember_list_jump(id, revision, limit, shown.maximum);
                     }
                 }
                 if shown.offset != position.offset {
@@ -802,7 +861,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     self.view.forget_frames();
                 }
                 let dispatched = self.scroll_action(id, offset, shown, drawn, axis, writes)?;
-                return Ok(Some(outcome(position, shown.offset != offset, dispatched)));
+                let moved = shown.offset != offset;
+                return Ok(Some(outcome(self, position, moved, dispatched)));
             }
         }
         let core = session.core();
@@ -834,6 +894,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let extent = Self::children_end(session, id, &port, horizontal);
             (extent + padding - f64::from(client)).max(0.)
         };
+        #[cfg(exact_engine_development)]
+        let bottom = self.authored_test().then(|| {
+            Self::authored_bottom(session, id, if horizontal { port.maximum } else { maximum })
+        });
+        #[cfg(exact_engine_development)]
+        let maximum = match bottom {
+            Some((_, end)) if native_maximum.is_none() && !horizontal => end,
+            _ => maximum,
+        };
         // Hosts count from the left edge of the content. The engine keeps the distance from the
         // start, which is the right edge where the content continues to the left.
         let left = horizontal && style.scrolls_left();
@@ -858,9 +927,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             offset
         };
         #[cfg(exact_engine_development)]
-        if let Some(dev) = self.inspect.dev.as_mut().filter(|d| d.authored) {
+        if let (Some(dev), Some((document, end))) = (self.inspect.dev.as_mut(), bottom) {
             // The action can resize the content before the next layout.
-            dev.drag_axes.insert(id, horizontal);
+            let down = if horizontal {
+                self.view.numbers.crossed(id)
+            } else {
+                offset
+            };
+            dev.drag_axes.insert(
+                id,
+                crate::development::authored_scroll::Drag::new(horizontal, document, down, end),
+            );
         }
         self.view.numbers.remember_offsets(id, offset, reported);
         if previous != offset {
@@ -886,7 +963,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // A drag along the other axis alone leaves the last report unset.
         let crossed = cfg!(not(exact_core_product)) && last_reported.is_nan();
         let moved = previous != offset || crossed;
-        Ok(Some(outcome(position, moved, prior_action)))
+        Ok(Some(outcome(self, position, moved, prior_action)))
     }
 
     /// Where the children of a scroller end, from the start of its port.
@@ -1125,8 +1202,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Verdict::Dropped;
         };
         let completed = record.phase == exact_scene::Phase::Completed as u32;
-        let range = maximum.map(|limit| (limit, completed));
-        match self.scroll(record.node, ScrollMotion::Offset(offset), range, writes) {
+        let range = maximum.map(|limit| (limit, completed, record.revision));
+        let motion = ScrollMotion::Offset(offset);
+        match self.scroll(record.node, motion, range, false, writes) {
             Ok(Some(_)) => {}
             Ok(None) => return Verdict::Accepted,
             Err(Verdict::CommitRefused) => return Verdict::CommitRefused,

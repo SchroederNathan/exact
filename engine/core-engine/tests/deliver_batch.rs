@@ -303,3 +303,92 @@ component App:
         );
     }
 }
+
+#[cfg(feature = "app-modules")]
+#[test]
+fn publish_stream_bytes_always_uses_standard_base64_for_string_and_refuses_list() {
+    use exact_engine_api::Calls;
+
+    let src = r#"
+component App:
+  resource rawStr = rawBytesStr() as shape string else empty()
+  resource rawList = rawBytesList() as shape number[] else empty()
+  view:
+    column:
+      text rawStr testId="str"
+      text `${rawList.length}` testId="list"
+"#;
+    let plan = contract::compile(src).unwrap();
+    let mut engine = make_engine(&plan, 1);
+    engine.open("/").unwrap();
+    let settle = |engine: &mut CoreEngine| {
+        while let Some(rev) = engine.take_revision().unwrap() {
+            assert_eq!(engine.acknowledge(receipt(&rev)), Verdict::Accepted);
+        }
+    };
+    let find = |engine: &mut CoreEngine, id: &str| {
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: id.into() })
+        else {
+            panic!("no node {id}");
+        };
+        node
+    };
+    settle(&mut engine);
+
+    let calls = engine.take_calls();
+    let str_cap = calls
+        .iter()
+        .find(|c| c.source == "rawBytesStr")
+        .unwrap()
+        .capability
+        .clone();
+    let list_cap = calls
+        .iter()
+        .find(|c| c.source == "rawBytesList")
+        .unwrap()
+        .capability
+        .clone();
+
+    assert_eq!(engine.open_stream_read(&str_cap, false), Verdict::Accepted);
+    assert_eq!(engine.open_stream_read(&list_cap, false), Verdict::Accepted);
+
+    // Valid UTF-8 bytes must STILL be encoded as standard padded base64 (never raw UTF-8).
+    let utf8_bytes = exact_engine_api::SharedBytes::new(b"hello".to_vec());
+    assert_eq!(
+        engine.publish_stream_bytes(&str_cap, 1, &utf8_bytes),
+        Verdict::Accepted
+    );
+    settle(&mut engine);
+    let str_node = find(&mut engine, "str");
+    assert_eq!(
+        engine.sync(Question::Text { node: str_node }).unwrap(),
+        Answered::Texts(vec!["aGVsbG8=".into()]),
+        "UTF-8 Bytes stream sample must still be standard padded base64"
+    );
+
+    // Arbitrary binary bytes must also be standard padded base64.
+    let bin_bytes = exact_engine_api::SharedBytes::new(vec![0x00, 0xff, 0xfe]);
+    assert_eq!(
+        engine.publish_stream_bytes(&str_cap, 2, &bin_bytes),
+        Verdict::Accepted
+    );
+    settle(&mut engine);
+    let str_node = find(&mut engine, "str");
+    assert_eq!(
+        engine.sync(Question::Text { node: str_node }).unwrap(),
+        Answered::Texts(vec!["AP/+".into()]),
+    );
+
+    // Non-string resource (number[]) must NOT accept publish_stream_bytes.
+    assert_eq!(
+        engine.publish_stream_bytes(&list_cap, 1, &utf8_bytes),
+        Verdict::Accepted
+    );
+    settle(&mut engine);
+    let list_node = find(&mut engine, "list");
+    assert_eq!(
+        engine.sync(Question::Text { node: list_node }).unwrap(),
+        Answered::Texts(vec!["0".into()]),
+        "number[] resource must refuse publish_stream_bytes instead of populating 5 numbers"
+    );
+}

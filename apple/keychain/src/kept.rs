@@ -86,6 +86,11 @@ fn guarded_refusal(status: i32, op: &str) -> String {
     }
 }
 
+/// The Keychain service shared by kept names in one app.
+pub fn kept_service(app_id: &str) -> String {
+    format!("{app_id}/{SERVICE}")
+}
+
 impl<S: SecOps> KeptStore<S> {
     /// The store for `app_id` over `ops`, leased in the app's one support directory,
     /// `Library/Application Support/<app_id>` under `HOME` (the app's container on iOS).
@@ -103,7 +108,7 @@ impl<S: SecOps> KeptStore<S> {
         if app_id.is_empty() || app_id.starts_with('.') || app_id.contains(['/', '\0']) {
             return Err(format!("{INVALID}: name the app by its bundle identifier"));
         }
-        let service = format!("{app_id}/{SERVICE}");
+        let service = kept_service(app_id);
         Ok(Self {
             ops,
             marks: format!("{service}/lease"),

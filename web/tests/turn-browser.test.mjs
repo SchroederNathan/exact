@@ -153,7 +153,7 @@ test('cold adoption refuses a map that discards duplicate server keys',async()=>
     const [row] = source.match(/<div data-k="[^"]+" data-testid="count">0<\/div>/) ?? [];
     expect(row, 'server renders the counter row').toBeDefined();
     const duplicate = once(source, row, row + row);
-    const mutated = once(duplicate, 'old.get(node.dataset.k)===0', 'old.has(node.dataset.k)');
+    const mutated = once(duplicate, 'old.get(key)===0', 'old.has(key)');
     expect(await run(0, () => duplicate, {cold:true})).toEqual(['0']);
     expect(await run(0, () => mutated, {cold:true})).toEqual(['0','0']);
   }

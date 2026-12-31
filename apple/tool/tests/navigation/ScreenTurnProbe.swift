@@ -20,8 +20,6 @@ private final class TurnWindow: UIWindow {
   }
 }
 
-@MainActor func readsOpeningDisplay(_: SessionView) -> Bool { true }
-
 @MainActor func resampleScreen(_ view: SessionView) {
   view.scheduleViewportUpdate()
 }

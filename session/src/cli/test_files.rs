@@ -4,7 +4,7 @@ use super::*;
 use crate::test_driver::{self, messages, CompileMode, SuitePlan, TestResult};
 use crate::Carrying;
 use contract::PortCompiled;
-use contract_syntax::TestDecl;
+use contract_syntax::{Step, TestDecl};
 use std::collections::{BTreeMap, BTreeSet};
 
 const ENDING: &str = ".test.contract";
@@ -79,7 +79,11 @@ impl TestFile {
     // its app. Any other file that declares a component is run standalone:
     // its first component is the root, and the session compiles the file
     // itself.
-    fn read(request: &Request, name: PathBuf) -> Result<Self, Diagnostic> {
+    fn read(
+        request: &Request,
+        name: PathBuf,
+        platform: Option<&'static str>,
+    ) -> Result<Self, Diagnostic> {
         let path = request.cwd.join(&name);
         let text = std::fs::read_to_string(&path).map_err(|e| refused(&name, &e.to_string()));
         let component = match &text {
@@ -107,7 +111,8 @@ impl TestFile {
             })?,
         };
         let text = text?;
-        let tests = contract::app_tests(&text, &test_driver::entry(&app))
+        let runs_as = CompileMode::authored(platform.or(request.host)).runs_as();
+        let tests = contract::app_tests(&text, &test_driver::entry(&app), runs_as)
             .map_err(|why| refused(&name, &why.to_string()))?;
         if tests.is_empty() {
             return Err(refused(&name, "declare at least one test"));
@@ -376,7 +381,7 @@ fn run_on(
     platform: Option<&'static str>,
 ) -> (Vec<Value>, String, Vec<Diagnostic>) {
     let read = |(name, listed): (PathBuf, Result<(), Diagnostic>)| {
-        let file = listed.and_then(|()| TestFile::read(request, name.clone()));
+        let file = listed.and_then(|()| TestFile::read(request, name.clone(), platform));
         (name, file)
     };
     let files: Vec<_> = named(request).into_iter().map(read).collect();
@@ -559,6 +564,19 @@ fn report(
             "file": name, "name": test.name, "failures": failures, "injected": hits,
             "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": result.checkpoint,
         });
+        let mut skipped = Vec::new();
+        for block in &test.skipped {
+            if let Step::On { hosts, steps, .. } = block {
+                skipped.extend(
+                    steps
+                        .iter()
+                        .map(|s| json!({"line": s.span().line, "on": hosts})),
+                );
+            }
+        }
+        if !skipped.is_empty() {
+            row["skipped"] = json!(skipped);
+        }
         if !result.held_sends.is_empty() {
             row["held_sends"] = json!(result.held_sends);
         }
@@ -636,11 +654,31 @@ mod tests {
         assert!(result.result["tests"][0]["unknown"].is_string());
     }
 
+    /// The host that a command names chooses the steps, as `--target` does.
+    #[test]
+    fn a_named_host_runs_the_steps_of_its_own_blocks() {
+        let suite = "on ios\n  size 390x844\ntest \"greets\"\n  on windows\n    tap \"title\"\n  \
+            on web\n    back\n  expect text \"title\" == \"Hello\"\n";
+        let dir = folder(&[("app.contract", APP), ("app.test.contract", suite)]);
+        for (host, lines) in [
+            (None, [7, 8]),
+            (Some("web"), [7, 8]),
+            (Some("ios"), [2, 8]),
+            (Some("windows"), [5, 8]),
+        ] {
+            let mut command = request(dir.path(), &[]);
+            command.host = host;
+            let file = TestFile::read(&command, "app.test.contract".into(), None).unwrap();
+            let ran = file.tests[0].steps.iter().map(|step| step.span().line);
+            assert_eq!(ran.collect::<Vec<_>>(), lines, "{host:?}");
+        }
+    }
+
     #[test]
     fn live_failures_show_the_inputs_once_without_a_checkpoint() {
         let dir = folder(&[("app.contract", APP), ("app.test.contract", GOOD)]);
         let request = request(dir.path(), &[]);
-        let file = TestFile::read(&request, "app.test.contract".into()).unwrap();
+        let file = TestFile::read(&request, "app.test.contract".into(), None).unwrap();
         let mut result = TestResult::default();
         let at = file.tests[0].span;
         result.failures.push((at, "title differs".into()));
@@ -732,7 +770,7 @@ mod tests {
         };
         let request = request(dir.path(), &[]);
         let built = ["a.test.contract", "tests/b.test.contract"].map(|name| {
-            let file = TestFile::read(&request, name.into()).unwrap();
+            let file = TestFile::read(&request, name.into(), None).unwrap();
             let build = builds.of(dir.path(), &file, &mut vec![]).unwrap().unwrap();
             std::ptr::from_ref(build)
         });

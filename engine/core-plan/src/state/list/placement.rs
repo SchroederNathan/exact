@@ -161,6 +161,11 @@ impl Placement {
 }
 
 impl List {
+    /// Whether a display has yet to take this list to the end that it opens at.
+    fn opens_on_display(&self) -> bool {
+        self.options.start_end && !self.placement.revealed && !self.placement.planner.retired()
+    }
+
     pub(super) fn follow_anchor(&self) -> bool {
         self.options.follow_end && !self.placement.planner.moving()
     }
@@ -487,6 +492,41 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             self.window_preparation(id)
                 .unwrap_or_else(|| list.prepare_current(&index))
         })
+    }
+
+    /// The end of a list that has to be measured there, for a display that keeps the scroll offset
+    /// and takes no requests. The list has yet to open there, or a row arrived or grew at an end
+    /// that it follows. A reveal before the first rows takes the place of the opening. An empty
+    /// list that follows its end is measured once, so that its first rows find a reader at the end.
+    pub fn display_end(&self, id: SlotId) -> Option<f64> {
+        let list = self.list(id)?;
+        let height = self.placement_height(id)?;
+        if list.len() == 0 {
+            return (list.options.follow_end && list.port.is_none()).then_some(0.);
+        }
+        let index = list.index.borrow();
+        let end = index.max_offset(height);
+        let follows = || {
+            list.port.is_some()
+                && list.options.follow_end
+                && end - list.offset < crate::lists::index::END_SLACK
+                && self.shows_unmeasured_row(list, &index)
+        };
+        (list.opens_on_display() || follows()).then(|| (end + index.leading()).max(0.))
+    }
+
+    pub fn finish_display_opening(&mut self, id: SlotId) {
+        if let Some((list, _)) = self.window_mut(id) {
+            if list.len() > 0 && list.opens_on_display() {
+                list.placement.planner.retire();
+            }
+        }
+    }
+
+    /// Whether the display shows, or has shown, this list from its end.
+    pub fn opened_at_end(&self, id: SlotId) -> bool {
+        self.list(id)
+            .is_some_and(|list| list.options.start_end && list.placement.planner.retired())
     }
 
     fn placing_mut(&mut self, id: SlotId) -> Option<&mut List> {

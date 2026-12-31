@@ -2,8 +2,10 @@ use super::android_open_url;
 use std::path::Path;
 
 #[test]
-fn origins_and_canvas_elements_cannot_request_the_hybrid_url_bridge() {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello");
+fn standalone_android_surfaces_can_request_the_url_bridge() {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+    let app = apps.join("surface-meter");
+    let game = apps.join("plant-life");
     for (command, key) in [
         ("openURL(\"app-settings:\")", "command.openURL"),
         ("share(text=\"Hi\")", "command.share"),
@@ -21,12 +23,14 @@ fn origins_and_canvas_elements_cannot_request_the_hybrid_url_bridge() {
         );
         let plan = contract::compile(&source).unwrap();
         let canvas = contract::compile(&format!(
-            "{source}      canvas surface=rectangle(20) width=40 height=32\n"
+            "{source}      canvas surface=meter(level=20) width=40 height=32\n"
         ))
         .unwrap();
-        assert_eq!(android_open_url(&plan, &app, false).unwrap(), Some(vec![]));
-        assert_eq!(android_open_url(&plan, &app, true).unwrap_err().0, key);
-        assert_eq!(android_open_url(&canvas, &app, false).unwrap_err().0, key);
+        for page in [&plan, &canvas] {
+            assert_eq!(android_open_url(page, &app, false).unwrap(), Some(vec![]));
+            assert_eq!(android_open_url(page, &app, true).unwrap_err().0, key);
+            assert_eq!(android_open_url(page, &game, false).unwrap_err().0, key);
+        }
     }
 }
 

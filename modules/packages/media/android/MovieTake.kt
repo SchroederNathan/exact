@@ -14,7 +14,6 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.util.Range
@@ -77,9 +76,11 @@ internal open class MovieTake(
     private val answers = Executor { if (!thread.post(it)) it.run() }
     private var opening: Continuation<Unit>? = null
     private var camera: CameraDevice? = null
-    private var recorder: MediaRecorder? = null
+    private var recorder: MovieRecorder? = null
     private var recording = false
-    private var ended = false
+    var ended = false
+        private set
+    var startMuted = false
 
     /** Why the take ended without a file. */
     @Volatile var failure: Throwable? = null
@@ -196,35 +197,18 @@ internal open class MovieTake(
         val front = traits[CameraCharacteristics.LENS_FACING] == CameraMetadata.LENS_FACING_FRONT
         @Suppress("DEPRECATION")
         val display = activity.windowManager.defaultDisplay.rotation * 90
-        @Suppress("DEPRECATION")
-        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(activity) else MediaRecorder()
-        this.recorder = recorder
-        recorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
-        recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-        recorder.setVideoSize(size.width, size.height)
-        recorder.setVideoFrameRate(rate)
-        // 0.15 bits for each pixel is 4 Mbit/s for 1280 × 720 at 30 frames a second.
-        recorder.setVideoEncodingBitRate((size.width.toLong() * size.height * rate * 15 / 100).coerceAtMost(100_000_000).toInt())
-        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        recorder.setAudioSamplingRate(48_000)
-        recorder.setAudioEncodingBitRate(128_000)
-        recorder.setOrientationHint(turnOf(traits[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0, display, front))
-        recorder.setMaxDuration(wish.maxDurationMs)
-        recorder.setOutputFile(file.path)
-        recorder.setOnInfoListener { _, what, _ ->
-            if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
-                what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) end()
-        }
-        recorder.setOnErrorListener { _, what, _ ->
-            // `stop` is not allowed after an error, so the file is not a movie.
+        val writer = MovieRecorder(activity, thread, { end() }) { error ->
             recording = false
-            end(IllegalStateException("Unavailable: recorder error $what"))
+            end(error)
         }
-        recorder.registerAudioRecordingCallback(answers, Listener())
-        recorder.prepare()
+        recorder = writer
+        // 0.15 bits for each pixel is 4 Mbit/s for 1280 × 720 at 30 frames a second.
+        val bits = (size.width.toLong() * size.height * rate * 15 / 100).coerceAtMost(100_000_000).toInt()
+        val rotation = turnOf(traits[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0, display, front)
+        writer.prepare(size, rate, bits, rotation, wish.maxDurationMs, file, answers, Listener())
     }
+
+    val activeRecorder get() = recorder?.takeIf { recording && !ended }
 
     /**
      * Android gives silence to the app while a call has the microphone. A microphone that was off from the start
@@ -272,8 +256,7 @@ internal open class MovieTake(
     }
 
     protected open fun record(session: CameraCaptureSession, request: CaptureRequest) {
-        session.setRepeatingRequest(request, null, thread)
-        checkNotNull(recorder).start()
+        checkNotNull(recorder).start(startMuted) { session.setRepeatingRequest(request, null, thread) }
         recording = true
         opening?.resumeWith(Result.success(Unit))
         opening = null

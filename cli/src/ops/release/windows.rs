@@ -3,8 +3,6 @@ use super::*;
 use crate::ops::windows::providers;
 use std::{fs, process::Command};
 
-pub(super) const DEFAULT_OUT: &str = ".exact/build/windows";
-
 /// Whether this is the checkout's own Hello. Every other app copies an
 /// installed program (LLP 1271.001).
 pub(super) fn source_hello(request: &Request) -> bool {
@@ -108,9 +106,7 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
     let Some((plan, cargo)) = plan.zip(cargo).filter(|_| blockers.is_empty()) else {
         return package_refusal("windows", profile, release, finding(blockers.join(" ")));
     };
-    let out = request
-        .cwd
-        .join(request.string("out").unwrap_or(DEFAULT_OUT));
+    let out = output(request, "windows");
     match package(&cargo, &root, &request.cwd, &out, &plan) {
         Ok(artifact) => {
             outcome.text = format!("Unsigned Windows development app: {}", artifact.path);

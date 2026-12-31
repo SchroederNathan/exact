@@ -249,7 +249,7 @@ fn render(buffer: &TextBuffer, selection: Option<(i32, i32)>) -> Option<(i32, i3
         }
         match p.kind {
             ParagraphKind::Heading(level) => {
-                let scale = [1.65, 1.42, 1.25, 1.16, 1.1, 1.0][level as usize - 1];
+                let scale = md::EDITOR_HEADING_SCALES[level as usize - 1];
                 apply(p.range, &format!("h{level}"), &|tag| {
                     tag.weight(700).scale(scale).pixels_above_lines(6).build()
                 });

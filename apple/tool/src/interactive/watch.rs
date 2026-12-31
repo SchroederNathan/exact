@@ -130,18 +130,19 @@ impl WatchApp {
             }
         };
         self.missing = None;
-        let plan = watch::plan(app, &entry)?;
+        let plan = watch::plan(app, &entry, true)?;
         let given = watch::given(phone)?;
         let binary = carried
             .as_ref()
             .map(|bundle| bundle.join(&given.executable_name));
         let app_code_files: Vec<std::path::PathBuf> = if carried.is_none() && plan.app_code {
-            let mut files =
-                crate::build::app_code::detect_for(app, crate::build::app_code::Host::Watchos)
+            let mut files: Vec<std::path::PathBuf> =
+                crate::build::app_code::detect_all_for(app, crate::build::app_code::Host::Watchos)
                     .ok()
+                    .into_iter()
                     .flatten()
-                    .map(|(_, path)| vec![path])
-                    .unwrap_or_default();
+                    .map(|(_, path)| path)
+                    .collect();
             let cargo = app.join("Cargo.toml");
             if cargo.is_file() {
                 files.push(cargo);
@@ -150,7 +151,12 @@ impl WatchApp {
         } else {
             Vec::new()
         };
-        let mut digest = None;
+        let mut digest = plan.script.as_ref().map(|script| {
+            let mut hash = Sha256::new();
+            hash.update([u8::from(script.worker)]);
+            hash.update(&script.bytes);
+            hash
+        });
         for file in binary
             .iter()
             .chain(plan.provider_inputs())

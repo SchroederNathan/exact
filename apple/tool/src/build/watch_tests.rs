@@ -1,5 +1,16 @@
 use super::*;
 
+fn compile(
+    app: &Path,
+    entry: &contract::WatchEntry,
+) -> std::result::Result<Product, Vec<contract::CompileError>> {
+    super::compile(app, entry, true)
+}
+
+fn plan(app: &Path, entry: &contract::WatchEntry) -> Result<Product> {
+    super::plan(app, entry, true)
+}
+
 #[test]
 fn the_watch_app_names_its_iphone_app() {
     let mut phone = PlistOptions::minimal("dev.exact.workout", "Workout");
@@ -291,22 +302,8 @@ fn watch_swift_product() {
 fn watch_replies_and_retirement() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path();
-    let dir = app.join("modules/probe");
-    fs::create_dir_all(dir.join("watchos")).unwrap();
     fs::write(app.join("app.json"), r#"{"packages":["local/probe"]}"#).unwrap();
-    fs::write(
-        dir.join("module.contract"),
-        "type Reading = { id: int }
-module:
-  read readID() -> int
-  async save() -> Reading
-  stream readings: Reading latest-value
-  stream numbers: int lossless(2)
-",
-    )
-    .unwrap();
-    let tests = root().join("apple/tool/tests/watch");
-    fs::copy(tests.join("Probe.swift"), dir.join("watchos/Probe.swift")).unwrap();
+    probe_module(app);
     let mut modules = modules::Modules::default();
     let plan = contract::compile("component Test:\n  view:\n    text \"Test\"\n").unwrap();
     modules.select(app, &plan, "local/probe").unwrap();
@@ -320,12 +317,118 @@ module:
         "-o",
         app.join("exercise").to_str().unwrap(),
     ]));
+    let tests = root().join("apple/tool/tests/watch");
     args.push(tests.join("Replies.swift").display().to_string());
     run_swift(&args, app).unwrap();
     assert_eq!(
         crate::run_in(app, "./exercise", &[]).unwrap(),
         "destroy\nclosed"
     );
+}
+
+/// A native watch package beside `watchos.ts`.
+fn probe_module(app: &Path) {
+    let dir = app.join("modules/probe");
+    fs::create_dir_all(dir.join("watchos")).unwrap();
+    fs::write(
+        dir.join("module.contract"),
+        "type Reading = { id: int }
+module:
+  read readID() -> int
+  async save() -> Reading
+  stream readings: Reading latest-value
+  stream numbers: int lossless(2)
+",
+    )
+    .unwrap();
+    let source = root().join("apple/tool/tests/watch/Probe.swift");
+    fs::copy(source, dir.join("watchos/Probe.swift")).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "links the watch driver, a native package and watchos.ts for the Mac"]
+fn a_call_that_follows_a_typescript_reply_runs_beside_a_native_package() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    probe_module(app);
+    fs::write(
+        app.join("watch.contract"),
+        r#"use readID from "local/probe"
+component Wrist:
+  resource first = next(0) as shape number
+  resource second = next(first) as shape number
+  resource third = next(second) as shape number
+  resource id = readID() as shape number
+  view:
+    text `last ${third}`
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("watchos.ts"),
+        "export function next(n: number): number { return n + 1; }",
+    )
+    .unwrap();
+    let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])).unwrap();
+    let triple = "arm64-apple-macos26";
+    let mac = Platform {
+        target: "aarch64-apple-darwin",
+        ..platform(true)
+    };
+    let (header, scene) = scene_headers(false, false, false, false, false, false);
+    fs::write(app.join("Scene.h"), header).unwrap();
+    fs::write(app.join("Scene.swift"), scene).unwrap();
+    for placement in ["main", "worker"] {
+        let manifest = json!({
+            "app": {"id": "org.example.follow", "name": "Follow"},
+            "packages": ["local/probe"],
+            "typescript": {"platforms": {"watchos": {"placement": placement}}},
+            "watch": {"source": "watch.contract", "component": "Wrist"},
+        });
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        let entry = contract::Manifest::read(app).unwrap().watch().unwrap();
+        let product = plan(app, &entry.unwrap()).unwrap();
+        fs::write(app.join("watch.plan"), product.plan.encode()).unwrap();
+        fs::write(
+            app.join("watch.ibc"),
+            &product.script.as_ref().unwrap().bytes,
+        )
+        .unwrap();
+        let mut args = swift_link::optimized_module("FollowUps", "5", &sdk, triple);
+        product
+            .modules
+            .link(app, app, &sdk, triple, &mut args)
+            .unwrap();
+        fs::write(
+            app.join("Watch.h"),
+            product.declarations(&mut args).unwrap(),
+        )
+        .unwrap();
+        for path in [
+            app.join("Scene.swift"),
+            root().join("apple/watch/WatchDriver.swift"),
+            root().join("apple/tool/tests/watch/FollowUps.swift"),
+            std::path::absolute(session(&mac, &product).unwrap()).unwrap(),
+        ] {
+            args.push(path.display().to_string());
+        }
+        let program = app.join("follow");
+        args.extend(strings(&[
+            "-I",
+            app.to_str().unwrap(),
+            "-import-objc-header",
+            app.join("Watch.h").to_str().unwrap(),
+            "-o",
+            program.to_str().unwrap(),
+        ]));
+        run_swift(&args, app).unwrap();
+        let shown = crate::run_in(app, "./follow", &[]).unwrap();
+        assert_eq!(shown, "last 3", "{placement}");
+        fs::write(app.join("watch.ibc"), b"invalid bytecode").unwrap();
+        let shown = crate::run_in(app, "./follow", &[]).unwrap();
+        assert!(shown.starts_with("refused: "), "{placement}: {shown}");
+    }
 }
 
 #[test]
@@ -452,7 +555,7 @@ fn watch_accepts_compiled_app_code_with_http_grants_and_refuses_conflicts() {
     let plain = plan(app, &entry).unwrap();
     assert!(!plain.app_code && !plain.app_http);
 
-    // Mixing app.rs and rust.module.package is refused.
+    // A phone app with rust.module.package or dataActor can still run app.rs on Apple Watch.
     fs::write(
         app.join("watch.contract"),
         "component WatchApp:\n  resource greeting = greeting() as shape string\n  view:\n    text greeting\n",
@@ -468,11 +571,8 @@ fn watch_accepts_compiled_app_code_with_http_grants_and_refuses_conflicts() {
         .to_string(),
     )
     .unwrap();
-    let errors = compile(app, &entry).err().unwrap();
-    assert!(
-        errors.iter().any(|e| e.message.contains("not both")),
-        "{errors:?}"
-    );
+    let with_pkg = plan(app, &entry).unwrap();
+    assert!(with_pkg.app_code);
 
     // app.kt is refused on watchOS.
     fs::remove_file(app.join("app.rs")).unwrap();
@@ -708,70 +808,8 @@ impl App {{
     )
     .unwrap();
 
-    // 2. Create a temporary watchOS Simulator, run BOTH a WatchDriver probe and a Watch Widget probe,
-    //    and delete the simulator on exit.
-    struct WatchSim(String);
-    impl Drop for WatchSim {
-        fn drop(&mut self) {
-            let _ = run("xcrun", &strings(&["simctl", "shutdown", &self.0]));
-            let _ = run("xcrun", &strings(&["simctl", "delete", &self.0]));
-        }
-    }
-    let runtimes: Value = serde_json::from_str(
-        &run("xcrun", &strings(&["simctl", "list", "runtimes", "-j"])).unwrap(),
-    )
-    .unwrap();
-    let runtime = runtimes["runtimes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|r| {
-            r["isAvailable"] == true
-                && r["identifier"]
-                    .as_str()
-                    .is_some_and(|id| id.contains("watchOS"))
-        })
-        .expect("installed watchOS simulator runtime")["identifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let devices: Value = serde_json::from_str(
-        &run("xcrun", &strings(&["simctl", "list", "devicetypes", "-j"])).unwrap(),
-    )
-    .unwrap();
-    let devicetype = devices["devicetypes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| {
-            d["identifier"].as_str().is_some_and(|id| {
-                id.contains("Apple-Watch-Series-10")
-                    || id.contains("Apple-Watch-Ultra-2")
-                    || id.contains("Apple-Watch-Series-9")
-                    || id.contains("Apple-Watch-Series-7")
-            })
-        })
-        .expect("Apple Watch simulator device type")["identifier"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let udid = run(
-        "xcrun",
-        &strings(&[
-            "simctl",
-            "create",
-            "exact-watch-app-code-test",
-            &devicetype,
-            &runtime,
-        ]),
-    )
-    .unwrap()
-    .trim()
-    .to_owned();
-    let _sim = WatchSim(udid.clone());
-    run("xcrun", &strings(&["simctl", "boot", &udid])).unwrap();
-    run("xcrun", &strings(&["simctl", "bootstatus", &udid])).unwrap();
+    let sim = boot_watch("f3-watch-typescript-app-code");
+    let udid = sim.0.clone();
 
     // 2a. WatchDriver probe on watchOS Simulator (dependent sources + HTTP).
     let plat = platform(true);
@@ -855,6 +893,10 @@ impl App {{
             .join("apple/native-views/LibraryHttp.swift")
             .to_str()
             .unwrap(),
+        root()
+            .join("apple/native-views/LibraryHttpTransfers.swift")
+            .to_str()
+            .unwrap(),
         watch_probe_src.to_str().unwrap(),
         watch_archive.to_str().unwrap(),
         app_code_objects[0].to_str().unwrap(),
@@ -913,7 +955,8 @@ impl App {{
       return withUnsafeMutablePointer(to: &output) {{ out in
         exact_widget_library_refresh_http(
           base, buf.count, exact_app_libraries(), 1_787_915_400_000,
-          openLibraryHTTP, startLibraryHTTP, cancelLibraryHTTP, closeLibraryHTTP, out, write)
+          openLibraryHTTP, startLibraryHTTP, readNextLibraryHTTP, pushBodyLibraryHTTP,
+          cancelLibraryHTTP, closeLibraryHTTP, out, write)
       }}
     }}
     precondition(ok)
@@ -1004,4 +1047,376 @@ impl App {{
         "{widget_out}"
     );
     server.join().unwrap();
+}
+
+struct WatchSim(String);
+impl Drop for WatchSim {
+    fn drop(&mut self) {
+        let _ = run("xcrun", &strings(&["simctl", "shutdown", &self.0]));
+        let _ = run("xcrun", &strings(&["simctl", "delete", &self.0]));
+    }
+}
+fn boot_watch(name: &str) -> WatchSim {
+    let runtimes: Value = serde_json::from_str(
+        &run("xcrun", &strings(&["simctl", "list", "runtimes", "-j"])).unwrap(),
+    )
+    .unwrap();
+    let runtime = runtimes["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| {
+            r["isAvailable"] == true
+                && r["identifier"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("watchOS"))
+        })
+        .expect("installed watchOS simulator runtime")["identifier"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let devices: Value = serde_json::from_str(
+        &run("xcrun", &strings(&["simctl", "list", "devicetypes", "-j"])).unwrap(),
+    )
+    .unwrap();
+    let devicetype = devices["devicetypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| {
+            d["identifier"].as_str().is_some_and(|id| {
+                id.contains("Apple-Watch-Series-10")
+                    || id.contains("Apple-Watch-Ultra-2")
+                    || id.contains("Apple-Watch-Series-9")
+                    || id.contains("Apple-Watch-Series-7")
+            })
+        })
+        .expect("Apple Watch simulator device type")["identifier"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let udid = run(
+        "xcrun",
+        &strings(&["simctl", "create", name, &devicetype, &runtime]),
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let sim = WatchSim(udid.clone());
+    run("xcrun", &strings(&["simctl", "boot", &udid])).unwrap();
+    run("xcrun", &strings(&["simctl", "bootstatus", &udid])).unwrap();
+
+    sim
+}
+
+fn expect_watch(udid: &str, labels: &[&str]) {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    loop {
+        let tree = run("axe", &strings(&["describe-ui", "--udid", udid]));
+        if tree
+            .as_ref()
+            .is_ok_and(|text| labels.iter().all(|label| text.contains(label)))
+        {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(45),
+            "expected {labels:?}, got {tree:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "runs the workout with Xcode, a watch simulator, AXe and the TypeScript tools"]
+fn watch_typescript_workout() {
+    let fixture = root().join("host/trials/watchos/workout");
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path();
+    for file in ["app.json", "app.contract", "app.ts", "routine.json"] {
+        fs::copy(fixture.join(file), app.join(file)).unwrap();
+    }
+    let manifest = contract::Manifest::read(app).unwrap();
+    let entry = manifest.watch().unwrap().unwrap();
+    let phone = PlistOptions::minimal("dev.exact.workout", "Workout");
+    let source = fs::read_to_string(fixture.join(&entry.source)).unwrap();
+    let watch = app.join(&entry.source);
+    fs::write(&watch, &source).unwrap();
+    let plain = plan(app, &entry).unwrap();
+    let mut flags = Vec::new();
+    plain.features(&mut flags);
+    assert!(!flags.iter().any(|flag| flag.contains("ibex")));
+    let progress = source
+        .replace(
+            "  derive clock",
+            "  resource fraction = completed(step, current.length) as shape number\n  derive clock",
+        )
+        .replace("column gap=18", "list gap=16")
+        .replace(
+            "text title",
+            "text title\n      progress value=fraction max=1 height=10",
+        );
+    fs::write(&watch, &progress).unwrap();
+    let errors = compile(app, &entry).err().unwrap();
+    assert!(errors[0].message.contains("completed"));
+    let ts = app.join("watchos.ts");
+    fs::write(&ts, "export function wrong() { return 0; }").unwrap();
+    let errors = compile(app, &entry).err().unwrap();
+    assert!(errors[0].message.contains("watchos.ts"));
+    let completed = "export function completed(step: number, sets: number): number {
+  return sets > 0 ? step / sets : 0;
+}";
+    let sim = boot_watch("f3-watch-typescript");
+    let udid = sim.0.as_str();
+    let id = "dev.exact.workout.watchkitapp";
+    let run_app = |bundle: &Path| {
+        run(
+            "xcrun",
+            &strings(&["simctl", "install", udid, bundle.to_str().unwrap()]),
+        )
+        .unwrap();
+        run("xcrun", &strings(&["simctl", "launch", udid, id])).unwrap();
+    };
+    fs::write(&ts, completed).unwrap();
+    for placement in ["main", "worker"] {
+        let mut json = manifest.json.clone();
+        json["typescript"] = json!({"platforms":{"watchos":{"placement":placement}}});
+        fs::write(app.join("app.json"), json.to_string()).unwrap();
+        if placement == "worker" {
+            let mutation = progress.replace("  action advance:", "  mutation checked as shape number then applyStep\n  action advance:\n    send checked = countSet(step)\n  action applyStep:");
+            fs::write(&watch, mutation).unwrap();
+            fs::write(&ts, format!("{completed}\nexport function countSet(step: number): number {{ return step + 1; }}")).unwrap();
+        }
+        let product = plan(app, &entry).unwrap();
+        let script = product.script.as_ref().unwrap();
+        assert_eq!(script.worker, placement == "worker");
+        let manifest = contract::Manifest::read(app).unwrap();
+        let out = scratch.path().join(placement);
+        let bundle = for_host(Some(app), &manifest, &entry, &product, &phone, &out).unwrap();
+        assert_eq!(fs::read(bundle.join("watch.ibc")).unwrap(), script.bytes);
+        run_app(&bundle);
+        expect_watch(udid, &["Set 1", "Done", "\"0%\""]);
+        run("axe", &strings(&["tap", "--label", "Done", "--udid", udid])).unwrap();
+        expect_watch(udid, &["Skip rest", "50%"]);
+        run("xcrun", &strings(&["simctl", "uninstall", udid, id])).unwrap();
+        if script.worker {
+            fs::write(bundle.join("watch.ibc"), b"invalid bytecode").unwrap();
+            run(
+                "/usr/bin/codesign",
+                &strings(&["--force", "--sign", "-", bundle.to_str().unwrap()]),
+            )
+            .unwrap();
+            run_app(&bundle);
+            expect_watch(udid, &["Cannot load watch.ibc"]);
+        }
+    }
+}
+
+#[test]
+fn watch_typescript_reads_settings_and_the_build_mode_and_refuses_what_it_cannot_run() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path();
+    fs::write(app.join("app.json"), r#"{"app":{"id":"org.example.workout","name":"Workout"},"env":["WORKOUT_LABEL"],"watch":{"source":"watch.contract","component":"Wrist"}}"#).unwrap();
+    fs::write(app.join(".env"), "WORKOUT_LABEL=Reps").unwrap();
+    for (file, root, value) in [
+        ("app", "Phone", "'Routine'"),
+        ("watch", "Wrist", "import.meta.env.WORKOUT_LABEL ?? 'Set'"),
+    ] {
+        fs::write(app.join(format!("{file}.contract")), format!("component {root}:\n  resource label = title() as shape string\n  view:\n    text label\n")).unwrap();
+        let script = if file == "watch" {
+            "watchos.ts"
+        } else {
+            "app.ts"
+        };
+        fs::write(
+            app.join(script),
+            format!("export function title(): string {{ return {value}; }}"),
+        )
+        .unwrap();
+    }
+    let entry = contract::Manifest::read(app)
+        .unwrap()
+        .watch()
+        .unwrap()
+        .unwrap();
+    let initial = plan(app, &entry).unwrap().script.unwrap();
+    let (phone, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+    assert!(app_bytecode::resolve(app, &phone, &map, false, false)
+        .unwrap()
+        .is_some());
+    fs::write(app.join(".env"), "WORKOUT_LABEL=Sets").unwrap();
+    assert_ne!(
+        initial.bytes,
+        plan(app, &entry).unwrap().script.unwrap().bytes
+    );
+
+    let ts = app.join("watchos.ts");
+    fs::write(
+        &ts,
+        "declare const process: { env: { NODE_ENV?: string } };\nexport function title() { return process.env.NODE_ENV ?? ''; }",
+    )
+    .unwrap();
+    // The watch entry compiles while the phone's does not, so each reports its own errors.
+    fs::write(app.join("app.contract"), "component").unwrap();
+    for (development, mode) in [(true, "development"), (false, "production")] {
+        let product = super::plan(app, &entry, development).unwrap();
+        let bytes = product.script.unwrap().bytes;
+        assert!(
+            bytes.windows(mode.len()).any(|s| s == mode.as_bytes()),
+            "{mode}"
+        );
+    }
+
+    let refusal = || compile(app, &entry).err().unwrap()[0].message.clone();
+    fs::write(
+        app.join("app.rs"),
+        "exact_app::export!(App: title);\n#[derive(Default)]\nstruct App;\n",
+    )
+    .unwrap();
+    fs::write(&ts, "export function other() { return ''; }").unwrap();
+    let message = refusal();
+    assert!(message.contains("none from app.rs"), "{message}");
+    fs::write(
+        &ts,
+        "import { read } from 'exact:secrets';\nexport function title() { void read('token'); return ''; }",
+    )
+    .unwrap();
+    let message = refusal();
+    assert!(message.contains("local calls and exact:http"), "{message}");
+}
+
+#[test]
+#[ignore = "runs exact:http on a watch simulator with Xcode, AXe and the TypeScript tools"]
+fn watch_typescript_fetch() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path();
+    fs::write(app.join("app.json"), r#"{"app":{"id":"dev.exact.workout","name":"Workout"},"watch":{"source":"watch.contract","component":"Workout"}}"#).unwrap();
+    fs::write(
+        app.join("watch.contract"),
+        r#"component Workout:
+  mutation note as shape string
+  action load:
+    send note = checkSet()
+  view:
+    column:
+      text note ?? "Ready"
+      button "Check" press=load
+"#,
+    )
+    .unwrap();
+    let manifest = contract::Manifest::read(app).unwrap();
+    let entry = manifest.watch().unwrap().unwrap();
+    let ts = app.join("watchos.ts");
+    let code = r#"import { fetch } from "exact:http";
+export function checkSet(): string {
+  try {
+    return "Status " + fetch("ORIGIN/set", { method: "GET" }).status;
+  } catch {
+    return "Unavailable";
+  }
+}"#
+    .replace("ORIGIN", &origin);
+    fs::write(&ts, &code).unwrap();
+    let refusal = compile(app, &entry).err().unwrap();
+    assert!(refusal[0].message.contains("net.fetch"), "{refusal:?}");
+    fs::write(
+        &ts,
+        format!("export const grants = \"net.fetch {origin}\";\n{code}"),
+    )
+    .unwrap();
+    let product = plan(app, &entry).unwrap();
+    assert!(product.app_http && product.script.as_ref().unwrap().worker);
+    let phone = PlistOptions::minimal("dev.exact.workout", "Workout");
+    let bundle = for_host(Some(app), &manifest, &entry, &product, &phone, app).unwrap();
+    let sim = boot_watch("f3-watch-ts-network");
+    let udid = sim.0.as_str();
+    let id = "dev.exact.workout.watchkitapp";
+    run(
+        "xcrun",
+        &strings(&["simctl", "install", udid, bundle.to_str().unwrap()]),
+    )
+    .unwrap();
+    let launch = || {
+        run("xcrun", &strings(&["simctl", "launch", udid, id])).unwrap();
+        expect_watch(udid, &["Ready", "Check"]);
+    };
+    let tap = || {
+        run(
+            "axe",
+            &strings(&["tap", "--label", "Check", "--udid", udid]),
+        )
+        .unwrap();
+    };
+    launch();
+    listener.set_nonblocking(true).unwrap();
+    let request = || {
+        tap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut lines = BufReader::new(&stream).lines();
+                    assert!(lines.next().unwrap().unwrap().starts_with("GET /set "));
+                    while !lines.next().unwrap().unwrap().is_empty() {}
+                    return stream;
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("watch request: {e}"),
+            }
+        }
+    };
+    for status in ["200 OK", "503 Unavailable"] {
+        write!(
+            request(),
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        expect_watch(udid, &[&format!("Status {}", &status[..3])]);
+    }
+    let mut pending = request();
+    run("axe", &strings(&["button", "home", "--udid", udid])).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let tree = run("axe", &strings(&["describe-ui", "--udid", udid])).unwrap();
+        if !tree.contains("Status 503") && !tree.contains("\"Check\"") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{tree}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    write!(
+        pending,
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    drop(pending);
+    run("xcrun", &strings(&["simctl", "launch", udid, id])).unwrap();
+    expect_watch(udid, &["Status 204"]);
+    let late = request();
+    run("xcrun", &strings(&["simctl", "terminate", udid, id])).unwrap();
+    drop(late);
+    drop(listener);
+    launch();
+    tap();
+    expect_watch(udid, &["Unavailable"]);
 }

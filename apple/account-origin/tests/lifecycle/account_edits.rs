@@ -178,3 +178,98 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
     offline.press("save");
     assert_eq!(offline.notes(), ["offline edit"]);
 }
+
+#[cfg(exact_native)]
+#[test]
+fn controls_write_only_to_the_account_that_displayed_them() {
+    use exact_apple_account_origin::{
+        exact_account_view_free, exact_account_view_native, exact_account_view_run,
+    };
+    use exact_engine_api::{Answered, Engine, Question, Verdict};
+    use exact_scene::{Acknowledgement, NativeEvent, Snapshot, Target};
+
+    let mut world = World::local();
+    let source = include_str!("../../../../host/macos/tests/account/controls.contract");
+    world.app = compile_with_strings(world.port, source.into(), &[]);
+    let mut host = world.launch(Startup::Active);
+    host.presents = |_| false;
+    host.sign_in("acct-a");
+    // SAFETY: host stays in place and owns the origin until the view is freed.
+    let view = unsafe { AccountOrigin::view((&mut host.origin).into()) };
+    let send = |target: Target, kind: NativeEvent, value: &str| unsafe {
+        exact_account_view_native(view, &target, kind as u32, 0, value.as_ptr(), value.len())
+            && exact_account_view_run(view)
+    };
+    let mut scene = Snapshot::default();
+    let mut target = |id: &str| {
+        let engine = host.engine();
+        while let Some(revision) = engine.take_revision().unwrap() {
+            scene.apply(&revision).unwrap();
+            let h = revision.header;
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+        }
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: id.into() })
+        else {
+            panic!("missing {id}")
+        };
+        Target::new(
+            scene.header.revision,
+            node,
+            scene.item(node).unwrap().node.generation,
+        )
+    };
+    for (id, value) in [
+        ("alerts", "true"),
+        ("preview", "true"),
+        ("sort", "date"),
+        ("volume", "7"),
+    ] {
+        let control = target(id);
+        assert!(send(control, NativeEvent::ControlInput, value), "{id}");
+        assert!(send(control, NativeEvent::ControlChange, value), "{id}");
+    }
+    let row = target("Archive");
+    assert!(send(row, NativeEvent::Activate, "0,0,0,1,0,0"));
+    let old = target("alerts");
+    host.presents = |_| true;
+    host.press("save");
+    let expected = ["true/true/date/7/Archive"];
+    assert_eq!(host.notes(), expected);
+    host.press("sign-out");
+    assert!(!send(old, NativeEvent::ControlChange, "false"));
+    host.sign_in("acct-b");
+    assert!(!send(old, NativeEvent::ControlChange, "false"));
+    unsafe { exact_account_view_free(view) };
+    assert!(host.notes().is_empty());
+    host.press("sign-out");
+    host.sign_in("acct-a");
+    drop(host);
+    world.let_go();
+    let mut reopened = world.launch(Startup::Active);
+    assert_eq!(reopened.notes(), expected);
+}
+
+#[test]
+fn settings_example_reopens_existing_notes() {
+    let mut world = World::local();
+    let mut notes = signed_out_cold(&world);
+    notes.sign_in("acct-a");
+    notes.add("original");
+    assert_eq!(notes.notes(), ["original"]);
+    drop(notes);
+    world.let_go();
+
+    let source = include_str!("../../../../host/macos/tests/account/controls.contract");
+    world.app = compile_with_strings(world.port, source.into(), &[]);
+    let mut settings = world.launch(Startup::Active);
+    assert_eq!(
+        settings.phase(),
+        Some(Phase::Inside),
+        "{:?}",
+        settings.origin.refusal()
+    );
+    assert_eq!(settings.notes(), ["original"]);
+}

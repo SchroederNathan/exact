@@ -1250,6 +1250,9 @@ fn restoration_selects_one_local_visit_read() {
         assert!(format!("{errors:?}").contains("restore="), "{errors:?}");
     }
     app.write("app.contract", source);
+    app.manifest(
+        &json!({"app":{"id":"test.reader","name":"Reader"},"packages":["local/reader"],"grants":["net.fetch"]}),
+    );
     for invalid in [
         read.replace(
             "read lookup(id: string) -> Position",

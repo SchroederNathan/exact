@@ -350,6 +350,9 @@ component Share:
         handled["env"] = json!(["SCORE_LABEL", "UNUSED"]);
         fs::write(&path, handled.to_string()).unwrap();
         assert_missing_extension(&source, "share_target.handle", "Remove unused UNUSED");
+        // The phone has no app sources, so only the share handler compiles.
+        fs::write(dir.path().join("app.ts"), "export {}").unwrap();
+        assert_missing_extension(&source, "share_target.handle", "Remove unused UNUSED");
         handled["share_target"]["params"]["url"] = json!("link");
         fs::write(&path, handled.to_string()).unwrap();
         assert_missing_extension(&source, "share_target.handle", "only params.text");
@@ -467,17 +470,46 @@ component App:
 fn only_a_handler_that_takes_the_token_of_auth_reads_the_login() {
     let manifest = contract::Manifest {
         json: json!({"auth": {"secret": "auth.access_token"},
-            "share_target": {"handle": "submit", "params": {"text": "text"}}}),
+            "share_target": {"action": "/share", "handle": "submit", "params": {"text": "text"}}}),
         ..Default::default()
     };
-    let session = |secrets: &[&str], account| {
+    let session = |secrets: &[&str], account: bool| {
         let code = share_target::ShareCode {
             bytecode: vec![],
             origins: vec!["https://a.example:443".into()],
             secrets: secrets.iter().map(|name| name.to_string()).collect(),
         };
         let mut info = json!({});
-        share_target::handled(&mut info, &manifest, "com.example.club", &code, account);
+        share_target::handled(
+            &mut info,
+            &manifest,
+            "com.example.club",
+            &code,
+            account.then_some("provider"),
+        );
+        let mut registry = if account {
+            "AccountOriginStartup.self".to_owned()
+        } else {
+            String::new()
+        };
+        let mut sources = Vec::new();
+        share_target::link(
+            &manifest.json,
+            "com.example.club",
+            Some(&code),
+            &mut registry,
+            &mut sources,
+        );
+        assert_eq!(
+            sources
+                .iter()
+                .any(|path| path.ends_with("RefreshTime.swift")),
+            info.get("ExactShareSession").is_some()
+        );
+        assert_eq!(
+            info.get("ExactShareAccount").is_some(),
+            info.get("ExactShareSession").is_some()
+        );
         assert_eq!(info.get("ExactShareSecrets").is_some(), !secrets.is_empty());
         info.get("ExactShareSession").cloned()
     };
@@ -511,7 +543,13 @@ fn only_an_account_app_with_a_share_target_takes_the_scene_that_opens_shares() {
         ),
     ] {
         let (mut registry, mut sources) = (start.to_owned(), Vec::new());
-        share_target::link(&manifest, "com.example.club", &mut registry, &mut sources);
+        share_target::link(
+            &manifest,
+            "com.example.club",
+            None,
+            &mut registry,
+            &mut sources,
+        );
         assert!(registry.contains(scene_after), "{registry}");
         let found = sources
             .iter()
@@ -613,7 +651,7 @@ fn unsigned_product_separates_app_and_extension_grants() {
             manifest["share_target"]["claim"] = json!("acknowledged");
         }
         let (mut registry, mut sources) = (String::new(), Vec::new());
-        share_target::link(&manifest, id, &mut registry, &mut sources);
+        share_target::link(&manifest, id, None, &mut registry, &mut sources);
         let names: Vec<_> = (sources.iter().map(|path| path.file_stem().unwrap()))
             .map(|name| name.to_str().unwrap().to_owned())
             .collect();

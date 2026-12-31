@@ -4,15 +4,25 @@ use exact_plan::Value;
 #[cfg(all(exact_native, exact_android_frames))]
 use exact_scene::NativeEvent;
 
+/// The `navigationType` and `destination` of what a person followed. The host puts `form` on a line
+/// before the address of a form. A link starts with its scheme.
+#[cfg(any(exact_reader_links, exact_reader_lost, feature = "document-reader"))]
+pub(crate) fn followed(to: &str) -> (&'static str, &str) {
+    match to.strip_prefix("form\n") {
+        Some(action) => ("form", action),
+        None => ("push", to),
+    }
+}
+
 /// A `FrameNavigation`. `state` says whether the page can go back, can go forward and is loading.
-pub(crate) fn navigation(state: [bool; 3], texts: [&str; 5]) -> Value {
+pub(crate) fn navigation(request: u64, kind: &str, state: [bool; 3], texts: [&str; 5]) -> Value {
     let [url, destination, title, error, message] = texts.map(Value::str);
     let [back, forward, loading] = state.map(Value::Bool);
     Value::record(vec![
         url,
         destination,
-        Value::Number(0.),
-        Value::str(""),
+        Value::Number(request as f64),
+        Value::str(kind),
         title,
         Value::list(vec![]),
         back,
@@ -108,7 +118,28 @@ fn report(value: &str) -> Option<(EventKind, &str, Value)> {
         return Some((EventKind::Newwindow, source, Value::record(record)));
     }
     let event = *exact_core_plan::FRAME_EVENTS.get(row)?;
+    let kind = if event != EventKind::Navigate {
+        ""
+    } else if state & 16 != 0 {
+        "automatic"
+    } else if state & 32 != 0 {
+        "redirect"
+    } else if state & 64 != 0 {
+        "push"
+    } else if cfg!(exact_android_frame_forms)
+        && source
+            .get(.."data:text/html".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:text/html"))
+    {
+        if state & 8 != 0 {
+            "form"
+        } else {
+            "push"
+        }
+    } else {
+        ""
+    };
     let state = [1, 2, 4].map(|bit| state & bit != 0);
-    let record = navigation(state, [url, destination, title, error, message]);
+    let record = navigation(0, kind, state, [url, destination, title, error, message]);
     Some((event, source, record))
 }

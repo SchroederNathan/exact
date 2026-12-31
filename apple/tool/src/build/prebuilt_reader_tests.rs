@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Swift that an app's own build links and the device template leaves out, for an app that the
 /// template accepts. Each row says why the app does not need it there, or what it goes without.
-const OWN_BUILD_ONLY: [(&str, &str); 19] = [
+const OWN_BUILD_ONLY: [(&str, &str); 20] = [
     (
         "apple/swift/BundledPlan.swift",
         "lends immutable bundle bytes to the decoder where the template owns a copy",
@@ -33,6 +33,7 @@ const OWN_BUILD_ONLY: [(&str, &str); 19] = [
         "draws Tier-2 text (LLP 1186.003 D4)",
     ),
     ("apple/selection/GlyphInks", "colours Tier-2 text"),
+    ("apple/selection/MeasuredLines", "selects Tier-2 text"),
     ("apple/selection/MeasuredParagraph", "selects Tier-2 text"),
     ("apple/swift/GlyphTextView", "draws Tier-2 text"),
     (
@@ -555,7 +556,7 @@ fn a_split_detail_alone_selects_its_native_title_and_controls() {
         let build = BuildAction::LinkOwn(Own::Core);
         let linked = Linked::of(build, Options::release(false), &source, &Included::new()).unwrap();
         assert_eq!(linked.links.contains("func toolbarPage("), projected);
-        for name in ["SidebarList", "SidebarCount"] {
+        for name in ["SidebarList", "SidebarCount", "SidebarSelection"] {
             assert!(
                 !linked.names.contains(&format!("apple/panes/{name}.swift")),
                 "{detail} {name}"

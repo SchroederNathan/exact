@@ -664,6 +664,7 @@ pub fn typography_style(b: &BindingsRow) -> bool {
                     | ContentTransition
                     | TextBoxTrim
                     | TextBoxEdge
+                    | Fit
             )
         )
 }

@@ -6,9 +6,12 @@
 #![cfg_attr(not(exact_lent_fonts), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 mod outline;
+mod pairs;
 mod shaper;
 
-pub use outline::{ANYWHERE, GlyphKey, Line, Mask, Point, Rule, crossing, fill, rasterize};
+pub use outline::{
+    ANYWHERE, GlyphKey, Line, Mask, Point, Rule, bounds, crossing, fill, lines, rasterize,
+};
 pub use shaper::BundledShaper;
 
 use exact_layout::FontId;
@@ -220,11 +223,14 @@ impl Face {
         bundled_bytes(self.file())
     }
 
-    /// The point of the font's design space for text of `size` CSS pixels. The optical size is
+    /// Where text of `size` CSS pixels is on the axes that a file can have. The optical size is
     /// the font size, as `font-optical-sizing: auto` has it (CSS Fonts 4 §8.1).
+    pub fn axes(self, size: f32) -> [(&'static str, f32); 2] {
+        [("wght", f32::from(self.weight())), ("opsz", size)]
+    }
+
     fn location(self, font: &FontRef, size: f32) -> Location {
-        let weight = f32::from(self.weight());
-        font.axes().location([("wght", weight), ("opsz", size)])
+        font.axes().location(self.axes(size))
     }
 }
 

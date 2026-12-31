@@ -42,6 +42,7 @@ paths = [
   "forma/tests/fmt/bluesky-clone.forma",
   "forma/tests/import/shadcn-neutral.css",
   "host/trials/watchos/Counter.contract",
+  "host/windows/api/src/filename.rs",
   "kernel/tables/schema.json",
   "modules/packages/language-model/tests/chat/app.contract",
   "modules/registry/declarations",

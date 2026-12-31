@@ -781,7 +781,8 @@ ${more}`;
       for (const [start, index] of [['/', 0], ['/far', 1]]) {
         const page = {...product, html: readFileSync(join(product.out, start, 'index.html'), 'utf8')};
         await withPage(page, async ({evaluate}) =>
-          expect((await evaluate(look))[index], `${name}/${mode} ${start}`).toBe('visible,false'), {...frame, start, mutate: answers});
+          expect((await evaluate(look))[index], `${name}/${mode} ${start}`).toBe('visible,false'),
+          {...frame, start, mutate: answers, readySignal: index ? "!!get('far')" : "!!get('home')"});
       }
     })));
   }, 60000);

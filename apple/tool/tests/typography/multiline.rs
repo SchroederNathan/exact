@@ -192,6 +192,7 @@ final class Snapshot {
   var menuButton: ExactSceneMenuCommand?
   var acknowledge: (() -> Void)?
   var words = ""
+  var omitHints = false
   var hints = ExactSceneFieldHints()
   var style = ExactSceneTextStyle()
   var insets: ExactSceneFieldInsets?
@@ -201,7 +202,7 @@ final class Snapshot {
     case .menucommand where id == 3: return menuButton as? T
     case .text: return ExactSceneText() as? T
     case .textselection: return ExactSceneTextSelection(enabled: 1) as? T
-    case .fieldhints: return hints as? T
+    case .fieldhints: return omitHints ? nil : hints as? T
     case .cliprect: return clip as? T
     case .fieldinsets: return insets as? T
     default: return style as? T

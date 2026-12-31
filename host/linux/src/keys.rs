@@ -24,12 +24,22 @@ pub struct Held {
     pub control: bool,
     pub alt: bool,
     pub meta: bool,
+    /// Caps Lock and Num Lock at delivery, in bits 6 and 7 of the event flags.
+    pub locks: u8,
 }
 
 /// The modifier keys' Linux key codes, left then right: Shift, Control, Alt and Meta.
 const MODIFIERS: [u32; 8] = [42, 54, 29, 97, 56, 100, 125, 126];
 
 impl Held {
+    pub const NONE: Self = Self {
+        shift: false,
+        control: false,
+        alt: false,
+        meta: false,
+        locks: 0,
+    };
+
     /// The bit `code` has in a set of held modifier keys, if it is one. Each side has its
     /// own bit, so that lifting one Shift with the other still down leaves Shift held.
     pub fn bit(code: u32) -> Option<u8> {
@@ -44,7 +54,18 @@ impl Held {
             control: bits & 0b0000_1100 != 0,
             alt: bits & 0b0011_0000 != 0,
             meta: bits & 0b1100_0000 != 0,
+            locks: 0,
         }
+    }
+
+    /// Shift, Control, Alt and Meta, as the engine takes them.
+    pub(crate) fn modifiers(self) -> [bool; 4] {
+        [self.shift, self.control, self.alt, self.meta]
+    }
+
+    /// A bare key can still have Caps Lock or Num Lock on.
+    pub fn bare(self) -> bool {
+        self.types() && !self.shift
     }
 
     /// No modifier but Shift, which types a key's other character.
@@ -153,6 +174,7 @@ pub(crate) fn parse_chord(chord: &str) -> Option<(&str, Held)> {
             control: has("Control"),
             alt: has("Alt"),
             shift: has("Shift"),
+            locks: 0,
         },
     ))
 }

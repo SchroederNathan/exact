@@ -4,6 +4,7 @@ routes nav:
   tab library "/" split Library width=260 minWidth=600 empty=NoDeck:
     deck "/deck/:name" Deck:
       card "/deck/:name/card" Card
+    cards "/deck/:name/cards" ?q: string = "" Cards
     compose "/compose" modal Compose
   tab collections "/collections" split Collections width=210 minWidth=600 empty=NoDeck:
     folder "/folder" split Folder width=220 minWidth=600 empty=NoDeck:
@@ -13,7 +14,7 @@ component App:
   action pick(name: string):
     nav = select(nav, name)
   action follow(url: string):
-    nav = top(nav).name == "deck" && url.startsWith("/deck/") ? replace(nav, url) : go(nav, url)
+    nav = (top(nav).name == "deck" || top(nav).name == "cards") && url.startsWith("/deck/") ? replace(nav, url) : go(nav, url)
   view:
     main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%" display="flex" flex-direction="column":
       column flex=1 min-height=0 position="relative":
@@ -23,11 +24,16 @@ component App:
         button "Collections" role="tab" aria-controls="panel-collections" aria-selected=(nav.tab == "collections") press=pick("collections") testId="collections"
 
 component Library:
+  state gestures = ""
   state loaded = true
   state dark = false
   state remote = false
   state duplicate = false
   state other = false
+  action start:
+    gestures = gestures + "S"
+  action finish(e: ScrollDragEvent):
+    gestures = gestures + "E"
   action load:
     loaded = !loaded
   action scheme:
@@ -42,19 +48,25 @@ component Library:
     nav = push(nav, "/compose")
   view:
     column navigationScroll=(other ? "other" : "decks") height="100%":
-      list id="decks" -exact-scroll-content-inset="42px 0px 24px" testId="decks" listStyle="sidebar" flex=1 min-height=0:
+      list id="decks" scrolldragstart=start scrolldragend=finish -exact-scroll-content-inset="42px 0px 24px" testId="decks" listStyle="sidebar" flex=1 min-height=0:
         section:
           header:
             text "Trees nearby" testId="heading"
           for i in range(loaded ? 24 : 0) key=i:
-            link color-scheme=(dark ? "dark" : "light") href=(remote ? "https://example.org/" : path("deck", `${duplicate && i == 1 ? 2 : i}`)) testId=`deck-${i}`:
+            link id=`deck-${i}` height=(i == 22 ? 52 : "auto") box-sizing="border-box" color-scheme=(dark ? "dark" : "light") href=(remote ? "https://example.org/" : path("deck", `${duplicate && i == 1 ? 2 : i}`)) testId=`deck-${i}`:
               image "symbol:sf/folder" aria-hidden=true testId=`icon-${i}`
               text (i == 0 ? "Birds" : i == 22 ? "Travel" : i == 23 ? "Trees" : `Deck ${i}`) testId=`title-${i}`
-              Count(value=42)
+              if i == 2:
+                Count(value=42, prominence="increased")
+              elif i == 3:
+                Count(value=42, prominence="decreased")
+              else:
+                Count(value=42)
               image "symbol:forward-chevron" aria-hidden=true testId=`chevron-${i}`
         section:
           header:
             text "Actions"
+          text gestures testId="gestures"
           button "Compose" press=compose testId="compose"
           button "Scheme" aria-keyshortcuts="Meta+K" press=scheme testId="scheme"
           button "Load" press=load testId="load"
@@ -75,6 +87,7 @@ component Deck(name: string):
   view:
     column:
       text name testId="page"
+      link "Cards" href=path("cards", name, q="owl") testId="cards"
       input type="search" bind=query aria-label="Search" testId="search"
       button "Open card" press=openCard testId="card"
       // The worker engine is only for an app with a virtualized list.
@@ -89,10 +102,17 @@ component Compose:
     button "Done" press=done testId="done"
 
 component Card(name: string):
+  state query = ""
+  state locked = false
+  action toggleBack:
+    locked = !locked
   action back:
     nav = back(nav)
   view:
-    button "Back" press=back testId="return"
+    column:
+      button "Back" disabled=locked press=back testId="return"
+      input bind=query aria-label="Notes" testId="notes"
+      button "Toggle Back" press=toggleBack testId="lock"
 
 component Collections:
   view:
@@ -111,3 +131,9 @@ component Folder:
 component Item:
   view:
     text "Selected" testId="selected"
+
+component Cards(name: string, q: string):
+  view:
+    column navigationSource=`deck-${name}`:
+      text name testId="page"
+      text q testId="cards-page"

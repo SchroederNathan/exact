@@ -12,11 +12,22 @@ play_debug_metadata() {
         echo "Install the selected Android NDK with llvm-objcopy to prepare Play debug metadata." >&2
         exit 2
     fi
-    mkdir -p "$play_input/debug/arm64-v8a"
-    for lib in "$stage/lib/arm64-v8a/"*.so; do
-        name=$(basename "$lib")
-        [ -f "$stage/unstripped/$name" ] || continue
-        "$objcopy" --only-keep-debug "$stage/unstripped/$name" "$play_input/debug/arm64-v8a/$name.dbg"
+    for abi_dir in "$stage/lib/"*; do
+        [ -d "$abi_dir" ] || continue
+        abi=$(basename "$abi_dir")
+        mkdir -p "$play_input/debug/$abi"
+        for lib in "$abi_dir/"*.so; do
+            [ -f "$lib" ] || continue
+            name=$(basename "$lib")
+            if [ -f "$stage/unstripped/$abi/$name" ]; then
+                src="$stage/unstripped/$abi/$name"
+            elif [ -f "$stage/unstripped/$name" ]; then
+                src="$stage/unstripped/$name"
+            else
+                continue
+            fi
+            "$objcopy" --only-keep-debug "$src" "$play_input/debug/$abi/$name.dbg"
+        done
     done
 }
 

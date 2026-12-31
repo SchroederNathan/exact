@@ -1,10 +1,10 @@
 use super::{has_prop, Plan, PropId};
-use crate::control_emission::pick;
+use crate::control_emission::{pick, select_template};
 use crate::expr::{self, Scope};
 use crate::projection::escape;
 use crate::resource::quote;
 use exact_core_engine::{DevStyleSnapshot, SsrNode};
-use exact_kernel_style::{NodeType, StyleId};
+use exact_kernel_style::{NodeType, StyleId, StyleValue};
 use exact_plan::{ArmsId, BindingKind, Code, EventKind, NodesId, NodesRow, Opcode};
 use exact_scene::Role;
 use std::collections::{BTreeMap, BTreeSet};
@@ -311,7 +311,14 @@ impl SymbolControl {
 pub(crate) struct Symbol {
     view_box: String,
     pub content: String,
-    pub mask: Option<String>,
+    mask: Option<(Retry, String)>,
+}
+
+/// A template needs both the mask and the original image retried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Retry {
+    Mask,
+    Template,
 }
 
 pub(crate) fn hide_when_empty(plan: &Plan, site: usize) -> bool {
@@ -320,6 +327,20 @@ pub(crate) fn hide_when_empty(plan: &Plan, site: usize) -> bool {
 }
 
 impl Symbol {
+    pub(crate) fn at_site(mut self, plan: &Plan, site: NodesId) -> Self {
+        if let Some((retry @ Retry::Template, _)) = &mut self.mask {
+            if fixed_tint(plan, &plan.node(site)) {
+                *retry = Retry::Mask;
+                self.content = TEMPLATE_INK.into();
+            }
+        }
+        self
+    }
+
+    pub(crate) fn note_retry(&self, retry: &mut Option<Retry>) {
+        *retry = (*retry).max(self.mask.as_ref().map(|(kind, _)| *kind));
+    }
+
     pub(crate) fn attributes(
         &self,
         plan: &Plan,
@@ -342,7 +363,7 @@ impl Symbol {
         let mask = self
             .mask
             .as_ref()
-            .map(|m| super::html_attribute("mask", m))
+            .map(|(_, m)| super::html_attribute("mask", m))
             .unwrap_or_default();
         format!(
             " viewBox=\"{}\" width=\"1em\" height=\"1em\"{mask}{}{}{mark}",
@@ -360,17 +381,8 @@ pub(super) fn live(
     scope: &Scope,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
-    let art = symbol(plan, source)?;
-    // A split route template can travel without the view's declarations.
-    let mut literal = |s: &str| {
-        let value = quote(s);
-        if scope.turns && !census.development && !census.region_template && !census.split_regions {
-            census.view_functions.literal(&value)
-        } else {
-            value
-        }
-    };
-    plan.facts.live_rows.borrow_mut().file_mask |= art.mask.is_some();
+    let art = symbol(plan, source)?.at_site(plan, NodesId(site as u32));
+    art.note_retry(&mut plan.facts.live_rows.borrow_mut().file_mask);
     let hidden = symbol_control(plan, NodesId(site as u32)).live(plan, scope)?;
     let role = match hidden.as_deref() {
         Some("true") => ",'aria-hidden':true".into(),
@@ -386,17 +398,34 @@ pub(super) fn live(
     let mask = art
         .mask
         .as_ref()
-        .map(|m| format!(",mask:{}", literal(m)))
+        .map(|(_, m)| format!(",mask:{}", quote(m)))
         .unwrap_or_default();
-    Ok(format!(
-        "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{mask}{mark}",
+    let fields = format!(
+        "viewBox:{},width:'1em',height:'1em','data-symbol':{}{mask}",
         quote(&art.view_box),
-        literal(&art.content)
-    ))
+        quote(&art.content)
+    );
+    // Split templates can travel without the view's declarations.
+    if scope.turns && !census.development && !census.region_template && !census.split_regions {
+        let shared = census.view_functions.literal(&format!("{{{fields}}}"));
+        Ok(format!("...{shared}{role}{mark}"))
+    } else {
+        Ok(format!("{fields}{role}{mark}"))
+    }
+}
+
+/// WebKit can join the two writes of the mask, so the script reads the style between them.
+/// Firefox loads the same address again only after the attribute was detached.
+pub(crate) fn mask_retry(retry: Retry) -> String {
+    select_template(
+        include_str!("retry-masks.js"),
+        "templates",
+        retry == Retry::Template,
+    )
 }
 
 // The image can fail before the first input starts the session.
-pub(crate) fn emit_mask_retry(html: &mut Vec<u8>, fragment: Option<&str>) {
+pub(crate) fn emit_mask_retry(retry: Retry, html: &mut Vec<u8>, fragment: Option<&str>) {
     html.extend_from_slice(b"<script>(()=>{");
     if let Some(id) = fragment {
         let root = crate::embed_build::fragment_root(id);
@@ -405,7 +434,7 @@ pub(crate) fn emit_mask_retry(html: &mut Vec<u8>, fragment: Option<&str>) {
         html.extend_from_slice(b"const r=document.body;");
     }
     html.extend_from_slice(b"document.currentScript?.remove();");
-    html.extend_from_slice(include_bytes!("retry-masks.js"));
+    html.extend_from_slice(mask_retry(retry).as_bytes());
     html.extend_from_slice(b"})();</script>");
 }
 
@@ -419,6 +448,7 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
         .collect::<String>()
         .replace("%2F", "/")
         .replace('+', "%20");
+    let root = crate::embed_build::root(plan);
     // The external image applies its own viewBox origin.
     let size = view_box
         .splitn(3, ' ')
@@ -427,7 +457,22 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
     Ok(Symbol {
         view_box: format!("0 0 {size}"),
         content: r#"<rect width="100%" height="100%" fill="currentColor"></rect>"#.into(),
-        mask: Some(format!("url(/{url}) center/contain no-repeat")),
+        mask: Some((
+            Retry::Mask,
+            format!("url({root}{url}) center/contain no-repeat"),
+        )),
+    })
+}
+
+const TEMPLATE_INK: &str =
+    r#"<rect width="100%" height="100%" fill="var(--exact-template,transparent)"></rect>"#;
+
+// A hidden SVG image still loads. Only omit it when no later turn can clear the tint.
+fn fixed_tint(plan: &Plan, node: &NodesRow) -> bool {
+    crate::mode::style(plan, node, StyleId::TintColor).is_some_and(|b| {
+        fixed_kind(plan, b.expr, |s| {
+            StyleValue::text_unsets(s, StyleId::TintColor)
+        }) == Some(false)
     })
 }
 
@@ -436,11 +481,12 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
 pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
     Symbol {
         view_box: format!("0 0 {width} {height}"),
-        mask: Some(format!(
-            "url(/{url}) center/var(--exact-mask-size) no-repeat"
+        mask: Some((
+            Retry::Template,
+            format!("url({url}) center/var(--exact-mask-size) no-repeat"),
         )),
         content: format!(
-            r#"<image href="/{url}" width="100%" height="100%" display="var(--exact-original,inline)"></image><rect width="100%" height="100%" fill="var(--exact-template,transparent)"></rect>"#
+            r#"<image href="{url}" crossorigin="" width="100%" height="100%" display="var(--exact-original,inline)"></image>{TEMPLATE_INK}"#
         ),
     }
 }
@@ -590,6 +636,15 @@ pub(super) fn live_source(
     if !plan.facts.templates.is_empty() {
         let node = plan.node(id);
         let sources = Sources::of(plan, &node, code);
+        if sources.template || sources.open {
+            let retry = if fixed_tint(plan, &node) {
+                Retry::Mask
+            } else {
+                Retry::Template
+            };
+            let mut rows = plan.facts.live_rows.borrow_mut();
+            rows.file_mask = rows.file_mask.max(Some(retry));
+        }
         // The page checks an icon name that is built from live data.
         let listed = plan.icons.is_empty();
         if crate::plan::first_style(plan, &node, StyleId::TintColor).is_some()
@@ -602,8 +657,8 @@ pub(super) fn live_source(
         }
     }
     let hidden = symbol_control(plan, id).live(plan, scope)?;
-    let files = !plan.facts.live_rows.borrow().file_mask
-        && (!plan.facts.templates.is_empty() || crate::assets::icon_files(plan).next().is_some());
+    let files = plan.facts.live_rows.borrow().file_mask.is_none()
+        && crate::assets::icon_files(plan).next().is_some();
     if hidden.is_some() || files {
         let mut artwork = false;
         let mut mask = false;
@@ -614,7 +669,9 @@ pub(super) fn live_source(
             }
             Ok(String::new())
         });
-        plan.facts.live_rows.borrow_mut().file_mask |= files && (mask || finite.is_err());
+        if files && (mask || finite.is_err()) {
+            plan.facts.live_rows.borrow_mut().file_mask = Some(Retry::Mask);
+        }
         if let Some(test) = hidden.filter(|_| artwork || finite.is_err()) {
             return Ok(format!(
                 "...((src,h)=>Array.isArray(src)?{{src,'aria-hidden':h}}:{{src}})({src},{test})"
@@ -734,13 +791,19 @@ pub(crate) fn wrap(plan: &Plan, node: &NodesRow, row: String) -> String {
     if !changing(plan, node) {
         return row;
     }
-    let tinted = crate::mode::style(plan, node, StyleId::TintColor).is_some();
+    let tinted = if !plan.facts.templates.is_empty() && fixed_tint(plan, node) {
+        "'fixed'"
+    } else if crate::mode::style(plan, node, StyleId::TintColor).is_some() {
+        "true"
+    } else {
+        "false"
+    };
     format!("$symbolRow({row},{tinted})")
 }
 
 pub(crate) const METHODS: &str = concat!(
     "const $art={make(){return document.createElementNS(this.ns,this.tag)},",
-    "paint(n){const s=this.attrs['data-symbol'];if(n.innerHTML!==s)n.innerHTML=s}};"
+    "paint(n){$paintSymbol(n,this.attrs['data-symbol'])}};"
 );
 
 pub(crate) fn namespace(ns: &str, node: &NodesRow, deferred: bool) -> String {
@@ -767,11 +830,14 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
     let symbols = keys.map(|name| format!("symbol:{name}"));
     // A choice beside a template can build a symbol name that is no literal of the app.
     let mut built = BTreeSet::new();
+    let mut fixed = false;
     if !plan.facts.templates.is_empty() {
         for (_, node) in plan.view_nodes() {
             if node.node_type == NodeType::Image as u8 {
                 if let Some(b) = crate::plan::first_prop(plan, &node, PropId::ImageSource) {
-                    built.append(&mut Sources::of(plan, &node, b.expr).symbols);
+                    let mut sources = Sources::of(plan, &node, b.expr);
+                    fixed |= (sources.template || sources.open) && fixed_tint(plan, &node);
+                    built.append(&mut sources.symbols);
                 }
             }
         }
@@ -781,7 +847,7 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
         if let Ok(art) = symbol(plan, &source) {
             masks |= art.mask.is_some();
             let mut row = vec![art.view_box, art.content];
-            row.extend(art.mask);
+            row.extend(art.mask.map(|(_, mask)| mask));
             sources.insert(source, row);
         }
     }
@@ -791,9 +857,20 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
     // The helper prefixes a symbol row's key because the keyed writer must replace an HTML
     // image when its namespace changes. It ships as written, so the reason stays here.
     format!(
-        "const $symbols={};{}",
+        "const $symbols={};{}{}",
         crate::sanitize::escape_inline_script(&urls),
+        pick(
+            fixed,
+            format!("const $templateInk={};", quote(TEMPLATE_INK))
+        ),
         include_str!("symbol.js")
+            .replace(
+                "/*ink*/",
+                pick(
+                    fixed,
+                    "tinted==='fixed'&&src[1].endsWith($templateInk)?$templateInk:"
+                )
+            )
             .replace("/*mask*/", mask)
             .replace("/*methods*/", pick(deferred, "Object.assign(row,$art);"))
     )

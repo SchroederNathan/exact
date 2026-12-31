@@ -7,29 +7,29 @@ use exact_kernel_style::PropId;
 use exact_plan::{RegionKind, RegionsId, Value};
 
 pub(crate) fn reachable(plan: &Plan, site: usize) -> bool {
+    can_show(plan, site, &expr::Scope::proof_scan())
+}
+
+fn can_show(plan: &Plan, site: usize, scan: &expr::Scope) -> bool {
     let node = plan.node(exact_plan::NodesId(site as u32));
     crate::regions::included(plan, node.parent, node.arm)
-        && enclosing(plan, site).all(|(region, arm)| may_show(plan, region, arm))
+        && enclosing(plan, site)
+            .all(|(region, arm)| arm_count(plan, region, arm, scan.clone()) != Some(0))
 }
 
 /// The arms that can show: [`reachable`] accepts them, and no constant subject leaves one out.
 /// Published plans hold no arm of the second kind around drawn children, but the census also checks
 /// the plan with every arm.
 pub(crate) fn shown_arms(plan: &Plan) -> Vec<bool> {
+    // The census examines one selection. Reuse proofs across guards while
+    // entering each subject from its own lexical parent.
+    let scan = expr::Scope::proof_scan();
     plan.arms_where(|arm, id| {
         let region = plan.region(id);
-        may_show(plan, id, arm)
+        arm_count(plan, id, arm, scan.clone()) != Some(0)
             && crate::bindings::constant_arm(plan, region)
                 .is_none_or(|taken| region.arms.iter().nth(taken) == Some(arm))
     })
-}
-
-fn may_show(plan: &Plan, id: RegionsId, arm: exact_plan::ArmsId) -> bool {
-    match plan.region(id).kind {
-        RegionKind::When => selected_arm(plan, id, arm).unwrap_or(true),
-        RegionKind::Each => row_count(plan, id) != Some(0),
-        _ => true,
-    }
 }
 
 fn enclosing<'a>(
@@ -41,27 +41,81 @@ fn enclosing<'a>(
         .map(|arm| (plan.arm(arm).region, arm))
 }
 
-fn arm_value(plan: &Plan, id: RegionsId) -> Option<Value> {
+// An unknown count can be visible, but cannot prove an ambiguous mount.
+fn arm_count(
+    plan: &Plan,
+    id: RegionsId,
+    arm: exact_plan::ArmsId,
+    scan: expr::Scope,
+) -> Option<usize> {
     let region = plan.region(id);
-    let scope = crate::expr::Scope::at_arm(plan, region.arm);
-    expr::constant(plan, region.subject, &scope)
-}
-
-fn selected_arm(plan: &Plan, id: RegionsId, arm: exact_plan::ArmsId) -> Option<bool> {
-    let Value::Bool(yes) = arm_value(plan, id)? else {
-        return None;
-    };
-    Some(plan.region(id).arms.iter().nth(usize::from(!yes)) == Some(arm))
-}
-
-fn row_count(plan: &Plan, id: RegionsId) -> Option<usize> {
-    if let Some(Value::List(items)) = arm_value(plan, id) {
-        return Some(items.len());
+    let subject = || expr::constant(plan, region.subject, &scan.in_arms(plan, region.arm));
+    match region.kind {
+        RegionKind::When => {
+            let Value::Bool(yes) = subject()? else {
+                return None;
+            };
+            Some(usize::from(
+                region.arms.iter().nth(usize::from(!yes)) == Some(arm),
+            ))
+        }
+        RegionKind::Each => {
+            if let Some(Value::List(items)) = subject() {
+                return Some(items.len());
+            }
+            // A literal range gives its cardinality without materializing its rows.
+            crate::list_hint::literal_range(plan, region.subject)
+                .filter(|&n| n >= 0.0)
+                .map(|n| n as usize)
+        }
+        _ => None,
     }
-    // A literal range gives its cardinality without materializing its rows.
-    crate::list_hint::literal_range(plan, plan.region(id).subject)
-        .filter(|&n| n >= 0.0)
-        .map(|n| n as usize)
+}
+
+#[test]
+fn focus_counts_fixed_rows_and_keeps_unknown_guards_reachable() {
+    let raw = contract::compile(
+        r#"component App:
+  state live = true
+  view:
+    column:
+      for flag in [false] key=1:
+        if flag:
+          input id="absent" aria-label="Entry"
+      for flag in [live] key=1:
+        if flag:
+          input id="possible" aria-label="Entry"
+      for n in range(2) key=n:
+        input id="repeated" aria-label="Entry"
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let site = |name| {
+        (0..plan.nodes.len())
+            .find(|&i| props::literal(&plan, i, PropId::Id).as_deref() == Some(name))
+            .unwrap()
+    };
+    assert!(!reachable(&plan, site("absent")));
+    assert!(reachable(&plan, site("possible")));
+    assert!(validate(&plan, None, "possible", "focus").is_ok());
+    assert!(validate(&plan, None, "repeated", "focus").is_err());
+}
+
+#[test]
+fn focus_scans_prove_each_row_subject_once() {
+    let entry = "        if flag:\n          input id=\"entry\" aria-label=\"Entry\"\n";
+    let raw = contract::compile(&format!(
+        "component App:\n  view:\n    column:\n      for flag in [true] key=1:\n{}",
+        entry.repeat(3)
+    ))
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let proofs = &plan.facts.publication_work.row_subject_proofs;
+    assert!(validate(&plan, None, "entry", "focus").is_err());
+    let validated = proofs.replace(0);
+    shown_arms(&plan);
+    assert_eq!((validated, proofs.get()), (1, 1));
 }
 
 fn row_sites(plan: &Plan, site: usize) -> Vec<RegionsId> {
@@ -71,13 +125,12 @@ fn row_sites(plan: &Plan, site: usize) -> Vec<RegionsId> {
         .collect()
 }
 
-fn mounted_count(plan: &Plan, site: usize, within: bool) -> usize {
-    enclosing(plan, site).fold(1usize, |count, (id, arm)| match plan.region(id).kind {
-        RegionKind::Each if within => count,
-        RegionKind::Each => count.saturating_mul(row_count(plan, id).unwrap_or(0)),
-        RegionKind::When if selected_arm(plan, id, arm) == Some(true) => count,
-        _ => 0,
-    })
+fn mounted_count(plan: &Plan, site: usize, within: bool, scan: &expr::Scope) -> usize {
+    enclosing(plan, site)
+        .filter(|&(id, _)| !within || plan.region(id).kind != RegionKind::Each)
+        .fold(1usize, |count, (id, arm)| {
+            count.saturating_mul(arm_count(plan, id, arm, scan.clone()).unwrap_or(0))
+        })
 }
 
 pub(crate) fn validate(
@@ -88,7 +141,13 @@ pub(crate) fn validate(
 ) -> Result<(), String> {
     // With mounted references the calling row supplies the unique target
     // after commit, including IDs whose value depends on live data.
-    if plan.facts.mounted_refs || from.is_some_and(|site| !reachable(plan, site)) {
+    if plan.facts.mounted_refs {
+        return Ok(());
+    }
+    // A command can encounter the same guard at the caller, at multiple
+    // targets and again when counting mounted copies.
+    let scan = expr::Scope::proof_scan();
+    if from.is_some_and(|site| !can_show(plan, site, &scan)) {
         return Ok(());
     }
     let origin = from.map_or_else(Vec::new, |site| row_sites(plan, site));
@@ -103,7 +162,7 @@ pub(crate) fn validate(
     for site in 0..plan.nodes.len() {
         let named = aliases.get(&site).map(String::as_str) == Some(id)
             || props::literal(plan, site, PropId::Id).as_deref() == Some(id);
-        if !named || !reachable(plan, site) {
+        if !named || !can_show(plan, site, &scan) {
             continue;
         }
         let target = row_sites(plan, site);
@@ -113,10 +172,10 @@ pub(crate) fn validate(
                 same_row_mounted = 0;
             }
             if target.len() == nearest {
-                same_row_mounted += mounted_count(plan, site, true);
+                same_row_mounted += mounted_count(plan, site, true, &scan);
             }
         }
-        mounted = mounted.saturating_add(mounted_count(plan, site, false));
+        mounted = mounted.saturating_add(mounted_count(plan, site, false, &scan));
     }
     let ambiguous = if nearest > 0 {
         same_row_mounted > 1

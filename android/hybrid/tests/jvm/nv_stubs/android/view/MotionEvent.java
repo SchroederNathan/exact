@@ -59,6 +59,8 @@ public final class MotionEvent {
         MotionEvent copy = new MotionEvent(o.downTime, o.eventTime, o.action, o.x, o.y, o.rawX, o.rawY, o.source);
         if (o.recycled) throw new IllegalStateException("Copy after recycle");
         copy.pointerId = o.pointerId;
+        copy.setToolForTest(o.tool, o.pressure);
+        copy.setSizeForTest(o.major, o.minor);
         copy.flags = o.flags;
         copy.metaState = o.metaState;
         copy.button = o.button;
@@ -136,6 +138,14 @@ public final class MotionEvent {
     public int getDeviceId() { return 1; }
     private int tool;
     private float pressure;
+    private float major;
+    private float minor;
+    public float getTouchMajor(int index) { return major; }
+    public float getTouchMinor(int index) { return minor; }
+    public void setSizeForTest(float major, float minor) {
+        this.major = major;
+        this.minor = minor;
+    }
     /** The tool and its pressure. Without this call the screen has no sensor, as in InputDevice. */
     public void setToolForTest(int tool, float pressure) {
         this.tool = tool;

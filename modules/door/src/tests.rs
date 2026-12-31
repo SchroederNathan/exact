@@ -1204,11 +1204,10 @@ fn nested_argument_errors_keep_the_full_field_path() {
 
 #[test]
 fn a_call_starts_only_a_program_that_the_grant_names() {
-    let grants = SessionGrants {
-        capabilities: [PROCESS_RUN.to_owned()].into(),
-        programs: ["git".to_owned()].into(),
-        ..Default::default()
-    };
+    let mut grants = SessionGrants::default();
+    grants.allow_manifest_line("process.run git");
+    grants.allow_manifest_line("process.run rg node.exe");
+    grants.allow_manifest_line("process.runner node");
     let requires = GrantSpec::Capability {
         name: PROCESS_RUN.into(),
     };
@@ -1216,7 +1215,9 @@ fn a_call_starts_only_a_program_that_the_grant_names() {
         let args = [(PROGRAM.to_owned(), Json::from(program))].into();
         grants.check_spec(&requires, &args)
     };
-    assert_eq!(starts(&grants, "git"), Ok(()));
+    for name in ["git", "rg", "node.exe"] {
+        assert_eq!(starts(&grants, name), Ok(()));
+    }
     for program in ["node", "/usr/bin/git", "git status", ""] {
         assert!(matches!(
             starts(&grants, program),

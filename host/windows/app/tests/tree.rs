@@ -742,3 +742,66 @@ fn seeded_scrolling_plain_text_reuses_rows_with_places() {
     let after = scrolled.visited;
     assert!(after < before, "{after} of {before}");
 }
+
+#[test]
+fn an_element_offers_the_buttons_that_it_names() {
+    let mut display = open(
+        r##"component App:
+  state step = 0
+  state boxes = 2
+  action advance:
+    step = step + 1
+  action add:
+    boxes = boxes + 1
+  action adjust(key: string):
+    boxes = boxes + 1
+  view:
+    column:
+      button press=advance testId="advance":
+        text "Advance"
+      list height=200:
+        for word in ["cat", "dog"] key=word:
+          column role="group" a11y-merge=true aria-actions="hear open":
+            text word
+          button id="hear" press=add disabled=(step == 1 && word == "dog"):
+            text (step == 0 ? `Hear ${word}` : `Hear ${word} again`)
+          if step < 2:
+            button id="open" press=advance:
+              text `Open ${word}`
+      column role="spinbutton" tabindex=0 keydown=adjust aria-label="Boxes" aria-actions="add":
+        text `${boxes}`
+      button id="add" press=add aria-actions="more":
+        text `Add to ${boxes}`
+      button id="more" press=advance:
+        text "More"
+"##,
+    );
+    let watch = read(&mut display);
+    let offered = |watch: &Watch, name: &str| {
+        let tree = watch.tree();
+        let buttons = tree.actions(named(&tree, name).id);
+        buttons.map(|e| e.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(offered(&watch, "cat"), ["Hear cat", "Open cat"]);
+    assert_eq!(offered(&watch, "dog"), ["Hear dog", "Open dog"]);
+    assert_eq!(offered(&watch, "Boxes"), ["Add to 2"]);
+    assert_eq!(offered(&watch, "Add to 2"), ["More"]);
+    assert_eq!(offered(&watch, "Advance"), [""; 0]);
+
+    // The action is the button's own element, so a client presses it as one.
+    let tree = watch.tree();
+    let add = tree.actions(named(&tree, "Boxes").id).next().unwrap().id;
+    let message = display.targets().act(add, Action::Press);
+    display.deliver(message, |frame, _| Ok(frame)).unwrap();
+    assert_eq!(offered(&watch, "Boxes"), ["Add to 3"]);
+
+    act(&mut display, &watch, "Advance", Action::Press);
+    assert_eq!(offered(&watch, "cat"), ["Hear cat again", "Open cat"]);
+    assert_eq!(offered(&watch, "dog"), ["Open dog"], "a disabled button");
+    act(&mut display, &watch, "Advance", Action::Press);
+    assert_eq!(
+        offered(&watch, "dog"),
+        ["Hear dog again"],
+        "a button that left"
+    );
+}

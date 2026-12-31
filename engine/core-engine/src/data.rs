@@ -17,6 +17,8 @@ use exact_core_plan::{
     host_facts::HostFacts, kept, ActionError, Due, TicketState, WorkCapability, WorkTarget,
 };
 use exact_plan::page::Page;
+#[cfg(exact_world_models)]
+pub use surfaces::ModelSend;
 pub(super) use surfaces::SurfaceCommand;
 
 #[derive(Clone, Debug)]
@@ -1033,7 +1035,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
             (false, Some(Reply::CalledTable(table))) => {
-                #[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_app_calls)))]
+                #[cfg(all(
+                    not(exact_core_no_std),
+                    any(not(exact_core_product), exact_app_calls, exact_app_library)
+                ))]
                 {
                     let ty = session
                         .call_type(cap.record)
@@ -1055,7 +1060,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 #[cfg(not(all(
                     not(exact_core_no_std),
-                    any(not(exact_core_product), exact_app_calls)
+                    any(not(exact_core_product), exact_app_calls, exact_app_library)
                 )))]
                 {
                     let _ = table;
@@ -1138,6 +1143,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 session.drop_kept(i);
             } else if forbids_keep && committed.is_some() {
                 kept_store::scrub(&self.plan, &mut self.kept, session, i);
+                #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+                let unkept = kept_store::unkept(session.work_source(target).0, &resp_headers);
+                #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+                self.log.unkept.extend(unkept);
             } else if let Some(key) = resolved_from_304.filter(|_| committed.is_some()) {
                 if let Some(store) = &mut self.kept {
                     store.dirty |= store

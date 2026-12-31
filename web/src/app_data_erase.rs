@@ -1,4 +1,5 @@
 //! Erases what only the type checker reads from the TypeScript of a page (LLP 1208 D1).
+use exact_js_ts_build::MapWriter;
 use oxc_ast::{ast::Expression, AstKind};
 use oxc_semantic::{AstNode, Semantic};
 use oxc_span::{GetSpan, Span};
@@ -60,4 +61,44 @@ pub(super) fn types(edits: &mut Vec<(Span, String)>, semantic: &Semantic<'_>, no
             }
         }
     }
+}
+
+/// Writes the edits into the source, and their positions into the map.
+pub(super) fn apply(
+    source: &str,
+    mut edits: Vec<(Span, String)>,
+    mut positions: Option<&mut MapWriter>,
+) -> String {
+    // Outer edits own nested syntax. For equal spans a replacement takes priority.
+    edits.sort_by_key(|(span, text)| (span.start, std::cmp::Reverse(span.end), text.is_empty()));
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    let mut removed = false;
+    for (span, text) in edits {
+        if span.start < at {
+            if removed && text.is_empty() && span.end > at {
+                if let Some(map) = &mut positions {
+                    map.remove(&source[at as usize..span.end as usize]);
+                }
+                at = span.end;
+            }
+            continue;
+        }
+        let copied = &source[at as usize..span.start as usize];
+        if let Some(map) = &mut positions {
+            map.copy(copied);
+            map.remove(span.source_text(source));
+            map.insert(&text);
+        }
+        out.push_str(copied);
+        out.push_str(&text);
+        at = span.end;
+        removed = text.is_empty();
+    }
+    let rest = &source[at as usize..];
+    if let Some(map) = positions {
+        map.copy(rest);
+    }
+    out.push_str(rest);
+    out
 }

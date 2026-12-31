@@ -1,0 +1,498 @@
+use {
+  Product,
+  Account,
+  money,
+  plural,
+  part,
+  photoOf,
+  thumbOf,
+  coverOf,
+  hasTag,
+  shopUrl,
+  categories,
+  catalog,
+} from "./catalog.contract"
+use {
+  Wrap,
+  Eyebrow,
+  Title,
+  Pill,
+  Ghost,
+  IconLink,
+  Field,
+  Rail,
+  Frame,
+} from "./styles.contract"
+
+// The site's header on every page in a browser: the wordmark, the sections, and search, account and the bag.
+component SiteHeader:
+  props:
+    wide: bool
+    current: string
+    count: number
+    signedIn: bool
+  view:
+    header appearance="none" border-bottom="1px solid var(--line)" background-color="page":
+      view background-color="band" color="onband" testId="demo-notice":
+        column class=Wrap gap=4 padding-top=8 padding-bottom=8 font-size="0.8125rem" line-height=1.5 text-align="center":
+          text "Exact demo store · No charges or shipments" font-weight=600
+      row class=Wrap flex-wrap="wrap" align-items="center" gap="8px 20px" padding-top=12 padding-bottom=12:
+        link href="/" aria-label="Softwear home" color="ink" text-decoration="none" display="flex" flex-wrap="wrap" align-items="center" gap=9 min-width=0 max-width="100%" testId="home":
+          image "symbol:icon.mark" font-size="1.5rem" aria-hidden=true testId="mark"
+          text "SOFTWEAR" overflow-wrap="break-word"
+            min-width=0
+            font-weight=800
+            letter-spacing="0.18em"
+            font-size="1.125rem"
+        row flex=(wide ? "0 0 auto" : "1 1 auto") justify-content="flex-end" gap=2 align-items="center" order=(wide ? 3 : 2) font-size="1.25rem":
+          link href="/search" aria-label="Search" aria-current=(current == "search" ? "page" : "false") class=IconLink testId="nav-search":
+            image "symbol:search"
+          link href="/account" aria-label=(signedIn ? "Account, signed in" : "Account") aria-current=(current == "account" ? "page" : "false") class=IconLink testId="nav-account":
+            image (signedIn ? "symbol:person-fill" : "symbol:person")
+          link href="/bag" aria-label=`Bag, ${plural(count, "item", "items")}` aria-current=(current == "bag" ? "page" : "false") class=IconLink testId="nav-bag":
+            image "symbol:cart"
+            if count > 0:
+              text `${count}` font-size="0.75rem"
+                font-weight=700
+                min-width="1.25rem"
+                min-height="1.25rem"
+                line-height=1.4
+                text-align="center"
+                border-radius=999
+                background-color="brand"
+                color="onbrand"
+                testId="bag-count"
+        nav aria-label="Sections" display="flex" flex-wrap="nowrap" overflow-x="auto" scrollbar-width="none" gap=18 order=(wide ? 2 : 3) flex=(wide ? "1 1 32rem" : "1 1 100%") justify-content=(wide ? "center" : "flex-start"):
+          NavLink(href="/shop", label="Shop", on=(current == "shop"), id="nav-shop")
+          NavLink(href=shopUrl("hoodies", "", ""), label="Hoodies", on=false, id="nav-hoodies")
+          NavLink(
+            href=shopUrl("sweatshirts", "", ""),
+            label="Sweatshirts",
+            on=false,
+            id="nav-sweatshirts"
+          )
+          NavLink(href=shopUrl("tees", "", ""), label="Tees", on=false, id="nav-tees")
+          NavLink(href=shopUrl("pants", "", ""), label="Pants", on=false, id="nav-pants")
+          NavLink(href=shopUrl("kids", "", ""), label="Kids", on=false, id="nav-kids")
+          NavLink(href=shopUrl("sale", "", ""), label="Sale", on=false, id="nav-sale")
+          NavLink(href="/story", label="Story", on=(current == "story"), id="nav-story")
+
+component NavLink:
+  props:
+    href: string
+    label: string
+    on: bool
+    id: string
+  view:
+    link href=href aria-current=(on ? "page" : "false") color="ink" text-decoration=(on ? "underline" : "none") font-size="0.9375rem" font-weight=500 padding="6px 0" white-space="nowrap" flex-shrink=0 testId=id:
+      text label
+
+// The site's footer, its `contentinfo` landmark.
+component SiteFooter:
+  view:
+    footer border-top="1px solid var(--line)" padding-top=40 padding-bottom=40 margin-top=24:
+      row class=Wrap flex-wrap="wrap" gap=32 justify-content="space-between":
+        column flex="2 1 260px" gap=10 min-width=0:
+          text "SOFTWEAR" overflow-wrap="break-word"
+            min-width=0
+            font-weight=800
+            letter-spacing="0.18em"
+          text "Softwear is an Exact demo store featuring Alternative Apparel styles. It has no affiliation with Alternative Apparel." font-size="0.875rem"
+            color="muted"
+            line-height=1.55
+            max-width="34rem"
+        nav aria-label="Shop" display="flex" flex-direction="column" gap=8 flex="1 1 140px" font-size="0.875rem":
+          text "Shop" font-weight=700
+          link href=shopUrl("hoodies", "", "") color="muted" text-decoration="none":
+            text "Hoodies"
+          link href=shopUrl("sweatshirts", "", "") color="muted" text-decoration="none":
+            text "Sweatshirts"
+          link href=shopUrl("tees", "", "") color="muted" text-decoration="none":
+            text "Tees"
+          link href=shopUrl("pants", "", "") color="muted" text-decoration="none":
+            text "Pants"
+          link href=shopUrl("kids", "", "") color="muted" text-decoration="none":
+            text "Kids"
+        nav aria-label="Help" display="flex" flex-direction="column" gap=8 flex="1 1 140px" font-size="0.875rem":
+          text "Help" font-weight=700
+          link href="/story#shipping" color="muted" text-decoration="none":
+            text "Shipping and returns"
+          link href="/story#sizing" color="muted" text-decoration="none":
+            text "Size guide"
+          link href="/story#fabric" color="muted" text-decoration="none":
+            text "Fabric and care"
+          link href="/account" color="muted" text-decoration="none":
+            text "Your account"
+      row class=Wrap padding-top=32 justify-content="space-between" flex-wrap="wrap" gap=8 font-size="0.8125rem" color="muted":
+        row align-items="center" gap=8:
+          image "symbol:icon.mark" font-size="1.125rem" aria-hidden=true
+          text "© 2026 Softwear. No payment is taken and nothing ships."
+        link href="/story#about" color="muted" text-decoration="none":
+          text "About this store"
+
+// The toast: what was added or applied, a way to the bag, and a close, gone after five seconds or a press. In the
+// app the route's `RouteToast` carries it; on the web, the page's `ToastSlot`.
+component Toast:
+  props:
+    message: string
+    hide: action
+  view:
+    row role="status" aria-live="polite" pointer-events="auto" flex-wrap="wrap" margin-left="auto" margin-right="auto" max-width="30rem" gap="4px 10px" align-items="center" padding="10px 8px 10px 16px" border-radius=16 background-color="band" color="onband" box-shadow="0 8px 24px var(--shade)" testId="toast":
+      image "symbol:checkmark" aria-hidden=true font-size="min(-exact-subheadline, 22px)"
+      text message flex="1 1 7rem" min-width=0 font-size="min(-exact-subheadline, 22px)"
+      link href="/bag" font-weight=700 color="onband" text-decoration="underline" padding="8px 6px" white-space="nowrap" testId="toast-bag":
+        text "View bag" font-size="min(-exact-subheadline, 22px)"
+      button press=hide aria-label="Dismiss" appearance="none" color="onband" min-width=40 min-height=40 testId="toast-close":
+        image "symbol:close" font-size="min(-exact-subheadline, 22px)"
+
+// Keep the toast within the active route so it clears the tab bar and fold.
+component RouteToast:
+  props:
+    message: string
+    hide: action
+    book: bool
+  view:
+    if message != "":
+      view position="absolute" left=(book ? "env(viewport-segment-left 1 0)" : "max(16px, env(-exact-safe-area-corners-inset-left))") right="max(16px, env(-exact-safe-area-corners-inset-right))" bottom=12 z-index=10 pointer-events="none":
+        Toast(message=message, hide=hide)
+
+// The web's toast: a slot of no height at the end of a page's content that sticks to the viewport's bottom, so the
+// toast sits there however far the page is scrolled (the page scrolls as a document, so nothing else is fixed).
+component ToastSlot:
+  props:
+    message: string
+    hide: action
+  view:
+    if message != "":
+      view position="sticky" bottom=20 height=0 overflow="visible" z-index=10:
+        view position="absolute" bottom=0 left=0 right=0:
+          Toast(message=message, hide=hide)
+
+// The mailing-list signup: an address, and the code it earns, said in place.
+component JoinBlock:
+  props:
+    draft: string
+    edit: action
+    join: action
+    note: string
+    ok: bool
+    busy: bool
+    prefix: string
+    code: string
+    applied: bool
+    apply: action
+  view:
+    column background-color="band" color="onband" border-radius=24 padding=(32) gap=16 align-items="center" text-align="center":
+      text "Join the list" class=Eyebrow color="onbandmuted"
+      text "15% off your first order" role="heading"
+        aria-level=2
+        font-size="1.875rem"
+        font-weight=800
+        letter-spacing="-0.02em"
+      text "New colours first, the odd sale, and nothing else. One email a month at most." color="onbandmuted"
+        max-width="30rem"
+      if ok:
+        row gap=8 align-items="center" testId=`${prefix}-join-note`:
+          image "symbol:checkmark" aria-hidden=true
+          text note font-weight=600
+        if code != "" && !applied:
+          button press=apply(code) appearance="none" class=Ghost color="onband" testId=`${prefix}-join-apply`:
+            text `Apply ${code} to your bag`
+        elif applied:
+          text `${code} is applied to your bag.` aria-live="polite"
+            font-size="0.875rem"
+            color="onbandmuted"
+            testId=`${prefix}-join-applied`
+      else:
+        row gap=8 flex-wrap="wrap" justify-content="center" width="100%" max-width="28rem":
+          input value=draft
+            input=edit
+            submit=join
+            type="email"
+            placeholder="you@example.com"
+            aria-label="Email"
+            autocomplete="email"
+            inputmode="email"
+            class=Field
+            flex="1 1 200px"
+            min-width=0
+            testId=`${prefix}-join-email`
+          button press=join disabled=(draft.trim() == "" || busy) appearance="none" class=Pill testId=`${prefix}-join`:
+            text "Join"
+        if note != "":
+          text note font-size="0.875rem" testId=`${prefix}-join-note`
+
+// A product in a grid or a rail: the garment in its first colour, the name, the price and the colours it comes in.
+component ProductCard:
+  props:
+    p: Product
+    width: string
+    saved: bool
+  view:
+    link href=path("product", p.slug) aria-label=`${p.name}, ${money(p.priceCents)}` display="flex" flex-direction="column" gap=10 width=width flex-shrink=0 scroll-snap-align="start" color="ink" text-decoration="none" testId=`card-${p.slug}`:
+      column border-radius=16 aspect-ratio="4 / 5" position="relative" class=Frame:
+        Photo(
+          file=p.thumbnail,
+          alt="",
+          zoom=`zoom-photo-${p.slug}`
+        )
+        if p.compareCents > 0:
+          view position="absolute" top=10 left=10 padding="3px 9px" border-radius=999 background-color="brand":
+            text "Sale" color="onbrand" font-size="0.75rem" font-weight=600
+        elif hasTag(p, "new"):
+          view position="absolute" top=10 left=10 padding="3px 9px" border-radius=999 background-color="page":
+            text "New" font-size="0.75rem" font-weight=600
+        if saved:
+          image "symbol:heart-fill" position="absolute"
+            top=10
+            right=10
+            color="brand"
+            aria-label="Saved"
+      column gap=4:
+        text p.name font-weight=600 line-height=1.35 font-size="0.9375rem"
+        row gap=8 align-items="baseline":
+          text money(p.priceCents) font-variant-numeric="tabular-nums"
+          if p.compareCents > 0:
+            text money(p.compareCents) color="muted"
+              text-decoration="line-through"
+              font-size="0.875rem"
+        row gap=5 align-items="center":
+          for c in p.colors.slice(0, 6) key=c.name:
+            view width=10
+              height=10
+              border-radius=999
+              background-color=c.hex
+              border="1px solid var(--swatchline)"
+          if p.colors.length > 6:
+            text `+${p.colors.length - 6}` font-size="0.75rem" color="muted"
+
+component Photo:
+  props:
+    file: string
+    alt: string
+    zoom: string
+  view:
+    view position="relative" width="100%" height="100%":
+      if alt == "":
+        image file alt="" display="block" width="100%" height="100%" min-width=0 min-height=0 object-fit="contain"
+      else:
+        image file id=zoom alt=alt display="block" width="100%" height="100%" min-width=0 min-height=0 object-fit="contain" testId="photo"
+      view position="absolute" inset=0 background-color="veil" aria-hidden=true
+
+component Storefront(saved: string[]):
+  view:
+    section aria-labelledby="hero-title" background-color="band" color="onband":
+      row class=Wrap flex-wrap="wrap" align-items="center" gap=32 padding-top=56 padding-bottom=56:
+        column flex="1 1 320px" gap=18 min-width=0:
+          text "The Eco-Fleece collection" class=Eyebrow color="onbandmuted"
+          text "Soft goods for every day." overflow-wrap="break-word"
+            id="hero-title"
+            role="heading"
+            aria-level=1
+            font-size="3.25rem"
+            font-weight=800
+            letter-spacing="-0.03em"
+            line-height=1.2
+          text "Hoodies, tees and joggers from Alternative Apparel. Garment-washed for a lived-in feel from the first wear." font-size="1.125rem"
+            color="onbandmuted"
+            max-width="34rem"
+            line-height=1.5
+          row gap=12 flex-wrap="wrap" padding-top=8:
+            link href=shopUrl("hoodies", "", "") class=Pill testId="hero-hoodies":
+              text "Shop hoodies"
+            link href="/shop" class=Ghost color="onband" border="1px solid var(--onbandmuted)" testId="hero-all":
+              text "Shop everything"
+        row flex="1 1 320px" gap=14 align-items="flex-start" justify-content="center" min-width=0:
+          link href=path("product", "challenger-eco-fleece-hoodie") aria-label="Shop the Challenger hoodie" display="block" width="47%" max-width=252 aspect-ratio="4 / 5" border-radius=20 overflow="hidden" background-color="photo" testId="hero-challenger":
+            Photo(
+              file=photoOf(catalog, "challenger-eco-fleece-hoodie", ""),
+              alt="",
+              zoom=""
+            )
+          link href=path("product", "rocky-eco-fleece-zip-hoodie") aria-label="Shop the Rocky zip hoodie" display="block" width="47%" max-width=252 aspect-ratio="4 / 5" border-radius=20 overflow="hidden" background-color="photo" margin-top=40 testId="hero-rocky":
+            Photo(
+              file=photoOf(catalog, "rocky-eco-fleece-zip-hoodie", ""),
+              alt="",
+              zoom=""
+            )
+    view border-bottom="1px solid var(--line)":
+      view class=Wrap display="grid" grid-template-columns="repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr))" gap="10px 24px" padding-top=14 padding-bottom=14 font-size="0.875rem" color="muted":
+        row gap=8 align-items="center" justify-content="center":
+          image "symbol:package" aria-hidden=true
+          text "Free shipping from $75"
+        row gap=8 align-items="center" justify-content="center":
+          image "symbol:refresh" aria-hidden=true
+          text "Free 30-day returns"
+        row gap=8 align-items="center" justify-content="center":
+          image "symbol:sparkles" aria-hidden=true
+          text "Recycled fibres, low-impact dyes"
+        row gap=8 align-items="center" justify-content="center":
+          image "symbol:person" aria-hidden=true
+          text "Join for 15% off"
+    section aria-labelledby="cats-title" class=Wrap padding-top=40 padding-bottom=8 gap=16 display="flex" flex-direction="column":
+      text "Shop by category" id="cats-title"
+        role="heading"
+        aria-level=2
+        class=Title
+      column display="grid" grid-template-columns="repeat(auto-fit, minmax(min(100%, 6.25rem), 1fr))" gap="16px 12px":
+        for c in categories() key=c.key:
+          link href=shopUrl(c.key, "", "") aria-label=c.label display="flex" flex-direction="column" gap=8 min-width=0 color="ink" text-decoration="none" testId=`cat-${c.key}`:
+            view aspect-ratio="4 / 5" border-radius=16 class=Frame:
+              Photo(
+                file=coverOf(catalog, c.key),
+                alt="",
+                zoom=""
+              )
+            text c.label font-weight=600
+              text-align="center"
+              font-size="0.9375rem"
+    section aria-labelledby="best-title" class=Wrap padding-top=40 display="flex" flex-direction="column" gap=16:
+      row align-items="baseline" justify-content="space-between" gap=16 flex-wrap="wrap":
+        text "Bestsellers" id="best-title"
+          role="heading"
+          aria-level=2
+          class=Title
+        link href=shopUrl("", "", "") color="muted" testId="best-all":
+          text "See everything"
+      row class=Rail:
+        for p in catalog.filter(x => hasTag(x, "bestseller")) key=p.slug:
+          ProductCard(
+            p=p,
+            width="14rem",
+            saved=saved.includes(p.slug)
+          )
+    section aria-labelledby="fleece-title" class=Wrap padding-top=48:
+      row flex-wrap="wrap" align-items="center" gap=32 background-color="card" border-radius=24 padding=32:
+        column flex="1 1 300px" gap=14 min-width=0:
+          text "The fabric" class=Eyebrow
+          text "Eco-Fleece, worn in from day one" id="fleece-title"
+            role="heading"
+            aria-level=2
+            class=Title
+          text "Half recycled polyester, half cotton, brushed on both sides and garment-washed so it never has a stiff first week. It is the reason the Challenger has been in the drawer for twenty years." line-height=1.55
+            color="muted"
+          row gap=12 flex-wrap="wrap" padding-top=4:
+            link href=path("story") class=Ghost testId="story-link":
+              text "Read the story"
+            link href=shopUrl("sweatshirts", "", "") class=Ghost:
+              text "Shop sweatshirts"
+        row flex="1 1 240px" justify-content="center" gap=12 min-width=0:
+          view width=150 aspect-ratio="4 / 5" border-radius=16 class=Frame:
+            Photo(
+              file=thumbOf(catalog, "champ-eco-fleece-crewneck-sweatshirt", ""),
+              alt="",
+              zoom=""
+            )
+          view width=150 aspect-ratio="4 / 5" border-radius=16 class=Frame:
+            Photo(
+              file=thumbOf(catalog, "eco-fleece-dodgeball-joggers", ""),
+              alt="",
+              zoom=""
+            )
+    section aria-labelledby="new-title" class=Wrap padding-top=48 display="flex" flex-direction="column" gap=16:
+      row align-items="baseline" justify-content="space-between" gap=16 flex-wrap="wrap":
+        text "New this season" id="new-title"
+          role="heading"
+          aria-level=2
+          class=Title
+        link href=shopUrl("", "", "new") color="muted":
+          text "See what's new"
+      column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 10rem), 1fr))" gap=16:
+        for p in catalog.filter(x => hasTag(x, "new")) key=p.slug:
+          ProductCard(
+            p=p,
+            width="auto",
+            saved=saved.includes(p.slug)
+          )
+
+component Story:
+  view:
+    text "Our story" class=Eyebrow
+    text "The softest basics we could find, sold the simple way" role="heading"
+      aria-level=1
+      class=Title
+      font-size="2.25rem"
+      line-height=1.1
+    text "Alternative Apparel made the hoodie people reach for first: brushed Eco-Fleece, washed so it arrives already broken in, cut so it drapes instead of hangs. When the brand stopped selling to the public, we kept buying it by the case. Softwear is that case, opened." line-height=1.6
+      font-size="1.0625rem"
+    column gap=10 id="fabric":
+      text "What Eco-Fleece is" role="heading"
+        aria-level=2
+        font-size="1.375rem"
+        font-weight=700
+      text "A 6.5 oz blend of recycled polyester, organic and conventional cotton, and a little rayon for drape. It is yarn-dyed and fabric-washed with low-impact dyes, which is why the colours look lived in on the first day and stay that way." line-height=1.6
+        color="muted"
+    column gap=14 id="sizing":
+      text "How our sizes run" role="heading"
+        aria-level=2
+        font-size="1.375rem"
+        font-weight=700
+      text "Unisex styles are cut straight; take your usual size for a relaxed fit or one down for a closer one. Women's styles run true to size. Kids' sizes are youth sizes, by age. Beanies are one size; socks come in S/M and L/XL." line-height=1.6
+        color="muted"
+      view overflow-x="auto":
+        table width="100%" max-width="36rem" font-size="0.875rem" font-variant-numeric="tabular-nums" testId="size-table":
+          caption text-align="left" padding-bottom=8 color="muted":
+            text "Unisex and women's styles: the garment laid flat, in inches"
+          thead:
+            tr:
+              th scope="col" text-align="left" padding="8px 12px 8px 0" border-bottom="1px solid var(--line)":
+                text "Size"
+              th scope="col" text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)":
+                text "Chest"
+              th scope="col" text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)":
+                text "Body length"
+              th scope="col" text-align="right" padding="8px 0 8px 12px" border-bottom="1px solid var(--line)":
+                text "Sleeve"
+          tbody:
+            for r in ["XS|18|26|33", "S|19|27|34", "M|20½|28|35", "L|22|29|36", "XL|24|30|37", "2XL|26|31|38", "3XL|28|32|39"] key=part(r, 0):
+              tr:
+                th scope="row" text-align="left" padding="8px 12px 8px 0" border-bottom="1px solid var(--line)" font-weight=600:
+                  text part(r, 0)
+                td text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, 1)
+                td text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, 2)
+                td text-align="right" padding="8px 0 8px 12px" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, 3)
+      view overflow-x="auto":
+        table width="100%" max-width="36rem" font-size="0.875rem" font-variant-numeric="tabular-nums" testId="kids-size-table":
+          caption text-align="left" padding-bottom=8 color="muted":
+            text "Kids' styles, by age"
+          thead:
+            tr:
+              th scope="col" text-align="left" padding="8px 12px 8px 0" border-bottom="1px solid var(--line)":
+                text "Size"
+              th scope="col" text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)":
+                text "Age"
+              th scope="col" text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)":
+                text "Chest"
+              th scope="col" text-align="right" padding="8px 0 8px 12px" border-bottom="1px solid var(--line)":
+                text "Body length"
+          tbody:
+            for r in ["YXS|4 to 5|13|18", "YS|6 to 7|14|20", "YM|8 to 9|15|22", "YL|10 to 12|16|24", "YXL|14 to 16|17|26"] key=part(r, 0):
+              tr:
+                th scope="row" text-align="left" padding="8px 12px 8px 0" border-bottom="1px solid var(--line)" font-weight=600:
+                  text part(r, 0)
+                td text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, 1)
+                td text-align="right" padding="8px 12px" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, 2)
+                td text-align="right" padding="8px 0 8px 12px" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, 3)
+    column gap=10 id="shipping":
+      text "Shipping and returns" role="heading"
+        aria-level=2
+        font-size="1.375rem"
+        font-weight=700
+      text "Standard shipping is $6, or free from $75. Two-day express is $14. Anything unworn comes back within 30 days for a full refund. This is a demo store: no payment is taken and nothing ships." line-height=1.6
+        color="muted"
+    column gap=10 id="about":
+      text "About this store" role="heading"
+        aria-level=2
+        font-size="1.375rem"
+        font-weight=700
+      text "Softwear is a demonstration of an online store built with Exact: one source for the website and the iOS and Android apps. Alternative Apparel is a trademark of its owner; this store is not affiliated with it." line-height=1.6
+        color="muted"
+    row gap=12 flex-wrap="wrap":
+      link href="/shop" class=Pill testId="story-shop":
+        text "Shop everything"

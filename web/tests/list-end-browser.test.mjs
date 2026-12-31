@@ -71,6 +71,14 @@ component App:
 `;
 // Row 52 is the one above a reader who is 30 pixels from the end.
 const growing = measured.slice(0, -1) + ' + (i + first == 52 ? tall : 0))';
+const uneven = 'height=(60 + i * 37 % 7 * 40)';
+/** 1,000 rows, each with a button, a field and a scroller of its own. */
+const controls = (row, list = '') => thread('', row, 1000, list).replace(/^( *)text `Message.*$/m, `$&
+$1button "Reply" height=20 testId=\`reply-\${i}\`
+$1input aria-label="Note" height=20 testId=\`note-\${i}\`
+$1scroll height=20 overflow-y="scroll":
+$1  view height=60:
+$1    button "More" height=20 testId=\`more-\${i}\``);
 const apps = {
   born: thread(both, measured, 60).replace('          else:', '          elif hidden:'),
   growing: thread(both, growing, 60),
@@ -83,12 +91,20 @@ const apps = {
   start: thread('scroll-start="end"', measured, 60),
   follow: thread('scrollFollowEnd=true', measured, 60),
   'follow-short': thread('scrollFollowEnd=true', measured, 3),
+  tall: controls(uneven),
+  'tall-padded': controls(uneven, 'padding-top=12 padding-bottom=20'),
+  'tall-deep': controls(uneven, 'padding-top=200 padding-bottom=20'),
+  'tall-snapping': controls(uneven + ' scroll-snap-align="start"', 'scroll-snap-type="y mandatory" padding-top=12 padding-bottom=20'),
   // A column gives this list its height, and a reply gives it its rows.
   late: thread('scroll-start="end"', measured, 0).replace('height=port', 'flex=1 min-height=0'),
 };
 // The field under the list grows with its text.
 apps.composer = apps.measured.replace('height=port', 'flex=1 min-height=0') +
   '          textarea aria-label="Message" rows=1 field-sizing="content" max-height=144 testId="field"\n';
+// A second list under the first, with the same rows.
+apps.pair = apps.tall.replace(/^ {12}list[^]*/m, list => list.replace('height=port', 'height=200') +
+  list.replace('id="thread"', 'id="other"').replace('height=port', 'height=200').replace('testId="list"', 'testId="other"')
+    .replaceAll(/testId=`(\w+)-/g, 'testId=`other-$1-'));
 let work, browser, server;
 const pages = new Map();
 
@@ -344,6 +360,133 @@ test('Back restores the reader’s place, and a new visit opens at the end', () 
   atEnd(await read(page), 59);
 }));
 
+/** Runs `move` and waits until the list has left its place and rests, for at most 300 frames. */
+const moves = async (page, move, id = 'list') => {
+  const y = await page.getByTestId(id).evaluate(node => node.scrollTop);
+  await move();
+  await page.getByTestId(id).evaluate(async (node, from) => {
+    for (let last, still = 0, n = 0; still < 20 && n < 300; n++) {
+      await new Promise(requestAnimationFrame);
+      still = node.scrollTop === last && last !== from ? still + 1 : 0;
+      last = node.scrollTop;
+    }
+  }, y);
+};
+const go = (page, key) => moves(page, () => page.keyboard.press(key));
+const aims = [
+  // A click in a row that takes no focus leaves the key to the page.
+  (page, key) => page.getByText(`Message ${key}`, { exact: true }).click(),
+  (page, key) => page.getByTestId(`reply-${key}`).focus(),
+  page => page.getByTestId('list').evaluate(node => { node.tabIndex = -1; node.focus({ preventScroll: true }); }),
+];
+/** Presses Home among rows whose neighbours above have not been measured. */
+const goHome = async (page, aim) => {
+  await scrollTo(page, 20000);
+  await aim(page, (await read(page)).rows[0].key);
+  await go(page, 'Home');
+  return read(page);
+};
+for (const mode of ['release', 'development']) for (const name of ['tall', 'tall-padded'])
+  test(`End and Home reach the ends of 1,000 rows taller than their estimate: ${name} ${mode}`, () => open(name, mode, async page => {
+    const gap = name === 'tall-padded' ? 20 : 0;
+    for (const aim of aims) {
+      await scrollTo(page, 0);
+      await aim(page, 1);
+      await go(page, 'End');
+      atEnd(await read(page), 999, gap);
+      const { y, rows } = await goHome(page, aim);
+      expect([y, rows[0].key]).toEqual([0, 0]);
+    }
+    await go(page, 'End');
+    // A list without `scrollFollowEnd` leaves the reader where they are.
+    const { y } = await read(page);
+    await press(page, 'send');
+    expect((await read(page)).y).toBe(y);
+  }));
+
+test('Home reaches the first row of a padded list that snaps', () => open('tall-snapping', 'release', async page => {
+  for (const aim of aims) {
+    const { y, rows } = await goHome(page, aim);
+    expect(rows[0].key).toBe(0);
+    expect(y).toBeLessThanOrEqual(12);
+  }
+}));
+
+test('a field and a scroller in a row keep the End key', () => open('tall', 'release', async page => {
+  for (const [control, y] of [['note-2', 3000], ['more-2', 6000]]) {
+    await scrollTo(page, 0);
+    await page.getByTestId(control).focus();
+    await page.keyboard.press('End');
+    await frames(page);
+    expect((await read(page)).y, control).toBe(0);
+    // The end of a later scroll does not send the list to its last row.
+    await moves(page, () => scrollTo(page, y));
+    expect((await read(page)).rows.at(-1).key, control).toBeLessThan(200);
+  }
+}));
+
+test('End reaches the last row from a place where only the padding seems to be left', () => open('tall-deep', 'release', async page => {
+  // This listener runs before the list's own, so the list hears the key before it measures the rows there.
+  await page.addInitScript(() => addEventListener('keydown', () => {
+    const list = document.querySelector('[data-testid=list]');
+    list.scrollTop = list.scrollHeight - list.clientHeight - 215;
+  }, true));
+  await page.reload();
+  await frames(page);
+  await aims[2](page);
+  await go(page, 'End');
+  atEnd(await read(page), 999, 20);
+}));
+
+test('a press outside the list ends the way to its last row', () => open('tall', 'release', async page => {
+  await page.getByTestId('reply-1').focus();
+  await page.evaluate(() => {
+    const list = document.querySelector('[data-testid=list]');
+    document.querySelector('[data-testid=older]').addEventListener('click', event => {
+      event.stopImmediatePropagation();
+      list.addEventListener('scrollend', () => { window.ended = true; }, { once: true });
+      list.scrollTop = 1500;
+    }, true);
+  });
+  const { x, y } = await page.getByTestId('older').boundingBox();
+  await page.mouse.move(x + 5, y + 5);
+  await page.keyboard.press('End');
+  await moves(page, async () => {
+    await page.mouse.click(x + 5, y + 5);
+    await page.waitForFunction(() => window.ended);
+    await frames(page);
+  });
+  // The browser can carry its own scroll on, but it stops before the last rows.
+  expect((await read(page)).rows.at(-1).key).toBeLessThan(990);
+}));
+
+/** Focuses an element around the list by a click in a row. The browser then scrolls no list. */
+const around = async page => {
+  await page.evaluate(() => { document.querySelector('main').tabIndex = -1; });
+  await page.getByTestId('list').getByText('Message 1', { exact: true }).click();
+};
+// Another element has the key, or the browser gives the key another meaning.
+for (const [id, key, name, focus] of [
+  ['other', 'End', 'another list has the focus'],
+  ['list', 'End', 'an element around the list has the focus', around],
+  ['list', 'Shift+End', 'Shift is held'],
+])
+  test(`a script that scrolls a list keeps its place when End is pressed and ${name}`, () => open('pair', 'release', async page => {
+    await page.getByTestId('other-reply-1').click();
+    await page.getByTestId('reply-1').focus();
+    await focus?.(page);
+    await page.evaluate(id => addEventListener('keydown', ({ key }) => {
+      if (key === 'End') document.querySelector(`[data-testid=${id}]`).scrollTop = 1500;
+    }), id);
+    await moves(page, () => page.keyboard.press(key), id);
+    const last = await page.getByTestId(id).evaluate(list => {
+      const { bottom } = list.getBoundingClientRect();
+      return Math.max(...Array.from(list.querySelectorAll('[data-testid*=row-]'))
+        .filter(row => row.getBoundingClientRect().top < bottom).map(row => Number(row.dataset.testid.split('-').at(-1))));
+    });
+    expect(last).toBeLessThan(200);
+  }));
+
 test('a list that cannot hold its end is refused, and others carry none of its code', () => {
   const app = join(work, 'refused');
   mkdirSync(app);
@@ -364,7 +507,7 @@ test('a list that cannot hold its end is refused, and others carry none of its c
 `;
   const refused = [
     [grown, 'grows with its page'],
-    [apps.measured.replace('height=port', 'height=port scroll-snap-type="y mandatory"'), 'draws every row'],
+    [apps.measured.replace(measured, 'height="50%"'), 'draws every row'],
     [apps.measured.replace('scrollFollowEnd=true', 'scrollFollowEnd=(next > 3)'), '`true` or `false`'],
   ];
   for (const [source, why] of refused) {

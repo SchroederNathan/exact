@@ -166,6 +166,9 @@ component App:
                       text "First" min-width=680
                 else:
                   text \`List \${count}\` testId="list"
+          if tab.name == "one":
+            column navigationSplit="placeholder" inert=(count != 1):
+              input aria-label="New item" testId="new-item"
 `;
 
 const splitRoots = `routes nav:
@@ -223,7 +226,7 @@ export const coveringDescendantEdgeFixtures = [
   { id: 'folded-links', entries: ['/book'], source: foldedLinks },
   { id: 'folded-empty', entries: ['/shelf', '/sheet', '/note'], source: foldedEmpty },
   { id: 'split-roots', entries: ['/item', '/form'], source: splitRoots },
-  { id: 'resized-detail', entries: ['/item'], source: resizedDetail },
+  { id: 'resized-detail', entries: ['/', '/item'], source: resizedDetail },
   { id: 'fixed-split-discrete', entries: ['/'], source: fixedSplitDiscreteSource },
   { id: 'decl-split-discrete', entries: ['/'], source: declarativeSplitDiscreteSource },
   { id: 'decl-split-tabs', entries: ['/'], source: declarativeSplitDiscreteSource
@@ -293,7 +296,7 @@ export function coveringDescendantEdgeTests({
     const state = () => page.evaluate(`(() => {
       const strip = ${strip};
       const pane = strip.closest('[data-route-top=true]:not([role=tabpanel])');
-      return { left: strip.scrollLeft, opacity: getComputedStyle(pane).opacity };
+      return { left: strip.scrollLeft, opacity: getComputedStyle(pane).opacity, inert: pane.inert };
     })()`);
     await page.evaluate(`document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}))`);
     await page.evaluate(`${node('field')}.focus()`);
@@ -301,12 +304,12 @@ export function coveringDescendantEdgeTests({
     const { left } = await state();
     assert.ok(left > 0, `${label} resizing leaves the last button offscreen until scrolled`);
     assert.ok((await clickCenter(page, node('last'))).inside);
-    assert.deepEqual(await state(), { left, opacity: '1' },
+    assert.deepEqual(await state(), { left, opacity: '1', inert: true },
       `${label} blur and disabling the pane keep the strip in place`);
     assert.equal(await page.evaluate(`${node('detail-hits')}.textContent`), '3', `${label} both blur and click ran`);
-    for (const [opacity, change] of [['1', 'releasing the pane'], ['0.5', 'disabling it again with a new style']]) {
+    for (const [opacity, inert, change] of [['1', false, 'releasing the pane'], ['0.5', true, 'disabling it again with a new style']]) {
       assert.ok((await clickCenter(page, node('home-btn'))).inside);
-      assert.deepEqual(await state(), { left, opacity }, `${label} ${change} keeps the strip in place`);
+      assert.deepEqual(await state(), { left, opacity, inert }, `${label} ${change} keeps the strip in place`);
     }
   }
 
@@ -333,6 +336,7 @@ export function coveringDescendantEdgeTests({
           bump();
           const changed = getComputedStyle(pane).opacity;
           bump();
+          document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}));
           const observer = new MutationObserver(() => {});
           observer.observe(pane, { attributeFilter: ['style'] });
           bump();
@@ -340,9 +344,9 @@ export function coveringDescendantEdgeTests({
           observer.disconnect();
           pane.style.opacity = '0.25';
           bump();
-          return [changed, writes, getComputedStyle(pane).opacity, ${node('home-hits')}.textContent];
+          return [changed, writes, pane.offsetWidth, getComputedStyle(pane).opacity, ${node('home-hits')}.textContent];
         })()`);
-        assert.deepEqual(result, ['0.5', 0, '1', '5']);
+        assert.deepEqual(result, ['0.5', 0, 544, '1', '5']);
       },
     });
   });
@@ -427,6 +431,25 @@ export function coveringDescendantEdgeTests({
         ] : [['FORM', '2', 'true', 240, null, '', true]]);
         assert.deepEqual(await read(false), initial, path);
       }
+    }, 180_000);
+
+    test(`an empty split pane keeps its own input state after a sheet closes (${mode})`, async () => {
+      await observe('resized-detail', mode, '/', {
+        prepare: page => size(page, 1024),
+        check: async page => {
+          const accepts = () => page.evaluate(`(field => {
+            field.focus();
+            return document.activeElement === field;
+          })(${node('new-item')})`);
+          await visit(page, 'sheet', '/sheet');
+          await visit(page, 'back', '/');
+          assert.equal(await accepts(), false);
+          await visit(page, 'bump', '/');
+          assert.equal(await accepts(), true);
+          await visit(page, 'bump', '/');
+          assert.equal(await accepts(), false);
+        },
+      });
     }, 180_000);
 
     test(`a resized detail keeps its scroll position under a sheet and across tabs (${mode})`, async () => {

@@ -219,9 +219,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         exact_core_plan::SCROLL_METRICS && self.admitted.used().contains_key("stdlib.scrollMetrics")
     }
 
-    /// Whether an action can ask at any time what a scroller shows, so that the host reports
-    /// each movement.
-    pub(crate) fn reads_offsets(&self) -> bool {
+    /// Whether a reader needs each movement of this scroller.
+    pub(crate) fn reads_offsets(&self, _node: u32) -> bool {
+        #[cfg(exact_visible_visits)]
+        if self.scrolls_pane(_node) {
+            return true;
+        }
         self.reads_scroll_metrics() || self.reads_places()
     }
 
@@ -236,11 +239,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub fn reads_points(&self) -> bool {
         let used = self.admitted.used();
         let mut keys = exact_core_plan::POINT_KEYS.iter();
-        let targets = || {
-            let mut fields = self.plan.optional_fields("PointerEvent");
-            cfg!(feature = "contact-input") && fields.any(|field| field == "target")
+        let target = |record| {
+            self.plan
+                .optional_fields(record)
+                .any(|field| field == "target")
         };
-        exact_core_plan::POINT_READS && (keys.any(|key| used.contains_key(*key)) || targets())
+        exact_core_plan::POINT_READS
+            && (keys.any(|key| used.contains_key(*key))
+                || cfg!(feature = "pointer-events") && target("PointerEvent")
+                || cfg!(not(any(exact_native, exact_core_product))) && target("MouseEvent"))
     }
 
     /// `scrollMetrics` can name any scroller when an action runs, so the host reports the

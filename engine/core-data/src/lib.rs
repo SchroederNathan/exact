@@ -234,8 +234,10 @@ enum SampleKind {
     Poll(usize),
     Account,
     Stream(u64),
-    /// A call that returned an iterator. Its next invocation can answer once.
+    /// A call that returned an iterator or latest-value stream. Its next invocation can answer once.
     Actor(u64),
+    /// A compiled every-value (lossless) stream whose samples drain immediate `change` tasks.
+    LosslessActor(u64),
     /// The number of the WebSocket connection that opened last.
     #[cfg(any(not(exact_core_product), exact_socket_streams))]
     Socket(u64),
@@ -286,14 +288,18 @@ struct Asked {
 impl Resource {
     fn stream<const CALLS: bool>(&self) -> Option<u64> {
         match self.sample.get() {
-            SampleKind::Stream(n) | SampleKind::Actor(n) if CALLS => Some(n),
+            SampleKind::Stream(n) | SampleKind::Actor(n) | SampleKind::LosslessActor(n)
+                if CALLS =>
+            {
+                Some(n)
+            }
             _ => None,
         }
     }
 
     fn reset_stream(&self) {
         self.sample.set(match self.sample.get() {
-            SampleKind::Actor(_) => SampleKind::None,
+            SampleKind::Actor(_) | SampleKind::LosslessActor(_) => SampleKind::None,
             SampleKind::Stream(_) => SampleKind::Stream(0),
             _ => return,
         });
@@ -321,16 +327,13 @@ impl Resource {
                 return pages.ask(self, plan, run, scope, demand, prior, seal);
             }
         }
-        let force = matches!(demand, Demand::Refresh);
+        let force = matches!(demand, Demand::Refresh | Demand::Restart);
         if let Some(family) = MEMBERS.then(|| self.family()).flatten() {
             let reply = match prior {
                 Some(Question::Family(update)) => update.get::<members::Land>(),
                 _ => None,
             };
             return family.ask(self, plan, run, scope, demand, reply, seal);
-        }
-        if demand == Demand::Close {
-            return Ok(Some(Question::Unmount(self.placeholder.clone())));
         }
         self.ask_one(&self.held, plan, run, scope, force, sample, seal)
     }
@@ -684,6 +687,8 @@ struct Data<
     due: mutations::Deadlines,
     // Sends are numbered when sent, so a concluded failure orders against replies.
     sent: u64,
+    #[cfg(any(not(exact_core_product), exact_push_wakes))]
+    reply_roots: Option<Box<BTreeMap<u64, u64>>>,
     refresh_writers: Vec<usize>,
     #[cfg(all(test, debug_assertions))]
     refresh_reads: core::cell::Cell<usize>,
@@ -1072,11 +1077,17 @@ impl<
             self.events.cancelled.push(ticket);
         }
         if SENDS {
+            #[cfg(any(not(exact_core_product), exact_push_wakes))]
+            let changed = !prepared.mutations.is_empty();
             for (index, mutation) in prepared.mutations {
                 if OWNERS != 0 && !mutation.needs_observer() {
                     self.observers.remove(index);
                 }
                 self.install_row(index, mutation, now);
+            }
+            #[cfg(any(not(exact_core_product), exact_push_wakes))]
+            if changed {
+                self.update_wakes(None);
             }
         }
         for (index, count) in prepared.refresh_writers {

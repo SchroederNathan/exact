@@ -1,6 +1,5 @@
 //! The media worker owns both the decoder and the presentation resources.
-//! Frame callbacks only signal the worker. Neither the window nor the engine
-//! waits for a decoder copy.
+//! The first frame wakes the window for `playing`. Only the worker copies frames.
 #[path = "video_surface.rs"]
 mod surface;
 
@@ -37,16 +36,31 @@ pub(super) fn attach(
     mailbox: Arc<Mutex<State>>,
     signal: Weak<mpsc::SyncSender<()>>,
     handle: usize,
+    wake: Arc<impl Fn() + Send + Sync + 'static>,
 ) -> Result<Reader> {
     player.SetIsVideoFrameServerEnabled(true)?;
     player.SetIsMuted(true)?;
     player.VideoFrameAvailable(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
-        move |_, _| {
+        move |sender, _| {
             let mut state = mailbox.lock().unwrap();
-            let paused = state.arrived(load);
-            if state.joined || state.target != Target::Hidden && (paused || state.wants_frame(load))
-            {
+            let playing = if state.load == load && state.awaiting_frame {
                 drop(state);
+                let position = sender
+                    .as_ref()
+                    .and_then(|p| p.PlaybackSession().ok()?.Position().ok());
+                state = mailbox.lock().unwrap();
+                position.is_some_and(|t| state.playing(load, t.Duration))
+            } else {
+                false
+            };
+            let paused = state.arrived(load);
+            let copy = state.joined
+                || state.target != Target::Hidden && (paused || state.wants_frame(load));
+            drop(state);
+            if playing {
+                wake();
+            }
+            if copy {
                 if let Some(tx) = signal.upgrade() {
                     let _ = tx.try_send(());
                 }

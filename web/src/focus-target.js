@@ -50,8 +50,8 @@ function refreshFocusRecords(records){
     if(record.type==='attributes'){
       refreshFocusTarget(record.target);
     }else{
-      for(const node of record.removedNodes)if(node.nodeType===1)refreshFocusTree(node);
-      for(const node of record.addedNodes)if(node.nodeType===1)refreshFocusTree(node);
+      for(const node of record.removedNodes)if('tagName' in node)refreshFocusTree(node);
+      for(const node of record.addedNodes)if('tagName' in node)refreshFocusTree(node);
     }
   }
 }
@@ -69,7 +69,7 @@ function focusRowTargets(rows,key,nodes){
     if(row?.size===1&&!blocked(row.values().next().value))return row;
     const path=JSON.parse(key).map(part=>JSON.stringify(part));
     let best=-1,match;
-    for(const node of nodes){
+    for(const node of nodes/*covered{*/()/*}else{*//*}covered*/){
       const other=focusRows.get(node)?.[1];
       let depth=0,offset=1;
       while(depth<path.length&&other?.startsWith(path[depth],offset)){
@@ -99,10 +99,10 @@ function commandTargets({nodes,rows},key){
   const only=keep=>new Set([...nodes].filter(keep));
   const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
   const holds=page=>own(page)&&key?.startsWith(own(page));
-  let covered;
+  let covered,targets;
   // A command of a covered page finds nothing on the page above it.
-  const reached=only(node=>{
-    const page=node.closest('PAGE');
+  const reached=()=>targets??=only(node=>{
+    const page=key?node.closest('PAGE'):null;
     return holds(page)||!inCoveredPage(node)&&(!own(page)||!(covered??=[...r.querySelectorAll('COVERED')].some(holds)));
   });
   const row=focusRowTargets(rows,key,reached);
@@ -112,7 +112,7 @@ function commandTargets({nodes,rows},key){
     const opened=only(node=>!under(node));
     if(opened.size)return opened;
   }
-  return row??reached;
+  return row??reached();
 }
 
 /*}else{*//*}covered*/function focusById(id,key/*control.target-arg*/){

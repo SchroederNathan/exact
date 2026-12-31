@@ -41,7 +41,7 @@ pub fn is_method(name: &str) -> bool {
 }
 
 /// The refusal of a `getModifierState` call that names no key it can answer for.
-pub(crate) const MODIFIER_NAMES: &str = "`getModifierState` takes one key's name in quotes: `\"Shift\"`, `\"Control\"`, `\"Alt\"`, `\"Meta\"`, `\"CapsLock\"` or `\"NumLock\"`";
+pub(crate) const MODIFIER_NAMES: &str = "`getModifierState` takes one key's name in quotes: `\"Shift\"`, `\"Control\"`, `\"Alt\"`, `\"Meta\"`, `\"CapsLock\"` or `\"NumLock\"`, and on a pointer also `\"ScrollLock\"`";
 
 /// The event field that `getModifierState(…)` reads. The lock keys have fields of their own, which
 /// are spelled as the call because an author can only write the call.
@@ -54,7 +54,7 @@ pub(crate) fn modifier_field(args: &[crate::Expr]) -> Option<String> {
         "Control" => "ctrlKey".into(),
         "Alt" => "altKey".into(),
         "Meta" => "metaKey".into(),
-        "CapsLock" | "NumLock" => format!("getModifierState({name:?})"),
+        "CapsLock" | "NumLock" | "ScrollLock" => format!("getModifierState({name:?})"),
         _ => return None,
     })
 }
@@ -98,7 +98,7 @@ pub fn method_fix(name: &str) -> String {
         // @ref LLP 1116.016 §5 — Exact's function, as `sum` is.
         "sortBy" => "write `sortBy(xs, x => key)`: Exact's own function, not a method of the list (a method is TypeScript's, and TypeScript has no `sortBy`)".into(),
         "firstGraphemes" => "write `firstGraphemes(text, n)`: Exact's own function, not a method of the text".into(),
-        "foldAccents" | "graphemes" | "isIdeographic" => {
+        "foldAccents" | "foldLatinAccents" | "graphemes" | "isIdeographic" => {
             format!("write `{name}(text)`: Exact's own function, not a method of the text")
         }
         _ => match refusal(name) {

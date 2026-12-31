@@ -110,13 +110,10 @@ test('WebSocket admission checks the origin, request headers and owner',()=>{
     // The browser uses its own server to hold a send behind a pending request.
     const native=socketApp(origin).replace(barrier,'')
       .replace('    send joined = barrier()\n','');
-    for(const host of ['windows','linux']){
-      const desktop=check(native,undefined,host);
-      expect(desktop.exitCode,desktop.stdout.toString()).toBe(0);
+    for(const host of ['windows','linux','android']){
+      const result=check(native,undefined,host);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
     }
-    const android=check(native,undefined,'android');
-    expect(android.exitCode).toBe(1);
-    expect(android.stdout.toString()).toContain('WebSocket');
   }finally{rmSync(root,{recursive:true,force:true});}
 },30000);
 

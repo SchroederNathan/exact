@@ -66,7 +66,9 @@ pub(crate) fn for_language(lang: &str) -> &'static [(&'static str, &'static str)
         ("Table View", "表で表示"),
         ("Focus Editor", "エディタに移動"),
         ("Reset Pane Widths", "パネルの幅をリセット"),
+        ("Back", "戻る"),
         ("Close", "閉じる"),
         ("Minimize", "しまう"),
+        ("Zoom", "拡大／縮小"),
     ]
 }

@@ -2,19 +2,35 @@ use super::*;
 use crate::selection::OriginCollection;
 
 #[test]
-fn only_a_translated_account_uses_the_session_clock_for_collection_languages() {
+fn collection_archives_link_the_margin_reader_only_when_requested() {
     for piece in ["origin", "account-origin"] {
-        for localized in [false, true] {
+        for mac_margins in [false, true] {
             let flags = origin_product::target_flags(&CoreArchivePlan {
                 appkit_host: true,
-                localized,
+                mac_margins,
+                piece: piece.into(),
+                catalogue: "rust-native".into(),
+                ..Default::default()
+            });
+            assert_eq!(flags.contains(&"exact_mac_margins"), mac_margins, "{piece}");
+        }
+    }
+}
+
+#[test]
+fn only_an_account_that_reads_time_uses_the_session_clock_for_collections() {
+    for piece in ["origin", "account-origin"] {
+        for wall_clock in [false, true] {
+            let flags = origin_product::target_flags(&CoreArchivePlan {
+                appkit_host: true,
+                wall_clock,
                 piece: piece.into(),
                 catalogue: "rust-native".into(),
                 ..Default::default()
             });
             assert_eq!(
                 flags.contains(&"exact_wall_clock"),
-                localized && piece == "account-origin"
+                wall_clock && piece == "account-origin"
             );
         }
     }
@@ -42,7 +58,7 @@ fn collections_select_settings_and_restoration_independently() {
 
 #[test]
 fn a_mac_app_with_a_collection_gets_the_parts_its_plan_selects() {
-    let parts: [(fn(&mut CoreArchivePlan), &str); 21] = [
+    let parts: [(fn(&mut CoreArchivePlan), &str); 22] = [
         (|p| p.development = true, "exact_names_issuers"),
         (|p| p.restoration_state = true, "exact_restoration_state"),
         (|p| p.uikit.widget_values = true, "exact_widget_values"),
@@ -63,6 +79,7 @@ fn a_mac_app_with_a_collection_gets_the_parts_its_plan_selects() {
         (|p| p.scroll_zoom = true, "exact_scroll_zoom"),
         (|p| p.image_fade = true, "exact_image_fade"),
         (|p| p.list_selection = true, "exact_list_selection"),
+        (|p| p.list_primary = true, "exact_list_primary"),
         (|p| p.bundle_version = true, "exact_bundle_version"),
     ];
     for (select, flag) in parts {
@@ -258,6 +275,7 @@ fn origin_archive_matches_the_swift_readers() {
             markdown_runs: false,
             list_pins: false,
             list_selection: false,
+            list_primary: false,
             geometry: false,
             code: Default::default(),
             localized: false,
@@ -896,7 +914,7 @@ fn build_seed(app: &str, origin: bool, out: &Path, edit: &LinkEdit<'_>) -> Resul
     )
 }
 
-fn build_seed_of(
+pub(super) fn build_seed_of(
     app: &str,
     source: &Path,
     origin: bool,

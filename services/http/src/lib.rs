@@ -7,24 +7,53 @@
 mod address;
 pub mod download;
 mod exchange;
+mod socket;
+pub mod transfer;
 pub mod upload;
 
 pub use address::check_resolved_ips;
 use address::crosses_local_network;
 use download::{Download, StagedFile, Written};
-use exact_grants::{origin_of, HttpMethod, Operation, Origin};
-use exact_service_authority::{
-    BudgetDebit, BudgetLease, CapSecSession, DenialReason, DenialRecord,
-};
+use exact_grants::{origin_of, Operation};
+pub use exact_grants::{policy::APP_PRINCIPAL, HttpMethod, Origin};
+pub use exact_service_authority::CapSecSession;
+use exact_service_authority::{BudgetDebit, BudgetLease, DenialReason, DenialRecord};
+
+/// Builds a resolved `CapSecSession` for `net.fetch` grant lines, returning `Ok(None)` when no
+/// `net.fetch` lines are present.
+pub fn fetch_session_from_grants(grants: &str) -> Result<Option<CapSecSession>, String> {
+    let fetch: Vec<_> = grants
+        .lines()
+        .filter(|line| line.split_whitespace().next() == Some("net.fetch"))
+        .collect();
+    if fetch.is_empty() {
+        return Ok(None);
+    }
+    let policy = exact_grants::policy::AppGrantPolicy {
+        app: exact_grants::GrantSet::parse(&fetch.join("\n"))?,
+        ..exact_grants::policy::AppGrantPolicy::empty()
+    }
+    .resolve(&Default::default())
+    .map_err(|why| why.join("; "))?;
+    Ok(Some(CapSecSession::new(Arc::new(policy))))
+}
 pub use exchange::{
-    AdmittedHop, AsyncHttpClient, HopOutcome, HopReply, HopRequest, HopTimeout, HttpExchange,
-    OnHopDone,
+    classify_carrier_error, classify_io_error, AdmittedHop, AsyncHttpClient, HeadOutcome, HopBody,
+    HopDest, HopError, HopEvent, HopRequest, HopTimeout, HttpExchange, NetErrorKind, OnHopEvent,
 };
+pub use socket::SocketGrants;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::Arc;
+pub use transfer::{
+    admit_transfer, b64_decode, b64_encode, generate_transfer_id, now_epoch_ms,
+    BackgroundTransferBackend, OnTransferUpdate, TransferDirection, TransferEventKind,
+    TransferInfo, TransferNotification, TransferOpError, TransferSpec, TransferState,
+    TransferUpdate, ERR_ALREADY_RUNNING, TRANSFER_MAX_FINISHED, TRANSFER_MAX_REPLY_BODY,
+    TRANSFER_TTL_MS,
+};
 use upload::{FilePart, RequestBody, Upload};
 use url::Url;
 
@@ -32,6 +61,7 @@ const MAX_REDIRECT_HOPS: usize = 10;
 
 /// Grant suggestion emitted when a granted host resolves to a local-network address.
 pub const LOCAL_NETWORK_GRANT: &str = "net.fetch local-network";
+const SOCKET_LOCAL_NETWORK_GRANT: &str = "net.websocket local-network";
 
 /// Only the transport can set the authority, framing and connection fields.
 const TRANSPORT_HEADERS: [&str; 10] = [
@@ -63,6 +93,31 @@ fn header_bytes(headers: &[(String, String)]) -> usize {
     })
 }
 
+/// Whether `name` is an HTTP method-override header.
+pub fn is_method_override_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("x-http-method")
+        || name.eq_ignore_ascii_case("x-http-method-override")
+        || name.eq_ignore_ascii_case("x-method-override")
+}
+
+/// True when an HTTP request must be treated as a write: either `method` is not `GET`/`HEAD`, or
+/// a method-override header (`X-HTTP-Method`, `X-HTTP-Method-Override`, `X-Method-Override`) asks
+/// for a method other than `GET`/`HEAD`.
+pub fn is_write_request(method: &str, headers: &[(String, String)]) -> bool {
+    if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+        return true;
+    }
+    headers.iter().any(|(name, value)| {
+        is_method_override_header(name)
+            && value.split(',').any(|part| {
+                let tok = part.trim();
+                !tok.is_empty()
+                    && !tok.eq_ignore_ascii_case("GET")
+                    && !tok.eq_ignore_ascii_case("HEAD")
+            })
+    })
+}
+
 /// RFC 9110 §5.1 and §5.5.
 fn check_request_headers(headers: &[(String, String)]) -> Result<(), CarrierError> {
     for (name, value) in headers {
@@ -80,6 +135,19 @@ fn check_request_headers(headers: &[(String, String)]) -> Result<(), CarrierErro
             return Err(CarrierError::InvalidInput(format!(
                 "the transport sets the `{lower}` header"
             )));
+        }
+        if is_method_override_header(&lower) {
+            for part in value.split(',') {
+                let tok = part.trim();
+                if tok.eq_ignore_ascii_case("CONNECT")
+                    || tok.eq_ignore_ascii_case("TRACE")
+                    || tok.eq_ignore_ascii_case("TRACK")
+                {
+                    return Err(CarrierError::InvalidInput(format!(
+                        "forbidden HTTP method override `{tok}` in `{name}`"
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -767,6 +835,33 @@ pub(crate) fn prepare_hop_admission(
     let lease = session
         .authorize_at_epoch(principal, &op, debit, Some(epoch))
         .map_err(CarrierError::Denied)?;
+    // Authorize every method requested via method-override headers under the same origin so
+    // a read-only grant (e.g. `net.fetch <origin> GET`) cannot be bypassed with an override.
+    for (name, value) in headers.iter() {
+        if !is_method_override_header(name) {
+            continue;
+        }
+        for part in value.split(',') {
+            let tok = part.trim();
+            if tok.is_empty() {
+                continue;
+            }
+            let override_method = HttpMethod::parse(tok).ok_or_else(|| {
+                CarrierError::InvalidInput(format!(
+                    "unsupported HTTP method `{tok}` in `{name}` header"
+                ))
+            })?;
+            if override_method != method {
+                let ov_op = Operation::FetchMethod {
+                    origin: origin.clone(),
+                    method: override_method,
+                };
+                session
+                    .authorize_at_epoch(principal, &ov_op, BudgetDebit::default(), Some(epoch))
+                    .map_err(CarrierError::Denied)?;
+            }
+        }
+    }
     Ok((origin, url, lease))
 }
 

@@ -269,8 +269,8 @@ fn check_reports_inputs_that_meet_at_the_same_places_in_one_warning() {
     assert_eq!(kept.span.line, 5, "{kept}");
     for part in [
         "Carried state `kept`: nothing limits",
-        " 11 places: app.contract:5:3 derive `open`, app.contract:6:3 action `keep0`, ",
-        ", and 5 more. `split` and `graphemes` can",
+        " 12 places: app.contract:5:3 derive `open`, app.contract:6:3 action `keep0`, ",
+        ", and 6 more. `split` and `graphemes` can",
         " These have no limit there either: Carried state `who`, Carried state `draft`, Input `v` to action `type`.",
     ] {
         assert!(kept.message.contains(part), "missing {part:?}: {kept}");
@@ -416,6 +416,7 @@ component Item(id: string):
         panic!("{walked:#?}")
     };
     assert!(visits.contains("cap it, for example `stack(nav).slice(-20)`"));
+    assert!(visits.contains("pages in `routes` is no limit, because each `push` adds a visit"));
 }
 
 /// Text says a warning of one style once, with its other places, and JSON has each place.
@@ -450,4 +451,45 @@ fn a_warning_with_several_places_is_said_once_with_each_place() {
     let json = diagnostics(&app.run(&["app.contract", "--json"]), 0);
     let lines: Vec<_> = json.iter().map(|d| d["line"].as_u64().unwrap()).collect();
     assert_eq!(lines, [5, 7, 9]);
+}
+
+/// The place is the use that passes the long list, for a component with a body for each use and
+/// for one that is compiled once.
+#[test]
+fn an_argument_over_the_limit_is_named_where_it_is_passed() {
+    let app = App::new();
+    let bounds = |body: &str| {
+        let path = app.write(
+            "app.contract",
+            &format!(
+                r#"component App:
+  state rows: string[450] = []
+  view:
+    column:
+      Pick(options=rows.map(r => r.trim()), id="short")
+      Pick(options=rows.filter(r => !rows.some(o => o == r + "!")), id="long")
+
+component Pick(options: string[], id: string):
+  view:
+    column testId=id:
+      {body}
+"#
+            ),
+        );
+        let report = contract::check_path(&path);
+        let bounds = (report.diagnostics.into_iter().map(|d| d.error))
+            .filter(|e| e.id == "lower-termination-bound");
+        bounds.collect::<Vec<_>>()
+    };
+    let once = "text `${options.length}`";
+    let each = "for o in options key=o:\n        text o";
+    for body in [once, each] {
+        let found = bounds(body);
+        let [bound] = &found[..] else {
+            panic!("{found:#?}")
+        };
+        let argument = "In the worst case argument `options` takes ";
+        assert!(bound.message.contains(argument), "{bound}");
+        assert_eq!((bound.span.line, bound.span.col), (6, 7), "{bound:?}");
+    }
 }

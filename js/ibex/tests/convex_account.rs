@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
+#[path = "convex_pages.rs"]
+mod pages;
+
 /// The default of `@convex-dev/auth`.
 const TOKEN_SECONDS: u64 = 60;
 /// The refresh comes ten seconds before the token expires.
@@ -37,11 +40,14 @@ enum App {
     Account,
     /// The account whose server answers over HTTP.
     Http,
+    Pages,
+    Files,
 }
 
-/// The HTTP routes of Better Auth.
+/// The HTTP routes of Better Auth, and the file storage of Convex.
 #[derive(Default)]
 struct BetterAuth {
+    storage: pages::Storage,
     offline: Mutex<bool>,
     ended: Mutex<bool>,
     /// What the next exchange answers.
@@ -66,12 +72,19 @@ impl HttpTransport for BetterAuth {
         Ok(vec![IpAddr::from([93, 184, 216, 34])])
     }
 
+    fn open_file(&self, path: &str) -> Result<exact_service_http::upload::AppFile, String> {
+        self.storage.open(path)
+    }
+
     fn send_hop(
         &self,
         request: &HttpRequest,
         _: IpAddr,
         _: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
     ) -> Result<HttpResponse<Box<dyn std::io::Read>>, CarrierError> {
+        if request.url.contains("/api/storage/") {
+            return self.storage.take(request);
+        }
         let (_, path) = request.url.split_once("/api/auth/").unwrap();
         self.heard.lock().unwrap().push(path.into());
         let bearer = request.headers.iter().any(|(_, v)| v == "Bearer REFRESH");
@@ -139,6 +152,7 @@ struct World {
     holds_closes: bool,
     session_ended: bool,
     rows: Vec<&'static str>,
+    list: pages::List,
     /// The values that the app received, as text.
     seen: Vec<String>,
 }
@@ -149,7 +163,7 @@ const OPEN: &str = r#"Record([Bool(true), Number(0.0), Str("")])"#;
 fn actor(kind: App) -> Actor {
     let mode = ExecutionMode::StatefulActor;
     let mut actor = Actor::new(EngineConfig::default(), 1, mode, []).unwrap();
-    if kind == App::Http {
+    if matches!(kind, App::Http | App::Files) {
         actor.enable_http();
     }
     actor.drive_timers(0.);
@@ -186,6 +200,8 @@ impl World {
             App::Live => "CONVEX_LIVE",
             App::Account => "CONVEX_ACCOUNT",
             App::Http => "CONVEX_HTTP",
+            App::Pages => "CONVEX_PAGES",
+            App::Files => "CONVEX_FILES",
         };
         let bytes = std::fs::read(std::env::var_os(file).unwrap()).unwrap();
         assert!(bytes.starts_with(CompiledModule::ACTOR_PROFILE));
@@ -194,26 +210,31 @@ impl World {
         let bool = plan.primitive(TypeKind::Bool);
         let number = plan.primitive(TypeKind::Number);
         let rows = plan.list(text);
-        let fields = [("open", bool), ("code", number), ("reason", text)];
-        let connection = plan.record("Connection", &fields);
-        plan.source("connection", &[], connection);
-        plan.source("messages", &[text], rows);
-        if kind != App::Account {
-            plan.source("send", &[text], text);
-        }
-        if kind != App::Live {
-            let fields = [("signedIn", bool), ("refused", text)];
-            let account = plan.record("Account", &fields);
-            plan.source("account", &[], account);
-            plan.source("resume", &[], bool);
-            plan.source("signIn", &[text, text], bool);
-            plan.source("signOut", &[], bool);
+        if matches!(kind, App::Pages | App::Files) {
+            pages::declare(&mut plan, kind);
+        } else {
+            let fields = [("open", bool), ("code", number), ("reason", text)];
+            let connection = plan.record("Connection", &fields);
+            plan.source("connection", &[], connection);
+            plan.source("messages", &[text], rows);
+            if kind != App::Account {
+                plan.source("send", &[text], text);
+            }
+            if kind != App::Live {
+                let fields = [("signedIn", bool), ("refused", text)];
+                let account = plan.record("Account", &fields);
+                plan.source("account", &[], account);
+                plan.source("resume", &[], bool);
+                plan.source("signIn", &[text, text], bool);
+                plan.source("signOut", &[], bool);
+            }
         }
         let store = Arc::new(Store::default());
         let http = Arc::new(BetterAuth::default());
         let app = Carrier::from_plan(plan.finish().unwrap(), bytes, EngineConfig::default());
         let app = match kind {
-            App::Live => app,
+            App::Live | App::Pages => app,
+            App::Files => app.and_then(|app| app.with_http_transport(http.clone())),
             App::Account => app.and_then(|app| app.with_secret_store(store.clone())),
             App::Http => (app.and_then(|app| app.with_secret_store(store.clone())))
                 .and_then(|app| app.with_http_transport(http.clone())),
@@ -235,6 +256,7 @@ impl World {
             holds_closes: false,
             session_ended: false,
             rows: vec!["one"],
+            list: Default::default(),
             seen: Vec::new(),
         }
     }
@@ -386,6 +408,11 @@ impl World {
                         self.session_ended = true;
                         Json::Null
                     }
+                    "files:generateUploadUrl" => json!(self.http.storage.issue()),
+                    "files:save" => {
+                        self.rows.push("saved");
+                        Json::Null
+                    }
                     "messages:send" => {
                         self.rows.push("sent");
                         Json::Null
@@ -408,6 +435,7 @@ impl World {
     }
 
     fn transition(&mut self, id: u64, query_set: Option<u64>, identity: Option<u64>) {
+        let anyone = self.kind != App::Account && self.kind != App::Http;
         let c = self.connections.get_mut(&id).unwrap();
         let version =
             |c: &Connection| json!({"querySet":c.query_set,"identity":c.identity,"ts":stamp(c.ts)});
@@ -415,11 +443,16 @@ impl World {
         c.query_set = query_set.unwrap_or(c.query_set);
         c.identity = identity.unwrap_or(c.identity);
         c.ts += 1;
-        let queries = (c.heard.iter())
-            .filter_map(|m| m["modifications"].as_array())
-            .flatten()
-            .filter(|change| change["type"] == "Add" && (c.signed_in || self.kind == App::Live))
-            .map(|change| json!({"type":"QueryUpdated","queryId":change["queryId"],"value":self.rows,"logLines":[],"journal":null}))
+        let changes = (c.heard.iter()).filter_map(|m| m["modifications"].as_array());
+        let (added, removed): (Vec<_>, Vec<_>) =
+            (changes.flatten()).partition(|change| change["type"] == "Add");
+        let queries = (added.into_iter())
+            .filter(|_| c.signed_in || anyone)
+            .filter(|add| !removed.iter().any(|gone| gone["queryId"] == add["queryId"]))
+            .filter_map(|add| match add["udfPath"] == "messages:page" {
+                true => self.list.update(id, add),
+                false => Some(json!({"type":"QueryUpdated","queryId":add["queryId"],"value":self.rows,"logLines":[],"journal":null})),
+            })
             .collect::<Vec<_>>();
         let update = json!({"type":"Transition","startVersion":start,"endVersion":version(c),"modifications":queries});
         self.actor.hear_socket(id, message(&update));
@@ -608,6 +641,72 @@ fn a_convex_sign_out_ends_what_waits() {
     w.advance(REFRESH_MS * 2.);
     assert_eq!(w.connections.len(), connections);
     assert_eq!(w.actor.next_timer_ms(), None);
+}
+
+#[test]
+#[ignore = "needs the guide's app at CONVEX_ACCOUNT"]
+fn a_convex_sign_in_wins_over_a_sign_out_that_still_waits() {
+    // The wait ends after the sign-in, or while the sign-in waits for the answer to its token.
+    for asks in [false, true] {
+        let mut w = World::new();
+        w.start("account", &[]);
+        let first = w.sign_in();
+        w.network = Network::Down;
+        w.close(first, 1006, "");
+        w.start("signOut", &[]);
+        assert!(!w.saw("Ok(Bool(false))"));
+
+        w.network = Network::Up;
+        w.ignores_tokens = asks;
+        let id = w.sign_in();
+        assert_eq!(w.saw("Ok(Bool(true))"), !asks);
+        w.advance(3000.);
+        // The sign-out ends in time, also while nobody answers the new token.
+        assert_eq!(w.seen, ["Ok(Bool(true))"]);
+        assert_eq!(w.live(), [id]);
+        assert_eq!(w.kept().as_deref(), Some("REFRESH1"));
+        if asks {
+            w.seen.clear();
+            w.ignores_tokens = false;
+            w.answer(
+                id,
+                json!({"type":"Authenticate","baseVersion":0,"value":w.issued[1]}),
+            );
+            assert!(w.saw("Ok(Bool(true))"));
+        }
+        w.start("messages", &["general"]);
+        assert!(w.saw("one"));
+        assert_eq!(w.actor.take_diagnostics(), []);
+    }
+}
+
+#[test]
+#[ignore = "needs the guide's app at CONVEX_ACCOUNT"]
+fn a_convex_sign_out_waits_for_the_answer_to_a_new_sign_in() {
+    for answers in [true, false] {
+        let mut w = World::new();
+        let first = w.sign_in();
+        assert!(w.saw("Ok(Bool(true))"));
+        w.network = Network::Down;
+        w.close(first, 1006, "");
+        w.start("signOut", &[]);
+        w.network = Network::Silent;
+        w.start("signIn", &["kit", "a long password"]);
+        w.advance(SIGN_IN_MS - 1.);
+        assert!(w.seen.is_empty(), "{answers}: {:?}", w.seen);
+        if answers {
+            let [id] = w.live().try_into().unwrap();
+            w.actor.hear_socket(id, SocketEvent::Open(String::new()));
+            w.network = Network::Up;
+            w.settle();
+            assert_eq!(w.seen, ["Ok(Bool(true))"; 2]);
+        } else {
+            w.advance(1.);
+            assert!(w.saw("Ok(Bool(false))"));
+            assert_eq!(w.kept(), None);
+        }
+        assert_eq!(w.actor.take_diagnostics(), []);
+    }
 }
 
 #[test]

@@ -124,6 +124,7 @@ fn platform_colours() {
         "-exact-platform-color()",
         "-exact-platform-color(#000)",
         "-exact-platform-color(ios teal, #000)",
+        "-Exact-Platform-Color(ios systemTelColor, #000)",
         "-exact-platform-color(android x, #000)",
         "-exact-platform-color(ios systemTealColor, oklch(0.7 0.1 200))",
     ] {

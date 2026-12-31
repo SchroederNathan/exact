@@ -3,12 +3,12 @@
 //! refused (LLP 1172.009.000 D1–D3).
 use exact_engine_api::{reply_authority::ReplyEpoch, Call, CapabilityInfo, Reply};
 use exact_js_api::{EngineConfig, JsEngine};
-use exact_js_ibex::capsec_secrets::SecretStore;
 use exact_js_ibex::carrier::LocalCall;
 use exact_js_ibex::IbexAppCarrier;
 use exact_plan::asm::Asm;
 use exact_plan::builder::PlanBuilder;
 use exact_plan::{TypeKind, Value};
+use exact_service_secrets::SecretStore;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

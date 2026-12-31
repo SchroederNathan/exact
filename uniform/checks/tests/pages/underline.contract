@@ -8,3 +8,7 @@ component Underline:
         text "Read "
         text "our privacy page" color="#0a62d6" text-decoration-line="underline"
         text " twice, slowly and with great care."
+      text font-size=15 text-decoration="underline #c0392b":
+        text "Late by "
+        text "two days" text-decoration="line-through #245c46"
+        text ", and jumpy"

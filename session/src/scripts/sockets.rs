@@ -7,9 +7,9 @@ use exact_js_ibex::actor::sockets::{SocketEvent, SocketMessage, SocketRequest};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-struct Schedule {
-    events: Vec<(u32, StreamEvent)>,
-    code: u16,
+pub(crate) struct Schedule {
+    pub events: Vec<(u32, StreamEvent)>,
+    pub code: u16,
 }
 
 /// The `answer socket` steps so far, and what the app sent.
@@ -17,7 +17,7 @@ struct Schedule {
 pub(crate) struct Servers {
     schedules: BTreeMap<String, Arc<Schedule>>,
     /// Each message, after the address of its socket.
-    sent: Vec<(String, SocketMessage)>,
+    pub(crate) sent: Vec<(String, SocketMessage)>,
 }
 
 impl Servers {
@@ -27,9 +27,13 @@ impl Servers {
             .insert(prefix.into(), Arc::new(Schedule { events, code }));
     }
 
-    fn schedule(&self, url: &str) -> Option<&Arc<Schedule>> {
+    pub(crate) fn schedule(&self, url: &str) -> Option<&Arc<Schedule>> {
         let matching = self.schedules.iter().filter(|(p, _)| url.starts_with(*p));
         matching.max_by_key(|(p, _)| p.len()).map(|(_, s)| s)
+    }
+
+    pub(crate) fn record_sent(&mut self, url: String, message: SocketMessage) {
+        self.sent.push((url, message));
     }
 
     /// Why the messages under `prefix` are not what the step expects.

@@ -78,7 +78,7 @@ import AppKit
   func reported(_ range: NSRange) {
     reportedEdit = true
     changed = false
-    direction = "none"
+    direction = selectionMode(range, "none")
     last = range
     saved = range
   }
@@ -99,13 +99,21 @@ import AppKit
       return
     }
     let range = editor.selectedRange()
-    selected(range, direction: saved == range ? direction : "none")
+    let directed = direction == "forward" || direction == "backward"
+    selected(range, direction: saved == range && directed ? direction : "none")
+  }
+
+  private func selectionMode(_ range: NSRange, _ direction: String) -> String {
+    guard range.length == 0, let area = editor, area is MacSelectionSource, direction == "none"
+    else { return direction }
+    return area.selectionAffinity == .upstream ? "upstream" : "downstream"
   }
 
   func selected(_ range: NSRange, direction: String) {
     macTextChanged(self)
-    changed = changed || range != last || direction != self.direction
-    self.direction = direction
+    let mode = selectionMode(range, direction)
+    changed = changed || range != last || mode != self.direction
+    self.direction = mode
     saved = range
     refresh()
   }

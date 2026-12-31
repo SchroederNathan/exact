@@ -119,7 +119,10 @@ struct MacWheelRoute {
       }
     }
     return routing.consume(sample, dx: dx, dy: dy, veto: veto, canScroll: canScroll) {
-      guard window.isKeyWindow, let (target, visit) = navigation else { return false }
+      guard window.isKeyWindow else { return false }
+      guard let (target, visit) = navigation else {
+        return dx > 0 && history.beginBack(event, host)
+      }
       let origin = root.convert(point, from: nil)
       return history.begin(event) { [weak self, weak host] sample in
         guard let self, let host else { return }

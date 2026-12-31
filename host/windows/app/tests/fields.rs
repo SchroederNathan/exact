@@ -113,12 +113,17 @@ impl Window {
         self.display.host.field_text(self.node(name)).to_owned()
     }
 
-    fn click(&mut self, name: &str) {
+    fn down(&mut self, name: &str) -> (i32, i32) {
         let node = self.node(name);
         let shown = self.display.host.presented().unwrap();
         let r = shown.controls.iter().find(|c| c.node == node).unwrap().rect;
         self.send(Input::Down(r.x + 4, r.y + 4));
-        self.send(Input::Up(r.x + 4, r.y + 4));
+        (r.x + 4, r.y + 4)
+    }
+
+    fn click(&mut self, name: &str) {
+        let (x, y) = self.down(name);
+        self.send(Input::Up(x, y));
     }
 }
 
@@ -336,6 +341,144 @@ fn seeded_an_action_can_leave_the_field() {
     window.give(sent);
     assert_eq!(window.display.host.focus(), None);
     assert_eq!(window.text("code"), "12");
+}
+
+#[test]
+fn a_field_reports_its_focus_once_as_the_window_leaves_and_returns() {
+    let mut window = Window::open(
+        r#"component App:
+  state log = ""
+  state draft = ""
+  action note(what: string):
+    log = `${log}${what} `
+  action type(value: string):
+    draft = value
+  view:
+    column width=300:
+      input value=draft input=type focus=note("in") blur=note("out") testId="a" aria-label="A" width=200 height=32
+      textarea focus=note("IN") blur=note("OUT") testId="b" aria-label="B" width=200 height=60
+      button "Leave" press=note("press") testId="leave"
+      text log testId="log"
+"#,
+    );
+    let heard = |window: &mut Window, new: &str| {
+        window.send(Input::Expose);
+        window.send(Input::Expose);
+        let log = window.display.host.text("log").unwrap_or_default();
+        window.display.host.press(window.node("leave")).unwrap();
+        window.send(Input::Expose);
+        let rest = log.rsplit("press ").next().unwrap().trim().to_owned();
+        assert_eq!(rest, new, "{log}");
+    };
+    heard(&mut window, "");
+    window.click("a");
+    heard(&mut window, "in");
+    let sent = window.append("x");
+    window.give(sent);
+    window.display.follow_keyboard(false);
+    heard(&mut window, "out");
+    // The page keeps its focus and the text while another window has the keyboard.
+    assert_eq!(window.display.host.focus(), Some(window.node("a")));
+    assert_eq!(window.active().published.text, "x");
+    window.display.follow_keyboard(true);
+    heard(&mut window, "in");
+    window.click("b");
+    heard(&mut window, "out IN");
+    // A focus that moves while the window is away is heard on its return.
+    window.display.follow_keyboard(false);
+    heard(&mut window, "OUT");
+    let a = window.node("a");
+    window.display.host.set_focus(Some(a));
+    heard(&mut window, "");
+    window.display.follow_keyboard(true);
+    heard(&mut window, "in");
+    window.display.host.set_focus(None);
+    heard(&mut window, "out");
+}
+
+#[test]
+fn a_focus_event_names_the_element_on_the_other_side() {
+    let mut window = Window::open(
+        r#"component App:
+  state log = ""
+  action left(e: FocusEvent):
+    log = `${log}${e.target}>${e.relatedTarget ?? "-"} `
+  action entered(e: FocusEvent):
+    log = `${log}${e.target}<${e.relatedTarget ?? "-"} `
+  action go:
+    log = ""
+  view:
+    column width=300:
+      input id="a" testId="a" focus=entered blur=left aria-label="A" width=200 height=32
+      input id="b" testId="b" focus=entered blur=left aria-label="B" width=200 height=32
+      button "Go" id="go" testId="go" press=go
+      text log testId="log"
+"#,
+    );
+    for name in ["a", "b", "go", "a"] {
+        let node = window.node(name);
+        window.display.host.set_focus(Some(node));
+        window.send(Input::Expose);
+    }
+    for here in [false, true] {
+        window.display.follow_keyboard(here);
+        window.send(Input::Expose);
+    }
+    let log = window.display.host.text("log").unwrap();
+    assert_eq!(log.trim(), "a<- a>b b<a b>go a<go a>- a<-");
+}
+
+#[test]
+fn a_blur_that_moves_the_focus_on_passes_the_field_it_was_going_to() {
+    for (then, to, heard) in [
+        ("focus(\"c\")", Some("c"), "a> c<a"),
+        ("blur()", None, "a>"),
+    ] {
+        let mut window = Window::open(&format!(
+            r#"component App:
+  state log = ""
+  action left(e: FocusEvent):
+    log = `${{log}}${{e.target}}> `
+  action entered(e: FocusEvent):
+    log = `${{log}}${{e.target}}<${{e.relatedTarget ?? "-"}} `
+  action on(e: FocusEvent):
+    log = `${{e.target}}> `
+    {then}
+  view:
+    column width=300:
+      input id="a" testId="a" blur=on aria-label="A" width=200 height=32
+      input id="b" testId="b" focus=entered blur=left aria-label="B" width=200 height=32
+      input id="c" testId="c" focus=entered blur=left aria-label="C" width=200 height=32
+      text log testId="log"
+"#
+        ));
+        window.click("a");
+        window.click("b");
+        window.send(Input::Expose);
+        let log = window.display.host.text("log").unwrap();
+        assert_eq!(log.trim(), heard, "{then}");
+        let to = to.map(|name| window.node(name));
+        assert_eq!(window.display.host.focus(), to, "{then}");
+    }
+}
+
+#[test]
+fn a_decimal_bind_takes_its_number_when_the_field_is_left() {
+    let mut window = Window::open(
+        r#"component App:
+  state speed = 1.25
+  view:
+    column width=300:
+      input bind=speed inputmode="decimal" testId="speed" aria-label="Speed" width=200 height=32
+      text `${speed * 2}` testId="twice"
+"#,
+    );
+    window.click("speed");
+    let sent = window.append("5");
+    window.give(sent);
+    window.display.host.set_focus(None);
+    window.send(Input::Expose);
+    assert_eq!(window.display.host.text("twice").as_deref(), Some("2.51"));
 }
 
 #[test]
@@ -675,6 +818,58 @@ mod painted {
     }
 
     #[test]
+    fn unfocused_textarea_refreshes_its_face_on_unchanged_text() {
+        let mut w = open(TOGGLE);
+        w.click("note");
+        w.click("toggle");
+        let styled = pixels(&w);
+        w.click("toggle");
+        assert!(pixels(&w) != styled);
+        w.click("toggle");
+        assert!(pixels(&w) == styled);
+    }
+
+    #[test]
+    fn decoration_background_is_independent_of_text_alpha() {
+        for ink in ["#00000000", "#00000080"] {
+            let source = SOURCE
+                .replace(
+                    "color=\"#15803d\"",
+                    "color=\"#15803d\" background-color=\"#ffcc00\"",
+                )
+                .replace("textarea ", &format!("textarea color=\"{ink}\" "));
+            assert!(pixels(&open(&source)).contains(&0xffffcc00), "{ink}");
+        }
+    }
+
+    #[test]
+    fn decorations_keep_their_colour_across_focus_and_scroll() {
+        let prefix = "row\\n".repeat(40);
+        let source = SOURCE
+            .replace("let x = 1;\\n", &prefix)
+            .replace("start=11", "start=160")
+            .replace("start=13, end=15", "start=162, end=164")
+            .replace(
+                "color=\"#15803d\"",
+                "color=\"#15803d\" background-color=\"#ffcc00\"",
+            )
+            .replace(
+                "    textarea",
+                "    column:\n      input id=\"other\" aria-label=\"Other\"\n      textarea",
+            );
+        let mut window = open(&source);
+        let yellow = |w: &Window| pixels(w).into_iter().filter(|&p| p == 0xffffcc00).count();
+        assert_eq!(yellow(&window), 0);
+        window.click("note");
+        let serial = window.active().published.serial;
+        report(&mut window, serial, 160, 0.);
+        let focused = yellow(&window);
+        assert!(focused > 10);
+        window.click("other");
+        assert_eq!(yellow(&window), focused);
+    }
+
+    #[test]
     fn seeded_a_textarea_is_painted_where_its_editor_was_scrolled_to() {
         let at = lines(0..30).len() + 1;
         let mut long = note(&lines(0..90));
@@ -981,4 +1176,182 @@ fn a_modal_field_opens_over_inert_content_without_a_page_change() {
     window.click("done");
     assert_eq!(window.display.host.snapshot().header.revision, before);
     assert!(window.shown().active.is_none());
+}
+
+const SOURCE: &str = r##"decoration comment color="#15803d" font-style="italic"
+decoration error color="#dc2626" text-decoration-line="underline"
+component Example:
+  state draft = "let x = 1;\n// note"
+  derive marks = TextDecorations(value=draft, spans=[TextDecorationSpan(name="comment", start=11, end=999), TextDecorationSpan(name="error", start=13, end=15), TextDecorationSpan(name="missing", start=0, end=18), TextDecorationSpan(name="error", start=16, end=16)])
+  action edit(value: string)
+    draft = value
+  view:
+    textarea id="note" width=250 height=60 value=draft input=edit decorations=marks font-family="monospace" aria-label="Source"
+"##;
+
+#[test]
+fn decorations_follow_the_published_text() {
+    let mut w = Window::open(SOURCE);
+    w.click("note");
+    let current = w.active();
+    assert_eq!(current.published.text, "let x = 1;\n// note");
+    let runs = current.decorations.as_deref().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[0].range, 11..13);
+    assert_eq!(runs[1].range, 13..15);
+    assert_eq!(runs[2].range, 15..18);
+    assert!(runs.iter().all(|r| r.italic));
+    assert_eq!(runs[0].rgba, 0x15803dff);
+    assert_eq!(runs[1].rgba, 0xdc2626ff);
+    assert!(runs[1].source.as_ref().unwrap().underline);
+    let edit = w.append("!");
+    w.give(edit);
+    assert_eq!(w.active().decorations.unwrap()[2].range, 15..19);
+}
+
+#[test]
+fn decoration_offsets_follow_normalized_line_endings() {
+    for (kind, start) in [("textarea", 5), ("input", 3)] {
+        let source = SOURCE
+            .replace("textarea", kind)
+            .replace(r#" font-style="italic""#, "")
+            .replace(r"let x = 1;\n", r"a\u000d\nb\u000dc")
+            .replace("start=11", "start=6");
+        let mut w = Window::open(&source);
+        w.click("note");
+        let runs = w.active().decorations.unwrap();
+        assert_eq!(runs[0].range, start..start + 7);
+    }
+}
+
+#[test]
+fn decoration_offsets_follow_an_unacknowledged_draft() {
+    let source = SOURCE
+        .replace("draft = value", "other = value")
+        .replace("  derive marks", "  state other = \"\"\n  derive marks");
+    let mut w = Window::open(&source);
+    w.click("note");
+    let sent = w.draft().edit(0..0, "😀");
+    w.give(sent);
+    let current = w.active();
+    assert!(current.published.text.starts_with('😀'));
+    assert_eq!(current.decorations.unwrap()[0].range, 13..15);
+}
+
+const TOGGLE: &str = r#"decoration regular font-style="normal"
+decoration emphasis font-style="italic" font-weight=700
+component App:
+  state heavy = false
+  state draft = "Sample"
+  derive marks = TextDecorations(value=draft, spans=heavy ? [TextDecorationSpan(name="emphasis", start=0, end=6)] : [TextDecorationSpan(name="regular", start=0, end=6)])
+  action toggle:
+    heavy = !heavy
+  action edit(value: string)
+    draft = value
+  view:
+    column:
+      textarea id="note" value=draft input=edit decorations=marks aria-label="Source" width=250 height=40
+      button "Toggle" press=toggle testId="toggle"
+"#;
+
+#[test]
+fn a_textarea_changes_its_face_without_an_edit() {
+    let mut w = Window::open(TOGGLE);
+    for heavy in [false, true, false] {
+        w.click("note");
+        let current = w.active();
+        assert_eq!(current.published.text, "Sample");
+        let runs = current.decorations.unwrap();
+        assert_eq!(runs[0].italic, heavy);
+        assert_eq!(
+            runs[0].source.as_ref().unwrap().weight,
+            heavy.then_some(700)
+        );
+        w.click("toggle");
+    }
+}
+
+#[test]
+fn markdown_toolbar_keeps_the_draft() {
+    let mut window = Window::open(
+        r#"component App:
+  state body = "Hello **world**"
+  action bold:
+    format("editor", "bold")
+  view:
+    column:
+      button "Bold" press=bold retainFocus=true testId="bold"
+      textarea id="editor" aria-label="Message" bind=body markup="markdown" testId="editor" width=200 height=60
+"#,
+    );
+    window.click("editor");
+    let active = window.active();
+    assert!(active.face.markdown);
+    let (x, y) = window.down("bold");
+    assert_eq!(window.active().face.field, active.face.field);
+    window.send(Input::Up(x, y));
+    assert_eq!(window.active().face.field, active.face.field);
+    assert_eq!(
+        window.display.field_commands(),
+        [EditorCommand::Format(Box::new([
+            "bold".into(),
+            String::new()
+        ]))]
+    );
+}
+
+#[path = "../../../../markdown/tests/commands/cases.rs"]
+mod cases;
+
+#[test]
+fn markdown_commands_use_the_same_source_ranges_as_linux() {
+    fn read(marked: &str) -> (String, std::ops::Range<usize>) {
+        let (prefix, rest) = marked.split_once('|').unwrap();
+        let start = prefix.encode_utf16().count();
+        let end = start
+            + rest
+                .split_once('|')
+                .map_or(0, |(s, _)| s.encode_utf16().count());
+        (marked.replace('|', ""), start..end)
+    }
+    let field = exact_windows_editor::Field {
+        session: 1,
+        generation: 1,
+        node: 1,
+    };
+    for &[before, name, value, after] in cases::CASES {
+        let (source, selection) = read(before);
+        let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
+        #[cfg(windows)]
+        {
+            use exact_windows_editor::tsf::Store;
+            let store = Store::multiline(
+                Default::default(),
+                Document::new(field, 1, &source).unwrap().with_markdown(),
+            );
+            store.enable_history();
+            store.select_span(selection.clone()).unwrap();
+            let state = || (store.value().unwrap(), store.selection());
+            let changed = before != after;
+            assert_eq!(store.toolbar(name, value).unwrap(), changed);
+            assert_eq!(state(), read(after));
+            assert_eq!(store.undo().unwrap(), changed);
+            assert_eq!(state(), read(before));
+            assert!(!store.undo().unwrap());
+            assert_eq!(store.redo().unwrap(), changed);
+            assert_eq!(state(), read(after));
+        }
+        doc.select(selection).unwrap();
+        if let Some(edit) = doc.toolbar(name, value) {
+            doc.replace(edit.at, &edit.text).unwrap().unwrap();
+            doc.select(edit.selection).unwrap();
+        }
+        let mut units = vec![0; doc.units()];
+        doc.read(0..doc.units(), &mut units).unwrap();
+        assert_eq!(
+            (String::from_utf16(&units).unwrap(), doc.selection()),
+            read(after),
+            "{name} on {before}"
+        );
+    }
 }

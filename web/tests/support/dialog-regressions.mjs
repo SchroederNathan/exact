@@ -16,7 +16,8 @@ export const duplicateDialog = id =>
   `browser Command showModal target "${id}" is declared by more than one dialog in this copy. ${dialogIds}`;
 export const outsideDialog = (id, command = 'showModal') =>
   `browser Command ${command} target "${id}" is outside the handler's dialog copy. ` +
-  "Put the button in the dialog's component, row and conditional arm. You can pass the action down to the wrapper as a prop. " +
+  "Write the action in the dialog's component. Put the button in the row and the conditional arm that hold the dialog. " +
+  'You can pass the action down to the wrapper as a prop. ' +
   'To resolve references app-wide after the turn commits, set "web_mounted_references": true in app.json.';
 
 export function registerDialogRegressions({modes, page, publish, publisher, press, pointerAt, replaceOnce}) {

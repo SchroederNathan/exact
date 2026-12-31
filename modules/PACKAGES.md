@@ -2,18 +2,18 @@
 
 # Standard packages
 
-Exact includes 31 standard packages, named `@exact/<name>`. Their
+Exact includes 32 standard packages, named `@exact/<name>`. Their
 declarations ship with the toolchain. Check which operations your hosts can run
 before adding a package to
 [`packages` in `app.json`](../contract/reference/APP-JSON.md#packages-and-modules).
 
 Beside them, `@exact/convex` is a TypeScript package for
-[live Convex queries and sign-in](../docs/site/pages/typescript.md#use-convex).
+[live Convex queries, sign-in, paged lists and file uploads](../docs/site/pages/typescript.md#use-convex).
 Import it in `app.ts` and leave it out of `packages`.
 
 ## Where packages run
 
-On **iOS, Android, macOS and Linux**, Contract can call
+On all six hosts, Contract can call
 `writeText(text=value)` from `@exact/clipboard` as a statement. Check the
 [clipboard limits by host](#clipboard-limits-by-host).
 
@@ -24,21 +24,21 @@ a host that cannot link these providers.
 - Standalone iOS, Android and macOS apps without collections can call
   [`openBrowser`](#exactin-app-browser) from a button press.
 - Standalone iOS, macOS and Android apps without collections can record
-  audio and read the level with [`@exact/media`](#exactmedia). On iOS
-  and [Android](#record-video-on-android), these apps can also record
-  video with sound.
-- Standalone iOS, macOS and Android apps without collections, and Linux
+  audio and read the level with [`@exact/media`](#exactmedia). On iOS,
+  macOS and [Android](#record-video-on-android), these apps can also
+  record video with sound.
+- Standalone iOS, macOS and Android apps without collections, and Linux and Windows
   apps, can read the clipboard's text with
-  [`readText`](#exactclipboard) and copy HTML with `writeHtml`. The same iOS,
-  macOS and Linux apps can copy addresses with `writeUrl` and report changes
-  with `clipboardKinds`. The same iOS, macOS, Android and Linux apps, and Windows
-  apps, can copy a picture with `writeImage` and [paste one](#paste-a-picture)
+  [`readText`](#exactclipboard), copy HTML with `writeHtml`,
+  copy addresses with `writeUrl` and report changes with `clipboardKinds`.
+  These apps can copy a picture with `writeImage` and [paste one](#paste-a-picture)
   with `readImage`. Android can also mark a copy
   as sensitive, and iOS can let one expire.
 - Standalone iOS and Android apps without collections can read the device's
   position with [`@exact/location`](#exactlocation).
 - Standalone iOS and Android apps without collections can let a person
-  choose contacts with [`@exact/contacts`](#exactcontacts).
+  choose contacts with [`@exact/contacts`](#exactcontacts) and search the
+  photo library with [`@exact/photos`](#find-a-photo-by-its-capture-time).
 - Standalone iOS, macOS and Android apps without collections can let a person
   choose photos or videos with [`pickMedia`](#exactphotos).
 - Standalone iOS, macOS and Android apps without collections can read the
@@ -55,8 +55,16 @@ a host that cannot link these providers.
 - Standalone iOS apps without collections or Canvas drawers in `data/`
   can call `scheduleLocal`, `cancelLocal`, `pushSubscription`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
-- The same iOS apps, standalone macOS apps without collections, Linux apps and installed
-  web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
+- The same iOS apps, standalone macOS apps without collections, installed
+  web apps and, from a Contract action, Linux and Windows apps can
+  [show a number on the app's icon](#show-a-number-on-the-apps-icon).
+- Standalone iOS and Android apps without collections can find nearby
+  Bluetooth LE devices and exchange packets with
+  [`@exact/bluetooth`](#exactbluetooth).
+- With [`@exact/calls`](#exactcalls) and a
+  [call transport](AUTHORING.md#bring-a-call-transport-to-ios), a standalone
+  iOS app can receive calls even when closed. It can keep a local call
+  history or use one account collection in a single window. Omit Canvas drawers in `data/`.
 - Standalone iOS, macOS and Android apps without collections, and web apps, can scan
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner).
@@ -64,10 +72,10 @@ a host that cannot link these providers.
   faces in still pictures with [`@exact/vision`](#exactvision). Standalone
   Android apps without collections can find faces with `detectFaces`. On iOS,
   macOS, Android and the web you can [upload a crop](#accept-only-a-photo-of-a-whole-face).
-- Standalone iOS and Android apps without collections, and web apps, can read
-  the [level of a playing sound](#show-the-level-of-a-playing-sound).
-  On iOS, the player requires an app without Canvas drawers, `surfaces`
-  or `worlds`.
+- Standalone iOS, macOS and Android apps without collections, and web apps,
+  can read the [level of a playing sound](#show-the-level-of-a-playing-sound).
+  On iOS, the player requires an app without Canvas drawers or
+  `worlds`.
 - Standalone iOS, macOS and Android apps without collections, and web apps,
   can use [`@exact/passkeys`](#exactpasskeys).
 - Standalone iOS and macOS apps without collections can use
@@ -80,6 +88,10 @@ a host that cannot link these providers.
 - On Linux, ordinary apps and device-local collections can call
   `scheduleLocal` and `cancelLocal` with or without `app.ts`. Omit `host.linux.updates`
   and `host.linux.drawing`.
+- Linux apps, also those with collections, can [open at login](#exactlogin-item)
+  with `@exact/login-item`.
+- On Windows, Contract and `app.ts` can call `scheduleLocal` and `cancelLocal`.
+  Use Contract for buttons and text replies.
 
 Standalone macOS apps without collections can display a [map](#exactmaps)
 with MapKit, [open at login](#exactlogin-item), embed a [browser tab](#exactwebview) and
@@ -93,11 +105,15 @@ draws the [map](#exactmaps). Set `config["@exact/maps"].styleUrl` in
 `app.json` on both hosts. On the web, also install the `maplibre-gl` npm
 package.
 
-On **Windows**, a Contract action can [copy a picture](#copy-a-picture-by-its-address)
-with `writeImage`, a button press can [paste one](#paste-a-picture) with `readImage`,
-and apps can [open at login](#exactlogin-item) with `@exact/login-item`.
+On **Windows**, a Contract action can [paste text at the selection](#exactclipboard),
+[copy HTML or an address](#copy-html-or-an-address) or [copy a picture](#copy-a-picture-by-its-address)
+with `writeImage`. A button press can [paste one](#paste-a-picture) with `readImage`,
+and standalone apps without collections can [open at login](#exactlogin-item) with `@exact/login-item`.
 `appIcon()` reports that the app keeps its original icon. A call to
 `setAppIcon` fails because Windows keeps the icon fixed.
+`scheduleLocal` and `cancelLocal` [show and remove a reminder](../docs/site/pages/platforms/windows.md#show-a-reminder)
+while the app runs. A Contract action can also
+[show a number on the taskbar button](#show-a-number-on-the-apps-icon).
 
 For other device features, check the [built-ins](BUILTINS.md) or supply
 an [app-owned module](AUTHORING.md) for each target. The built-ins table
@@ -116,13 +132,14 @@ Check each package's entry for browser requirements.
 
 | Package | Declared purpose | On the web |
 |---|---|---|
+| [`@exact/age-range`](#exactage-range) | Check age requirements and ask someone to share their age range on iOS | Refused |
 | [`@exact/app-icon`](#exactapp-icon) | Let a person choose the app's icon on standalone iOS or Android | `appIcon()` reports `available = false`. `setAppIcon` fails. |
 | [`@exact/auth-session`](#exactauth-session) | Sign in through the system browser | `openAuthSession` |
 | [`@exact/background`](#exactbackground) | Recurring and one-shot background sync on iOS | Refused |
-| [`@exact/vision`](#exactvision) | Crop a picture, read barcodes and text, or find faces | `cropImage` |
+| [`@exact/vision`](#exactvision) | Crop or resize a picture, read barcodes and text, or find faces | `cropImage`, `resizeImage` |
 | [`@exact/barcode-scanner`](#exactbarcode-scanner) | Show the camera and report barcodes and QR codes | `barcode-scanner`, `getSupportedFormats` |
 | [`@exact/bluetooth`](#exactbluetooth) | Find nearby Bluetooth LE devices and exchange packets | Refused |
-| [`@exact/calls`](#exactcalls) | Ring a stopped iPhone app for an incoming call | Refused |
+| [`@exact/calls`](#exactcalls) | Receive calls on iOS even when the app is closed | Refused |
 | [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | `readText`, `readImage`, `writeText`, `writeHtml`, `writeUrl`, `writeImage` |
 | [`@exact/contacts`](#exactcontacts) | Let a person choose contacts | `selectContacts` |
 | [`@exact/device`](#exactdevice) | Device and network details | `getInfo`, `getNetwork`, `networkChanges` |
@@ -131,7 +148,7 @@ Check each package's entry for browser requirements.
 | [`@exact/keyboard`](#exactkeyboard) | Hide the software keyboard | `dismiss` |
 | [`@exact/language-model`](#exactlanguage-model) | Stream text from the on-device model | Refused |
 | [`@exact/local-auth`](#exactlocal-auth) | Biometric or passcode check | Refused |
-| [`@exact/login-item`](#exactlogin-item) | Open a Mac or Windows app at login | Refused |
+| [`@exact/login-item`](#exactlogin-item) | Open a Mac, Windows or Linux app at login | Refused |
 | [`@exact/local-network`](#exactlocal-network) | Find devices on the local network | Refused |
 | [`@exact/local-server`](#exactlocal-server) | Listen on a local port | Refused |
 | [`@exact/location`](#exactlocation) | Find where the device is | `getCurrentPosition`, `geolocationPermission` |
@@ -141,7 +158,7 @@ Check each package's entry for browser requirements.
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/passkeys`](#exactpasskeys) | Create a passkey and sign in with it | `create`, `get`, `isSupported`, `getClientCapabilities`, `signalCurrentUserDetails` |
 | [`@exact/pencil`](#exactpencil) | Handle Apple Pencil double taps and squeezes on iPad | Refused |
-| [`@exact/photos`](#exactphotos) | Pick photos and videos, or find photos in the library by capture time | `pickMedia`, `queryLibrary`, `openPhoto` |
+| [`@exact/photos`](#exactphotos) | Pick photos and videos, or find photos in the library by capture time | `pickMedia` |
 | [`@exact/sensors`](#exactsensors) | Follow the hinge angle and status | Refused |
 | [`@exact/shader`](#exactshader) | Draw a WGSL fragment shader in a canvas | The `shader` surface, with WebGPU |
 | [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | `signInWithApple` and `signInWithGoogle` with the provider's SDK, plus `getAppleCredentialState` |
@@ -161,9 +178,9 @@ the iOS, macOS and Android `exitReasons` stream from `@exact/device`, the
 `scan` and `notifications` streams from `@exact/bluetooth`, the iOS
 `callEvents` stream from `@exact/calls`, the `clipboardKinds` stream from
 `@exact/clipboard`, the `nearbyServices` stream from `@exact/local-network`,
-the macOS and Windows `loginItem` stream from `@exact/login-item`, the iOS, macOS and
+the macOS, Windows and Linux `loginItem` stream from `@exact/login-item`, the iOS, macOS and
 Android `promptStreaming` stream from `@exact/language-model`, the iOS, macOS
-and web event `notificationshow`, the iOS, macOS, Android and web event
+and web event `notificationshow`, the iOS, macOS, Android, Linux, Windows and web event
 `notificationclick`, the iOS event `pushmessage` and the Android and web
 stream `pushEvents` from `@exact/notifications`.
 For other standard streams and views, such as `transferProgress`, `exact check` reports
@@ -189,19 +206,20 @@ export async function whereAmI(): Promise<{ text: string }> {
 |---|---|
 | Web | Those in the table above, except the ones that need a press, plus `writePng` |
 | iOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `subscribePush`, `unsubscribePush`, `translate`, `translationStatus`, `hasProbableWebURL`, `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
-| Android | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `stopVideoRecording`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `subscribePush`, `unsubscribePush`, `writeHtml`, `writeImage` and `writePng` |
+| Android | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `subscribePush`, `unsubscribePush`, `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
 | macOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `translate`, `translationStatus`, `hasProbableWebURL`, `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
-| Linux | `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
+| Linux | `scheduleLocal`, `cancelLocal`, `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
+| Windows | `scheduleLocal` and `cancelLocal` |
 
 An operation that needs a press runs only from a Contract action. Importing
 one, such as `authenticate`, `openBrowser`, `readText` or `pickMedia`, reports
 `contract-ts-press`. Use a Contract resource for streams and reads such as
 `getSupportedFormats`, `exitReasons` and `hasDefinition`. Importing one in
 `app.ts` reports `contract-module-kind`. Views also stay in Contract. On iOS,
-Android, macOS and Linux, call `writeText` in Contract. On Linux, send and
-dismiss reminders and set the number on the icon there too. On iOS and macOS, start an audio recording
+Android, macOS, Linux and Windows, call `writeText` in Contract. On Linux and
+Windows, set the number on the icon in Contract. On iOS and macOS, start an audio recording
 there. Ask for permission to notify in Contract too: `scheduleLocal` with
-`requestPermission: true` needs a press. `tapUrl`, `at`, `daily`,
+`requestPermission: true` needs a press. `tapUrl`, `at`, `daily`, `actions`,
 `sensitive`, `expiresIn` and `localOnly` are Contract options.
 
 If a platform refuses one of a package's operations in `app.ts`, import the
@@ -359,6 +377,74 @@ to `none` to cancel it. A later answer is then dropped.
 The tables list all declared operations, including those a host refuses.
 Each row includes the grants of the part of the package it belongs to.
 
+### `@exact/age-range`
+
+Build a standalone iOS app with Xcode 27 or later. Add
+`"@exact/age-range"` to `packages` and
+`"device.age-range"` to `grants` in `app.json`. Enable
+[Declared Age Range](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.declared-age-range)
+for the App ID and regenerate the provisioning profile. Other hosts refuse
+the package.
+
+| Operation | Arguments | Result | Grant |
+|---|---|---|---|
+| `isEligibleForAgeFeatures` | none | `AgeEligibility` | `device.age-range` |
+| `requiredRegulatoryFeatures` | none | `AgeRequirements` | `device.age-range` |
+| `requestAgeRange` | `ageGates: int[3]` | `AgeRangeResult` | `device.age-range` |
+
+Read both checks as resources. Neither opens a sheet. Refresh them when the
+app regains focus. Only a press can ask the person to share a range.
+
+```contract
+use isEligibleForAgeFeatures, AgeEligibility, requiredRegulatoryFeatures, AgeRequirements, requestAgeRange, AgeRangeResult from "@exact/age-range"
+type Page = { hasFocus: bool }
+
+component App:
+  resource page = exactPage() as shape Page
+  resource eligibility = isEligibleForAgeFeatures() as shape AgeEligibility
+  resource rules = requiredRegulatoryFeatures() as shape AgeRequirements
+  mutation answer as shape AgeRangeResult
+  action recheck:
+    refresh eligibility
+    refresh rules
+  task returned when page.hasFocus key=page.hasFocus:
+    change(recheck)
+  action ask:
+    send answer = requestAgeRange(ageGates=[13, 16, 18])
+  view:
+    column:
+      text eligibility.status
+      text rules.status
+      button "Share age range" press=ask
+      match answer:
+        some(value):
+          text value.status
+        none:
+          text "Local search"
+```
+
+On iOS 26.2 or later, `eligibility.eligible` tells you whether age assurance
+applies. It says nothing about the person's age. On iOS 26.4 or later,
+`rules` reports `declaredAgeRangeRequired`,
+`significantAppChangeRequiresParentalConsent` and
+`significantAppChangeRequiresAdultNotification`. These flags have values
+only when the corresponding check returns `status == "available"`.
+
+The request needs iOS 26 or later. Pass one to three whole ages from 0
+through 150 in ascending order, at least two years apart. Contract rejects
+a literal list with more than three ages. An empty list, an age outside
+the range or a gap under two years returns `invalidRequest` before the
+sheet opens. iOS can also reject the request with that status. When the person shares,
+`status` is `shared`. Use the optional `lowerBound` and `upperBound` that
+[iOS returns](https://developer.apple.com/documentation/declaredagerange/requesting-people-share-their-age-range-with-your-app).
+Either end can be open and the system can apply different gates.
+A refusal to share returns `declined`. No other status carries bounds.
+
+Each operation returns `unsupported` on earlier systems, `unavailable`
+when the service or account is unavailable, and `failed` for other errors
+such as a network failure. The app decides when to retry. Closing the
+originating screen cancels its pending request and drops a late answer.
+
 ### `@exact/app-icon`
 
 Let a person choose the app's icon on iOS or Android. Use a standalone app
@@ -510,8 +596,8 @@ scope a standard package grant to an origin.
 ### `@exact/vision`
 
 Add `"packages": ["@exact/vision"]` to `app.json`. iOS and macOS support all
-four calls. The web supports `cropImage`. Android supports `cropImage` and
-`detectFaces`. Only `detectFaces` bundles the offline ML Kit detector.
+five calls. The web supports `cropImage` and `resizeImage`. Android supports
+those two and `detectFaces`. Only `detectFaces` bundles the offline ML Kit detector.
 Grant read access to the file or its folder, for example
 `"grants": ["fs.read app:/data/visitor.jpg"]` or `"grants": ["fs.read app:/data"]`.
 On iOS, macOS and the web you can also pass the `id` from `pickMedia`.
@@ -526,6 +612,7 @@ requires a new binary.
 | `detectBarcodes` | `image: string`, optional `formats: string[]` | `DetectedBarcodes` |
 | `detectFaces` | `image: string`, optional `maxDetectedFaces: int` | `DetectedFaces` |
 | `detectText` | `image: string` | `DetectedText` |
+| `resizeImage` | `image: string`, optional `crop: VisionBox`, `maxSide: int`, `maxBytes: int`, `quality: number` | `ResizedImage` |
 
 ```contract
 use detectBarcodes, DetectedBarcodes, detectText, DetectedText from "@exact/vision"
@@ -559,6 +646,42 @@ one that cannot be decoded gives `InvalidStateError`. Android also gives
 `InvalidStateError` for pictures over 128 megapixels. A path outside the
 read grants gives `NotAllowedError`. Omit `maxDetectedFaces` or pass a positive
 count. Zero and negative counts give `invalidArgument`.
+
+#### Make a photo small enough to upload
+
+`resizeImage` writes a JPEG copy of a picture and returns its `path`, `size` in bytes,
+`width` and `height`. Use it for every photo that leaves the device, even a
+small one: a phone photo can hold the place where it was taken, and the copy
+holds none of the original's metadata.
+
+```contract
+use resizeImage, ResizedImage from "@exact/vision"
+
+component SendPhoto(photo: string):
+  mutation small as shape ResizedImage then upload
+  mutation status as shape number
+
+  action prepare:
+    send small = resizeImage(image=photo, maxSide=2048, maxBytes=2000000)
+  action upload:
+    send status = sendPhoto(small?.path ?? "")
+
+  view:
+    button "Send photo" press=prepare
+```
+
+Write `sendPhoto` as [for a crop](#accept-only-a-photo-of-a-whole-face), with
+`"Content-Type": "image/jpeg"`. The copy lasts as long as the session.
+
+The copy is upright, in sRGB, with white behind transparent parts. It is never larger
+than the original picture in pixels. `maxSide` limits its longer side: 2048 if you omit it, and at
+most 4096. `quality` goes from 0 to 1 and is 0.9 if you omit it. With `maxBytes`, the call lowers
+the quality to 0.75 and then the size until the file fits, and gives
+`OperationError` if it cannot. To send part of a photo, pass a `crop`
+measured like the boxes of the detectors. A number out of range gives `invalidArgument`.
+
+The web refuses pictures over 64 megapixels with `InvalidStateError`, and HEIC
+photos in a browser that cannot show them.
 
 #### Accept only a photo of a whole face
 
@@ -890,42 +1013,150 @@ write. See [Read a heart rate strap](AUTHORING.md#read-a-heart-rate-strap).
 
 ### `@exact/calls`
 
-Ring an iPhone app for an incoming call, also when the app is not running.
-First [bring a call transport to iOS](AUTHORING.md#bring-a-call-transport-to-ios).
-Then add `@exact/calls` to `packages` in `app.json`, and add `app.launch` and
-`device.calls-push` to `grants` beside the transport's own.
+An incoming call can ring a standalone iOS app even when the app is closed.
+Canvas drawers in `data/` and other hosts cannot use `callEvents`.
 
-`callEvents()` is a stream of what happens to a call:
+First [bring a call transport to iOS](AUTHORING.md#bring-a-call-transport-to-ios)
+that requires both `device.calls` and `media.microphone`, and keep those grants
+and the microphone purpose. Then add `@exact/calls` to `packages` in `app.json`,
+and add `app.launch` and `device.calls-push` to `grants`. Enable Push
+Notifications for the app ID and sign a new build with a matching provisioning
+profile.
+
+Keep one `callEvents()` resource on the root component and keep the transport
+in use in the same app so the build links it. In the
+[example transport](packages/calls/tests/ios/modules/transport/module.contract),
+`signalCall` is an asynchronous operation that takes the call ID and kind. Use
+it to start signaling on `answer`, reject the call on `decline` and release
+media on `end`. Key the task on both fields so two incoming calls with
+different IDs each reach the transport.
 
 ```contract
 use callEvents, CallEvent from "@exact/calls"
+use signalCall from "local/transport"
 
 component App:
   resource event = callEvents() as shape CallEvent
+  task follow when event.id != "" key=`${event.id}/${event.kind}`:
+    change(forward)
+  action forward:
+    signalCall(id=event.id, kind=event.kind)
   view:
     text event.kind
 ```
 
 `CallEvent` is
-`{ kind: string, id: string, displayName: string, video: bool, token: string }`.
-`kind` is `token`, `incoming`, `answer`, `decline` or `end`. Send the `token`
-to your server, which rings the phone with a VoIP push.
+`{ kind: string, id: string, displayName: string, video: bool, token: string, registration: string }`.
+When `event.kind` is `token`, send `event.token` to your server over an
+authenticated connection. It is the hexadecimal VoIP token. An empty token
+revokes the registration. The other events (`incoming`, `answer`, `decline`
+and `end`) carry `id`, `displayName` and `video` instead.
 
-Keep the resource on the root component of one window. See
-[the push payload, the order of the events and how to test on a locked phone](https://github.com/expo/exact/blob/main/modules/packages/calls/README.md).
+#### Send a VoIP push payload
+
+Use the APNs environment for the build, push type `voip`, topic
+`<bundle id>.voip` and expiration `0`. Send a fresh UUID for every call.
+
+```json
+{
+  "aps": {},
+  "exact-call": {
+    "id": "04d6934d-e146-488f-b671-5bb609bfdf29",
+    "displayName": "Front desk",
+    "video": false
+  }
+}
+```
+
+The host
+[reports the call to CallKit](https://developer.apple.com/documentation/pushkit/responding-to-voip-notifications-from-pushkit)
+inside the PushKit callback. In a standalone app, the first valid call starts a
+session at `/` if no window has opened. The first window takes over that
+session and its subscription. If the session fails to open, the host logs the
+failure and ends the call as failed once CallKit accepts it. Canvas apps still
+need a scene.
+
+In apps without accounts, use a Contract action that calls the Swift module
+directly, as in the example above. Make any network request in that module.
+The carriers for `app.ts`, app Rust queries and Contract HTTP requests start
+with the scene. Wait for CallKit to activate audio before starting the
+microphone, and
+[forward activation and deactivation](AUTHORING.md#bring-a-call-transport-to-ios)
+to the media engine.
+
+#### Keep a local call history
+
+With a local collection, the host opens the database after reporting the call.
+The subscription waits for the initial read so the first event can write a row,
+even if a scene connects without laying out its window. The first window uses
+the same database and reader. Keep signaling in the Swift module that requires
+`device.calls`. Other local providers cannot run alongside a collection. If
+file protection prevents the open, the call fails and the app receives no
+actions from it.
+
+For an [account collection](packages/calls/tests/ios/account.contract),
+keep one window and send `event.registration` with `event.token` to your
+authenticated registration endpoint. Copy the registration into
+`exact-call.registration` on each push. The host reports an unnamed call
+first. It reveals the caller and delivers actions only to the matching
+login. Missing or stale registrations and unavailable credentials end
+the call. Register again on the next sign-in, even for the same account.
+
+To keep a local call history, add this declaration above `component App` and
+write the event in `forward`. The
+[complete example](packages/calls/tests/ios/history.contract) shows the rows in
+a virtualized list.
+
+```text
+type Entry = {
+  id: string,
+  kind: string,
+}
+
+collection history: Entry key id origin:
+  order (id)
+```
+
+```text
+  action forward:
+    write history.add(Entry(kind=event.kind))
+    signalCall(id=event.id, kind=event.kind)
+```
+
+#### Event order, single reader and queue limits
+
+An `incoming` event is followed by `decline` or by `answer` and then `end`. A
+report failure or provider reset can also end a call before answer. An invalid
+UUID, blank name, missing field, nonboolean `video` value or duplicate UUID
+produces a separate failed report and no app event. A UUID stays in use while
+the call is active or any of its events remain unread. For example, if Answer
+and End arrive while the database opens, a retry with the same UUID cannot
+start a second call.
+
+Only one window can read `callEvents`. Another window or a second subscription
+gets `busy`. After cancellation, the first window can subscribe again and read
+the next queued event.
+
+The queue holds 32 events, including space reserved for each active call's
+remaining actions and one slot for a token. When full, a new token supersedes
+the last unread token. If there is no room for a new call and its actions, the
+host still reports it to CallKit and immediately ends it as failed. The app
+receives no events for that call.
+
+#### Test on a locked iPhone
+
+The queue lives in the launched process. Test on a signed iPhone with the app
+process stopped and the phone locked. Try Answer and End, then Decline on a
+second call. Check on your server that each action arrived once with the
+expected ID before unlocking. Open the app and check that no action runs again.
 
 ### `@exact/clipboard`
 
-The web, iOS, Android, macOS and Linux accept `writeText` as a statement.
-Windows refuses it. Use the [`copyText` built-in](BUILTINS.md#copy-text)
-with the `clipboard.write` grant on Windows.
-
-Every host except Windows supports `readText`. On Windows, let a person
-paste into a text field. To receive what a person pastes into a field, use its
+All six hosts support `readText`, `writeText`, `writeHtml` and `writeUrl`. To receive what
+a person pastes into a field, use its
 [`paste` event](BUILTINS.md#read-the-html-of-a-paste), which needs no grant.
 
-Every host except Windows supports `writeHtml`. iOS, macOS, Linux and the
-web support `writeUrl`, and iOS, macOS and Linux support `clipboardKinds`.
+On every host except the web, use `clipboardKinds` to decide when to show Paste.
 All six hosts support `writeImage` and [`readImage`](#paste-a-picture).
 When a call is unavailable, `exact check` suggests an alternative. On iOS and Android, an app with collections can use
 only `writeText`. Omit the options on iOS. On Android, only `localOnly` may
@@ -979,6 +1210,36 @@ component App:
       button "Paste an address" press=paste
       text (failed(pasted) ? "Could not read the clipboard" : address)
 ```
+
+On Windows, add `@exact/clipboard` to `packages` and `clipboard.read` to
+`grants` in `app.json`. Select a word in the field and press Paste to replace
+it in one edit. If the clipboard changes before the press and has no text,
+the selection stays intact.
+
+```contract
+use readText, ClipboardText, clipboardKinds, ClipboardKinds from "@exact/clipboard"
+
+component App:
+  state note = "Milk"
+  resource kinds = clipboardKinds() as shape ClipboardKinds
+  mutation pasted as shape ClipboardText then insert
+  derive clip = match pasted { case some(c) => c.text ?? "", case none => "" }
+  action paste:
+    send pasted = readText()
+  action insert:
+    if clip != "":
+      setRangeText("note", clip)
+  view:
+    column:
+      textarea id="note" bind=note aria-label="Note"
+      if kinds.text:
+        button "Paste" press=paste
+      if failed(pasted):
+        text "Could not read the clipboard"
+```
+
+Keep the window active until the paste finishes. A busy clipboard or an owner
+that takes longer than five seconds to supply the text gives `UNAVAILABLE`.
 
 A menu command is a press too. On macOS this one works while no field has
 the focus:
@@ -1231,18 +1492,30 @@ component App:
     button (failed(copied) ? "Retry" : "Copy") press=copy
 ```
 
-On Windows, call `writeImage` from a Contract action. On the other hosts, you
-can also `await` it in `app.ts` to learn whether the copy failed. A picture
-that the host cannot read or decode, or that is over a limit, leaves the
-clipboard unchanged.
+On Windows, call `writeImage` from a Contract action. On iOS, macOS,
+Android, Linux and the web, you can also call it from `app.ts`. If the host
+cannot read or decode the picture or the picture exceeds a limit, the
+clipboard stays unchanged. Use the error's `code` to suggest what to try
+next. Other failures can have no code.
 
-The error's `code` for such a picture depends on the host:
+```ts
+import { writeImage } from "@exact/clipboard";
 
-- On Android, Linux and the web, it is one of the values below.
-- On iOS and macOS, it is `PAYLOAD_TOO_LARGE` for a picture over a limit. It
-  is `undefined` for an unreadable or damaged picture.
+export const grants = `clipboard.write`;
 
-Other failures can have no `code`. Show a general message for them.
+export async function copyPicture(source: string): Promise<string> {
+  try {
+    await writeImage({ source });
+    return "Copied";
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "UNREADABLE_SOURCE") return "Check the file location";
+    if (code === "INVALID_IMAGE") return "Choose another picture";
+    if (code === "PAYLOAD_TOO_LARGE") return "Choose a smaller picture";
+    return "Could not copy the picture";
+  }
+}
+```
 
 | Code | Reason |
 |---|---|
@@ -1260,14 +1533,21 @@ out. The HTML keeps `ruby`, `rt` and `rp` without their attributes. Its text
 omits the contents of `rt` and `rp`, so `<ruby>日<rt>ひ</rt></ruby>` pastes
 as `日`.
 
+On Windows, the sanitized HTML must fit in 64 MiB. The plain alternative
+must fit in 8,388,608 UTF-16 code units,
+including both characters of each Windows line break and the final zero.
+A longer copy fails with `PAYLOAD_TOO_LARGE`. An embedded zero fails with
+`INVALID_TEXT`. Either failure leaves the previous copy in place.
+
 `writeUrl` writes an absolute address, such as `https://example.org/a` or
 `mailto:ada@example.org`. A plain-text field gets the address. With a
-`title`, formatted text on Linux and the web gets a link that shows the
-title, for `http`, `https` and `mailto` addresses. On iOS, macOS and Linux,
+`title`, formatted text on Android, Linux, Windows and the web gets a link that shows the
+title, for `http`, `https` and `mailto` addresses. Android also uses the title
+as the clip label and offers the address as `text/uri-list`. On iOS, macOS, Linux and Windows,
 apps that take addresses, such as browsers, also get it as one. On iOS and
 macOS the title goes with that address, as its `public.url-name`. The call
 fails for an address without a scheme, or with a space in it. The code is
-`invalidArgument` on iOS and macOS, and `INVALID_URL` on Linux and the web.
+`invalidArgument` on iOS and macOS, and `INVALID_URL` on Android, Linux, Windows and the web.
 
 On Linux and the web, the writes of a Contract action run in order, and the
 last successful one stays on the clipboard. For example, `writeHtml` then
@@ -1300,7 +1580,11 @@ window.
 
 #### Keep a copy short or private
 
-`writeText` and `writeHtml` take three options.
+On Windows, call `writeText` and `writeHtml` without options. The compiler
+refuses `sensitive`, `localOnly` and `expiresIn`. Only copy content that may
+stay in clipboard history.
+
+On the other hosts, `writeText` and `writeHtml` take three options.
 
 | Option | iOS | macOS | Android | Linux and the web |
 |---|---|---|---|---|
@@ -1346,12 +1630,12 @@ copy on this Mac. Android 13 and later
 Earlier versions have no system preview. Other apps can still paste
 a sensitive copy and a keyboard may keep it.
 
-Android limits the text and HTML together to 1,000,000 bytes per copy. On
+Android limits the text, HTML and link title together to 1,000,000 bytes per copy. On
 Android 10 each UTF-16 unit costs two bytes. Later versions can fit more
 ASCII text. If the copy is too large, the previous clip stays in place.
 A failed `writeHtml` reports `TooLarge` through `failure(copied)?.code`.
-In `app.ts`, read the `code` of the error that it throws.
-The `writeText` statement has no reply.
+In `app.ts`, catch the error from `await writeHtml(...)` or `await writeUrl(...)`
+and read its `code`. The Contract statements `writeText` and `writeUrl` have no reply.
 
 #### Show Paste only when it can paste
 
@@ -1388,29 +1672,45 @@ component App:
 The answer is true for text that starts with, or contains, an address, also
 without `https://`, and for a copied link that has no text. A `mailto:`
 address counts too. The clipboard can change before the person chooses to
-paste, so check the text that `readText` returns. On Android, Windows and the
-web, always offer to paste.
+paste, so check the text that `readText` returns. On the web, always offer to paste.
 
-On iOS, macOS and Linux, `clipboardKinds` tells an app what the clipboard
+On iOS, macOS, Android, Linux and Windows, `clipboardKinds` tells an app what the clipboard
 holds without reading its contents or asking for permission. Its four flags
-are `text`, `url`, `html` and `image`. A copied file sets `url`. On iOS and
-macOS its name does not count as text, even beside a picture.
+are `text`, `url`, `html` and `image`. On Windows, an empty string still sets
+`text`, so check the result of `readText` before replacing a selection.
+A copied file sets `url` on Linux, Windows, iOS
+and macOS. On iOS and macOS its name does not count as text, even beside a picture.
+
+Android checks the clip description when the window gains focus and whenever
+the clipboard changes while it has focus. The flags correspond to `text/plain`,
+`text/uri-list`, `text/html` and `image/*`, even for a sensitive copy. An
+address copied as plain text sets only `text`. The app receives neither the
+label nor the contents, and Android shows no paste notice.
 
 The values update when the app becomes active. While it is active, they
-follow the clipboard on Linux, and on iOS they follow what the app itself
+follow the clipboard on Linux and Windows, and on iOS they follow what the app itself
 copies. macOS does not report a change, so there they also update when a menu
 opens. When a copy with `expiresIn` runs out while the app stays in front,
 the flags keep their values until the app next becomes active or copies.
 
+The buttons below need `clipboard.write` and `clipboard.read` in `grants`.
+
 ```contract
-use clipboardKinds, ClipboardKinds from "@exact/clipboard"
+use clipboardKinds, ClipboardKinds, writeUrl, readText, ClipboardText from "@exact/clipboard"
 
 component App:
   resource kinds = clipboardKinds() as shape ClipboardKinds
+  mutation pasted as shape ClipboardText
+  action link:
+    writeUrl(url="https://example.org/tea", title="Tea")
+  action paste:
+    send pasted = readText()
   view:
     column:
-      if kinds.text:
-        text "There is text to paste"
+      button "Copy link" press=link
+      if kinds.text || kinds.url:
+        button "Paste" press=paste
+      text (match pasted { case some(c) => c.text ?? "No text", case none => "" })
 ```
 
 The web refuses it, because a page can learn what the clipboard holds only
@@ -1421,9 +1721,9 @@ by asking to read it. In a test, answer it with
 
 - On a web page with account sign-in, use `copyText`, `writeText` or
   `writeHtml`. The page cannot read the clipboard or write a URL or picture.
-- On iOS, omit Canvas drawers in `data/`. An app with `surfaces` or `worlds`
-  cannot use `writeText` or `copyText`. Without collections, it can use
-  `readText`, `readImage`, `hasProbableWebURL`, `writeItems`, `writeHtml`,
+- On iOS, omit Canvas drawers in `data/`. An app with `worlds` cannot
+  use `writeText` or `copyText`. Without collections, an app with `surfaces` or
+  `worlds` can use `readText`, `readImage`, `hasProbableWebURL`, `writeItems`, `writeHtml`,
   `writeImage`, `writePng`, `writeUrl` and `clipboardKinds` when built
   [from an Exact checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 - On macOS, omit collections.
@@ -2163,7 +2463,10 @@ Run `exact module install login-item` to add `"@exact/login-item"` to
 `packages` in `app.json`. On macOS 13 and later, `loginItem()` reports
 the app's registration at launch, after a change and whenever the app
 becomes active. On Windows it reports the current user's registration when
-the stream opens and after a change in the app. Other hosts refuse the import.
+the stream opens and after a change in the app. On Linux it follows the
+[autostart entry](../docs/site/pages/platforms/linux.md#open-at-login) of the
+app, also when the person changes it in the desktop's settings. Other hosts
+refuse the import.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -2174,11 +2477,16 @@ The [Mac example](../docs/site/pages/platforms/macos.md#add-commands-to-the-menu
 uses two actions that need a press. `setLoginItem(enabled=true)` registers
 the main app and `setLoginItem(enabled=false)` unregisters it. Both return
 a fresh `LoginItem`. A failed request sets the mutation's error.
-`openLoginItemSettings()` opens Login Items in System Settings or Startup apps on Windows.
+`openLoginItemSettings()` opens Login Items in System Settings, Startup apps on Windows or the startup apps of a Linux desktop.
 
 - `status` is `"enabled"`, `"notRegistered"`, `"requiresApproval"` or `"notFound"`.
 - `enabled` is true only for `"enabled"`. A request can succeed and still need approval.
 - `launchedAtLogin` tells whether the system opened this app at login. Changing the setting leaves this value alone.
+
+On Windows and Linux, an app with a status item starts at login without its
+window, and the item opens it. On Linux the window
+[opens by itself](../docs/site/pages/platforms/linux.md#open-at-login) if no
+panel shows the item.
 
 ### `@exact/local-network`
 
@@ -2599,7 +2907,7 @@ playing `audio`.
 | `startAudioRecording` | none | none | `media.microphone` |
 | `stopAudioRecording` | none | `RecordingOutput` | `media.microphone` |
 | `startVideoRecording` | `facingMode`, `width`, `height`, `frameRate`, `maxDuration` | none | `media.camera`, `media.microphone` |
-| `setVideoRecordingMuted` | on iOS, macOS and the web: `muted: bool` | none | `media.camera`, `media.microphone` |
+| `setVideoRecordingMuted` | `muted: bool` | none | `media.camera`, `media.microphone` |
 | `stopVideoRecording` | none | `RecordingOutput` | `media.camera`, `media.microphone` |
 | `takePhoto` | none | `string` | `media.camera` |
 | `takeStillPhoto` | on Android: none | `string` | `media.camera` |
@@ -2617,7 +2925,7 @@ records for up to 30 seconds.
 The recording clock starts when the first picture and sound are both
 available. On iOS 16, video follows the app window’s orientation at the
 start of the take and defaults to portrait when the orientation is unknown.
-On iOS, macOS and the web, use `setVideoRecordingMuted(muted=true)` for silence and `muted=false` to
+Use `setVideoRecordingMuted(muted=true)` for silence and `muted=false` to
 restore sound. After capture ends, a mute request fails and the file
 remains available. Finish with `send stopped = stopVideoRecording()`, where
 `stopped` is a mutation of shape `RecordingOutput`. The result points to one
@@ -2768,35 +3076,49 @@ The web camera stops when another route covers the view, it scrolls off
 screen, has no area, inherits `visibility: hidden`, or the page is hidden.
 A shutter press after a refusal retries the camera.
 
-On Android and the web, `settingschange` reports the picture size and
-nominal frame rate each time the preview opens a camera. The web sends
-another report when the video changes size. Android keeps the same
-preview buffer and reports a change of rate when recording starts or
-stops. Resizing the view alone crops or scales the same picture.
-Omit the handler on iOS.
+On iOS, Android and the web, set `frameRate` to the preview rate you prefer
+in frames per second. Omit it for the camera default. On iOS the camera
+keeps the preview size and uses the closest rate its formats support at
+that size. Android chooses the nearest upper limit available at the
+preview size and prefers the highest minimum on a tie. The web asks the
+browser for an ideal rate. You can change the rate while the preview runs.
+During recording, the recorder chooses the rate. The latest preview
+request takes effect when it stops.
+
+`settingschange` reports the picture size and nominal rate when the camera
+opens, when you switch lenses and when the rate changes. On iOS and the
+web it also reports changes in picture size. Resizing the view alone
+crops or scales the same picture.
 
 ```contract
 use Viewfinder as camera-view, CameraReport, CameraFormat from "@exact/media"
 
 component App:
   state formats: CameraFormat[] = []
+  state rate = 60
   state front = false
   state status = "Waiting for camera"
   action turn:
     front = !front
+  action changeRate:
+    rate = rate == 60 ? 24 : 60
   action describe(info: CameraReport):
     formats = info.capabilities.formats
     status = `${info.settings.width} × ${info.settings.height}, ${info.settings.frameRate ?? 0} fps, maximum ${info.capabilities.frameRate?.max ?? 0} fps`
   view:
     scroll width="100%" height="100%":
-      camera-view facingMode=(front ? "user" : "environment") settingschange=describe width=320 height=240
+      camera-view facingMode=(front ? "user" : "environment") frameRate=rate settingschange=describe width=320 height=240
       text status
+      button "Switch between 24 and 60 fps" press=changeRate
       button "Turn" press=turn
       for mode, i in formats.slice(0, 512).filter(f => f.width == 1280 && f.height == 720) key=i:
         text `1280 × 720 at ${mode.frameRate.min}–${mode.frameRate.max} fps`
 ```
 
-The example shows zero for an unknown rate. On Android,
+The example shows zero for an unknown rate. On iOS, `settings.frameRate`
+comes from the active camera’s minimum frame duration. The list shows
+the size and rate ranges available for video output. For example, a
+15–60 range at 1280 × 720 includes 24 fps. On Android,
 `settings.frameRate` is the upper limit of the current exposure range,
 or `none` if the camera gives no range. `settings.facingMode` is the
 direction the camera reports. A browser may omit it even when the app
@@ -2901,8 +3223,29 @@ no recording to stop, `failure(clip)?.code` reports only `error`.
 Only one recording can run at a time, with or without pictures. A second start
 fails, and the first recording goes on.
 
-`exact check android` refuses `setVideoRecordingMuted`. That call is available
-on iOS, macOS and the web.
+To mute a take on Android, import `setVideoRecordingMuted` from
+`@exact/media` and add these actions to the component above.
+
+```contract
+  action mute:
+    setVideoRecordingMuted(muted=true)
+  action unmute:
+    setVideoRecordingMuted(muted=false)
+```
+
+Bind them with `button "Mute" press=mute` and `button "Unmute" press=unmute`.
+To start quietly on Android, call `setVideoRecordingMuted(muted=true)`
+immediately after `startVideoRecording()` in the same action. Android remembers
+the setting while the camera opens. A mute request after capture ends fails
+with `NotRecording`. You can still collect the file with `stopVideoRecording()`.
+
+The MP4 keeps one AAC track. To keep earlier sound from bleeding into a mute,
+the recorder can silence about a tenth of a second before the tap.
+After a mute, packets without a reliable capture time stay silent until
+Android supplies timestamps again. Android keeps capturing while the recorder
+writes silence, so the microphone privacy indicator stays on where available.
+Muting a take leaves other apps, system microphone settings and audio focus
+alone. Apps without a mute call keep using Android’s `MediaRecorder`.
 
 **Analyze frames during a recording on Android**
 
@@ -3071,7 +3414,7 @@ component App:
 On the web and in a standalone iOS, macOS or Android app without collections,
 `playbackLevel(id="…")` reads how loud an `audio` is at the moment that is
 heard, about every 60 ms. Silence is 0 and full scale is 1. On iOS, the app must
-also omit Canvas drawers, `surfaces` and `worlds`. Add `@exact/media` to
+also omit Canvas drawers and `worlds`. Add `@exact/media` to
 `packages`. It needs no microphone and no grant.
 
 ```contract
@@ -3122,38 +3465,80 @@ an action. Other hosts refuse `playbackLevel`.
 The web supports local reminders and Web Push. Standalone macOS and Android
 apps without collections support `scheduleLocal` and `cancelLocal`, and Android
 [push through Firebase](#push-on-android). Linux also supports device-local
-collections and an optional `app.ts` worker. Omit `app.ibc`, `rust.module.package`,
-`host.linux.updates`, `host.linux.drawing`, kept secrets and live activity
-calls such as `startActivity`. Linux reminder windows also exclude command
-controls such as checkboxes and shortcuts, `exactPage`, network requests, remote
-images and other native modules or views. They can use the
-[clipboard](#exactclipboard).
-Standalone iOS apps without
-collections or Canvas drawers in `data/` support `scheduleLocal`, `cancelLocal`,
-`notificationSettings` and registration with Apple Push Notification service (APNs).
+collections and an optional `app.ts` worker. A Linux app without either can use
+[live Rust queries](../docs/site/pages/rust-data.md#live-queries) through
+`rust.module.package`, and its data crate can
+[keep a secret](../docs/site/pages/rust-data.md#keep-a-secret). Other Linux apps
+with reminders omit `rust.module.package` and kept secrets.
+
+Every Linux app with reminders omits `app.ibc`, `dataActor`,
+`host.linux.updates`, `host.linux.drawing` and live activity calls such as
+`startActivity`. Linux reminder windows also exclude `openWindow`, network
+requests, remote images, native views and, with a collection, `exactPage`. The
+only other native modules they can use are the [clipboard](#exactclipboard)
+and, without a collection, [`@exact/login-item`](#exactlogin-item). They can
+also use [`decorations`](../docs/site/pages/contract-grammar.md#decorations),
+pointer events and controls such as `select` and checkboxes.
+
+Standalone iOS apps without collections or Canvas drawers in `data/` support
+`scheduleLocal`, `cancelLocal`, `notificationSettings` and registration with
+Apple Push Notification service (APNs).
+On Windows and Linux, call `scheduleLocal` and `cancelLocal` from Contract or
+`app.ts`. For example, with the `notifications.deliver` grant, a Notes app
+can post or dismiss the reminder for one draft.
+
+```ts
+import { scheduleLocal, cancelLocal } from "@exact/notifications";
+
+export async function review(id: string, show: boolean): Promise<string> {
+  if (show) {
+    await scheduleLocal({ id, title: "Review " + id });
+  } else {
+    await cancelLocal({ id });
+  }
+  return id;
+}
+```
+
+See
+[Show a reminder](../docs/site/pages/platforms/windows.md#show-a-reminder) for
+what Windows needs and what a click does after the app ends.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `scheduleLocal` | `id: string`, `title: string`, optional `body: string`, `requestPermission: bool`, `at: number` or `daily: string` (iOS, macOS and Android), `actions: ReminderAction[]` (iOS and macOS), `tapUrl: string`, and `channelId: string`, `group: string` and `groupSummary: bool` (Android) | none | `notifications.deliver` |
-| `cancelLocal` | `id: string` (iOS, macOS, Android and Linux) | none | `notifications.deliver` |
-| `notificationStatus` | none (iOS, macOS, Android and web) | `NotificationStatus` | `notifications.deliver` |
-| `requestNotificationPermission` | none (iOS, macOS, Android and web) | `NotificationStatus` | `notifications.deliver` |
+| `scheduleLocal` | `id: string`, `title: string`, optional `body: string`, `requestPermission: bool`, `at: number` or `daily: string` (not on the web), `actions: ReminderAction[]` (iOS, macOS, Linux and Windows), `tapUrl: string`, and `channelId: string`, `group: string` and `groupSummary: bool` (Android) | none | `notifications.deliver` |
+| `cancelLocal` | `id: string` (iOS, macOS, Android, Linux and Windows) | none | `notifications.deliver` |
+| `notificationStatus` | none | `NotificationStatus` | `notifications.deliver` |
+| `requestNotificationPermission` | none | `NotificationStatus` | `notifications.deliver` |
 | `pushSubscription` | none (iOS, Android and web) | `PushSubscription?` | `notifications.push` |
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 | `notificationSettings` | none (iOS, macOS and Android) | `NotificationSettings` | `notifications.deliver` |
-| `setAppBadge` | `count: int` (iOS, macOS, Linux and the web) | none | `notifications.deliver` |
-| `clearAppBadge` | none (iOS, macOS, Linux and the web) | none | `notifications.deliver` |
+| `setAppBadge` | `count: int` (iOS, macOS, Linux, Windows and the web) | none | `notifications.deliver` |
+| `clearAppBadge` | none (iOS, macOS, Linux, Windows and the web) | none | `notifications.deliver` |
 
 Read `notificationStatus()` without a prompt. Its `state` is `"prompt"` before a
 decision, `"granted"` when the app may notify and `"denied"` when it may not.
 Hide the control when `available` is false, for example in a browser without
-the Notifications API. Linux lets the desktop decide what appears and has
-no equivalent permission call.
+the Notifications API or on a Linux desktop that shows no notifications.
+
+Windows and Linux have no prompt, so `state` is never `"prompt"` there and
+`requestNotificationPermission()` returns the current choice:
+
+- **Windows.** `state` is `"denied"` when the person, a policy or the manifest
+  turned the app's notifications off, as
+  [`ToastNotifier.Setting`](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotifier.setting)
+  reports it. An app that has never shown a reminder reads `"granted"`.
+- **Linux.** `available` is false when the session has no
+  [notification portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html)
+  or no notification server. On GNOME, `state` is `"denied"` when an installed
+  app is turned off in **Settings → Notifications**. Other desktops do not tell
+  the app about such a choice, so it reads `"granted"` there.
 
 The [status example](packages/notifications/tests/status/app.contract) checks
-again on return from Settings. Only a press asks for permission. It posts
-nothing. On Android, explain `android.permission.POST_NOTIFICATIONS` in
+again on return from Settings, on all six hosts. In a Linux app with a
+collection, which excludes `exactPage`, call `refresh permission` from a button
+instead. Only a press asks for permission. It posts nothing. On Android, explain `android.permission.POST_NOTIFICATIONS` in
 `permissions` for the request.
 
 ```contract
@@ -3248,8 +3633,8 @@ event and the web has no `cancelLocal`.
 
 #### Remind at a set time
 
-On iOS, macOS and Android, pass `at` to show a reminder once, as epoch milliseconds, or
-`daily` to show it every day at a local time.
+On iOS, macOS, Android, Linux and Windows, pass `at` to show a reminder once, as epoch
+milliseconds, or `daily` to show it every day at a local time.
 
 ```contract
 use scheduleLocal, cancelLocal from "@exact/notifications"
@@ -3268,10 +3653,11 @@ component App:
       button "End early" press=stop
 ```
 
-The system keeps a reminder with a time after the window closes and after the
-app ends. It waits until it shows, or until any window or a later run of the app
-calls `cancelLocal` with its id or `scheduleLocal` with the same id. A reminder
-also shows while the app is in front.
+A reminder with a time stays set after the window closes and after the app ends.
+On Linux [the app must run](../docs/site/pages/platforms/linux.md#show-a-reminder)
+to show it. On the other hosts the system shows it. It waits until it shows, or
+until any window or a later run of the app calls `cancelLocal` with its id or
+`scheduleLocal` with the same id. A reminder also shows while the app is in front.
 
 - A time in `at` that has passed shows the reminder at once.
 - `daily` takes hours and minutes from `"00:00"` to `"23:59"`, as an `input`
@@ -3291,11 +3677,20 @@ also shows while the app is in front.
   starts. For this the build adds the permission `RECEIVE_BOOT_COMPLETED`, which
   shows no request. After a person force-stops the app in Settings, its
   reminders wait until the app next calls `scheduleLocal` or `cancelLocal`.
+- On Linux, a reminder that came due while the app was closed shows at the next start.
+  One with `daily` shows once, however many days have passed. To show reminders
+  after a restart of the computer, let the person
+  [open the app at login](../docs/site/pages/platforms/linux.md#open-at-login).
+- Windows holds the next 30 days of a reminder with `daily`, and a run of the app
+  adds the days after them. If the computer was off when a reminder came due, it shows at
+  the next start of the app. [Show a reminder](../docs/site/pages/platforms/windows.md#remind-at-a-set-time)
+  says what a click does.
+- An app on Linux or Windows can have 128 reminders that wait. Another one fails with
+  `Unavailable`.
 
-`exact check` refuses `at` and `daily` for Linux and the web, where a reminder
-shows when the call runs. Windows has no `scheduleLocal`. An app that also ships
-for one of them makes the call under
-`if page.platform == "ios" || page.platform == "macos" || page.platform == "android":`,
+`exact check` refuses `at` and `daily` for the web, where a
+reminder shows when the call runs. An app that also ships for the web
+makes the call under `if page.platform != "web":`,
 as [Call a package on some platforms only](#call-a-package-on-some-platforms-only)
 shows.
 
@@ -3344,7 +3739,7 @@ On iOS, macOS and Android, pass `tapUrl=path("note", note.id)` to open a declare
 person taps the reminder. The path reaches the running app as an external
 navigation, or starts the app there. If the installed version no longer has
 the route, the app starts at its start page. Without `tapUrl`, a tap opens the app and can
-[run an action](#hear-a-reminder-tap) on iOS, macOS and Android. On iOS, macOS, Android and Linux the path can end in a section of
+[run an action](#hear-a-reminder-tap). On iOS, macOS, Android and Linux the path can end in a section of
 the page, as in `tapUrl="/notes/1#tasks"`.
 
 On iOS and macOS the [Imports example](packages/notifications/tests/route/app.contract)
@@ -3399,8 +3794,9 @@ so pass `requestPermission=true` in the first call of a press.
 
 Other hosts ignore `group` and `groupSummary`, so a summary is one more
 reminder there. In an app that also ships for iOS, macOS or the web, post it
-under `if page.platform == "android":`. A Linux app that calls `scheduleLocal`
-cannot call `exactPage`, so leave the summary out there.
+under `if page.platform == "android":`. A Linux app with a
+collection cannot call `exactPage` beside `scheduleLocal`, so leave the summary
+out there.
 
 On Linux, the [XDG notification portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html)
 takes the title and optional body. The desktop controls whether to
@@ -3422,16 +3818,18 @@ open the app directly at the path. This requires xdg-desktop-portal
 1.20 or later. Each click target works once and expires after seven days
 or when the desktop clears the user runtime directory. The installed app
 keeps up to 128 of the newest targets across exits. If an upgrade removed the
-destination, the app launches at its start page. On exit, the app withdraws
-reminders without a destination and all reminders from uninstalled builds.
+destination, the app launches at its start page. Without `tapUrl`, a click
+[runs an action](#hear-a-reminder-tap) under the same rules. On exit, the app
+withdraws reminders whose click does neither and all reminders from
+uninstalled builds.
 
-To dismiss a reminder on iOS, macOS, Android or Linux, import `cancelLocal`
+To dismiss a reminder on iOS, macOS, Android, Linux or Windows, import `cancelLocal`
 from the same package and call `cancelLocal(id="review")`. It uses the same
-grant and removes a reminder that waits or shows. On Android it also removes a
+grant and removes a reminder that waits or shows. On Android and Windows it also removes a
 reminder that an earlier run of the app posted. On iOS and macOS it removes
 a reminder from an earlier run if the reminder had a time or a path. Other
-reminders belong to the window that posted them. On Linux it withdraws only
-the current session's post.
+reminders belong to the window that posted them. On Linux it removes any reminder
+that waits, and of those that show only the current session's.
 An unknown or already withdrawn id has no effect. The app can reuse the id to
 post again.
 
@@ -3456,12 +3854,12 @@ and on an ordinary tap.
 | Root attribute | Host | When the handler runs |
 |---|---|---|
 | [`notificationshow`](#hear-that-a-reminder-appeared) | Standalone iOS, macOS, web and `exact test` | A local reminder appears while the page is visible |
-| [`notificationclick`](#hear-a-reminder-tap) | Standalone iOS, macOS, Android and web | The person activates a local reminder without a destination |
-| [`pushmessage`](#register-for-push) | Standalone iOS with one window | iOS delivers a silent push, even before a window opens |
+| [`notificationclick`](#hear-a-reminder-tap) | Standalone iOS, macOS, Android, Linux, Windows and web | The person activates a local reminder without a destination |
+| [`pushmessage`](#register-for-push) | Standalone iOS with one window | A silent push or a push button reply arrives, even before a window opens |
 
 #### Hear a reminder tap
 
-On iOS, macOS, Android and the web, import `notificationclick` and [`NotificationEvent`](#notificationevent)
+On iOS, macOS, Android, Linux, Windows and the web, import `notificationclick` and [`NotificationEvent`](#notificationevent)
 alongside `scheduleLocal`. Write `column notificationclick=receive` on the
 root component's outermost node. The [clicks example](packages/notifications/tests/clicks/app.contract)
 reads all six fields in `action receive(e: NotificationEvent)`.
@@ -3470,7 +3868,8 @@ does not run the action.
 
 The app must call `scheduleLocal` and have the `notifications.deliver` grant.
 On the web the page must still be open. The prebuilt iOS hosts cannot run
-the action. On Linux use `tapUrl` to open a page. Windows refuses the package.
+the action. Windows delivers clicks on the last 128 toasts while the app
+runs, even when its window is hidden.
 
 On Android a reminder with a handler stays available after the activity
 finishes. A tap starts the app if needed and runs the action once the root
@@ -3478,26 +3877,41 @@ is ready. It counts as a user action. For the example above, tapping Visitor
 gives `e.id` of `"gate"`, `e.title` of `"Visitor"` and `e.data` of `"{}"`.
 The body defaults to an empty string, as do `action` and `reply` on Android.
 
-In standalone iOS and macOS apps, import `ReminderAction` from
+On Linux a click presents the window, even a hidden one, and gives the
+handler the same values. It counts as a user action, so the handler can
+call `copyText`. The copy needs the focus. The handler waits up to one
+second for the desktop to give it, then runs without copying. Install the Debian
+package, with xdg-desktop-portal 1.20 or later, for a click to start the app
+after exit. The action runs once the first page is up. A second click on
+the same reminder, or one after seven days, runs nothing and logs one line.
+
+In iOS, macOS, Linux and Windows apps, import `ReminderAction` from
 `@exact/notifications` to add up to four buttons with distinct action IDs.
 Write the list and its fields as literals so the system stores a bounded
 set of button definitions.
 The [reply example](packages/notifications/tests/replies/app.contract)
-asks where a visitor found an item. The first button says Reply and the
-button beside the text field says Send.
+asks where a visitor found an item. The reply field has the label Reply and
+the button beside it says Send on Windows.
 
 ```contract
 action post:
   scheduleLocal(id="gate", title="Visitor", requestPermission=true, actions=[ReminderAction(action="reply", title="Reply", placeholder=some("Where did you find it?"), textInputButtonTitle=some("Send"))])
 ```
 
-Read `e.action` and `e.reply` in the root handler. A reply can open the app
-after it ends. Use `textInputButtonTitle=none` to repeat the action title.
+Read `e.action` and `e.reply` in the root handler. On iOS and macOS a reply can
+open the app after it ends. Use `textInputButtonTitle=none` to repeat the action title.
 For a button without a field, write `placeholder=none` and
 `textInputButtonTitle=none`. A submit title needs a field and cannot be
-blank. Omit `at`, `daily` and `tapUrl` when adding buttons. Both
-`actions=none` and `actions=[]` leave the reminder without buttons.
-Android, Linux, Windows and the web do not accept local reminder buttons.
+blank. Omit `at`, `daily` and `tapUrl` when adding buttons.
+`actions=none`, `actions=[]` and `actions=some([])` leave the reminder without buttons.
+Android and the web do not accept local reminder buttons.
+
+A button on Linux has no text field, so `exact check` refuses a
+`placeholder` there. Open a page with a field from the button instead.
+A click on a button follows the rules of a click on the reminder: it
+presents the window, starts an installed app after exit, and works once. The
+[Linux guide](../docs/site/pages/platforms/linux.md#show-a-reminder) has an app
+whose button sets the reminder again for an hour later.
 
 #### Hear that a reminder appeared
 
@@ -3539,7 +3953,7 @@ press anything, so the action cannot do what a browser
 such as asking for permission.
 
 `exact check` refuses `notificationshow` for Android, Linux and Windows.
-On Android and Linux, to open a page when the person taps the reminder, pass
+There, to open a page when the person taps the reminder, pass
 `tapUrl` to `scheduleLocal`.
 
 `exact test` without a target also accepts `at`, and shows the reminder when
@@ -3584,12 +3998,17 @@ component App:
 |---|---|
 | iOS | The first call with a count above zero asks for permission to notify, so make it after a press. The system asks once for alerts, sounds and badges together. The number stays when the app ends. |
 | macOS | The Dock shows the number while the app runs. No permission is needed. |
-| Linux | The number shows while the app runs, and no permission is needed. An [icon in the panel](../docs/site/pages/platforms/linux.md#put-an-icon-in-the-panel) asks for attention, carries a digit or, from 10, a dot, and adds the number to its title. The task bar of KDE Plasma and the docks that read the [launcher API](https://wiki.ubuntu.com/Unity/LauncherAPI), such as that of Ubuntu, show the number on an app that is installed with its desktop file. Elsewhere the call succeeds and nothing shows. |
+| Linux | A Contract action sets the number while the app runs, and no permission is needed. An [icon in the panel](../docs/site/pages/platforms/linux.md#put-an-icon-in-the-panel) asks for attention, carries a digit or, from 10, a dot, and adds the number to its title. The task bar of KDE Plasma and the docks that read the [launcher API](https://wiki.ubuntu.com/Unity/LauncherAPI), such as that of Ubuntu, show the number on an app that is installed with its desktop file. Elsewhere the call succeeds and nothing shows. |
+| Windows | A Contract action sets the number on the taskbar button while the app runs. Above 99 the button shows `99+` and the screen reader description keeps the full count. Windows hides [overlays](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist3-setoverlayicon) on small taskbar buttons. |
 | Web | An installed app shows the number where the browser has the [Badging API](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/setAppBadge#browser_compatibility): Chrome and Edge on macOS and Windows, and Safari on macOS and iOS. Safari on iOS needs permission to notify. Elsewhere, as in Firefox, a call from Contract does nothing, and one from `app.ts` fails with `Unavailable`. |
 
 `exact check` refuses both calls on Android, where a launcher shows a
-[badge for active notifications](https://developer.android.com/develop/ui/views/notifications/badges), and on Windows. An app that also ships there
+[badge for active notifications](https://developer.android.com/develop/ui/views/notifications/badges). An app that also ships there
 makes them [on the other platforms only](#call-a-package-on-some-platforms-only).
+
+A Linux app that makes either call has the
+[limits of Linux reminders](#exactnotifications). For example, it cannot use
+`openWindow` or network requests. To keep those, leave Linux out in the same way.
 
 A refused permission fails the call with `PermissionDenied`. `app.ts` can catch
 it and tell the page:
@@ -3737,6 +4156,9 @@ add the grant and mode to `app.json` and rebuild the app.
 A Swift module using `CKSyncEngine` needs only these entries alongside its
 CloudKit settings. To run a Contract action in a standalone iOS app with a
 single window, bind `pushmessage` on the outermost node of the root component.
+A local collection can wake for [incoming calls](#keep-a-local-call-history)
+through the Swift transport. It cannot run `pushmessage` because the
+collection host cannot track the action’s HTTP requests before a window opens.
 
 ```contract
 use pushmessage, PushMessage from "@exact/notifications"
@@ -3759,19 +4181,18 @@ Omit the alert, badge and sound.
 ```
 
 `e.data` is the JSON text of `data`, here `{"visitor":"arrived"}`. A missing
-value gives the text `null`. The action runs without user activation. If iOS
-starts the app in the background, the first window takes over the same session
-and shows the updated state.
+value gives the text `null`. For a silent push, `e.action` is empty. The action
+runs without user activation. If iOS starts the app in the background,
+the first window takes over the same session and shows the updated state.
 
 Use a declared HTTP source to send a request before the window opens. The
 [example app](packages/notifications/tests/wake/app.contract) queues a POST
 to a local server for each delivery. Exact waits up to 25 seconds for the
-sends issued by the push action, including time spent in the queue, before
-answering iOS. A mutation sent by that action can update state in `then`
-or `on failed`. Those handlers run after the push action returns, so Exact
-refuses further sends from them. Start each request in the push action or
-wait for a window. Keep sends to `app.ts` in a window action because the
-worker starts with the window.
+push action's sends, including time in the queue and any sends that start
+in `then` or `on failed`. All share the original deadline. At the deadline
+Exact reports failure to iOS and keeps changes already made. A late reply
+can still update the session. Keep sends to `app.ts` in a window action
+because the worker starts with the window.
 Delivery is best effort, so refresh when the app opens too.
 
 #### Exchange a native token for an Expo push token
@@ -3831,8 +4252,7 @@ token changes.
 
 On iOS and Android a push can carry buttons, such as Accept and Refuse, that
 answer without opening the app. A press sends one POST from native code, also
-with the app closed. No app code runs. Declare the address, the login and the
-buttons in `app.json`:
+with the app closed. Declare the address, login and buttons in `app.json`.
 
 ```json
 "notification_actions": {
@@ -3906,6 +4326,33 @@ notification.
 `unconfirmed` also shows when no login is stored, and then nothing is sent. After a lost
 reply the service may have stored the answer, so do not write that it was not
 sent. The host does not try again. A tap on either notification opens `navigate`.
+
+In a standalone iOS app with one window, you can also update the app
+before the window opens. Use the [background push settings](#register-for-push)
+and add the following binding to the root of the
+[two-button example](packages/notifications/tests/push-answer/app.contract).
+
+```contract
+use pushmessage, PushMessage, PushSubscription, subscribePush from "@exact/notifications"
+
+component App:
+  state lastAnswer = ""
+  action receive(e: PushMessage):
+    lastAnswer = e.action + e.data
+  view:
+    main pushmessage=receive width="100%" height="100%":
+      text lastAnswer
+      outlet
+```
+
+For Accept, `e.action` is `accept`. Send the reply as UTF-8 JSON. The field
+`e.data` holds the reply, including any extra fields such as the request ID, or the text
+`null` for 204. A refusal with a message also reaches the action. Use the
+reply to decide what changed. When the notice says `unconfirmed`, no
+action runs. The 25 seconds start at the press and include the native POST.
+If iOS ends the background task sooner, Exact stops waiting and keeps
+changes already made. Rebuild apps that used the data-only `PushMessage`
+before publishing an update that requires `action`.
 
 Your service has four things to do:
 
@@ -4833,7 +5280,7 @@ component App:
   view:
     column:
       text "お茶を飲む"
-      button "Open card" press=checkPair
+      button "Translate" press=checkPair
       if status == "supported":
         button "Set up" press=prepare
       text translation
@@ -4847,13 +5294,14 @@ is unavailable for the pair or the OS is too old.
 Call `prepareTranslation` from a press. Only this operation can request
 a download. It returns the current status, which can still be `supported`
 during a download. If setup fails or the reader declines, keep Set up
-available. Check again when the card opens.
+available. Check `translationStatus` again when you show the text.
 
 `translate` uses only installed languages. If a language disappears,
 the mutation fails without a prompt. `TranslatedText` contains the
-supplied `id` and the translated `text`. For a list of cards, use a
-fresh ID per visit, clear the previous translation when switching cards
-and display a reply only if its ID matches the current visit.
+supplied `id` and the translated `text`. The example uses `"tea"` because
+it always translates the same sentence. If the text or language pair can
+change, clear the previous translation and use a fresh ID for each request.
+Display a reply only if its ID matches the current request.
 
 ### `@exact/webview`
 
@@ -5029,8 +5477,10 @@ from `a.zip` and ignores their late replies.
 - The reader asks for pictures when the chapter opens. In a frame with a
   height, add `loading="lazy"` to an `<img>` further down to ask for it when
   the person scrolls near it.
-- A picture embedded as a `data:` address does not show in the macOS reader.
-  Serve it through the provider too.
+- A PNG, JPEG, WebP or GIF embedded as a `data:` address also shows, without
+  a call to the provider.
+- An SVG shows neither from the provider nor from a `data:` address. Save it
+  as a PNG.
 
 Android, Linux, Windows and the web refuse `fetch=` on an `iframe`. In an
 app that also runs there, put this `iframe` under

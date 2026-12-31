@@ -1,4 +1,6 @@
 //! Pictures as the host has them.
+use crate::display::srgb;
+use exact_gpu_device::Size;
 use exact_gpu_metal::LayerMemory;
 use exact_uniform::{Bytes, Encoded as _, Picture, RasterKey, Source};
 use objc2::rc::autoreleasepool;
@@ -20,6 +22,26 @@ pub struct Encoded {
     size: [u32; 2],
     /// What boxes showed of it, the last one last, in memory that the system takes when it is short.
     rasters: Mutex<Vec<(RasterKey, Arc<Kept>)>>,
+}
+
+/// What the GPU has drawn into memory, as a picture in sRGB.
+pub fn image(memory: &LayerMemory, size: Size) -> Option<CFRetained<CGImage>> {
+    let (width, height) = (size.width as usize, size.height as usize);
+    let order = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
+    let mut pixels = memory.pixels();
+    // SAFETY: the context has rows of this length in `pixels`, which outlive it. The image has a copy.
+    unsafe {
+        let context = CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            Some(&srgb()),
+            order,
+        );
+        CGBitmapContextCreateImage(context.as_deref())
+    }
 }
 
 /// What a box shows of a picture, in memory that the GPU reads and that the system may take while
@@ -188,7 +210,7 @@ impl Encoded {
 impl Source<Raster> for Encoded {
     fn make(&self, key: &RasterKey) -> Raster {
         autoreleasepool(|_| {
-            if key.size.iter().product::<u32>() as usize * 4 < LARGE {
+            if key.is_mask() || key.size.iter().product::<u32>() as usize * 4 < LARGE {
                 return Raster::Copied(key.resample(&self.decode()));
             }
             match self.kept(key) {
@@ -307,8 +329,8 @@ mod tests {
             kind: 0,
             source: "photo".into(),
             fit: 0,
-            tinted: false,
-            extend: 0,
+            tint: None,
+            stand_in: None,
         };
         let drawing = Drawing {
             node: 1,
@@ -321,6 +343,7 @@ mod tests {
             font: None,
             heading: None,
             colour: None,
+            roles: Default::default(),
             figure: Some(Box::new(Figure::Picture(picture))),
             drawn_by_role: None,
             unread: None,

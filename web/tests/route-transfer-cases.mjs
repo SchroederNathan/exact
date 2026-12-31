@@ -273,7 +273,7 @@ export function transferCases({records, recordDeparture, source, redirectSource,
   test('a handler that leaves the router alone agrees cold, live and in development', async () => {
     const code = action(redirectSource, '    count = count + 1');
     for (const mode of ['development', 'live', 'cold']) {
-      const site = variant('unwritten-router', code, mode === 'development');
+      const site = variant('unwritten-router', code, {dev: mode === 'development'});
       const observe = async page => page.evaluate(() => [location.pathname,
         document.querySelector('[data-testid=open]')?.textContent.trim(),
         document.querySelector('[data-testid=count]')?.textContent]);
@@ -281,7 +281,7 @@ export function transferCases({records, recordDeparture, source, redirectSource,
         await navigate(page, '/items/one');
         const result = await observe(page);
         console.info('UNWRITTEN_ROUTER', mode, JSON.stringify(result));
-        assert.deepEqual(result, ['/items/one', 'Open item', '1'], mode);
+        assert.deepEqual(result, ['/', 'Open item', '1'], mode);
       };
       if (mode !== 'live') await drive('chromium', site, async ({page}) => check(page));
       else {
@@ -293,7 +293,7 @@ export function transferCases({records, recordDeparture, source, redirectSource,
           await navigate(page, '/items/one');
           const result = await observe(page);
           console.info('UNWRITTEN_ROUTER', mode, JSON.stringify(result));
-          assert.deepEqual(result, ['/items/one', 'Open item', String(count + 1)], mode);
+          assert.deepEqual(result, ['/', 'Open item', String(count + 1)], mode);
         });
       }
     }

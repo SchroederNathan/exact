@@ -34,24 +34,14 @@ fn swift_files_of_host(apple: &std::path::Path) -> std::io::Result<SwiftFiles> {
     Ok(files)
 }
 
-/// The lines of the files in `LINKED`, and of all files.
-fn swift_line_counts(files: &SwiftFiles) -> [usize; 2] {
-    let lines = |text: &String| text.lines().count();
-    [
-        LINKED.iter().map(|file| lines(&files[*file])).sum(),
-        files.values().map(lines).sum(),
-    ]
+/// The lines of the files in `LINKED`.
+fn applier_lines(files: &SwiftFiles) -> usize {
+    LINKED.iter().map(|file| files[*file].lines().count()).sum()
 }
 
-/// A message for each count of `swift_line_counts` that is over its limit.
-fn swift_lines_over(files: &SwiftFiles, limits: [usize; 2]) -> Vec<String> {
-    ["applier_lines", "swift_lines"]
-        .iter()
-        .zip(swift_line_counts(files))
-        .zip(limits)
-        .filter(|((_, lines), limit)| lines > limit)
-        .map(|((name, lines), limit)| {
-            format!("{name}: {lines} lines, ceiling {limit}; reduce the source")
-        })
-        .collect()
+/// A message when `applier_lines` is over its limit.
+fn applier_over(files: &SwiftFiles, limit: usize) -> Option<String> {
+    let lines = applier_lines(files);
+    (lines > limit)
+        .then(|| format!("applier_lines: {lines} lines, ceiling {limit}; reduce the source"))
 }

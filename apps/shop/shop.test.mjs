@@ -158,6 +158,74 @@ describe('shop publication', () => {
     });
   }, 20000);
 
+  test('a product-only home shows best sellers without empty collection headings', async () => {
+    const data = read('home');
+    data.collections.nodes = [];
+    await visit('release', '/', () => ({json: {data}}), async page => {
+      await shown(page, 'best-seller-0', 'Breakwater Jacket');
+      expect(await page.getByRole('heading', {name: 'Collections'}).count()).toBe(0);
+      expect(await page.getByTestId('home-loading').count()).toBe(0);
+    });
+  }, 10_000);
+
+  test('a missing collection can be refreshed with the same handle', async () => {
+    let first = true;
+    await visit('release', '/collection/outer-layers', name => {
+      if (name === 'Home') return {json: {data: read('home')}};
+      const data = first ? {collection: null} : read('collection-1');
+      first = false;
+      return {json: {data}};
+    }, async (page, requests) => {
+      await (await shown(page, 'error-retry', 'Retry')).click();
+      await shown(page, 'product-card-0', 'Hearthline Jacket');
+      expect(requests.filter(r => r.operationName === 'CollectionProducts').map(r => r.variables.handle))
+        .toEqual(['outer-layers', 'outer-layers']);
+    });
+  }, 15_000);
+
+  test('a sold-out finish cannot be added and a failed cart update preserves the confirmed quantity', async () => {
+    const product = read('product-hearthline');
+    product.product.variants.nodes[0].availableForSale = false;
+    const replies = {Home: read('home'), Product: product, CartCreate: read('cart-create')};
+    const update = Promise.withResolvers();
+    let attempts = 0;
+    await visit('release', '/product/hearthline-jacket', async name => {
+      if (name !== 'CartLinesUpdate') return {json: {data: replies[name]}};
+      if (++attempts === 1) {
+        await update.promise;
+        return {status: 503};
+      }
+      return {json: {data: read('cart-update-2')}};
+    }, async (page, requests) => {
+      await shown(page, 'option-label-Finish', 'Slate');
+      await page.getByTestId('option-Finish-Fern').click();
+      const add = await shown(page, 'add-to-cart', 'Sold out');
+      expect(await add.isDisabled()).toBe(true);
+      await page.getByTestId('option-Finish-Slate').click();
+      await (await shown(page, 'add-to-cart', 'Add to cart')).click();
+      await shown(page, 'qty-0', '1');
+      expect(requests.filter(r => r.operationName === 'CartCreate').map(r => r.variables.lines))
+        .toEqual([[{merchandiseId: 'variant-hearthline-jacket-slate', quantity: 1}]]);
+      const plus = page.getByTestId('qty-inc-0');
+      try {
+        await plus.click();
+        await page.locator('[data-testid="qty-inc-0"]:disabled').waitFor();
+        expect(await page.getByTestId('qty-dec-0').isDisabled()).toBe(true);
+      } finally {
+        update.resolve();
+      }
+      const alert = page.getByRole('alertdialog');
+      await alert.getByText('The quantity could not be updated.').waitFor();
+      await alert.getByRole('button', {name: 'OK'}).click();
+      await shown(page, 'qty-0', '1');
+      await shown(page, 'cart-subtotal', '$123.58');
+      await plus.click();
+      await shown(page, 'qty-0', '2');
+      await shown(page, 'cart-subtotal', '$247.16');
+      expect(attempts).toBe(2);
+    });
+  }, 20_000);
+
   const lists = [
     {operation: 'CollectionProducts', path: '/collection/outer-layers', list: 'product-grid',
       card: 'product-card', key: 'outer-layers', file: 'collection'},

@@ -1,0 +1,33 @@
+component App:
+  state leaving = false
+  state draft = ""
+  state dirty = false
+  action edit(value: string):
+    draft = value
+    dirty = value == "edited"
+  state saving = false
+  task pending when saving:
+    after(50, finish)
+  action before:
+    if dirty:
+      leaving = true
+      preventDefault()
+  action stay:
+    leaving = false
+    cancelClose()
+  action submit:
+    saving = true
+  action finish:
+    saving = false
+    leaving = false
+    close()
+  action save:
+    dirty = false
+  view:
+    column beforeunload=before:
+      input value=draft change=edit testId="draft" aria-label="Draft" width="14rem" height="2rem"
+      if leaving:
+        button "Stay" testId="stay" press=stay
+        button "Save and quit" testId="finish" press=submit
+      else:
+        button "Save" testId="save" press=save

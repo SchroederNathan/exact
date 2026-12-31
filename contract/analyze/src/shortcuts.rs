@@ -7,6 +7,8 @@
 
 use crate::{AnalyzeError, Related};
 use contract_syntax::{Attr, Expr, File, Node, Span};
+use exact_stdlib::shortcut::same_chord;
+pub use exact_stdlib::shortcut::{shortcut_modifier, split_chord};
 use std::collections::BTreeMap;
 
 /// The modifiers a chord as ARIA spells it holds (`Shift` in `Shift+J`)
@@ -20,15 +22,16 @@ pub fn chord_codes(chord: &str) -> (Vec<&str>, Vec<String>) {
 }
 
 fn chord_codes_for<'a>(chord: &'a str, command: &'static str) -> (Vec<&'a str>, Vec<String>) {
-    let Ok((modifiers, key)) = split_chord(chord, command) else {
+    let Ok((modifiers, key)) = split_chord(bare(chord), command) else {
         return (Vec::new(), Vec::new());
     };
     let shift = modifiers.contains(&"Shift");
     (modifiers, key_codes(key, shift))
 }
 
-use exact_stdlib::shortcut::same_chord;
-pub use exact_stdlib::shortcut::{shortcut_modifier, split_chord};
+fn bare(chord: &str) -> &str {
+    chord.strip_prefix("Physical+").unwrap_or(chord)
+}
 
 fn key_codes(key: &str, shift: bool) -> Vec<String> {
     let key = match key {
@@ -377,12 +380,12 @@ pub fn check_windows_shortcuts(file: &File) -> Vec<AnalyzeError> {
         for &(text, written) in &button.values {
             let chords: Vec<&str> = text.split_whitespace().collect();
             for &chord in &chords {
-                let Ok((modifiers, key)) = split_chord(chord, "Control") else {
+                let Ok((modifiers, key)) = split_chord(bare(chord), "Control") else {
                     continue;
                 };
                 let (id, message) = if modifiers.contains(&"Meta") {
                     let sibling = control_sibling(&modifiers, key);
-                    if chords.iter().any(|c| same_chord(c, &sibling)) {
+                    if chords.iter().any(|c| same_chord(bare(c), &sibling)) {
                         continue;
                     }
                     let (sibling_held, sibling_key) = split_chord(&sibling, "Control").unwrap();

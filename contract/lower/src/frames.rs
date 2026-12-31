@@ -122,7 +122,12 @@ fn ids_of<'a>(
                 children,
                 ..
             } => {
-                if tags.contains(&tag.as_str()) {
+                let searchable = tag != "textarea"
+                    || attrs.iter().any(|a| {
+                        a.name == crate::dataset::EDITOR_FIND
+                            && matches!(a.value, Expr::Bool(true, _))
+                    });
+                if tags.contains(&tag.as_str()) && searchable {
                     let partitioned = attrs.iter().any(|a| a.name == "partition");
                     match attrs
                         .iter()
@@ -177,8 +182,7 @@ pub fn app_file(path: &str) -> bool {
         && !names.iter().any(|name| matches!(*name, "" | "." | ".."))
 }
 
-/// A literal id a frame command names must be an iframe's, or a canvas's for
-/// `captureScreenshot`, and a `postMessage` must not name a partitioned one's.
+/// Check literal targets and keep messages out of partitioned frames.
 pub(crate) fn check_command(
     view: &[contract_syntax::Node],
     name: &str,
@@ -204,6 +208,11 @@ pub(crate) fn check_command(
         return Ok(());
     };
     let (tags, bare, tagged) = match name {
+        "openFind" => (
+            &["iframe", "textarea"][..],
+            "searchable document",
+            "an `iframe` or a `textarea -exact-find=true`",
+        ),
         "captureScreenshot" => (
             &["iframe", "canvas"][..],
             "iframe or canvas",

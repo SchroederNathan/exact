@@ -489,12 +489,19 @@ pub(crate) fn response(mut response: Response) -> Result<Reply, ureq::Error> {
     })
 }
 
+/// A buffer of the length that the reply states, so that reading does not move the bytes.
+#[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
+fn room(response: &Response, most: u64) -> Vec<u8> {
+    let length = response.body().content_length().unwrap_or(0);
+    Vec::with_capacity(length.min(most) as usize)
+}
+
 /// A picture's bytes, with one more than the decoder takes when the reply is too large.
 #[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
 fn picture(mut response: Response) -> Result<Vec<u8>, ureq::Error> {
     use std::io::Read;
     let most = exact_linux_api::STILL_BYTES as u64 + 1;
-    let mut bytes = Vec::new();
+    let mut bytes = room(&response, most);
     let body = response.body_mut().with_config().limit(most + 1).reader();
     body.take(most).read_to_end(&mut bytes)?;
     Ok(bytes)

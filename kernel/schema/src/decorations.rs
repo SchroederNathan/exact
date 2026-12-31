@@ -90,23 +90,7 @@ impl Edit {
     }
 
     fn between_with_lengths(before: &str, after: &str) -> (Self, u32, u32) {
-        if before == after {
-            let len = utf16_len(before);
-            return (
-                Self {
-                    start: len,
-                    old_end: len,
-                    new_end: len,
-                },
-                len,
-                len,
-            );
-        }
-        let shared = before
-            .bytes()
-            .zip(after.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let shared = shared_prefix(before.as_bytes(), after.as_bytes());
         let prefix_bytes = before.floor_char_boundary(shared);
         let shared = before[prefix_bytes..]
             .bytes()
@@ -164,10 +148,11 @@ impl Decorations {
         if self.spans.is_empty() {
             return Resolved { provisional, spans };
         }
-        let (edit, old_length, length) = Edit::between_with_lengths(&self.value, value);
+        let edit = provisional.then(|| Edit::between_with_lengths(&self.value, value));
+        let source_length = edit.map_or_else(|| utf16_len(value), |(_, old_length, _)| old_length);
         for s in &self.spans {
-            let mut range = s.range.clamped(old_length);
-            if provisional {
+            let mut range = s.range.clamped(source_length);
+            if let Some((edit, _, length)) = edit {
                 range = range.and_then(|r| edit.range(r, length));
             }
             if let Some(range) = range {
@@ -181,16 +166,17 @@ impl Decorations {
     }
 }
 
+/// Number of leading bytes two texts share. Whole blocks are compared first, so a
+/// long prefix is read once and quickly wherever the texts part.
+fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
+    let (blocks, other) = (a.as_chunks::<16>().0, b.as_chunks::<16>().0);
+    let equal = blocks.iter().zip(other).take_while(|(a, b)| a == b).count() * 16;
+    let rest = a[equal..].iter().zip(&b[equal..]);
+    equal + rest.take_while(|(a, b)| a == b).count()
+}
+
 fn utf16_len(value: &str) -> u32 {
-    if value.is_ascii() {
-        return value.len().min(u32::MAX as usize) as u32;
-    }
-    // Each leading byte starts a code unit. Four-byte scalars need a second one.
-    let mut units = 0usize;
-    for &b in value.as_bytes() {
-        units += usize::from((b & 0xC0) != 0x80) + usize::from(b >= 0xF0);
-    }
-    units.min(u32::MAX as usize) as u32
+    crate::text::utf16_units(value).min(u32::MAX as usize) as u32
 }
 
 #[cfg(test)]
@@ -224,6 +210,11 @@ mod tests {
             ("a😀z", "😀z", (0, 1, 0)),
             ("a😀z", "a😀😀z", (3, 3, 5)),
             ("aaa", "a", (1, 3, 1)),
+            // The texts part after a whole block, on its edge, and inside a character that crosses it.
+            ("0123456789abcdefgh", "0123456789abcdefgXh", (17, 17, 18)),
+            ("0123456789abcdef", "0123456789abcdefg", (16, 16, 17)),
+            ("0123456789abcd😀z", "0123456789abcd😎z", (14, 16, 16)),
+            ("0123456789abc😀z", "0123456789abc😎z", (13, 15, 15)),
         ] {
             assert_eq!(
                 Edit::between(before, after),

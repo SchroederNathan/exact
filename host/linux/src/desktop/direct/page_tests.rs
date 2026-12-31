@@ -47,11 +47,14 @@ impl Window {
             commands: false,
             #[cfg(feature = "commands")]
             port: None,
+            #[cfg(feature = "app-code")]
+            platform_main: None,
             frames,
             input: input.clone(),
             events,
         };
-        let symbols = api::Images::symbols(&plan).unwrap();
+        // A page with other pictures shows none of them here.
+        let symbols = api::Images::symbols(&plan).unwrap_or_default();
         let start = worker::work::<false, (), ()>(plan, false, Default::default(), |_| {
             Ok((symbols, (), ()))
         });
@@ -289,6 +292,29 @@ fn seeded_partial_painting_leaves_the_pixels_of_a_full_repaint() {
         window.host.resize(280, 200, scale).unwrap();
         window.next();
     }
+}
+
+#[test]
+fn seeded_a_touchpad_moves_and_flings_the_page_as_gtk_does() {
+    let mut window = Window::open(CARDS, ONE);
+    let mut swipe = |pixels, time, ended| {
+        let travel = Travel {
+            pixels,
+            time,
+            ended,
+            finger: true,
+            ..Travel::default()
+        };
+        window.host.wheel(100., 150., travel);
+        window.host.offsets.values().copied().sum::<f64>()
+    };
+    let moved = [0, 10, 20].map(|time| swipe(4., time, false));
+    assert_eq!(moved, [10., 20., 30.]);
+    // A finger on the display holds the page.
+    swipe(0., 20, true);
+    assert!(window.host.fling.is_some());
+    window.host.drag(100., 150., 4., 30);
+    assert_eq!(window.host.offsets.values().copied().sum::<f64>(), 34.);
 }
 
 #[test]
@@ -547,6 +573,56 @@ fn seeded_a_click_lands_on_what_the_page_showed_before_it_scrolled() {
     window.host.scroll_by(10., 100., Amount::Pixels(60.));
     window.click(10., 70.);
     assert_eq!(window.pixel(300, 10), 0x0000aa);
+}
+
+/// The pictures of a page wait until they are near what shows, so the worker needs to know where the
+/// page and each scroller are.
+#[test]
+fn seeded_a_page_with_pictures_tells_each_quarter_of_the_window_that_it_scrolls() {
+    for picture in [true, false] {
+        let source = r##"component App
+  view
+    column
+      scroll height=200 flex-shrink=0
+        view height=900 flex-shrink=0
+        PICTURE
+      view height=900 flex-shrink=0
+"##;
+        let image = "image \"https://photos.example/a.jpg\" width=40 height=40 flex-shrink=0";
+        let view = "view width=40 height=40 flex-shrink=0";
+        let source = source.replace("PICTURE", if picture { image } else { view });
+        let mut window = Window::open(&source, 1);
+        assert_eq!(window.host.frame.pictured, picture);
+        let (input, sent) = mpsc::channel();
+        let worker = std::mem::replace(&mut window.host.input, input);
+        let mut told = |window: &mut Window, y, by| {
+            window.host.scroll_by(20., y, Amount::Pixels(by));
+            let mut told = Vec::new();
+            for action in sent.try_iter() {
+                match action {
+                    Action::Page(at) => told.push(("page", at[1])),
+                    Action::Scrolled(_, at) => told.push(("scroller", at.unwrap()[1])),
+                    _ => {}
+                }
+            }
+            told
+        };
+        // A quarter of the window is 60 pixels.
+        let steps = [
+            told(&mut window, 20., 50.),
+            told(&mut window, 20., 20.),
+            told(&mut window, 20., 50.),
+            told(&mut window, 220., 100.),
+        ];
+        let all = [
+            vec![],
+            vec![("scroller", 70.)],
+            vec![],
+            vec![("page", 100.)],
+        ];
+        assert_eq!(steps, if picture { all } else { Default::default() });
+        window.host.input = worker;
+    }
 }
 
 #[test]
@@ -1079,8 +1155,39 @@ fn a_hidden_control_outside_a_group_keeps_the_focus() {
 }
 
 #[test]
+fn radio_arrows_press_once_and_leave_other_buttons_their_keys_on_wayland() {
+    let mut window = Window::open(crate::desktop::groups::RADIOS, 1);
+    window.host.window_focus(true);
+    window.host.focus(window.find("Before"));
+    let pressed = |window: &mut Window, log: &str| {
+        while !window.host.frame.controls.iter().any(|c| c.title == log) {
+            window.next();
+        }
+    };
+    window.key("Tab");
+    assert_eq!(window.host.focused, window.find("B"));
+    window.key("Right");
+    pressed(&mut window, "Picked A");
+    assert_eq!(window.host.focused, window.find("A"));
+    for (key, label) in [
+        ("Tab", "More"),
+        ("shift+Tab", "A"),
+        ("Tab", "More"),
+        ("Down", "C"),
+    ] {
+        window.key(key);
+        assert_eq!(window.host.focused, window.find(label), "{key}");
+    }
+    window.key("Right");
+    pressed(&mut window, "Picked A D");
+    assert_eq!(window.host.focused, window.find("D"));
+}
+
+#[test]
 fn keys_move_in_groups_on_wayland() {
-    let mut window = Window::open(crate::desktop::groups::EXAMPLE, 1);
+    // This presenter leaves an app with `direction` to GTK, so the radio buttons run left to right.
+    let source = crate::desktop::groups::EXAMPLE.replace(" direction=\"rtl\"", "");
+    let mut window = Window::open(&source, 1);
     window.host.window_focus(true);
     let mut shown = access::Shown::default();
     let update = shown.tree(&window.host, &HashMap::new(), HashMap::new());
@@ -1092,6 +1199,7 @@ fn keys_move_in_groups_on_wayland() {
     assert_eq!(link.unwrap().1.role(), accesskit::Role::Link);
     window.host.focus(window.find("Before"));
     for (at, &(name, words)) in crate::desktop::groups::KEYS.iter().enumerate() {
+        let name = if words == "Thick" { "Right" } else { name };
         window.key(name);
         while name == "space" && window.find("Beta").is_some() {
             window.next();
@@ -1192,4 +1300,86 @@ fn a_toolbar_whose_controls_were_all_off_starts_again_on_wayland() {
     }
     window.key("shift+Tab");
     assert_eq!(window.host.focused, window.find("Bold"));
+}
+
+#[test]
+fn tab_follows_the_page_and_goes_on_from_a_control_that_went_on_wayland() {
+    let source = r#"component App:
+  state gone = ""
+  action drop(name: string):
+    gone = name
+  view:
+    column:
+      row:
+        column z-index=2 position="relative" width=100:
+          if gone != "Left 1":
+            button "Left 1" press=drop("Left 1")
+          button "Left 2" press=drop("Left 2") disabled=(gone == "Left 2")
+          if gone != "Left 3":
+            column padding=4:
+              button "Left 3" press=drop("Left 3")
+        column width=100:
+          button "Right 1"
+          button "Right 2" press=drop("")
+      button "After"
+"#;
+    let mut window = Window::open(source, 1);
+    window.host.window_focus(true);
+    let stops = [
+        "Left 1", "Left 2", "Left 3", "Right 1", "Right 2", "After", "Left 1",
+    ];
+    for name in stops {
+        window.key("Tab");
+        assert_eq!(window.host.focused, window.find(name), "{name}");
+    }
+    for (gone, key, next) in [
+        ("Left 1", "Tab", "Left 2"),
+        ("Left 1", "shift+Tab", "After"),
+        ("Left 2", "Tab", "Left 3"),
+        ("Left 2", "shift+Tab", "Left 1"),
+        ("Left 3", "Tab", "Right 1"),
+        ("Left 3", "shift+Tab", "Left 2"),
+    ] {
+        window.host.focus(window.find(gone));
+        window.key("space");
+        window.next();
+        assert_eq!(window.host.focused, None, "{gone} keeps the focus");
+        window.key(key);
+        assert_eq!(window.host.focused, window.find(next), "{key} from {gone}");
+        // A press on the page forgets the place.
+        window.host.focus(window.find("Right 2"));
+        window.host.focus(None);
+        window.key("Tab");
+        let first = window.find("Left 1").or(window.find("Left 2"));
+        assert_eq!(window.host.focused, first, "{gone}");
+        window.host.focus(window.find("Right 2"));
+        window.key("space");
+        window.next();
+    }
+}
+
+/// A pinned box has the page for its parent, and its place in the tree tells where Tab goes on.
+#[test]
+fn a_pinned_control_leaves_its_place_in_the_tree_to_tab_on_wayland() {
+    let source = r#"component App:
+  state gone = false
+  action drop:
+    gone = true
+  view:
+    column gap=4:
+      button "First"
+      column padding=4 background-color="gray":
+        if !gone:
+          button "Pinned" position="fixed" left=200 top=100 width=80 press=drop
+        button "Inside"
+      button "Last"
+"#;
+    let mut window = Window::open(source, 1);
+    window.host.window_focus(true);
+    window.host.focus(window.find("Pinned"));
+    window.key("space");
+    window.next();
+    assert_eq!(window.host.focused, None);
+    window.key("Tab");
+    assert_eq!(window.host.focused, window.find("Inside"));
 }

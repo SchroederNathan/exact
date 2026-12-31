@@ -10,6 +10,7 @@ name = "exact-apple-tool"
 path = "src/main.rs"
 
 [dependencies]
+exact-forma = { path = "../../forma" }
 exact-shader-build = { path = "../../toolchain/shader" }
 exact-auth-oauth = { path = "../../auth/oauth" }
 exact-library-build = { path = "../../app-library/build" }
@@ -55,7 +56,7 @@ exact-core-route = { path = "../../engine/core-route" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-engine-origin = { path = "../../engine/origin" }
 exact-origin-state = { path = "../../engine/origin-state" }
-contract = { path = "../../contract/cli" }
+contract = { path = "../../contract/cli", features = ["exact-delivery"] }
 contract-types = { path = "../../contract/types" }
 exact-op = { path = "../../cli/op" }
 exact-session-host = { path = "../../session/host" }

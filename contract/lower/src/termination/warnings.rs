@@ -10,7 +10,7 @@ const INCOMPLETE_REMEDY: &str = " This is a fault in the analysis, not in the ap
 /// Why an edit of the app cannot limit the visits that an `outlet` draws.
 pub const OUTLET_VISITS: &str = " An `outlet` keeps every visit and takes no limit.";
 const VISITS_REMEDY: &str =
-    " If the app itself loops over `stack(nav)`, cap it, for example `stack(nav).slice(-20)`.";
+    " If the app itself loops over `stack(nav)`, cap it, for example `stack(nav).slice(-20)`. The number of pages in `routes` is no limit, because each `push` adds a visit, as when two pages open each other.";
 const BOUNDED_STATE: &str = " Or declare a bounded list type on the state slot, for example `state items: Item[256] = ...`.";
 
 /// A warning and what `exact verify` needs to list each of its causes once.
@@ -118,12 +118,15 @@ pub(super) fn format_for(
     let mut names = Names::default();
     let mut row_findings = HashSet::new();
     let mut step_findings = HashSet::new();
-    let derives: HashMap<_, _> = (estimates.iter())
-        .filter_map(|estimate| match (estimate.site, &estimate.steps) {
-            (Site::Derive(id), Bound::AtMost(n)) => Some((id, *n)),
-            _ => None,
-        })
-        .collect();
+    let mut derives = HashMap::new();
+    for estimate in &estimates {
+        if let (Site::Derive(id) | Site::Argument(_, id), Bound::AtMost(n)) =
+            (estimate.site, &estimate.steps)
+        {
+            let most = derives.entry(id).or_insert(0);
+            *most = (*n).max(*most);
+        }
+    }
     for estimate in estimates {
         visits.count(1);
         let unbounded_steps = !estimate.holds_for_all_admitted_values();
@@ -577,13 +580,6 @@ fn called(plan: &Plan, derive: DerivesId) -> String {
     }
 }
 
-/// Where the app first uses the component that takes the argument `derive`.
-fn first_use(plan: &Plan, mapped: &Sites, derive: DerivesId) -> Option<Span> {
-    let (def, _) = plan.component_prop(derive.0)?;
-    let at = (plan.component_uses.iter()).position(|u| u.def == def)?;
-    mapped.component_uses.get(at).map(|(span, _)| *span)
-}
-
 fn name(
     plan: &Plan,
     checked: Option<&Checked<'_>>,
@@ -601,11 +597,23 @@ fn name(
                         .map(|a| a.span)
                 }),
         ),
+        Site::Argument(at, id) => (
+            called(plan, id),
+            mapped.and_then(|m| {
+                let used = m.component_uses.iter().find(|u| u.1 == at).map(|u| u.0);
+                used.or_else(|| Some(m.derives.get(id.0 as usize)?.span))
+            }),
+        ),
         Site::Derive(id) => (
             called(plan, id),
             mapped
-                .and_then(|m| first_use(plan, m, id))
-                .or_else(|| mapped.and_then(|m| m.derives.get(id.0 as usize).map(|d| d.span)))
+                .and_then(|m| {
+                    let derive = m.derives.get(id.0 as usize)?;
+                    // An argument is written where the component is used.
+                    let passed = derive.name.starts_with("@argument:");
+                    let used = passed.then(|| m.instances.get(derive.instance as usize));
+                    Some(used.flatten().map_or(derive.span, |used| used.call))
+                })
                 .or_else(|| {
                     root.and_then(|r| r.derives.get(id.0 as usize))
                         .map(|d| d.span)

@@ -123,6 +123,8 @@ fn takes(tag: &str, a: &contract_syntax::Attr) -> bool {
                 | SymbolEffect
                 | SymbolPalette
                 | SymbolScale
+                | SymbolColorRenderingMode
+                | SymbolVariableValueMode
                 | SymbolVariant
         ),
     })

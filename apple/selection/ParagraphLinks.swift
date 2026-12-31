@@ -3,6 +3,7 @@ import Foundation
 // Link offsets refer to the displayed Markdown pieces, in TextKit's UTF-16 units.
 @MainActor struct ParagraphLinks: Equatable {
   let wire: String
+  var isEmpty: Bool { wire.isEmpty }
 
   // Canonically equivalent strings can encode different URL paths.
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {

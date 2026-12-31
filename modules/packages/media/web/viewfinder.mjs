@@ -90,7 +90,11 @@ class Viewfinder {
     this.setProps(props);
   }
 
-  setProps({ active, src, facingMode, 'object-fit': fit, zoom }) {
+  setProps({ active, src, facingMode, 'object-fit': fit, zoom /*rate{*/, frameRate /*}else{*//*}rate*/ }) {
+    /*rate{*/
+    const rate = Number(frameRate);
+    this.rate = Number.isFinite(rate) && rate >= 1 ? rate : undefined;
+    /*}else{*//*}rate*/
     this.active = active !== 'false' && active !== false;
     this.facing = facingMode ?? 'environment';
     this.video.style.objectFit = this.fit = fit ?? 'cover';
@@ -115,6 +119,9 @@ class Viewfinder {
     }
     this.draw();
     this.sync();
+    /*rate{*/
+    this.run?.updateRate?.();
+    /*}else{*//*}rate*/
   }
 
   discard() {
@@ -202,7 +209,12 @@ class Viewfinder {
       }
       await pressed(this.document, this.press);
       if (signal.aborted) return;
-      const stream = await navigator.mediaDevices.getUserMedia({ video: picture(this.facing) });
+      const video = picture(this.facing);
+      /*rate{*/
+      const run = this.run;
+      if (this.rate) video.frameRate = this.rate;
+      /*}else{*//*}rate*/
+      const stream = await navigator.mediaDevices.getUserMedia({ video });
       const end = () => stream.getTracks().forEach((track) => track.stop());
       if (signal.aborted) return end();
       signal.addEventListener('abort', end);
@@ -218,8 +230,36 @@ class Viewfinder {
         this.video.addEventListener('resize', done, { once: true });
         signal.addEventListener('abort', done);
       });
-      /*reports{*/
       if (signal.aborted) return;
+      /*rate{*/
+      // A change during the permission prompt belongs to this track too.
+      // Preview and recorder share one track. Finish each change before starting another.
+      let applied = video.frameRate;
+      run.pending = Promise.resolve();
+      run.updateRate = (restore = false) => {
+        if (signal.aborted || run.recording) return;
+        run.pending = run.pending.then(async () => {
+          if (signal.aborted || run.recording || (!restore && applied === this.rate)) return;
+          const next = picture(this.facing);
+          if (this.rate) next.frameRate = this.rate;
+          try {
+            await track.applyConstraints(next);
+          } catch {
+            // After a failed restore the recorder's constraints may still be active.
+            if (restore) applied = null;
+            return;
+          }
+          applied = next.frameRate;
+          /*reports{*/
+          if (!signal.aborted && !run.recording) run.report?.();
+          /*}else{*//*}reports*/
+        });
+        return run.pending;
+      };
+      await run.updateRate();
+      if (signal.aborted) return;
+      /*}else{*//*}rate*/
+      /*reports{*/
       const report = () => {
         const {width, height, frameRate, facingMode} = track.getSettings?.() ?? {};
         const {videoWidth, videoHeight} = this.video;
@@ -237,6 +277,7 @@ class Viewfinder {
           capabilities: {frameRate: complete ? range : undefined, formats: []},
         });
       };
+      this.run.report = report;
       this.video.addEventListener('resize', report, {signal});
       report();
       /*}else{*//*}reports*/

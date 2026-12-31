@@ -52,6 +52,8 @@ pub(crate) const SUBMIT_FORM_STYLE: &str = "display:contents";
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
+    /// The elements in `html` that have a key.
+    pub(crate) keyed: usize,
     pub root_mode: String,
     pub host_head: String,
     /// The script `past-page.js`, before anything that the document requests.
@@ -91,8 +93,9 @@ pub(crate) struct Page {
     pub(crate) has_inline_script: bool,
     /// The page holds a script that needs nothing from the app (`run_fixed`).
     pub(crate) fixed_script: bool,
+    pub(crate) bound_scroll: bool,
     pub(crate) press_haptic: bool,
-    pub(crate) file_symbol: bool,
+    pub(crate) file_symbol: Option<props::artwork::Retry>,
     pub(crate) command_key: bool,
     pub(crate) window_baked: bool,
     /// At least one published component or list row still needs its instance key.
@@ -149,6 +152,13 @@ impl Page {
         (self.has_inline_script, self.fixed_script) = (other, true);
     }
 
+    /// The same for a script that runs before the page's elements. It leaves the root.
+    pub(crate) fn open_with(&mut self, source: &str) {
+        let script = format!("<script>{source}document.currentScript?.remove();</script>");
+        self.html.insert_str(0, &script);
+        self.fixed_script = true;
+    }
+
     fn region_site(&mut self, site: NodesId, suffix: &str) {
         self.region_sites
             .entry(site)
@@ -160,9 +170,11 @@ impl Page {
             });
     }
 
-    pub(crate) fn retry_masks(&self) -> bool {
-        (self.inline_press || !self.activation.is_empty())
-            && (self.file_symbol || self.boot.rows.file_mask)
+    pub(crate) fn retry_masks(&self) -> Option<props::artwork::Retry> {
+        if !self.inline_press && self.activation.is_empty() {
+            return None;
+        }
+        self.file_symbol.max(self.boot.rows.file_mask)
     }
 
     pub(crate) fn shift_activation_view(&mut self, prefix: usize) {
@@ -198,6 +210,59 @@ struct Context<'a> {
     /// The key of the one page that a document without a session draws.
     top: Option<&'a str>,
     ids: props::MountedIds,
+    /// Only the finished document tells us whether startup can pause.
+    pending_offsets: Vec<(usize, Opening)>,
+}
+
+enum Opening {
+    Attributes(String),
+    Place,
+}
+
+fn place_box(live: bool) -> String {
+    // Adoption compares the request with the opening value even if the reader has moved on.
+    let remember = pick(
+        live,
+        "n._opened={scrollLeft:left&&+left,scrollTop:top&&+top};",
+    );
+    format!(
+        "const {{exactLeft:left,exactTop:top}}=n.dataset;{remember}\
+         n.scrollTo({{top,left,behavior:'instant'}})"
+    )
+}
+
+pub(crate) fn placement_script() -> String {
+    let place = crate::sanitize::escape_inline_script(&place_box(true));
+    format!(
+        "<script>{{const s=document.currentScript,n=s.previousElementSibling;s.remove();{place}}}</script>"
+    )
+}
+
+// A large document can paint while its last rows are still arriving. Place each box
+// as soon as its own children are parsed, before yielding to either startup task.
+fn place_before_pause(page: &mut Page, openings: Vec<(usize, Opening)>) {
+    if openings.is_empty() {
+        return;
+    }
+    let script = placement_script();
+    let inserts = openings.iter().map(|(at, opening)| {
+        let text = match opening {
+            Opening::Attributes(attrs) => attrs,
+            Opening::Place => &script,
+        };
+        (*at, text)
+    });
+    let extra: usize = inserts.clone().map(|(_, text)| text.len()).sum();
+    let mut html = String::with_capacity(page.html.len() + extra);
+    let mut start = 0;
+    for (at, text) in inserts {
+        html.push_str(&page.html[start..at]);
+        html.push_str(text);
+        start = at;
+    }
+    html.push_str(&page.html[start..]);
+    page.html = html;
+    page.fixed_script = true;
 }
 
 pub(crate) fn frame_region<'a>(
@@ -388,6 +453,7 @@ pub(crate) fn project_plan<'p>(
         outlet: ColdOutlet::Absent,
         top: None,
         ids: props::MountedIds::default(),
+        pending_offsets: Vec::new(),
     };
     for (index, root) in runner.roots().iter().enumerate() {
         let node = runner.view_node(*root).expect("A snapshot root exists");
@@ -423,6 +489,9 @@ pub(crate) fn project_plan<'p>(
         );
     }
     if context.census.markup_only {
+        if context.census.request_placement {
+            place_before_pause(&mut page, context.pending_offsets);
+        }
         context.ids.check(runner, context.census);
         return Ok(page);
     }
@@ -488,6 +557,7 @@ pub(crate) fn project_plan<'p>(
             }
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             crate::markup::row::finish(context.census, &mut page);
+            crate::mutation::listen_before_start(plan, &mut page);
         }
     } else if literal_mode.is_none() {
         page.activation = page
@@ -495,6 +565,10 @@ pub(crate) fn project_plan<'p>(
             .script(plan, page.cold, context.census)
             .map_err(unsupported)?
             .into();
+    }
+    // The offsets refer to the original markup, before any edits or leading scripts.
+    if page.boot.paused {
+        place_before_pause(&mut page, context.pending_offsets);
     }
     if page.activation.is_empty() {
         plan.facts.motion.drop_layout_marks(&mut page.html);
@@ -509,7 +583,7 @@ pub(crate) fn project_plan<'p>(
     if active && live {
         submit::document(plan, &mut page, context.census, runner);
     }
-    page.cold.late = page.boot.startup.is_some();
+    page.cold.late = page.boot.startup.is_some() || page.boot.paused;
     let pressed = optional(page.cold.queued, || {
         crate::control::large_presses::pressed(plan)
     });
@@ -534,6 +608,7 @@ pub(crate) fn project_plan<'p>(
     );
     // The cold doors write only scripts.
     page.has_inline_script |= page.html.len() > before;
+    crate::image_decoder::publish(plan, &mut page, context.census);
     let tail = page.html.len();
     if props::fills_slider(&plan.facts.part_rules.borrow()) {
         let fragment = context.census.fragment.as_deref();
@@ -574,12 +649,25 @@ pub(crate) fn project_plan<'p>(
     let motion = &plan.facts.motion;
     let exits = motion.publish_closing(&mut page, plan, context.census);
     motion.publish_layouts(&mut page, plan, context.census);
+    // Decide after the shared activation. Only a document showing a bound box
+    // needs its position in place before the first gesture.
+    page.boot.cold &= !page.bound_scroll;
+    let waits = context.census.split_regions || context.census.data_regions;
+    if page.bound_scroll && (!live || waits) {
+        let place = place_box(live);
+        let leave = pick(live && !page.adopts, "document.currentScript.remove();");
+        page.run_fixed(&format!(
+            "for(const n of ({root}).querySelectorAll('[data-exact-top],[data-exact-left]')){{{place}}}{leave}"
+        ));
+    }
     crate::page_scroll::publish(plan, &mut page);
     crate::scroll_start::SCRIPT.publish(plan, &mut page, context.census);
+    crate::animation_start::SCRIPT.publish(plan, &mut page, context.census);
     crate::scroll_zoom::SCRIPT.publish(plan, &mut page, context.census);
     crate::image_fade::SCRIPT.publish(plan, &mut page, context.census);
     crate::orientation_lock::SCRIPT.publish(plan, &mut page, context.census);
     crate::text_fit::SCRIPT.publish(plan, &mut page, context.census);
+    let fits = crate::view_that_fits::SCRIPT.publish(plan, &mut page, context.census);
     let swipes = crate::swipes::SCRIPT.publish(plan, &mut page, context.census);
     page.press_haptic = plan.facts.emitted_press_haptic.get();
     if page.press_haptic && context.census.embed.is_none() {
@@ -616,6 +704,7 @@ pub(crate) fn project_plan<'p>(
     }
     page.part_style = plan.facts.part_rules.borrow().iter().cloned().collect();
     page.part_style.push_if(swipes, crate::swipes::RULE);
+    page.part_style.push_if(fits, crate::view_that_fits::RULE);
     // Only the finished page tells us whether a hint can need ::after for a shortcut.
     for rule in plan.facts.materials.borrow().iter() {
         page.sides.system |= rule.contains("--exact-tint:light-dark(");

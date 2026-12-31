@@ -49,6 +49,10 @@ HTTPS `origin` URL (or literal loopback HTTP for local testing), and the
 build's `target`, `runtime_abi`, `plan_format` and `schema_version`.
 Omit credentials, query strings and fragments from the URL.
 
+A [variant](../../contract/reference/APP-JSON.md#install-a-development-build-beside-the-app)
+of the app reads `delivery.<variant>.json` instead, and its `domain` must be
+the variant's app id.
+
 - On iOS, the [Mac worker](store.md#prepare-on-a-mac) validates and
   bundles the file when it builds a native app from source. The prebuilt
   development host used by `exact build ios` refuses it. The build adds
@@ -158,14 +162,14 @@ app also refuses an update with a missing kind when it next starts, keeps
 the release that it ran before, and names the kind in its log, for example
 `node.TextInput` for a first `input`.
 
-For a Mac update, run [`exact push macos --check`](#sign-a-mac-update) against
-the shipped app. It names the features and kinds that the app lacks, and says
+For a Mac update, run [`exact push macos --against Acme.app --check`](#sign-a-mac-update)
+with the shipped app. It names the features and kinds that the app lacks, and says
 if the update needs expression code that the app lacks. The installed app also
 refuses such an update and keeps its current release.
 
-The Mac check can miss a style value that the app does not read. A Mac
-release built with the setting checks the staged plan at launch and falls
-back to the last good release on that same launch if the engine refuses it.
+The Mac check also compares the style values in the update with the readers
+in the shipped app. The app checks the downloaded plan with its own engine
+before selecting the update. A refusal keeps the running release selected.
 
 The setting adds the parts of the evaluator the app does not already use.
 These arm64 iPhone measurements isolate that cost by leaving out the box
@@ -212,6 +216,11 @@ exact keys config.json --out ../private/notes
 cp ../private/notes/delivery.json ../my-app/delivery.json
 ```
 
+For a static origin without a daily signing job, add `--signed-head` to
+`exact keys` when creating the root. This lets the origin serve the same
+signed release for up to 30 days. Creating new keys does not change the
+root trusted by installed apps.
+
 Only `delivery.json` goes into the app. It contains the signed public
 root, valid for 90 days. Keep `root.pk8` offline. Transfer the
 `release` directory privately to one signing machine and preserve its
@@ -234,10 +243,15 @@ exact sign next/manifest.json --keys ../private/notes/release \
   --sequence 2 --commit "$revision"
 ```
 
-The signer checks the exact manifest bytes, signs targets and a timestamp
-valid for up to 24 hours, verifies the result against the build and
-writes `next/update.json` beside the manifest. It refuses to overwrite a
-file. If writing fails after reserving a sequence, use a higher one.
+Both `exact sign` and `exact push macos` follow the bundled root. By default,
+the signer signs targets and a timestamp for up to 24 hours. With a
+`--signed-head` root, it signs only targets for up to 30 days. The release
+expires no later than the root.
+
+The signer checks the manifest bytes, verifies the signed result against
+the build and writes `next/update.json` beside the manifest. It refuses
+to overwrite a file. If writing fails after reserving a sequence, use a
+higher one.
 Keep the private keys and sequence file together on the signing machine.
 Stage the update to check its blobs and compatibility before publishing.
 
@@ -311,7 +325,8 @@ with `"target": "macos-arm64"` and an origin ending in `/update.json`.
 Use a separate origin directory and release keys for each native build.
 To change text and calculations later, [allow new expressions](#let-updates-use-new-expressions)
 before you ship. Keep the original `delivery.json` in the app source and
-save the shipped `.app` or its `Contents/Resources/delivery.json`.
+save the shipped `.app`. If you keep just the build records, keep
+`Contents/Resources/delivery.json` and `Contents/Resources/plan.bin` together.
 
 After editing Contract or TypeScript, run these commands from the app
 directory with a CLI built from source on a Mac. Here the shipped release
@@ -352,10 +367,37 @@ also covers expressions:
   remove an expression.
 
 The check and the installed app refuse an update that lists a feature, kind or
-expression that the shipped app's list lacks. The list does not name style
-values. With [the setting for new expressions](#let-updates-use-new-expressions),
-the installed app checks the plan before opening a window. A refusal restores
-the last good release on that launch.
+expression that the shipped app's list lacks. Keep the same expression setting
+in `app.json` as in the shipped build.
+
+`exact push macos --against` applies the style rules of `exact check macos`
+and checks which values the shipped app can read before signing.
+For values that need generated code, it verifies the shipped `plan.bin`
+against the digest in `delivery.json` and compares the two plans' style cases.
+The prepared release check with `--bootstrap`, `--recovery` and `--candidate`
+verifies the Mac manifest and files. It leaves plan decoding pending.
+
+For example, ship the following view with
+[the setting for new expressions](#let-updates-use-new-expressions).
+
+```contract
+component App:
+  state count = 1
+  view:
+    column padding-top=24:
+      text (count == 1 ? "Today" : "Away")
+```
+
+Change the condition to `count > 0 && count < 3` and the padding to
+`padding-top="env(safe-area-inset-top)"`. The check accepts both changes.
+Try `padding-top="calc(33.333% + 8px)"` instead. The shipped app lacks that
+calculation. The refusal names the element and `padding-top`. Use a value
+the app can read or ship a new executable.
+
+A Mac app built with this check also validates the downloaded plan before
+selecting it. It quarantines an incompatible revision and keeps the current
+plan and bytecode. If the same update is offered again, `exactDelivery()`
+still reports `incompatible`. Publish a correction at a higher sequence.
 
 An app with its own `font-family` lists names the digest
 of its font table, so it refuses an update with another one. The list also
@@ -471,7 +513,8 @@ Use this workflow when a release operator has supplied all of the following.
 - `next/manifest.json` contains the proposed bundle manifest. Each generation
   has its own `blobs/<sha256>` files. Mobile manifests include `evolution.json`.
   Mac manifests keep the shipped schema version and include `plan.bin`,
-  `vectors.bin` and any `app.ibc`.
+  `vectors.bin` and any `app.ibc`. For Mac style checks, run
+  [`exact push macos --against`](#sign-a-mac-update) from source.
   Linux manifests list `app.exact` alone for next launch and also include
   the build's unchanged `evolution.json` for live updates.
 

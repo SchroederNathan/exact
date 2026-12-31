@@ -33,9 +33,86 @@ fn seeded_entry_requires_a_single_local_path() {
 }
 
 #[test]
+fn only_an_app_that_opens_at_login_takes_the_argument_of_its_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.exact");
+    std::fs::write(&path, b"app").unwrap();
+    let opens = |args: &[&str]| {
+        let args = args.iter().map(OsString::from).collect();
+        match package_at::<false>(api::Provider::Plain, args, path.clone()) {
+            Ok(opened) => matches!(opened, Some((_, false, _))),
+            Err(e) => {
+                assert_eq!(e, "unexpected Linux host arguments");
+                false
+            }
+        }
+    };
+    assert!(opens(&[]));
+    assert_eq!(opens(&["--exact-login"]), cfg!(feature = "login-item"));
+    for other in ["--verify", "--dev", "--dbus", "--exact-login"] {
+        assert!(!opens(&["--exact-login", other]), "{other}");
+    }
+}
+
+#[test]
 fn seeded_the_protocol_names_context_menus_if_the_build_has_them() {
     let named = protocol(api::Provider::Commands).contains(api::CONTEXT);
     assert_eq!(named, cfg!(feature = "context-menus"));
+}
+
+/// The build looks for these parts before it copies the presenter.
+#[cfg(feature = "query-clock")]
+#[test]
+fn only_the_window_of_live_queries_names_its_requests_and_motion() {
+    for (part, linked) in [
+        (api::live::READS, cfg!(feature = "reads")),
+        (api::live::SENDS, cfg!(feature = "sends")),
+        (api::live::TRANSFERS, cfg!(feature = "transfers")),
+        (api::live::MOTION, cfg!(feature = "query-motion")),
+    ] {
+        let named = |provider| protocol(provider).contains(part);
+        assert_eq!(named(api::Provider::QueryCommands), linked, "{part}");
+        assert!(!named(api::Provider::TimedQueries), "{part}");
+    }
+}
+
+#[cfg(all(feature = "query-clock", feature = "commands"))]
+#[test]
+fn verify_refuses_live_queries_whose_requests_the_presenter_cannot_send() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    let named = r#"{"app":{"id":"org.example.team","name":"Team"}}"#;
+    std::fs::write(path("app.json"), named).unwrap();
+    std::fs::write(path(api::live::FILE), b"worker").unwrap();
+    let load = |method: &str| {
+        format!("source load() -> string:\n  url \"https://team.example/a\"\n{method}")
+    };
+    let app = |call: &str, shown: &str| {
+        format!("component App:\n  resource two = twice(1) as shape number\n{call}  view:\n    column pointerdown=go:\n      text two.toString()\n{shown}")
+    };
+    let go = "  action go:\n    preventDefault()\n";
+    let read = format!("  resource names = load() as shape string\n{go}");
+    let send = "  mutation names as shape string\n  action go:\n    send names = load()\n";
+    let picture = "      image \"https://team.example/a.png\" width=8 height=8 alt=\"A\"\n";
+    for (source, linked) in [
+        (app(go, ""), true),
+        (app(go, picture), cfg!(feature = "reads")),
+        (load("") + &app(&read, ""), cfg!(feature = "reads")),
+        (
+            load("  method \"POST\"\n") + &app(send, ""),
+            cfg!(feature = "sends"),
+        ),
+    ] {
+        std::fs::write(path("app.contract"), &source).unwrap();
+        let plan = contract::compile_path(&path("app.contract")).unwrap();
+        let mut app = api::live::describe(root.path(), &plan, false, "sample").unwrap();
+        api::live::seal(&mut app, &plan, &path(api::live::FILE)).unwrap();
+        let bytes = api::encode(&app, &plan).unwrap();
+        let provider = app.provider(&plan);
+        assert_eq!(provider, api::Provider::QueryCommands);
+        let opens = verify_queries(&bytes, &path(api::live::FILE), provider);
+        assert_eq!(opens.is_ok(), linked, "{source}{opens:?}");
+    }
 }
 
 #[test]

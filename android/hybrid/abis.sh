@@ -16,8 +16,8 @@ fi
 case "$abis" in
     arm64-v8a) ;;
     armeabi-v7a|armeabi-v7a,arm64-v8a|arm64-v8a,armeabi-v7a)
-        if [ "$installed" = 1 ] || [ -n "$play_input$export_kit" ]; then
-            echo "armeabi-v7a needs a direct APK build from source." >&2
+        if [ "$installed" = 1 ] || [ -n "$export_kit" ]; then
+            echo "armeabi-v7a needs a source build without a prebuilt host pack." >&2
             exit 2
         fi
         all_features=0 ;;
@@ -48,10 +48,6 @@ select_target() {
     select_compiler
     rustflags=$common_flags
     page_size=16384
-    if [ "$abi" = armeabi-v7a ]; then
-        page_size=4096
-        rustflags=$(printf '%s' "$common_flags" | sed 's/max-page-size=16384/max-page-size=4096/')
-    fi
     suffix=$(printf '%s' "$rust_target" | tr '-' '_')
     upper=$(printf '%s' "$suffix" | tr '[:lower:]' '[:upper:]')
     export "CARGO_TARGET_${upper}_LINKER=$clang" "CC_$suffix=$clang" "AR_$suffix=$ar_bin"

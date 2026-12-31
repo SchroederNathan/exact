@@ -50,9 +50,45 @@ impl Mount {
     }
 }
 
+#[cfg(feature = "app-sources")]
+/// A single window stores its worker inline. Several windows start workers on first use.
+pub trait Workers<T: 'static>: Default {
+    fn worker(&mut self, id: u64, start: impl FnOnce() -> T) -> &mut T;
+    fn active(&self) -> impl Iterator<Item = &T>;
+    fn retain_workers(&mut self, keep: impl FnMut(u64, &mut T) -> bool);
+}
+
+#[cfg(feature = "app-sources")]
+impl<T: 'static> Workers<T> for Option<T> {
+    fn worker(&mut self, _: u64, start: impl FnOnce() -> T) -> &mut T {
+        self.get_or_insert_with(start)
+    }
+    fn active(&self) -> impl Iterator<Item = &T> {
+        self.iter()
+    }
+    fn retain_workers(&mut self, mut keep: impl FnMut(u64, &mut T) -> bool) {
+        self.take_if(|worker| !keep(0, worker));
+    }
+}
+
+#[cfg(feature = "app-sources")]
+impl<T: 'static> Workers<T> for BTreeMap<u64, T> {
+    fn worker(&mut self, id: u64, start: impl FnOnce() -> T) -> &mut T {
+        self.entry(id).or_insert_with(start)
+    }
+    fn active(&self) -> impl Iterator<Item = &T> {
+        self.values()
+    }
+    fn retain_workers(&mut self, mut keep: impl FnMut(u64, &mut T) -> bool) {
+        self.retain(|&id, worker| keep(id, worker));
+    }
+}
+
 /// The windows an origin shows its door in: [`One`] or [`Many`].
 pub trait Shows: Windows + Sized + 'static {
     type Mounts: Default;
+    #[cfg(feature = "app-sources")]
+    type Workers<T: 'static>: Workers<T>;
     /// What names an engine's request. The engines of two windows number theirs alike.
     type Asked: PartialEq;
 
@@ -74,10 +110,11 @@ pub trait Shows: Windows + Sized + 'static {
 
     #[cfg(feature = "account-actor")]
     fn navigation_epoch<B: LeasedBackend + 'static, D: StoreDirectory + 'static>(
-        _: &AccountDoor<'static, B, D, Self>,
-    ) -> u64 {
-        0
-    }
+        door: &AccountDoor<'static, B, D, Self>,
+        id: u64,
+    ) -> u64;
+    #[cfg(feature = "account-actor")]
+    fn window(asked: &Self::Asked) -> u64;
 
     fn asked(capability: &DoorCapability) -> Self::Asked;
 
@@ -106,9 +143,16 @@ pub trait Shows: Windows + Sized + 'static {
 impl Shows for One {
     type Mounts = Mount;
     type Asked = Ticket;
+    #[cfg(feature = "app-sources")]
+    type Workers<T: 'static> = Option<T>;
+    #[cfg(feature = "account-actor")]
+    fn window(_: &Ticket) -> u64 {
+        0
+    }
     #[cfg(feature = "account-actor")]
     fn navigation_epoch<B: LeasedBackend + 'static, D: StoreDirectory + 'static>(
         door: &AccountDoor<'static, B, D>,
+        _: u64,
     ) -> u64 {
         door.engine_ref().map_or(0, AccountEngine::navigation_epoch)
     }
@@ -183,6 +227,19 @@ impl Mounts {
 impl Shows for Many {
     type Mounts = Mounts;
     type Asked = (u64, Ticket);
+    #[cfg(feature = "app-sources")]
+    type Workers<T: 'static> = BTreeMap<u64, T>;
+    #[cfg(feature = "account-actor")]
+    fn window(asked: &Self::Asked) -> u64 {
+        asked.0
+    }
+    #[cfg(feature = "account-actor")]
+    fn navigation_epoch<B: LeasedBackend + 'static, D: StoreDirectory + 'static>(
+        door: &AccountDoor<'static, B, D, Self>,
+        id: u64,
+    ) -> u64 {
+        door.window(id).map_or(0, AccountEngine::navigation_epoch)
+    }
 
     fn launch<B: LeasedBackend + 'static, D: StoreDirectory + 'static>(
         config: DoorConfig,

@@ -3,9 +3,45 @@ use super::{refusal, session_refusal, Frame, HostedWorld, Refusal, Session};
 use exact_game_session::Uploads;
 use exact_gpu_device::NoticeWake;
 use std::collections::VecDeque;
+use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::Arc;
 
-type Answer = Sender<Result<bool, String>>;
+#[derive(Default)]
+struct Status {
+    pending: AtomicUsize,
+    closed: AtomicBool,
+}
+
+const CLOSED: &str = "the world has closed; load the model into a mounted world";
+
+struct MountedReader<'a, R> {
+    closed: &'a AtomicBool,
+    reader: R,
+}
+
+impl<R: Read> Read for MountedReader<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::other(CLOSED));
+        }
+        self.reader.read(bytes)
+    }
+}
+
+// An answer follows the request from the inbox through every upload frame.
+// Dropping it also covers a full inbox and a world that closes mid-upload.
+struct Answer {
+    reply: Sender<Result<bool, String>>,
+    status: Arc<Status>,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.status.pending.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct Request {
     place: String,
@@ -19,9 +55,47 @@ struct Request {
 pub struct Models {
     send: SyncSender<Request>,
     wake: NoticeWake,
+    status: Arc<Status>,
 }
 
 impl Models {
+    /// After a silent display cancels a draw, ask again while a worker awaits a picture.
+    pub fn retry_draw(&self) {
+        if self.status.pending.load(Ordering::SeqCst) != 0 {
+            self.wake.request_draw();
+        }
+    }
+
+    /// Read a converted bundle on a worker, stopping one byte past the app's limit.
+    /// Closing the world stops the stream before the next read. The caller must
+    /// bound the time each read can block.
+    /// A failed read leaves the current model and the frame inbox untouched.
+    pub fn read_model(
+        &self,
+        place: &str,
+        reader: impl Read,
+        limit: usize,
+    ) -> Result<Receiver<Result<bool, String>>, Refusal> {
+        let mut bytes = Vec::new();
+        MountedReader {
+            closed: &self.status.closed,
+            reader,
+        }
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|why| {
+            Refusal(format!(
+                "could not read the model: {why}; reopen the file or stream and retry"
+            ))
+        })?;
+        if bytes.len() > limit {
+            return Err(Refusal(format!(
+                "the model exceeds {limit} bytes; load a smaller bundle"
+            )));
+        }
+        self.load_model(place, bytes)
+    }
+
     /// Move one converted bundle to the frame thread. The receiver gives true
     /// after encoding the picture, or the session's refusal in words.
     pub fn load_model(
@@ -42,7 +116,12 @@ impl Models {
         place: &str,
         bundle: Option<Vec<u8>>,
     ) -> Result<Receiver<Result<bool, String>>, Refusal> {
-        let (answer, receive) = mpsc::channel();
+        let (reply, receive) = mpsc::channel();
+        self.status.pending.fetch_add(1, Ordering::SeqCst);
+        let answer = Answer {
+            reply,
+            status: self.status.clone(),
+        };
         let request = Request {
             place: place.into(),
             bundle,
@@ -52,9 +131,7 @@ impl Models {
             TrySendError::Full(_) => refusal(
                 "a model request awaits the next frame; wait for its answer before sending another",
             ),
-            TrySendError::Disconnected(_) => {
-                refusal("the world has closed; load the model into a mounted world")
-            }
+            TrySendError::Disconnected(_) => refusal(CLOSED),
         })?;
         self.wake.request_draw();
         Ok(receive)
@@ -65,14 +142,27 @@ impl HostedWorld {
     /// Install the session's reserved places once, before mounting. Supply
     /// the same wake as the mount so a request can draw a resting world.
     pub fn models(&mut self, uploads: Uploads, wake: NoticeWake) -> Result<Models, Refusal> {
+        self.reserve_models(|_| Ok(uploads), wake)
+    }
+
+    /// Let the game reserve places on this world's session during mount preparation.
+    pub fn reserve_models(
+        &mut self,
+        places: impl FnOnce(&mut Session) -> Result<Uploads, exact_game_session::Refusal>,
+        wake: NoticeWake,
+    ) -> Result<Models, Refusal> {
         let hooks = self.hooks.get_or_insert_with(Default::default);
-        if hooks.models.is_some() || uploads.loading() {
-            return Err(refusal(
-                "install fresh model places once before loading a model",
-            ));
+        if hooks.models.is_some() {
+            return Err(refusal("install model places only once per world"));
+        }
+        let uploads = places(&mut self.session).map_err(session_refusal)?;
+        if uploads.loading() {
+            return Err(refusal("install fresh model places before loading a model"));
         }
         let (send, requests) = mpsc::sync_channel(1);
+        let status = Arc::default();
         hooks.models = Some(Box::new(Driver {
+            status: Arc::clone(&status),
             uploads,
             requests,
             loads: VecDeque::new(),
@@ -80,7 +170,7 @@ impl HostedWorld {
             emptied: None,
             generation: 0,
         }));
-        Ok(Models { send, wake })
+        Ok(Models { send, wake, status })
     }
 }
 
@@ -93,12 +183,19 @@ pub(super) trait ModelFrames {
 }
 
 struct Driver {
+    status: Arc<Status>,
     uploads: Uploads,
     requests: Receiver<Request>,
     loads: VecDeque<Answer>,
     loaded: Option<Answer>,
     emptied: Option<Answer>,
     generation: u32,
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.status.closed.store(true, Ordering::Release);
+    }
 }
 
 impl ModelFrames for Driver {
@@ -131,7 +228,7 @@ impl ModelFrames for Driver {
             };
             match result {
                 Err(why) => {
-                    let _ = answer.send(Err(why.into()));
+                    let _ = answer.reply.send(Err(why.into()));
                 }
                 Ok(()) if bundle.is_some() => self.loads.push_back(answer),
                 Ok(()) => self.emptied = Some(answer),
@@ -143,7 +240,7 @@ impl ModelFrames for Driver {
                 Ok(true) => self.loaded = self.loads.pop_front(),
                 Err(why) => {
                     let answer = self.loads.pop_front().expect("one answer per load");
-                    let _ = answer.send(Err(why.into()));
+                    let _ = answer.reply.send(Err(why.into()));
                 }
             }
             return true;
@@ -153,10 +250,10 @@ impl ModelFrames for Driver {
 
     fn drawn(&mut self) -> bool {
         if let Some(answer) = self.loaded.take() {
-            let _ = answer.send(Ok(true));
+            let _ = answer.reply.send(Ok(true));
         }
         if let Some(answer) = self.emptied.take() {
-            let _ = answer.send(Ok(false));
+            let _ = answer.reply.send(Ok(false));
         }
         self.uploads.loading()
     }

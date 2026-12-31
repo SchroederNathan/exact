@@ -249,6 +249,16 @@ pub(crate) fn shared_inputs<'a>(
         values::{self, PropSyntax},
     };
     use contract_types::Ty;
+    // Slot fills compile in the caller. Keep their enclosing direction in that scope.
+    if c.slot
+        && Node::walk(&c.view).any(|node| {
+            crate::components::directed_children(node, &|name| styles.get(name).copied())
+                .is_some_and(|body| Node::walk(body).any(|n| matches!(n, Node::Children { .. })))
+        })
+        && contract_analyze::declares_shortcuts(file)
+    {
+        return None;
+    }
     if text_menu_needs_caller(c, types, styles) {
         return None;
     }
@@ -287,7 +297,18 @@ pub(crate) fn shared_inputs<'a>(
     let scroller = |node: &Node| matches!(node, Node::Element { tag, .. } if crate::components_frames::is_scroller(tag));
     let scrolls = std::cell::LazyCell::new(|| Node::walk(&c.view).any(scroller));
 
+    let reads_prop = |value: &Expr| {
+        value
+            .walk()
+            .any(|e| matches!(e, Expr::Ident(id, _) if props.contains_key(id.as_str())))
+    };
     for node in Node::walk(&c.view) {
+        // Substitute literal shortcut arguments before selecting a host spelling.
+        if node.exprs().flat_map(Expr::walk).any(|e| {
+            matches!(e, Expr::Call(f, args, _) if f == "formatShortcut" && args.iter().any(reads_prop))
+        }) {
+            return None;
+        }
         // The rows of `with style` land on elements, so they pass the same check.
         let (tag, positional, attrs): (&str, &[Expr], &[Attr]) = match node {
             Node::Element {
@@ -343,7 +364,8 @@ pub(crate) fn shared_inputs<'a>(
                 &a.name
             };
             // An authored test does not start when a shared body computes `outline-style`.
-            let literal = tags::requires_authored_value(name)
+            let literal = name == "aria-keyshortcuts" && reads_prop(&a.value)
+                || tags::requires_authored_value(name)
                 || matches!(name, "a11y-merge" | "accept" | "outline-style")
                 || matches!(
                     name,

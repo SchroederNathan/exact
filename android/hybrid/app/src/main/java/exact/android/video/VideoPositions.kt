@@ -59,6 +59,8 @@ internal class VideoBinding(
     var scaleY: Float = 1f
     var rotation: Float = 0f
     var surfaceReady: Boolean = false
+    /** An opaque box of its page covers the whole video, so the canvas leaves no hole and no controls show. */
+    var covered: Boolean = false
     /** Its small window was closed, so it has no player until the person comes back. */
     var closed: Boolean = false
     /** The player has drawn a frame. */

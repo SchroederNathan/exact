@@ -218,7 +218,9 @@ mod native_projection {
     use super::compile;
     use exact_core_engine::{CoreEngine, HostInputs};
     use exact_core_plan::StyleColumn;
-    use exact_engine_api::{Answered, Engine, Event, Question, StyledPlatform, Verdict, Viewport};
+    use exact_engine_api::{
+        Answered, Deadlines, Engine, Event, Question, StyledPlatform, Verdict, Viewport,
+    };
     use exact_scene::{
         motion::{anim_flag, press_flag},
         Acknowledgement, KeyframeAnim, Metrics, PressFeedback, Snapshot,
@@ -252,6 +254,77 @@ mod native_projection {
             Ok(Answered::Node(Some(node))) => node,
             other => panic!("node with testId={id:?} not found: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_returning_exit_follows_its_condition_and_key_across_recycled_numbers() {
+        let source = r#"keyframes leave
+  to opacity=0
+
+component App
+  state step = 0
+  action next
+    step = step + 1
+  view
+    column
+      button "Next" press=next testId="next"
+      if step != 1
+        text "Tooltip" testId="tip" -exact-exit-animation="leave 2s linear both"
+      for name in (step == 0 ? ["a"] : step == 1 ? ["b"] : ["b", "a"]) key=name
+        text name testId=name -exact-exit-animation="leave 2s linear both"
+"#;
+        let open = |source| {
+            let plan = compile(source);
+            let host = HostInputs {
+                viewport: exact_engine_api::DEFAULT_VIEWPORT,
+                platform: Box::new(FixedMeasure),
+                column: StyleColumn::Web,
+            };
+            let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+            let mut scene = Snapshot::default();
+            engine.open("/").unwrap();
+            apply_next(&mut engine, &mut scene);
+            (engine, scene)
+        };
+        let (mut engine, mut scene) = open(source);
+        let next = find_by_test_id(&mut engine, "next");
+        let read = |engine: &mut CoreEngine, scene: &Snapshot, id| {
+            let node = find_by_test_id(engine, id);
+            let (_, wire) = scene.row::<KeyframeAnim>(node).unwrap();
+            let generation = scene.item(node).unwrap().node.generation;
+            let address = exact_scene::motion::decode_base64_wire(wire)
+                .unwrap()
+                .exit_address
+                .unwrap();
+            assert_eq!(
+                engine.exit_address(node, generation).as_ref(),
+                Some(&address)
+            );
+            assert_eq!(engine.exit_address(node, generation.wrapping_add(1)), None);
+            (node, address)
+        };
+        let advance = |engine: &mut CoreEngine, scene: &mut Snapshot| {
+            assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(engine, scene);
+        };
+        let tip = read(&mut engine, &scene, "tip");
+        let a = read(&mut engine, &scene, "a");
+        advance(&mut engine, &mut scene);
+        let b = read(&mut engine, &scene, "b");
+        advance(&mut engine, &mut scene);
+        let back = read(&mut engine, &scene, "tip");
+        let again = read(&mut engine, &scene, "a");
+        // Force the same number at the same declaration with a different first key.
+        let (mut other, display) = open(&source.replace(r#"["a"]"#, r#"["b"]"#));
+        let recycled = read(&mut other, &display, "b");
+        assert_eq!(a.0, recycled.0);
+        assert_ne!(a.1, recycled.1);
+        assert_eq!(b.1, recycled.1);
+        assert_ne!(tip.0, back.0);
+        assert_ne!(tip.1, a.1);
+        assert_eq!(back.1, tip.1);
+        assert_eq!(again.1, a.1);
     }
 
     #[cfg(exact_host_appkit)]
@@ -718,6 +791,76 @@ component App:
         assert_eq!(source.name, card.consumer);
         assert_eq!(source.name, child.consumer);
         assert_eq!((card.percent_mask, child.percent_mask), (75, 111));
+    }
+
+    #[test]
+    fn a_start_time_reaches_the_host_and_leaves_the_session_idle() {
+        // Later than 2^32 ms, where the row wraps and an f32 would lose half a second. The row
+        // takes the nearest millisecond.
+        let plan = compile(
+            r#"type Note = { at: number }
+keyframes pass:
+  from translate="200px 0px"
+  to translate="-200px 0px"
+component App:
+  state start: number? = none
+  state notes = [Note(at=1000), Note(at=60000)]
+  action play:
+    start = some(4294968295.6)
+  action before:
+    start = some(-0.6)
+  action stop:
+    start = none
+  view:
+    column:
+      button "Play" press=play testId="play"
+      button "Before" press=before testId="before"
+      button "Stop" press=stop testId="stop"
+      box testId="fixed" animation="pass 2s linear both" -exact-animation-start-time=16777217
+      box testId="still" -exact-animation-start-time=start
+      for note in notes key=note.at:
+        box testId=`note-${note.at}` animation="pass 2s linear both" -exact-animation-start-time=(start == none ? none : some((start ?? 0) + note.at - 1000))
+"#,
+        );
+        let admission = exact_core_link::admit_ios(&plan, false).unwrap();
+        assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+        let host = HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Ios,
+        };
+        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+        let mut snapshot = Snapshot::default();
+        engine.open("/").unwrap();
+        apply_next(&mut engine, &mut snapshot);
+        let boxes = ["fixed", "note-1000", "note-60000"].map(|id| find_by_test_id(&mut engine, id));
+        let still = find_by_test_id(&mut engine, "still");
+        let timed = anim_flag::HAS_ENTER | anim_flag::HAS_START;
+        let at = |start| (timed, start);
+        let unset = (anim_flag::HAS_ENTER, 0);
+        for (press, notes) in [
+            (None, [unset; 2]),
+            (Some("play"), [at(1000), at(60_000)]),
+            (Some("before"), [at(u32::MAX), at(58_999)]),
+            (Some("stop"), [unset; 2]),
+        ] {
+            if let Some(press) = press {
+                let node = find_by_test_id(&mut engine, press);
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut snapshot);
+            }
+            let rows = boxes.map(|node| {
+                let (row, _) = snapshot.row::<KeyframeAnim>(node).unwrap();
+                (row.flags, row.start)
+            });
+            assert_eq!(rows, [at(16_777_217), notes[0], notes[1]], "{press:?}");
+            // A start without an animation asks the host for nothing.
+            assert!(snapshot.row::<KeyframeAnim>(still).is_none());
+            // The host moves the notes, so the session arms no turn for them.
+            assert!(engine.armed_deadline().is_none(), "{press:?}");
+            assert!(engine.take_revision().unwrap().is_none(), "{press:?}");
+        }
     }
 
     #[test]

@@ -82,8 +82,10 @@ fn builds_its_archive_with_the_device_recipe(row: &str, cache: &str, name: &str)
         let mut unit = declared_unit.clone();
         let mut resources = layout.jobs[i].exclusive.clone();
         if !reserved {
-            unit.exclusive.retain(|r| r != cache);
-            resources.retain(|r| r != cache);
+            // The row's own app builds under `build:apple-session`, which also admits the recipe.
+            let kept = |r: &String| r != cache && r != "build:apple-session";
+            unit.exclusive.retain(kept);
+            resources.retain(kept);
         }
         let declared = unit.builds.is_some() && !artifacts::undeclared(&unit);
         let mut guard = Guard::new(root, repo.cache.path(), declared, 1).unwrap();

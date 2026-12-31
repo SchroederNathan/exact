@@ -16,7 +16,7 @@ component App:
     at = `${e.url} "${e.title}" back ${e.canGoBack} forward ${e.canGoForward} loading ${e.loading}`
     problem = `${e.error}: ${e.message}, back ${e.canGoBack}`
   action follows(e: FrameNavigation):
-    link = `${e.destination} from ${e.url}`
+    link = `${e.navigationType}${e.destination} from ${e.url}`
     links = links + 1
     next = next || e.destination == "https://pages.test/leave"
   action second:

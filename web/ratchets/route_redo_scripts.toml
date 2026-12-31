@@ -189,7 +189,7 @@
 "member-ordinary-panels-release" = [621, 12410]
 "member-owned-version-64-release" = [268, 10531]
 "member-owned-version-8-release" = [268, 9156]
-"member-replace-release" = [268, 8202]
+"member-replace-release" = [268, 8245] # Earlier focus on return adds 13 bytes, and the press and tab repairs 19. Ten more for the variation of Brotli.
 # These documents name their modules. A name is a digest, so the test measures them with fixed names:
 # the size of an import map depends on the number of its modules alone, and its limit is exact. The
 # other scripts have at most 16 B for the change of their compression when text around them changes.
@@ -199,7 +199,10 @@
 "member-request-release" = [551, 238]
 "member-retire-resource-release" = [636, 12264] # The script checks arguments in bytecode order and settles cancelled edits.
 # A page whose leaving elements can hold a draft removes them after the last write (+37 bytes).
-"member-retire-window-release" = [294, 267, 14144] # The script checks arguments in bytecode order and settles cancelled edits.
+# A list keeps every row in its map until a write is done, so a refused one can be undone (+6 bytes).
+# A row that moves stays in the page, with its frame, popover and scroll position (+7 bytes).
+# Ordered viewport rows skip sibling placement (+56 bytes).
+"member-retire-window-release" = [294, 267, 14226] # The script checks arguments in bytecode order and settles cancelled edits.
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-routed-count-release" = [639, 13280]
 "member-routed-release" = [638, 13165] # The script checks arguments in bytecode order and settles cancelled edits.
@@ -218,8 +221,11 @@
 "member-shared-scroller-release" = [638, 14279] # The script checks arguments in bytecode order and settles cancelled edits.
 # The queue adds 167 bytes to the route script.
 # A page whose leaving elements can hold a draft removes them after the last write (+187 bytes).
-"member-shared-window-release" = [294, 638, 15388] # The script checks arguments in bytecode order and settles cancelled edits.
-"member-window-release" = [294, 267, 13763] # The script checks arguments in bytecode order and settles cancelled edits.
+# Ordered viewport rows skip sibling placement (+1 byte).
+"member-shared-window-release" = [294, 638, 15389] # The script checks arguments in bytecode order and settles cancelled edits.
+# A row that moves stays in the page, with its frame, popover and scroll position (+18 bytes).
+# Ordered viewport rows skip sibling placement (+21 bytes).
+"member-window-release" = [294, 267, 13812] # The script checks arguments in bytecode order and settles cancelled edits.
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "members-release" = [632, 11853]
 # Notes shares the data split's modules (LLP 1191 D2.3): each document keeps its import map and

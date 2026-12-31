@@ -4,7 +4,9 @@ use super::*;
 impl SolverRegistry {
     #[inline]
     pub(crate) fn is_default(&self) -> bool {
-        self.configured.is_none() || self.configured_active.as_ref().is_some_and(|a| !a())
+        self.configured.is_none()
+            || self.beside_fast_paths
+            || self.configured_active.as_ref().is_some_and(|a| !a())
     }
     #[inline]
     pub(crate) fn has_leaf_factory(&self) -> bool {
@@ -22,6 +24,7 @@ impl SolverRegistry {
             balance: |_, _| Err(LayoutRefusal::UnlinkedSolver("balance")),
             configured: None,
             configured_active: None,
+            beside_fast_paths: false,
             leaf: None,
         }
     }
@@ -32,6 +35,19 @@ impl SolverRegistry {
     ) -> Self {
         self.configured = Some(Box::new(factory));
         self
+    }
+
+    /// As [`Self::with_configured_factory`], for frames that answer as the built-in ones do where
+    /// the fast paths take a box. A job then runs the fast paths and asks these frames for the
+    /// boxes that they leave.
+    pub fn with_factory_beside_fast_paths(
+        self,
+        factory: impl Fn(&Question) -> Option<Result<Box<dyn SolverFrame>, LayoutRefusal>> + 'static,
+    ) -> Self {
+        Self {
+            beside_fast_paths: true,
+            ..self.with_configured_factory(factory)
+        }
     }
 
     pub fn register_measured_leaves(&mut self) {

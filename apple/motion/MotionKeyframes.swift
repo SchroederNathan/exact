@@ -587,6 +587,7 @@ extension MotionHost: AppleKeyframeTracks {
     let mask = Self.channelMask(of: spec)
     guard mask != 0 || !spec.transforms.isEmpty else { return .none }
     let rev = spec.direction == 1 || spec.direction == 3
+    let delayed = effectiveDelay > 0
     var addedKeys: [String] = []
     let mediaNow = effectiveDelay != 0 ? CACurrentMediaTime() : 0
     let now0 =
@@ -615,19 +616,20 @@ extension MotionHost: AppleKeyframeTracks {
     }
 
     if let tr = listTrack(
-      spec, { makeTransform(for: MotionPose(list: $0), restTransform: basis.transform) })
+      spec, delayed: delayed,
+      { makeTransform(for: MotionPose(list: $0), restTransform: basis.transform) })
     {
       attach("transform", times: tr.times, values: tr.values, timings: tr.timings)
     }
     if mask & MotionWire.propOpacity != 0,
       let tr = buildTrack(
-        spec: spec, reverse: rev, resting: Float(basis.alpha), extract: \.opacity)
+        spec: spec, reverse: rev, delayed: delayed, resting: Float(basis.alpha), extract: \.opacity)
     {
       attach("opacity", times: tr.times, values: tr.values, timings: tr.timings)
     }
     if mask & MotionWire.propTranslate != 0,
       let tr = buildTrack(
-        spec: spec, reverse: rev, resting: basis.transform.offset,
+        spec: spec, reverse: rev, delayed: delayed, resting: basis.transform.offset,
         extract: { $0.translation(in: basis.size) }, lerp: mix)
     {
       let animX = tr.values.contains { $0.x != basis.transform.offset.x }
@@ -645,14 +647,15 @@ extension MotionHost: AppleKeyframeTracks {
     }
     if mask & MotionWire.propRotate != 0,
       let tr = buildTrack(
-        spec: spec, reverse: rev, resting: basis.transform.zDegrees * .pi / 180,
+        spec: spec, reverse: rev, delayed: delayed, resting: basis.transform.zDegrees * .pi / 180,
         extract: { $0.rotate.map { CGFloat($0) * .pi / 180 } })
     {
       attach("transform.rotation.z", times: tr.times, values: tr.values, timings: tr.timings)
     }
     if mask & MotionWire.propScale != 0,
       let tr = buildTrack(
-        spec: spec, reverse: rev, resting: basis.transform.scale, extract: \.factors, lerp: mix)
+        spec: spec, reverse: rev, delayed: delayed, resting: basis.transform.scale,
+        extract: \.factors, lerp: mix)
     {
       for (path, values) in Self.scaleTracks(tr.values) {
         attach(path, times: tr.times, values: values, timings: tr.timings)
@@ -660,7 +663,7 @@ extension MotionHost: AppleKeyframeTracks {
     }
     if mask & MotionWire.propBackground != 0,
       let tr = buildTrack(
-        spec: spec, reverse: rev,
+        spec: spec, reverse: rev, delayed: delayed,
         resting: (isDark ? basis.background?.1 : basis.background?.0) ?? 0,
         extract: { $0.background.map { isDark ? $0.1 : $0.0 } }, lerp: Self.lerpPackedRGBA)
     {

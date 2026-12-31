@@ -96,6 +96,7 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         "httpCoordinator.dispatch(",
         "preloadCache.take(r.method, r.url, r.headers, r.body)",
         "preload = preloaded",
+        "writes = r.writes",
     ] {
         assert!(
             owner.contains(needle),
@@ -145,7 +146,7 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         .find("active.put(id, slot)")
         .expect("HttpTransport.kt must publish ActiveEntry before execute");
     let exec_pos = transport
-        .find("backend().executeWithin(limitMs, method, url, headers, body, maxBytes, priority, withdrawn)")
+        .find("backend().executeWithin(limitMs, method, url, headers, body, writes, maxBytes, priority, withdrawn)")
         .expect("HttpTransport.kt must call its backend with the source's limit");
     assert!(
         put_pos < exec_pos,
@@ -210,4 +211,81 @@ component App:
     let rows = exact_loader::exls::decode(&rows, Some(&plan), false).unwrap();
     let limits: Vec<_> = rows.pre_url_rows.iter().map(|r| r.limit).collect();
     assert_eq!(limits, [60_000, 0]);
+}
+
+/// The host may repeat a read whose connection closed, also one that is a POST. It must not
+/// repeat a write.
+#[test]
+fn a_request_of_a_mutation_is_a_write_unless_it_is_a_get() {
+    let plan = contract::compile(
+        r#"type Word = { word: string }
+
+source search(q: string) -> Word:
+  url "https://words.example/search"
+  method "POST"
+  body json
+
+source buy(q: string) -> Word:
+  url "https://words.example/buy"
+  method "POST"
+  body json
+
+source clear() -> Word:
+  url "https://words.example/clear"
+  method "DELETE"
+
+source visit() -> Word:
+  url "https://words.example/visit"
+
+component App:
+  resource found = search("a") as shape Word else empty()
+  mutation bought as shape Word
+  mutation cleared as shape Word
+  mutation visited as shape Word
+  action go:
+    send bought = buy("a")
+    send cleared = clear()
+    send visited = visit()
+  view:
+    column:
+      text found.word
+      button press=go:
+        text "Go"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let viewport = Viewport {
+        width: 390.0,
+        height: 844.0,
+        font: 16.0,
+    };
+    let insets = SafeAreaInsets::default();
+    let mut session = Session::boot(&plan, 1, viewport, insets, FixedMeasure).unwrap();
+    let mut sent = session.take_http_requests();
+    session.take_and_acknowledge_delta().unwrap();
+    let scene = session.snapshot();
+    let label = |id| scene.row::<exact_scene::Text>(id).map(|(_, text)| text);
+    let (button, generation) = scene
+        .all_reading_order()
+        .into_iter()
+        .filter_map(|id| Some((id, scene.item(id)?)))
+        .find(|(_, item)| {
+            let mut texts = item.children.iter().filter_map(|&child| label(child));
+            texts.any(|text| text == "Go")
+        })
+        .map(|(id, item)| (id, item.node.generation))
+        .unwrap();
+    assert!(session.press(scene.header.revision, button, generation, 16));
+    sent.extend(session.take_http_requests());
+    let writes: Vec<_> = sent.iter().map(|r| (r.url.as_str(), r.write)).collect();
+    assert_eq!(
+        writes,
+        [
+            ("https://words.example/search", false),
+            ("https://words.example/buy", true),
+            ("https://words.example/clear", true),
+            ("https://words.example/visit", false),
+        ]
+    );
 }

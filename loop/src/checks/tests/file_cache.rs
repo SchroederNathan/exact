@@ -55,7 +55,6 @@ fn expected_report(size: usize) -> CheckReport {
             category: "unrecognized-nul".into(),
             command: "scripts/gate check".into(),
             fix: None,
-            append: None,
         })
         .collect();
     let binary = (1..size).step_by(40).count();
@@ -66,6 +65,7 @@ fn expected_report(size: usize) -> CheckReport {
         exemptions: Vec::new(),
         passed: false,
         wall_ms: 0,
+        left_to_main: vec![],
         unchecked: ["people", "frameworks", "private-references", "private-design"]
             .map(str::to_string)
             .into(),

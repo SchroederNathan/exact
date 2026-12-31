@@ -187,6 +187,12 @@ fn bridge_classes(
         ),
         ("KeyframesStubKt", false, &[]),
         (
+            "AnimationStartKt",
+            exact_core_link::plan_uses_animation_start(plan),
+            &[],
+        ),
+        ("AnimationStartStubKt", false, &[]),
+        (
             "ListNative",
             exact_core_link::plan_uses_box_lists(plan)
                 && exact_core_plan::presentation::uses_list_transition(plan),
@@ -232,6 +238,7 @@ fn bridge_classes(
             exact_core_link::plan_uses_markdown_field(plan),
             &["style", "format"],
         ),
+        ("FieldToolbarStubKt", false, &[]),
         ("MarkdownFieldStubKt", false, &[]),
         ("PageNative", page, &["set"]),
         ("ExactPageStubKt", false, &[]),
@@ -309,7 +316,7 @@ fn bridge_classes(
         ("ShareKt", share_required(plan), &[]),
         ("ShareStubKt", false, &[]),
         ("SharePicturesStubKt", false, &[]),
-        ("ShowFileKt", show_file_required(plan), &[]),
+        ("ShowFileKt", crate::lends_files(plan), &[]),
         ("ShowFileStubKt", false, &[]),
         ("LaunchQueueStubKt", false, &[]),
     ];
@@ -352,7 +359,7 @@ pub(crate) fn bridges(
     for (class, needed) in [
         (class, html || png),
         (sharing::CLASS, sharing::used(plan)),
-        (sharing::SHOWN_CLASS, show_file_required(plan)),
+        (sharing::SHOWN_CLASS, crate::lends_files(plan)),
     ] {
         if dex.contains(class) != needed {
             return Err(format!("{} DEX class {class}", fix(needed)));

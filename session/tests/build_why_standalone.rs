@@ -102,8 +102,13 @@ fn standalone_build_why_holds_and_refuses_bad_records() {
         assert_eq!(build["steps"][0]["status"], "rebuilt");
         let first_key = build["key"].as_str().unwrap();
         assert_eq!(first_key.len(), 64);
-        let relative = support::exact(&scratch.0, &["why", "./first"]).unwrap();
+        let relative = support::exact(&app, &["why", "../first"]).unwrap();
         assert_eq!(relative["result"]["why"]["build"], *build);
+        let outside = support::exact(&scratch.0, &["why", "./first"]).unwrap();
+        assert_eq!(
+            outside["findings"][0]["message"],
+            "No build record is beside the output. Run this command in the folder of the app that built it"
+        );
 
         fs::write(app.join("app.contract"), AFTER).unwrap();
         let second = scratch.0.join("second");
@@ -136,7 +141,7 @@ fn standalone_build_why_holds_and_refuses_bad_records() {
             "the edit reached no artifact"
         );
 
-        let sidecar = fs::read_dir(scratch.0.join(".exact/web-builds"))
+        let sidecar = fs::read_dir(app.join(".exact/web-builds"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| {
@@ -150,7 +155,7 @@ fn standalone_build_why_holds_and_refuses_bad_records() {
                         .unwrap()
                         .ends_with("second")
             })
-            .expect("the sibling receipt addresses the accepted output");
+            .expect("a receipt in the app addresses the accepted output");
         let bytes = fs::read(&sidecar).unwrap();
         for (name, bytes) in
             std::iter::once(("the record".into(), bytes.clone())).chain(snapshot(&second))
@@ -190,12 +195,11 @@ fn standalone_build_why_holds_and_refuses_bad_records() {
         fs::write(&sidecar, &bytes[..bytes.len() / 2]).unwrap();
         refuse(&app, "The build record is truncated or invalid");
         fs::remove_file(&sidecar).unwrap();
-        refuse(
-            &app,
-            "The output has no build record, or files were added or removed since the build",
-        );
+        let missing =
+            "The output has no build record, or files were added or removed since the build";
+        refuse(&app, missing);
         fs::write(&sidecar, &bytes).unwrap();
-        refuse(&foreign, "The build record belongs to a different app");
+        refuse(&foreign, missing);
 
         let blocked = scratch.0.join("blocked");
         std::os::unix::fs::symlink("absent", &blocked).unwrap();
@@ -250,9 +254,8 @@ fn a_rebuild_replaces_only_what_the_last_build_wrote() {
             let hidden = |path: &PathBuf| path.file_name().unwrap().as_encoded_bytes()[0] == b'.';
             paths.filter(hidden).collect::<Vec<_>>()
         };
-        let kept = scratch.0.join(".exact");
-        assert_eq!(hidden(&scratch.0), [kept.clone()], "a build left files");
-        let mut records = hidden(&kept.join("web-builds"));
+        assert!(hidden(&scratch.0).is_empty(), "a build left files");
+        let mut records = hidden(&app.join(".exact/web-builds"));
         records.retain(|path| !path.ends_with(".gitignore"));
         let [record] = &records[..] else {
             panic!("a replaced build left its record: {records:?}");
@@ -269,9 +272,16 @@ fn a_rebuild_replaces_only_what_the_last_build_wrote() {
     fs::write(records(), serde_json::to_vec(&record).unwrap()).unwrap();
     assert!(bake(&app, &out, &[]).status.success());
     // Earlier ones also wrote the record beside the output. A rebuild removes it.
-    let record = records();
-    fs::rename(&record, scratch.0.join(record.file_name().unwrap())).unwrap();
-    assert!(bake(&app, &out, &[]).status.success());
+    let beside = scratch.0.join(".exact/web-builds");
+    for folder in [&scratch.0, &beside] {
+        let record = records();
+        fs::create_dir_all(folder).unwrap();
+        let old = folder.join(record.file_name().unwrap());
+        fs::rename(&record, &old).unwrap();
+        assert!(bake(&app, &out, &[]).status.success());
+        assert!(!old.exists(), "the old record stayed");
+    }
+    fs::remove_dir_all(scratch.0.join(".exact")).unwrap();
     records();
 
     let refuse = |app: &Path, out: &Path, reason: &str| {
@@ -287,7 +297,7 @@ fn a_rebuild_replaces_only_what_the_last_build_wrote() {
         assert!(message.contains(reason), "{message}");
         assert_eq!(snapshot(&scratch.0), before, "refused bake wrote files");
     };
-    refuse(&other, &out, "different app");
+    refuse(&other, &out, "this app has no record of building it");
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&out, &link).unwrap();
     refuse(&app, &link, "symbolic link");
@@ -311,7 +321,48 @@ fn a_rebuild_replaces_only_what_the_last_build_wrote() {
     let unrelated = scratch.0.join("unrelated");
     fs::create_dir(&unrelated).unwrap();
     fs::write(unrelated.join("notes.txt"), "mine").unwrap();
-    refuse(&app, &unrelated, "holds notes.txt but has no record");
+    refuse(
+        &app,
+        &unrelated,
+        "holds notes.txt but this app has no record",
+    );
+}
+
+#[test]
+fn a_build_leaves_only_the_site_in_the_folder_it_is_delivered_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = support::Scratch::new("deliver");
+    let app = scratch.0.join("app");
+    fixture(&app);
+    let deliver = scratch.0.join("deliver");
+    let names = || {
+        let entries = fs::read_dir(&deliver).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    fs::create_dir(&deliver).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App\n  view\n    txt \"\"\n",
+    )
+    .unwrap();
+    assert!(!bake(&app, &deliver.join("web"), &[]).status.success());
+    assert_eq!(names(), [""; 0], "after a build that fails");
+    fs::write(app.join("app.contract"), BEFORE).unwrap();
+    for _ in 0..2 {
+        let built = bake(&app, &deliver.join("web"), &[]);
+        assert!(built.status.success(), "{built:?}");
+        assert_eq!(names(), ["web"]);
+    }
+    // An app that cannot be written to still builds, with its record beside the site.
+    fs::remove_dir_all(app.join(".exact")).unwrap();
+    let mode = |mode| fs::set_permissions(&app, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let built = [0, 1].map(|_| bake(&app, &deliver.join("locked"), &[]));
+    mode(0o755);
+    assert!(built.iter().all(|b| b.status.success()), "{built:?}");
+    assert_eq!(names(), [".exact", "locked", "web"]);
 }
 
 #[test]

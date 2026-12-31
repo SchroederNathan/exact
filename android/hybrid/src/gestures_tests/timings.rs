@@ -283,3 +283,66 @@ fn a_fixed_none_shows_a_write_at_once_and_an_omitted_timing_springs() {
     assert_eq!((fixed.0[0], fixed.1), (80., false));
     assert_eq!((omitted.0[0], omitted.1), (0., true));
 }
+
+#[test]
+fn drawer_slide_and_hide_end_on_the_same_frame() {
+    use Property::Visibility;
+    for css in [
+        "translate 600ms linear, visibility 0s linear 600ms",
+        "translate 600ms linear, visibility 600ms linear",
+        "all 600ms linear",
+    ] {
+        let list = Transitions::parse(css).unwrap();
+        for reverse in [false, true] {
+            let mut session = HybridGestureSession::new(8.);
+            let set = |s: &mut HybridGestureSession, open: bool, now| {
+                let x = if open { 0. } else { 100. };
+                for (property, value) in [(Translate, x), (Visibility, f64::from(open))] {
+                    let timing = list.matching(property).unwrap().native().unwrap();
+                    assert!(s.set_style(
+                        4,
+                        property,
+                        [value, 0., 0., 0.],
+                        BOX,
+                        timing.curve as i32,
+                        timing.duration.into(),
+                        timing.delay.into(),
+                        [0.; 4],
+                        now,
+                    ));
+                }
+            };
+            set(&mut session, true, 0.);
+            set(&mut session, false, 0.);
+            let middle = session.sample_transform(4, 0.3).0[0];
+            assert!((middle - 50.).abs() < 1e-5);
+            if reverse {
+                set(&mut session, true, 0.3);
+                assert_eq!(session.sample_transform(4, 0.3).0[0], middle);
+            }
+            for time in [0.599, 0.6] {
+                let (pose, active) = session.sample_transform(4, time);
+                let visible = session.engine.value(4, Visibility).unwrap().x > 0.;
+                assert_eq!(visible, reverse || time < 0.6, "{css} at {time}");
+                if time == 0.6 {
+                    assert_eq!(pose[0], if reverse { 0. } else { 100. });
+                    assert!(!active);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn canvas_timings_keep_fractional_milliseconds_and_negative_delays() {
+    let duration = f64::from(0.60025_f32);
+    let row = android_transition(
+        TransitionProperty::All,
+        0,
+        duration,
+        f64::from(-0.1_f32),
+        [0.; 4],
+    )
+    .unwrap();
+    assert_eq!((row.duration, row.delay), (duration, -0.1));
+}

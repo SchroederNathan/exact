@@ -5,6 +5,8 @@ hourly_seconds = 90.0
 gate = false
 daily = true
 platform = "macos"
+# The tests compile against the Android libraries that a Gradle build has left in its cache.
+requires = ["test -d \"${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/files-2.1/androidx.work/work-runtime\""]
 
 package = "exact-module-registry"
 

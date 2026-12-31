@@ -213,12 +213,14 @@ fn hatch_with_select_uses_production_selector_and_non_standalone_products_agree_
         ((false, false, false), true), // world
     ] {
         let mut blocked = Selected::of(&BuildAction::Link);
+        let mut manifest = serde_json::Value::Null;
         if worlds {
             blocked.set_worlds(true);
+            manifest = serde_json::json!({"worlds": {"world": "exact-game-vector-swarm"}});
         }
         assert!(
             blocked
-                .select_plan_providers(&plan, &serde_json::Value::Null, app, flags)
+                .select_plan_providers(&plan, &manifest, app, flags)
                 .is_err(),
             "non-standalone flags {flags:?} worlds={worlds} must refuse provided hatches"
         );

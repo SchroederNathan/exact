@@ -274,6 +274,25 @@ mod modal_blur {
     }
 
     #[test]
+    fn escape_is_no_press_and_can_use_an_earlier_one() {
+        for pressed in [false, true] {
+            let mut host = open(r#"showPicker("files")"#);
+            if pressed {
+                host.apply(&Op::Press("prime"));
+                assert_eq!(settled(&mut host), [Blur]);
+            }
+            let query = host.engine.command_targets()["query"].slot;
+            let escape = ("Escape".to_owned(), exact_plan::Value::NONE);
+            let heard = exact_plan::EventKind::Key;
+            let verdict = host
+                .engine
+                .deliver_key(query, heard, escape, &mut Vec::new());
+            assert_eq!(verdict, Verdict::Accepted);
+            assert_eq!(settled(&mut host).len(), usize::from(pressed));
+        }
+    }
+
+    #[test]
     fn only_an_eligible_picker_spends_the_activation() {
         for (button, first) in [("open", "missing"), ("open", "locked"), ("prime", "clock")] {
             let mut host = open(&format!(
@@ -320,6 +339,8 @@ component App:
     send result = fetch()
   action pick:
     {action}
+  action typed(key: string):
+    {action}
   action prime:
     blur()
   task later mount:
@@ -329,7 +350,7 @@ component App:
       button "Prime" testId="prime" press=prime
       input id="locked" type="file" disabled=true aria-label="Locked"
       input id="files" type="file" display="none" aria-label="Documents" testId="files"
-      input id="query" aria-label="Query" testId="query"
+      input id="query" keydown=typed aria-label="Query" testId="query"
       input type="time" id="clock" testId="clock" aria-label="Time"
       button "Open" testId="open" press=pick
       button "Load" testId="load" press=load
@@ -964,4 +985,25 @@ fn share_template_has_its_own_layout_inside_a_hidden_box_or_scroll() {
             assert!(extent.height <= 100. && extent.width <= 240., "{extent:?}");
         }
     }
+}
+
+#[test]
+fn caret_affinity_checks_offsets_before_conversion() {
+    let range = |a, b| {
+        let args = [
+            Value::str("note"),
+            Value::Number(a),
+            Value::Number(b),
+            Value::NONE,
+            Value::str("upstream"),
+        ];
+        assert!(EditorCommand::read("setSelectionRange", &args).is_none());
+        element_command("setSelectionRange", &args, &[])
+    };
+    assert!(range(1.2, 1.8).is_none());
+    let Some(TextRange(_, caret)) = range(-1., -1.) else {
+        panic!()
+    };
+    let expected = if cfg!(exact_host_appkit) { u32::MAX } else { 0 };
+    assert_eq!(caret.offsets, [expected; 2]);
 }

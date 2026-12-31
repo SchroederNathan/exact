@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::commit::{GestureCommit, GestureCommitKind, ReorderDropCommit};
 use super::program::{GestureProgramEvent, HapticCue, HapticKind};
-use super::types::PointerPhase;
+use super::types::{PointerPhase, PointerSample};
 use crate::{
     Change, Engine, Property, SpringConfig, TimingFunction, Transition, TransitionProperty,
     Transitions, Value,
@@ -244,6 +244,17 @@ pub struct ReorderHandleDesc {
     pub list_node: u64,
     /// Whether the handle (or an ancestor) is currently disabled.
     pub disabled: bool,
+}
+
+/// How the host wants an armed grip to respond to this sample.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GripActivation {
+    /// Lift when the contact crosses the drag threshold.
+    Drag,
+    /// Leave the pan to the platform once it crosses the same threshold.
+    Scroll,
+    /// The contact stayed on the grip for the platform's hold interval.
+    Held,
 }
 
 /// High-level lifecycle phase of [`ReorderSession`].
@@ -816,6 +827,34 @@ impl ReorderSession {
         engine: &mut Engine,
         copy: bool,
     ) -> (bool, Vec<GestureProgramEvent>) {
+        self.step_contact(
+            PointerSample::new(pointer_id, phase, root_x, root_y, time_s),
+            hit_chain,
+            platform_slop,
+            engine,
+            GripActivation::Drag,
+            copy,
+        )
+    }
+
+    /// Activation applies only while armed. Once lifted, the row follows the owning contact.
+    pub fn step_contact(
+        &mut self,
+        sample: PointerSample,
+        hit_chain: &[u64],
+        platform_slop: f64,
+        engine: &mut Engine,
+        activation: GripActivation,
+        copy: bool,
+    ) -> (bool, Vec<GestureProgramEvent>) {
+        let PointerSample {
+            pointer_id,
+            phase,
+            x: root_x,
+            y: root_y,
+            time_s,
+            ..
+        } = sample;
         if !root_x.is_finite() || !root_y.is_finite() || !time_s.is_finite() {
             return (false, Vec::new());
         }
@@ -885,25 +924,23 @@ impl ReorderSession {
                     let dx = root_x - armed.grab[0];
                     let dy = root_y - armed.grab[1];
                     let tiles = tiles::grid(&self.lists, armed.origin_list_node).is_some();
-                    let activate = if armed.group.is_some() || tiles {
-                        dx.hypot(dy) >= slop
-                    } else {
-                        // Yield the grip to a cross-axis swipe.
-                        if dx.abs() >= slop && dx.abs() > dy.abs() {
+                    let free = armed.group.is_some() || tiles;
+                    if activation != GripActivation::Held {
+                        let travel = if free {
+                            dx.hypot(dy)
+                        } else {
+                            dx.abs().max(dy.abs())
+                        };
+                        if travel < slop {
+                            return (false, out);
+                        }
+                        if activation == GripActivation::Scroll || (!free && dx.abs() > dy.abs()) {
                             self.armed = None;
                             return (false, out);
                         }
-                        dy.abs() >= slop && dy.abs() >= dx.abs()
-                    };
-                    if !activate {
-                        return (false, out);
                     }
                     let armed = self.armed.take().unwrap();
-                    let init_dx = if armed.group.is_some() || tiles {
-                        dx
-                    } else {
-                        0.0
-                    };
+                    let init_dx = if free { dx } else { 0.0 };
                     let before_drop =
                         self.lists[&armed.origin_list_node].neighbors(&armed.origin_key, None);
                     let mut samples = [(0.0, 0.0, 0.0); 7];

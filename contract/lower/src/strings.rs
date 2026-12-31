@@ -132,7 +132,7 @@ impl<'a> Lowerer<'a> {
         Ok((crate::plurals::Selector { value, size, text }, bound))
     }
 
-    fn locale_slot(&mut self) -> Result<exact_plan::SlotsId, LowerError> {
+    pub(super) fn locale_slot(&mut self) -> Result<exact_plan::SlotsId, LowerError> {
         if let Some(slot) = self.locale {
             return Ok(slot);
         }

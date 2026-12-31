@@ -1,0 +1,11 @@
+component App:
+  mutation step as shape string
+  action run(op: string):
+    send step = wsOp(op)
+  view:
+    column:
+      text match step { case some(v) => v, case none => "none" } testId="step"
+      button "Open" press=run("open") testId="open"
+      button "Exchange" press=run("exchange") testId="exchange"
+      button "Close" press=run("close") testId="close"
+      button "Denied" press=run("denied") testId="denied"

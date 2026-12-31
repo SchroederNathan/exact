@@ -1088,3 +1088,12 @@ fn wrapping_a_line_leaves_the_styles_it_lists_in_place() {
         }
     }
 }
+
+#[test]
+fn format_capture_answers() {
+    let source = r#"test "export":
+  answer capture "ink" "app:/tmp/p.png" clip -1 0 3.5 5 with 7x10
+  fail capture "ink" "app:/tmp/p.png" with "UnknownError" "Disk full"
+"#;
+    assert_eq!(format_canonical(source).unwrap(), source);
+}

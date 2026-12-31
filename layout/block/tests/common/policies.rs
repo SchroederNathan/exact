@@ -31,7 +31,7 @@ fn bands(
         .collect();
     free_inline_segments(width, top, bottom, &shapes)
 }
-fn balance() -> BalancePolicy {
+pub fn balance() -> BalancePolicy {
     BalancePolicy {
         select: exact_text_balance::search,
         max_lines: 6,

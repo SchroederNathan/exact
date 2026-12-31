@@ -1,0 +1,8 @@
+test "runs local TCP and UDP servers and clients with blocking, channels, and life":
+  tap "tcp"
+  expect text "step" == "echo:hello-tcp"
+  tap "udp"
+  expect text "step" == "udp:hello-udp"
+  tap "life"
+  expect text "step" == "foreground"
+  expect no failures

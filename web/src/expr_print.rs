@@ -9,7 +9,7 @@ use exact_plan::bytecode::{
     js_binary_operator, js_number_literal, stdlib_list_stepped, stdlib_returns_option, Instruction,
     MAX_LIST_STEPS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES,
 };
-use exact_plan::{Code, Opcode, Stdlib, TypeKind, Value};
+use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 
 /// `form` with `{0}`, `{1}` and `{2}` replaced by the arguments, in one pass.
 pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
@@ -34,6 +34,18 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
     out + rest
 }
 
+// A shared function already binds its sole argument once.
+pub(super) fn bind(plan: &Plan, local: &str, argument: &str, body: &str) -> String {
+    if let Some((name, arg)) = body.split_once('(') {
+        if arg.strip_suffix(')') == Some(local)
+            && plan.facts.printed_fns.borrow().contains_key(name)
+        {
+            return format!("{name}({argument})");
+        }
+    }
+    format!("(({local})=>{body})({argument})")
+}
+
 impl Entry {
     pub(super) fn pure_known(&self) -> bool {
         self.binding.is_none()
@@ -50,7 +62,7 @@ impl Entry {
             && self
                 .js
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_$.[]".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || "_$.[]".contains(c) || c == super::REPLY_READ)
     }
 }
 
@@ -130,6 +142,10 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     }
     if negated == Some(no) {
         return format!("({no}||{yes})");
+    }
+    // The test can refuse even when both arms print the same value.
+    if yes == no {
+        return format!("({condition},{yes})");
     }
     // $num returns a number or null. Its fallback must stay lazy even for zero.
     if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
@@ -333,6 +349,11 @@ pub(crate) fn action_arguments(
     (bindings, checks, String::new())
 }
 
+// Keep pageValue's size check when a page wraps a state or derive read in some().
+pub(super) fn scalar_read(scope: &Scope, kind: TypeKind) -> bool {
+    !scope.page && matches!(kind, TypeKind::Bool | TypeKind::Number | TypeKind::String)
+}
+
 pub(super) fn load_slot(
     plan: &Plan,
     scope: &Scope,
@@ -373,27 +394,381 @@ pub(super) fn load_slot(
         scalar_text,
         bool_val,
         slot: (option || scope.swatch.is_some() || scope.validate_only).then_some(id),
-        ..entry(value, false)
+        ..entry(value, scalar_read(scope, kind))
     })
 }
 
-// Only skip later rows for comparisons that cannot refuse or run another callback.
-pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
+// A field read cannot refuse or spend list steps. Only fuse a direct
+// projection and a single key read in the same arm and callback.
+pub(super) fn column_index(
+    ops: &[Instruction],
+    item: usize,
+    boundary: usize,
+) -> Option<(usize, u64)> {
     use Opcode::*;
-    for op in ops {
-        if op.pc >= end {
-            return op.pc == end && op.op == Call && op.args[0] == Stdlib::First as u64;
+    let [map, read, field, key, tail @ ..] = ops else {
+        return Option::None;
+    };
+    if map.op != Map
+        || read.op != LoadLocal
+        || read.args[0] != item as u64
+        || field.op != Field
+        || key.pc != map.args[0] as usize
+        || !matches!(
+            key.op,
+            LoadSlot | LoadDerive | LoadLocal | LoadItem | LoadParam | LoadBound
+        )
+    {
+        return Option::None;
+    }
+    let call = tail.iter().find(|i| i.op != Field)?;
+    (call.pc < boundary && call.op == Call && call.args[0] == Stdlib::IndexOf as u64)
+        .then_some((call.pc, field.args[0]))
+}
+
+pub(super) fn search_field(rows: &str, field: u64, key: &str) -> Entry {
+    let js = format!("((a,b)=>a.findIndex(r=>r[{field}]===b))({rows},{key})");
+    Entry {
+        style_type: Some(StyleType::Number),
+        ..entry(js, true)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ListQuery {
+    First,
+    Empty,
+    Present,
+    Index,
+    Pick(i64),
+}
+
+impl ListQuery {
+    pub(super) fn result(self, value: Entry) -> Entry {
+        match self {
+            Self::First | Self::Pick(_) => Entry {
+                option: true,
+                style_type: value.selected_type(),
+                ..entry(format!("({}??null)", value.js), false)
+            },
+            Self::Empty => entry(format!("(!{})", value.js), true),
+            Self::Present => entry(value.js, true),
+            Self::Index => Entry {
+                style_type: Some(StyleType::Number),
+                ..entry(value.js, true)
+            },
         }
+    }
+}
+
+pub(super) fn list_callback(
+    plan: &Plan,
+    prior: &[Instruction],
+    list: &str,
+    filter: bool,
+    page: bool,
+    counted: bool,
+    query: Option<ListQuery>,
+) -> String {
+    // A materialized range must keep its original evaluation point.
+    if page {
+        format!("$each({list},{filter},")
+    } else if let Some(ListQuery::Pick(field)) = query {
+        Helper::CountedLookup.require(plan);
+        format!("$pick($step,{list},{field},")
+    } else if counted && filter && query.is_some() {
+        Helper::ActionFind.require(plan);
+        format!("$af($step,{list},")
+    } else if counted {
+        Helper::ListMap.require(plan);
+        let filter = u8::from(filter);
+        format!("$map($step,{list},{filter},")
+    } else if plan.facts.development {
+        Helper::ListSteps.require(plan);
+        format!("$each({list},{filter},")
+    } else if filter || query.is_some() {
+        match query {
+            Some(ListQuery::Index) => format!("{list}.findIndex("),
+            Some(ListQuery::First) => format!("{list}.find("),
+            Some(_) => format!("{list}.some("),
+            None => format!("{list}.filter("),
+        }
+    } else if let Some(count) = prior
+        .last()
+        .filter(|op| op.op == Opcode::Call && op.args[0] == Stdlib::Range as u64)
+        .and_then(|_| list.strip_prefix("$range(")?.strip_suffix(')'))
+    {
+        let helpers = &plan.facts.expr_helpers;
+        helpers.set(helpers.get().with_mapped_range());
+        format!("$range({count},")
+    } else {
+        format!("{list}.map(")
+    }
+}
+
+// Only skip rows when the predicate cannot refuse or run another callback.
+// Another arm can supply a different list or length at the next join.
+pub(super) fn filter_query(
+    plan: &Plan,
+    ops: &[Instruction],
+    end: usize,
+    boundary: usize,
+    counted: bool,
+    item: usize,
+) -> Option<(usize, ListQuery)> {
+    if counted {
+        if let Some((pc, field)) = filtered_lookup(ops, end, item).filter(|&(pc, _)| pc < boundary)
+        {
+            return Option::Some((pc, ListQuery::Pick(field)));
+        }
+    }
+    let at = ops.partition_point(|op| op.pc < end);
+    let kind = if counted {
+        Predicate::Counted
+    } else {
+        Predicate::Filter
+    };
+    if !safe_predicate(plan, &ops[..at], kind) {
+        return None;
+    }
+    let mut ops = ops[at..].iter().take_while(|op| op.pc < boundary);
+    let op = ops.next().filter(|op| op.pc == end)?;
+    let at_zero = op.op == Opcode::Number && op.number == 0.0;
+    let call = if at_zero { ops.next()? } else { op };
+    if call.op != Opcode::Call {
+        return Option::None;
+    }
+    let query = match Stdlib::from_wire(call.args[0] as u8)? {
+        Stdlib::At if at_zero => ListQuery::First,
+        _ if at_zero => return Option::None,
+        Stdlib::First => ListQuery::First,
+        _ if counted => return Option::None,
+        Stdlib::IsEmpty => ListQuery::Empty,
+        Stdlib::Length => {
+            let zero = ops.next()?;
+            if zero.op != Opcode::Number || zero.number != 0.0 {
+                return Option::None;
+            }
+            let test = ops.next()?;
+            let answer = match test.op {
+                Opcode::Eq => ListQuery::Empty,
+                Opcode::Ne | Opcode::Gt => ListQuery::Present,
+                _ => return Option::None,
+            };
+            return Option::Some((test.pc, answer));
+        }
+        _ => return Option::None,
+    };
+    Option::Some((call.pc, query))
+}
+
+// The typed needle makes every arm of the map a Boolean. Keep both
+// operations inside their branch and callback, even when the map ends at a join.
+pub(super) fn boolean_search(
+    plan: &Plan,
+    ops: &[Instruction],
+    end: usize,
+    boundary: usize,
+) -> Option<(usize, ListQuery)> {
+    let (body, tail) = ops.split_at(ops.partition_point(|i| i.pc < end));
+    let [needle, call, ..] = tail else {
+        return None;
+    };
+    if needle.pc != end
+        || needle.op != Opcode::Bool
+        || needle.args[0] != 1
+        || call.op != Opcode::Call
+        || call.pc >= boundary
+    {
+        return None;
+    }
+    let query = match Stdlib::from_wire(call.args[0] as u8)? {
+        Stdlib::Includes => ListQuery::Present,
+        Stdlib::IndexOf => ListQuery::Index,
+        _ => return None,
+    };
+    safe_predicate(plan, body, Predicate::Search).then_some((call.pc, query))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Predicate {
+    Filter,
+    Counted,
+    Search,
+}
+
+fn safe_predicate(plan: &Plan, ops: &[Instruction], kind: Predicate) -> bool {
+    let mut unconditional = true;
+    for op in ops {
+        use Opcode::*;
         match op.op {
             LoadLocal | LoadParam | LoadSlot | LoadItem | LoadIndex | LoadBound | Field
-            | Number | Bool | Str | Eq | Ne | Lt | Le | Gt | Ge | Not => (),
-            LoadDerive if !crate::derive::read_may_refuse(plan, op.args[0] as u32) => (),
+            | Number | Bool | Str | Eq | Ne | Lt | Le | Gt | Ge | Not | BindLocal | DropLocal => (),
+            JumpIfFalse | Jump => unconditional = false,
+            Record if plan.type_(TypesId(op.args[0] as u32)).fields.len == 1 => (),
+            Call if kind != Predicate::Filter && op.args[0] == Stdlib::Length as u64 => (),
+            LoadDerive if kind != Predicate::Counted => {
+                // A root read before the first branch has the same answer or
+                // refusal on the first row. A skipped arm may first run later.
+                let id = op.args[0] as u32;
+                if !(kind == Predicate::Search
+                    && unconditional
+                    && plan.derives[id as usize].owner.is_none())
+                    && crate::derive::read_may_refuse(plan, id)
+                {
+                    return false;
+                }
+            }
             _ => return false,
         }
     }
-    false
+    true
 }
 
+/// Stop at the first match beyond a literal limit. The scan owns its counter
+/// and the names in `reads`.
+pub(super) fn filtered_count(
+    plan: &Plan,
+    ops: &[Instruction],
+    predicate: std::ops::Range<usize>,
+    call: &str,
+    item: usize,
+    body: &str,
+    reads: Option<&str>,
+) -> Option<Entry> {
+    let list = call.strip_suffix(".filter(")?;
+    let [length, limit, test, ..] = &ops[predicate.end..] else {
+        return None;
+    };
+    if length.op != Opcode::Call
+        || length.args[0] != Stdlib::Length as u64
+        || limit.op != Opcode::Number
+        || !(limit.number > 0.0 && limit.number.is_finite())
+        || test.op != Opcode::Gt
+        || !safe_predicate(plan, &ops[predicate], Predicate::Filter)
+    {
+        return None;
+    }
+    let limit = exact_plan::bytecode::js_number_expr(limit.number);
+    let owned = reads.map_or("$hits".into(), |reads| format!("($hits,{reads})"));
+    let js = format!(
+        "{list}.some(({owned}=>(a{item},a{})=>({body})&&++$hits>{limit})(0))",
+        item + 1
+    );
+    Some(Entry {
+        bool_val: true,
+        scalar_text: true,
+        ..entry(js, true)
+    })
+}
+
+// Only consume the lookup if its list comes entirely from this filter.
+fn filtered_lookup(ops: &[Instruction], end: usize, item: usize) -> Option<(usize, i64)> {
+    use Opcode::{Call, Field, LoadLocal, Map, Neg, Number};
+    let tail = &ops[ops.partition_point(|i| i.pc < end)..];
+    let (call, field) = match tail {
+        // Publication can fold the negation into the literal.
+        [last, call, ..] if last.op == Number && last.number == -1. => (call, -1),
+        [one, neg, call, ..] if one.op == Number && one.number == 1. && neg.op == Neg => (call, -1),
+        [map, read, field, zero, call, ..]
+            if map.op == Map
+                && map.args[0] as usize == zero.pc
+                && read.op == LoadLocal
+                && read.args[0] as usize == item
+                && field.op == Field
+                && zero.op == Number
+                && zero.number == 0. =>
+        {
+            (call, field.args[0] as i64)
+        }
+        _ => return None,
+    };
+    (call.op == Call && call.args[0] == Stdlib::At as u64).then_some((call.pc, field))
+}
+
+// A nested find or some starts with the same list on every outer row.
+// Scan up to the first hit, keeping the first occurrence of each text key.
+pub(super) fn indexed_search(
+    plan: &Plan,
+    ops: &[Instruction],
+    at: usize,
+    item: usize,
+    source: &Entry,
+    counted: bool,
+    reads: &mut std::collections::BTreeSet<String>,
+) -> Option<(usize, Entry)> {
+    use Opcode::{Bool, Call, Eq, Field, Filter, LoadDerive, LoadLocal, LoadSlot, Map};
+    let load = ops[..at].iter().rposition(|i| i.op != Field)?;
+    let outer = ops.get(load.checked_sub(1)?)?;
+    if !matches!(outer.op, Map | Filter) {
+        return None;
+    }
+    let id = ops[load].args[0] as usize;
+    let mut ty = match ops[load].op {
+        LoadDerive => plan.derives[id].ty,
+        LoadSlot => plan.slots[id].ty,
+        _ => return None,
+    };
+    for i in &ops[load + 1..at] {
+        ty = plan.field_type(ty, i.args[0] as usize)?;
+    }
+    let mut ty = plan.type_(ty).elem?;
+    let mut body = ops[at + 1..].iter().peekable();
+    let local = |i: &Instruction, n: usize| i.op == LoadLocal && i.args[0] as usize == n;
+    if !local(body.next()?, item) {
+        return None;
+    }
+    let mut key = String::from("r");
+    while let Some(i) = body.next_if(|i| i.op == Field) {
+        ty = plan.field_type(ty, i.args[0] as usize)?;
+        key.push_str(&format!("[{}]", i.args[0]));
+    }
+    let parent = item.checked_sub(2)?;
+    if plan.type_(ty).kind != TypeKind::String || !local(body.next()?, parent) {
+        return None;
+    }
+    let mut wanted = format!("a{parent}");
+    if let Some(i) = body.next_if(|i| i.op == Field) {
+        wanted.push_str(&format!("[{}]", i.args[0]));
+    }
+    if body.next()?.op != Eq || body.peek()?.pc != ops[at].args[0] as usize {
+        return None;
+    }
+    let find = ops[at].op == Filter;
+    let (operation, answer) = if find {
+        (Stdlib::First, "m.get(k)??null")
+    } else {
+        // some maps to booleans and tests for true. A metered includes
+        // charges for its own scan, so leave it on the ordinary path.
+        let truth = body.next()?;
+        if counted || truth.op != Bool || truth.args[0] != 1 {
+            return None;
+        }
+        (Stdlib::Includes, "m.has(k)")
+    };
+    let call = body.next()?;
+    if call.pc >= outer.args[0] as usize || call.op != Call || call.args[0] != operation as u64 {
+        return None;
+    }
+    let name = format!("$find{at}");
+    reads.insert(name.clone());
+    // The original filter charges every row, even on a hit.
+    let charge = if counted { "$step(rows.length);" } else { "" };
+    let js = format!(
+        "({name}??=(rows=>{{let i=0,m=new Map;return k=>{{{charge}\
+        while(!m.has(k)&&i<rows.length){{const r=rows[i++],v={key};if(!m.has(v))m.set(v,r)}}\
+        return {answer}}}}})({}))({wanted})",
+        source.js
+    );
+    Some((
+        call.pc,
+        Entry {
+            option: find,
+            style_type: if find { source.selected_type() } else { None },
+            ..entry(js, !find)
+        },
+    ))
+}
 pub(super) fn selection_slot(
     plan: &Plan,
     code: Code,
@@ -432,6 +807,65 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
             true,
         )
     }
+}
+
+/// The next operation reads the search key, possibly through record fields.
+/// The search itself, including its step counter, stays with the caller.
+fn searches(ops: &[Instruction]) -> bool {
+    use Opcode::{LoadBound, LoadDerive, LoadItem, LoadLocal, LoadParam, LoadSlot};
+    let Some((item, rest)) = ops.split_first() else {
+        return false;
+    };
+    matches!(
+        item.op,
+        LoadBound | LoadDerive | LoadItem | LoadLocal | LoadParam | LoadSlot
+    ) && rest
+        .iter()
+        .find(|i| i.op != Opcode::Field)
+        .is_some_and(|i| {
+            i.op == Opcode::Call
+                && matches!(
+                    Stdlib::from_wire(i.args[0] as u8),
+                    Some(Stdlib::Includes | Stdlib::IndexOf)
+                )
+        })
+}
+
+pub(super) fn collection(
+    plan: &Plan,
+    scope: &Scope,
+    ops: &[Instruction],
+    at: usize,
+    values: &[Entry],
+) -> (Entry, bool) {
+    use super::fns;
+    let n = values.len();
+    let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
+    let raw_js = format!("[{}]", items.join(","));
+    let is_const = !scope.page
+        && values.iter().all(|v| v.const_literal)
+        && fns::is_closed_const_literal(&raw_js);
+    let const_bounded = is_const && bounded_const_literal(&raw_js);
+    let mut js = fns::shared_list(plan, scope, ops, at, raw_js);
+    // Only name smaller lists when the search reads its key.
+    let candidate =
+        js.len() >= 48 || js.len() >= 32 && ops[at].op == Opcode::List && searches(&ops[at + 1..]);
+    if is_const && candidate && fns::shares(scope) {
+        js = fns::intern_const_table(plan, &js);
+    } else if ops[at].op == Opcode::Record && n >= 6 && !is_const && !fns::is_analysis(scope) {
+        if let Some(update) = record_update(plan, values, js.len()) {
+            js = update;
+        }
+    }
+    let mut list = entry(js, false);
+    list.const_literal = is_const && !list.js.starts_with("$list");
+    list.style_type = values.iter().find_map(|v| v.style_type);
+    list.empty = ops[at].op == Opcode::List && n == 0;
+    list.picture = values.iter().find_map(|v| {
+        let text = v.value.as_ref()?.as_str()?;
+        text.starts_with('#').then(|| text.to_owned())
+    });
+    (list, const_bounded)
 }
 
 /// A constructor can take its first fields from a wider record. Copy only
@@ -476,7 +910,7 @@ pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) 
     }
     call.push(')');
     let helper = Helper::RecordUpdate;
-    let overhead = if helper.needed(plan) {
+    let overhead = if !crate::component_factories::may_split_view(plan) && helper.needed(plan) {
         0
     } else {
         helper.source().len()
@@ -537,6 +971,12 @@ pub(super) fn check_list(plan: &Plan, value: &mut Entry) {
     value.const_literal = false;
 }
 
+// Only one print of one expression shares these entries. Its lexical frame
+// stays fixed as the owner moves out. Refusal and list accounting can
+// change during that walk, so each is part of the key.
+pub(super) type Inline =
+    std::cell::RefCell<std::collections::HashMap<(u32, u32, bool, bool), (Entry, bool)>>;
+
 pub(super) fn inline_derive(
     plan: &Plan,
     id: u32,
@@ -549,7 +989,24 @@ pub(super) fn inline_derive(
     if let Some(kind) = scope.proof_kind {
         return super::analysis::proof_read(plan, scope, kind, id, option);
     }
-    let owner = scope.owner(plan, d.owner)?;
+    let mut owner = scope.owner(plan, d.owner)?;
+    let key = (id, owner.shift(), *traps, Helper::ListSteps.needed(plan));
+    if let Some(inline) = &scope.inline {
+        if let Some((value, may_trap)) = inline.borrow().get(&key) {
+            *traps = *may_trap;
+            return Ok(value.clone());
+        }
+    } else if errors.is_none()
+        && scope.budget.is_none()
+        && !scope.alternatives
+        && !plan.facts.derive_cache.get()
+        && scope.derive_callees.is_none()
+        && scope.pending_derives.is_none()
+    {
+        owner.inline = Some(Default::default());
+    }
+    #[cfg(test)]
+    tests::PRINTS.set(tests::PRINTS.get() + 1);
     let mut value = super::lower_checked(plan, d.body, &owner, errors, traps, None)?;
     if scope.string_choices && value.condition_key.is_none() {
         value.condition_key = Some(value.js.clone());
@@ -560,9 +1017,15 @@ pub(super) fn inline_derive(
     value.const_literal &= value.js.len() == bytes;
     value.option = option;
     // A settled derive is an evaluation of its own.
-    if Helper::ListSteps.needed(plan) && !d.unsettled {
-        value.js = format!("$derive('',false,()=>{})", value.js);
+    if !d.unsettled && crate::derive::list_steps(plan, d.body) {
+        value.js = format!("$derive(false,()=>{})", value.js);
         value.const_literal = false;
+    }
+    if let Some(inline) = &scope.inline {
+        // Bound the extra copies even when just one branch grows very large.
+        if value.js.len() <= 64 * 1024 && inline.borrow().len() < 64 {
+            inline.borrow_mut().insert(key, (value.clone(), *traps));
+        }
     }
     Ok(value)
 }
@@ -637,55 +1100,50 @@ pub(super) fn joins_lists(i: &Instruction) -> bool {
     i.op == Opcode::Call && i.args[0] == Stdlib::Concat as u64
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ListWork {
-    None,
-    Steps,
-    Callbacks,
+/// Whether two different actions that the page can run join lists and count their steps. They then share the code of
+/// the counter.
+pub(super) fn shares_list_budget(plan: &Plan) -> bool {
+    *plan.facts.shares_list_budget.get_or_init(|| {
+        (plan.actions.iter())
+            .filter(|action| {
+                exact_plan::bytecode::instructions(plan.code(action.body))
+                    .flatten()
+                    .any(|op| joins_lists(&op))
+            })
+            .filter(|action| crate::active::reached(plan).codes.contains(&action.body))
+            .map(|action| action.body.offset)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            > 1
+    })
 }
 
-pub(super) fn list_work(ops: &[Instruction]) -> ListWork {
-    let mut work = ListWork::None;
-    for i in ops {
-        if matches!(i.op, Opcode::Map | Opcode::Filter) {
-            return ListWork::Callbacks;
-        }
-        if i.op == Opcode::Call
-            && Stdlib::from_wire(i.args[0] as u8).is_some_and(stdlib_list_stepped)
-        {
-            work = ListWork::Steps;
-        }
-    }
-    work
+pub(super) fn list_work(ops: &[Instruction]) -> bool {
+    ops.iter().any(|i| {
+        matches!(i.op, Opcode::Map | Opcode::Filter)
+            || i.op == Opcode::Call
+                && Stdlib::from_wire(i.args[0] as u8).is_some_and(stdlib_list_stepped)
+    })
 }
 
-// Each evaluation gets one counter, shared by calls and their nested callbacks. Only a page of
-// a resource has a limit on the size of a value.
-pub(super) fn list_budget(plan: &Plan, ops: &[Instruction], page: bool, each: bool) -> String {
-    let mut out = String::new();
-    let work = list_work(ops);
-    if work != ListWork::None {
-        out.push_str(
-            "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');};",
-        );
+// A resource page measures each retained value. Keeping the counter and loop
+// together avoids exporting both helpers across a split page.
+pub(super) fn page_budget(ops: &[Instruction]) -> String {
+    let mut out = String::from(
+        "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');};",
+    );
+    if ops
+        .iter()
+        .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter))
+    {
+        out.push_str(concat!(
+            "const $each=(items,filter,fn)=>{let size;const kept=[];",
+            "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",
+            "if(filter&&!v)continue;const item=filter?items[i]:v;",
+            "size=pageSize(item,size);kept.push(item)}return kept};"
+        ));
     }
-    if work == ListWork::Callbacks && each {
-        if page {
-            out.push_str(concat!(
-                "const $each=(items,filter,fn)=>{let size;const kept=[];",
-                "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",
-                "if(filter&&!v)continue;const item=filter?items[i]:v;",
-                "size=pageSize(item,size);kept.push(item)}return kept};"
-            ));
-        } else {
-            Helper::ActionEach.require(plan);
-            out.push_str("const $each=(a,f,g)=>$ae($step,a,f,g);");
-        }
-    }
-    if page {
-        return out;
-    }
-    out.replace("pageSteps", &MAX_LIST_STEPS.to_string())
+    out
 }
 
 fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Checked<Entry> {
@@ -737,15 +1195,33 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
         _ => return Err(format!("unhandled stepped list function {f:?}")),
     };
     helper.require(plan);
-    let mut value = entry(js, matches!(f, Sum | Includes | IndexOf));
+    let mut value = entry(js, matches!(f, Sum | Join | Includes | IndexOf));
     if page && matches!(f, Concat | Flat | Split | Graphemes) {
         value.js = format!("pageValue({})", value.js);
     }
     Ok(value)
 }
 
+// Only a complete literal can be erased. A checked list or a word produced by
+// a call must still run, even when the value of that call is known.
+fn literal_membership(plan: &Plan, args: &[Entry]) -> Option<(bool, usize)> {
+    let word = args[1].value.as_ref()?.as_str()?;
+    let name = &args[0].js;
+    let tables = plan.facts.printed_fns.borrow();
+    let list = tables
+        .get(name)
+        .and_then(|table| table.definition.split_once('=')?.1.strip_suffix(';'))
+        .unwrap_or(name);
+    if !list.starts_with("[\"") || args[1].js != quote(word) {
+        return None;
+    }
+    let words: Vec<String> = serde_json::from_str(list).ok()?;
+    let hit = words.iter().position(|v| v == word);
+    Some((hit.is_some(), hit.map_or(words.len(), |i| i + 1)))
+}
+
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
-/// With a `budget`, a call on a list counts its steps; the flag is that of [`list_budget`].
+/// A budget counts list steps. Its flag selects resource page size checks.
 pub(super) fn call(
     plan: &Plan,
     stack: &mut Vec<Entry>,
@@ -756,6 +1232,15 @@ pub(super) fn call(
     analysed: Option<&Entry>,
 ) -> Checked<Entry> {
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
+    if f == Stdlib::Includes && !plan.facts.development {
+        if let Some((found, steps)) = literal_membership(plan, &args) {
+            if budget.is_some() {
+                *traps = true;
+                return Ok(entry(format!("($step({steps}),{found})"), true));
+            }
+            return Ok(known(Value::Bool(found)).unwrap());
+        }
+    }
     if let Some(page) = budget.filter(|_| stdlib_list_stepped(f)) {
         *traps = true;
         return counted_list_call(plan, f, &args, page);
@@ -898,7 +1383,14 @@ pub(super) fn call(
                 e.scalar = true;
                 Ok(e)
             } else {
-                Ok(entry(crate::routes::call(plan, f, &args)?, false))
+                let mut route = entry(crate::routes::call(plan, f, &args)?, false);
+                if f == Stdlib::EncodeRouteSegment {
+                    // Even a short segment can contain a forbidden separator.
+                    *traps |= ordered;
+                    // Each UTF-8 byte needs at most one percent triplet.
+                    route.text_bound = args[0].text_bound.and_then(|n| n.checked_mul(3));
+                }
+                Ok(route)
             }
         }
         _ => Err(format!("resource standard function:{f:?}")),

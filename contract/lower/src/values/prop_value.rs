@@ -227,6 +227,32 @@ pub(crate) fn check_prop_value(
             }
         }
     }
+    if matches!(
+        prop,
+        PropId::AccessibilityDragPoints | PropId::AccessibilityDropPoints
+    ) {
+        let mut leaves = Vec::new();
+        string_leaves(value, &mut leaves);
+        for (list, at) in leaves {
+            if !list.is_empty()
+                && list
+                    .split(';')
+                    .any(|item| exact_kernel_style::activation_point::named(item).is_none())
+            {
+                return err(
+                    "lower-attr-value",
+                    format!(
+                        "`{name}` needs a named point such as `center: Clip`. Separate points with a semicolon."
+                    ),
+                    if matches!(value, Expr::Str(..)) {
+                        span
+                    } else {
+                        at
+                    },
+                );
+            }
+        }
+    }
     if prop == PropId::AccessibilityActivationPoint {
         let mut leaves = Vec::new();
         string_leaves(value, &mut leaves);
@@ -274,6 +300,10 @@ pub(crate) fn check_prop_value(
         }
     }
     if bool_words(prop).is_some() && matches!(ty, Ty::Bool) {
+        return Ok(());
+    }
+    // validate_list has already checked the literal count in fit(N).
+    if prop == PropId::EstimatedItemWidth && matches!(value, Expr::Str(..)) {
         return Ok(());
     }
     let ok = matches!(

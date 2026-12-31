@@ -1,6 +1,7 @@
 check = "cargo test -p exact-sdui-server --test artifact_network -- --ignored _ios_"
 
-exclusive = ["simulator"]
+builds = "Compile the sheet's Rust library for the iOS simulator in its own target folder."
+exclusive = ["simulator", "build-directory"]
 
 gate = false
 daily = true

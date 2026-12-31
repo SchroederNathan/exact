@@ -85,7 +85,7 @@ pub fn has_swipe_toggles(plan: &Plan) -> bool {
 
 pub fn has_swipe_groups(plan: &Plan) -> bool {
     plan.bindings
-        .iter()
+        .unique_iter()
         .any(|b| swipe_group(plan, &b).is_some())
 }
 

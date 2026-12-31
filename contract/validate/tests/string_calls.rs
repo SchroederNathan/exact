@@ -58,6 +58,7 @@ fn example(f: Stdlib) -> Option<&'static str> {
         "firstGraphemes" => "firstGraphemes(body, 1)",
         "normalize" => r#"body.normalize("NFKC")"#,
         "foldAccents" => "foldAccents(body)",
+        "foldLatinAccents" => "foldLatinAccents(body)",
         "canonicalLocale" => "canonicalLocale(body)",
         "searchParam" | "fragment" | "t" | "encodeRouteSegment" | "langOf" => return None,
         name => panic!("give `{name}`, which returns a string, an example here"),

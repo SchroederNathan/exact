@@ -4,6 +4,9 @@ routes nav:
 
 component App:
   state note = "needle\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nneedle"
+  state other = "needle"
+  action findNote:
+    openFind("body")
   state collection = ""
   state searches = 0
   action search:
@@ -29,5 +32,7 @@ component App:
             input id="collection" bind=collection aria-label="Collection" placeholder="Collection" height=40
             button "Search" aria-keyshortcuts="Meta+F" press=search
             text `Searches ${searches}, length ${note.length}`
-            textarea bind=note -exact-find=true aria-label="Note" height=120
+            textarea bind=other -exact-find=true aria-label="Other" testId="other" height=44
+            button "Find note" press=findNote testId="find"
+            textarea id="body" bind=note -exact-find=true aria-label="Note" height=120
             button "List" press=show

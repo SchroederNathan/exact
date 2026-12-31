@@ -1,6 +1,19 @@
 //! Writes wait for the window thread and expire when focus leaves.
 use std::collections::VecDeque;
 
+/// Whether the window lost the focus. `keeps` says whether the window that takes it, such as a
+/// text editor, belongs to this one. While a child has the focus, only WM_ACTIVATE reports a
+/// switch to another window.
+pub(crate) fn expires(message: u32, wparam: usize, keeps: impl FnOnce(usize) -> bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    match message {
+        WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => true,
+        WM_KILLFOCUS => !keeps(wparam),
+        WM_ACTIVATE => wparam as u32 & 0xffff == WA_INACTIVE,
+        _ => false,
+    }
+}
+
 pub(crate) enum Output {
     Copy(String),
     #[cfg(feature = "outside")]

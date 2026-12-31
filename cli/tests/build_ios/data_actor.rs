@@ -237,8 +237,11 @@ fn seeded_data_actor_admission() {
     manifest(json!({"scope":"session-reset","sources":["count","count"]}));
     refused(dir, "ios", "duplicate");
     manifest(actor.clone());
-    for host in ["android", "linux"] {
-        refused(dir, host, "standalone");
+    refused(dir, "android", "standalone");
+    assert_eq!(findings(dir, &["check", "linux"]), [""; 0]);
+    // Another system refuses a release build before it reads the app.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(findings(dir, &["check", "linux", "--release"]), [""; 0]);
     }
     let web = findings(dir, &["check", "web"]);
     assert!(!web.iter().any(|s| s.contains("dataActor")), "{web:?}");
@@ -354,9 +357,12 @@ fn seeded_data_actor_admission() {
     assert_eq!(findings(dir, &["check"]), Vec::<String>::new());
     for host in ["ios", "macos"] {
         assert_eq!(findings(dir, &["check", host]), Vec::<String>::new());
-        assert!(findings(dir, &["check", host, "--release"])
-            .iter()
-            .any(|s| s.contains("dataActor")));
+        let errors = findings(dir, &["check", host, "--release"]);
+        if host == "macos" {
+            assert!(errors.is_empty(), "{errors:?}");
+        } else {
+            assert!(errors.iter().any(|s| s.contains("dataActor")), "{errors:?}");
+        }
     }
     exact_js_ts_build::Tools::resolve().expect("install the TypeScript build tools");
     manifest(actor.clone());
@@ -372,10 +378,14 @@ fn seeded_data_actor_admission() {
         ] {
             let check = findings(dir, &[&["check", host][..], mode].concat());
             let build = findings(dir, &[&["build", host, "--plan"][..], mode].concat());
+            if host == "macos" && mode[0] == "--release" {
+                assert!(check.is_empty() && build.is_empty(), "{check:?} {build:?}");
+                continue;
+            }
             assert!(
                 check
                     .iter()
-                    .any(|s| s.contains("Release builds for iOS and macOS refuse it")
+                    .any(|s| s.contains("exact build ios --sdk device --unsigned")
                         && s.contains("exact build ios --sdk simulator")
                         && build.contains(s)),
                 "{check:?} {build:?}"
@@ -574,7 +584,7 @@ fn seeded_data_actor_product_admission() {
             ..Default::default()
         };
         let why = exact_macos::build_app(dir, &options).unwrap_err();
-        assert!(why.contains("dataActor"), "{why}");
+        assert!(why.contains("app.ts"), "{why}");
     }
     fs::write(dir.join("app.ts"), "export function count() { return 1 }").unwrap();
     manifest["worlds"] = json!({"world":"exact-game-vector-swarm"});
@@ -611,4 +621,104 @@ fn seeded_data_actor_product_admission() {
     .unwrap();
     fs::write(dir.join("app.ts"), "export function other() { return 1 }").unwrap();
     refused(dir, "macos", "native provider");
+}
+
+#[test]
+fn seeded_data_actor_delivery() {
+    let root = actor_socket_app("wss://a.example.test", true);
+    fs::write(root.path().join("delivery.json"), "{}").unwrap();
+    for host in ["ios", "macos"] {
+        refused(root.path(), host, "delivery.json or dataActor");
+    }
+}
+
+fn actor_socket_app(grant: &str, active: bool) -> TempDir {
+    let root = TempDir::new().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("app.contract"), APP).unwrap();
+    fs::write(
+        dir.join("app.json"),
+        json!({
+            "app":{"id":"com.example.counter","name":"Counter"},
+            "dataActor":{"scope":"session-reset","sources":["count"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let value = match (active, grant) {
+        (false, _) => "1",
+        (_, "wss://a.example.test") => r#"new WebSocket("wss://a.example.test").readyState"#,
+        _ => r#"new WebSocket("ws://a.example.test").readyState"#,
+    };
+    fs::write(
+        dir.join("app.ts"),
+        format!(
+            r#"export const grants = "net.websocket {grant}"
+export function count() {{ return {value} }}"#
+        ),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn seeded_data_actor_socket() {
+    for (grant, active) in [
+        ("ws://a.example.test", true),
+        ("ws://*.example.test", true),
+        ("ws:", true),
+        ("local-network", true),
+        ("wss://a.example.test", true),
+        ("ws://a.example.test", false),
+    ] {
+        let secure = grant.starts_with("wss:");
+        let root = actor_socket_app(grant, active);
+        let dir = root.path();
+        let origin = active && grant.ends_with("://a.example.test");
+        if origin {
+            assert!(findings(dir, &["check", "macos"]).is_empty(), "{grant}");
+        }
+        let commands = [
+            &["check", "macos", "--release"][..],
+            &["build", "macos", "--release", "--plan"],
+            &[
+                "build",
+                "macos",
+                "--release",
+                "--plan",
+                "--profile",
+                "app-store",
+            ],
+        ];
+        for args in &commands[..if origin { commands.len() } else { 1 }] {
+            let out = exact_cli::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), dir);
+            if !secure {
+                assert!(
+                    out.findings.iter().any(
+                        |d| d.message.contains("net.websocket") && d.message.contains("wss://")
+                    ),
+                    "{args:?} {grant} active={active}: {:?}",
+                    out.findings
+                );
+            } else {
+                assert!(out.findings.is_empty(), "{:?}", out.findings);
+                if args.contains(&"app-store") {
+                    let plan = &out.result;
+                    assert!(
+                        plan["entitlements"]
+                            .as_str()
+                            .unwrap()
+                            .contains("com.apple.security.network.client"),
+                        "{plan}"
+                    );
+                    let blockers = plan["blockers"].to_string();
+                    assert!(
+                        blockers.contains("categories")
+                            && blockers.contains("--installer-identity"),
+                        "{blockers}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -5,7 +5,72 @@
   extension ExactSceneTransform { var planarAngle: CGFloat { 0 } }
 #endif
 
+#if os(macOS)
+  private final class FlippedCard: NSView {
+    override var isFlipped: Bool { true }
+  }
+
+  @MainActor private func checkProjectedHits() {
+    _ = NSApplication.shared
+    let window = NSWindow(
+      contentRect: CGRect(x: 0, y: 0, width: 640, height: 360), styleMask: .borderless,
+      backing: .buffered, defer: false)
+    window.alphaValue = 0
+    let page = FlippedCard(frame: window.contentView!.bounds)
+    window.contentView = page
+    page.wantsLayer = true
+    let card = FlippedCard(frame: CGRect(x: 160, y: 100, width: 320, height: 160))
+    card.wantsLayer = true
+    page.addSubview(card)
+    let button = NSButton(frame: CGRect(x: 8, y: 10, width: 64, height: 32))
+    card.addSubview(button)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    window.displayIfNeeded()
+    let layer = card.layer!
+    var row = ExactSceneTransform()
+    row.has_list = 2
+    row.scale = 1
+    row.scale_y = 1
+    func show(_ degrees: Float, _ distance: Float, _ shift: Float = 0) {
+      row.matrix = (degrees, 1 / distance, 0, 0, 0, 0)
+      row.tx = shift
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      precondition(placeList(card, row, card.bounds.size))
+      CATransaction.commit()
+      CATransaction.flush()
+    }
+    for sign: CGFloat in [1, -1] {
+      show(Float(sign) * 6, 800, Float(sign) * 80)
+      func projected(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+        layer.convert(CGPoint(x: x, y: y), to: page.layer)
+      }
+      func height(_ x: CGFloat) -> CGFloat {
+        projected(x, 160).y - projected(x, 0).y
+      }
+      precondition(abs(height(0) - 160 / (1 - sign * 0.2 * sin(.pi / 30))) < 0.01)
+      precondition(abs(height(320) - 160 / (1 + sign * 0.2 * sin(.pi / 30))) < 0.01)
+      let screen = page.convert(projected(9, 12), to: nil)
+      let hit = listWindowPoint(button, screen)!
+      precondition(abs(hit.x - 1) < 0.01 && abs(hit.y - 2) < 0.01, "button point \(hit)")
+    }
+    show(90, .infinity)
+    precondition(listHit(card, .zero) == nil)
+    show(90, 800)
+    precondition(listHit(card, CGPoint(x: 160, y: 80)) == nil)
+    precondition(listHit(card, CGPoint(x: 100, y: 80)) == nil)
+    show(-45, 50)
+    precondition(listHit(card, CGPoint(x: 60, y: 80)) == nil)
+    clearMacList(layer)
+    precondition(listHit(card, .zero) == .zero)
+  }
+#endif
+
 @MainActor func checkListPixels() {
+  #if os(macOS)
+    checkProjectedHits()
+  #endif
   #if os(iOS)
     let parent = UIView(frame: CGRect(x: 0, y: 0, width: 250, height: 130))
     let box = UIView(frame: CGRect(x: 20, y: 20, width: 200, height: 80))

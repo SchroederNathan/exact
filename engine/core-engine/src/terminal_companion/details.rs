@@ -1,4 +1,5 @@
-//! The lists that `aria-details` names, for a presenter without native side tables (LLP 1114.008).
+//! The lists that `aria-details` names and the buttons that `aria-actions` names, for a presenter
+//! without native side tables (LLP 1114.008).
 use super::*;
 use exact_core_plan::native_tables::invocation_scope;
 
@@ -10,6 +11,29 @@ impl TerminalCompanion {
         engine: &CoreEngine,
         nodes: impl Iterator<Item = u32>,
     ) -> Vec<(u32, Vec<u32>)> {
+        self.named_by(engine, nodes, PropId::AccessibilityDetails)
+    }
+
+    /// As [`Self::details`], with the mounted buttons that each element offers.
+    pub fn access_actions<
+        const DATA: bool,
+        const EDITS: bool,
+        const ROUTES: bool,
+        const SELECT: u32,
+    >(
+        &self,
+        engine: &CoreEngine<DATA, EDITS, ROUTES, SELECT>,
+        nodes: impl Iterator<Item = u32>,
+    ) -> Vec<(u32, Vec<u32>)> {
+        self.named_by(engine, nodes, PropId::AccessibilityActions)
+    }
+
+    fn named_by<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>(
+        &self,
+        engine: &CoreEngine<DATA, EDITS, ROUTES, SELECT>,
+        nodes: impl Iterator<Item = u32>,
+        prop: PropId,
+    ) -> Vec<(u32, Vec<u32>)> {
         let Some(session) = engine.session.as_ref() else {
             return Vec::new();
         };
@@ -19,7 +43,7 @@ impl TerminalCompanion {
         let owners: Vec<_> = nodes
             .filter_map(|node| {
                 let slot = slot(node)?;
-                let ids = carried_str(&reader.get(slot)?, PropId::AccessibilityDetails)?;
+                let ids = carried_str(&reader.get(slot)?, prop)?;
                 Some((node, scope(slot), ids))
             })
             .collect();
@@ -29,7 +53,7 @@ impl TerminalCompanion {
                 named.entry(id).or_default().push((scope(slot), node));
             }
         }
-        let lists = |row: &[&str], ids: &str| -> Vec<u32> {
+        let targets = |row: &[&str], ids: &str| -> Vec<u32> {
             ids.split_ascii_whitespace()
                 .filter_map(|id| {
                     let around = named.get(id)?.iter().filter(|(at, _)| row.starts_with(at));
@@ -38,8 +62,8 @@ impl TerminalCompanion {
                 .collect()
         };
         (owners.iter())
-            .map(|(node, row, ids)| (*node, lists(row, ids)))
-            .filter(|(_, lists)| !lists.is_empty())
+            .map(|(node, row, ids)| (*node, targets(row, ids)))
+            .filter(|(_, targets)| !targets.is_empty())
             .collect()
     }
 }

@@ -226,35 +226,47 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if SELECT & exact_core_plan::CARRIED == 0 {
             return false;
         }
-        let inert = PropId::Inert as u16;
-        let mut cur = Some(slot);
-        while let Some(id) = cur {
-            let Some(row) = reader.get(id) else {
-                break;
-            };
-            if row.properties.flag(inert) == Some(true) || self.view.sites.canvas_hidden(&row) {
-                return true;
-            }
-            #[cfg(exact_native)]
-            if self.view.sites.has_dialogs()
-                && self
-                    .view
-                    .numbers
-                    .held(id)
-                    .is_some_and(|node| self.view.scene.snapshot().modal_dialog(node))
-            {
-                return false;
-            }
-            if self.view.is_active_modal_slot(reader, id) {
-                return false;
-            }
-            #[cfg(not(exact_core_product))]
-            if self.owns_input(&row) {
-                return false;
-            }
-            cur = row.layout.and_then(|l| l.parent);
+        // Visibility stops inheriting at the nearest declaration. Inertness
+        // still applies through an explicitly visible child.
+        let mut visible = (!self.view.sites.projects_visibility()).then_some(true);
+        let mut inert = false;
+        let mut current = Some(slot);
+        while let Some(id) = current {
+            current = reader
+                .with_row(id, |row| {
+                    visible =
+                        visible.or_else(|| publication::visibility::declared(&row.properties));
+                    inert = visible == Some(false)
+                        || row.properties.flag(PropId::Inert as u16) == Some(true)
+                        || self.view.sites.canvas_hidden(row);
+                    if inert {
+                        return None;
+                    }
+                    #[cfg(exact_native)]
+                    if self.view.sites.has_dialogs()
+                        && self
+                            .view
+                            .numbers
+                            .held(id)
+                            .is_some_and(|node| self.view.scene.snapshot().modal_dialog(node))
+                    {
+                        return None;
+                    }
+                    if self
+                        .view
+                        .active_modal(id, || row.properties.navigation_key())
+                    {
+                        return None;
+                    }
+                    #[cfg(not(exact_core_product))]
+                    if self.owns_input(row) {
+                        return None;
+                    }
+                    row.layout.and_then(|l| l.parent)
+                })
+                .flatten();
         }
-        false
+        inert
     }
 
     /// Whether this row is the open dialog that owns input.
@@ -427,10 +439,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         // What a row says: its key, where it has an outlet, and whether it is one itself.
         let says = |row: &TextNode| {
-            let key = row
-                .properties
-                .string(Sp::NavigationKey)
-                .and_then(|s| s.with_str(|s| s.parse::<u64>().ok()));
+            let key = row.properties.navigation_key();
             (key.filter(|_| outlet(row)), back(row).is_some())
         };
         let said = |number: u32| {
@@ -607,6 +616,9 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
 
     fn row(&mut self, row: &TextNode, created: bool) -> Option<()> {
         let sites = &self.view.sites;
+        if sites.projects_visibility() && publication::visibility::changed(self.core, row.id) {
+            return None;
+        }
         let (kind, site) = sites.site(self.core, row.id)?;
         let p = &row.properties;
         if publication::navigates(row) || self.row_error(row, site) {
@@ -657,9 +669,13 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             self.preserved = Preserved::Outside(node);
         }
         if site.node_type == NodeType::Control as u8 {
-            let (current, _) =
-                publication::Sites::<SELECT>::kind(&sites.plan, site, Some(row), sites.hidden_text)
-                    .ok()?;
+            let (current, _) = publication::Sites::<SELECT>::kind(
+                &sites.plan,
+                site,
+                Some(row),
+                sites.hidden_text(),
+            )
+            .ok()?;
             if current as u32 != published.kind {
                 return None;
             }
@@ -688,7 +704,7 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
                     crate::native::Navigation::extract(node, row, site, &sites.plan).ok()?;
                 let held = nav.nodes.get(&node)?;
                 update.props.keep_disabled(held);
-                if update.route.is_some() || update.props != *held {
+                if update.route.is_some() || update.props != **held {
                     return None;
                 }
             }

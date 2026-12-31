@@ -74,7 +74,7 @@ pub(super) fn wire(
         crate::viewport_list::undo_early(&mut runtime)?;
     }
     let window_pins = census.mode_children && crate::window_mode::managed_pins(plan);
-    let runtime = crate::window_mode::turn(plan, runtime, window_pins)?;
+    let runtime = crate::window_mode::turn(plan, runtime, window_pins, census)?;
     let runtime = crate::leaf_updates::turn(plan, runtime)?;
     let runtime = events::replace_once(&runtime, "/*turn.validate*/", derive_validation)?;
     let mut runtime = if development {
@@ -133,6 +133,11 @@ pub(super) fn wire(
             "function platformSample(first=false){platformFrame=null;",
             "if(turn.boot)return;",
         )?;
+        if !data_module {
+            // The start does not pause behind the first-paint guard, which it finds only if the
+            // guard is left to the first turn to remove.
+            runtime.patch("r._viewportReveal?.();", "")?;
+        }
     }
     runtime = crate::commands::wire(
         plan,

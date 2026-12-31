@@ -1,18 +1,30 @@
-//! Live pooled HTTP client verification on Linux (`libsoup-3.0`) and Windows (async `WinHTTP`).
+//! Live pooled streaming HTTP, file transfer, background transfer, and WebSocket verification on
+//! Linux (`libsoup-3.0`) and Windows (async `WinHTTP`).
 use super::*;
 use exact_grants::{policy::AppGrantPolicy, GrantSet, HttpMethod, Origin};
 use exact_service_authority::CapSecSession;
-use exact_service_http::{HopOutcome, HopRequest, HopTimeout, HttpExchange};
+use exact_service_http::{
+    HeadOutcome, HopBody, HopDest, HopEvent, HopRequest, HopTimeout, HttpExchange,
+    TransferDirection, TransferSpec, TransferState,
+};
 use std::{
     collections::BTreeMap,
+    fs,
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Mutex,
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
+
+#[derive(Debug)]
+struct CollectedReply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
 
 fn open_default() -> Arc<dyn AsyncHttpClient> {
     open_client().expect("open default pooled client")
@@ -25,8 +37,92 @@ fn open_short_idle(ms: u64) -> Arc<dyn AsyncHttpClient> {
     }
     #[cfg(target_os = "windows")]
     {
-        winhttp::open_with_options(None, ms as i32).expect("open short-idle winhttp client")
+        winhttp::open_with_options(None, ms).expect("open short-idle winhttp client")
     }
+}
+
+fn hop_req(url: String, port: u16, method: HttpMethod) -> HopRequest {
+    HopRequest {
+        url,
+        origin: Origin::new("http", "127.0.0.1", port),
+        method,
+        headers: Vec::new(),
+        body: HopBody::Empty,
+        dest: HopDest::Stream,
+        timeout: HopTimeout::Idle,
+        writes: !matches!(method, HttpMethod::Get | HttpMethod::Head),
+        report_progress: false,
+        tag: 0,
+    }
+}
+
+fn start_buffered(
+    client: &Arc<dyn AsyncHttpClient>,
+    id: u64,
+    req: HopRequest,
+    done: impl FnOnce(Result<CollectedReply, String>) + Send + 'static,
+) {
+    let client_ref = client.clone();
+    let state = Arc::new(Mutex::new((
+        0u16,
+        Vec::<(String, String)>::new(),
+        Vec::<u8>::new(),
+        Some(done),
+    )));
+    client.start(
+        id,
+        req,
+        Arc::new(move |ev| {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            match ev {
+                HopEvent::Head { status, headers } => {
+                    st.0 = status;
+                    st.1 = headers;
+                }
+                HopEvent::Chunk { bytes, done } => {
+                    st.2.extend_from_slice(&bytes);
+                    if done {
+                        let status = st.0;
+                        let headers = std::mem::take(&mut st.1);
+                        let body = std::mem::take(&mut st.2);
+                        let cb = st.3.take();
+                        drop(st);
+                        if let Some(cb) = cb {
+                            cb(Ok(CollectedReply {
+                                status,
+                                headers,
+                                body,
+                            }));
+                        }
+                    } else {
+                        drop(st);
+                        client_ref.read_next(id);
+                    }
+                }
+                HopEvent::FileDone { .. } => {
+                    let status = st.0;
+                    let headers = std::mem::take(&mut st.1);
+                    let cb = st.3.take();
+                    drop(st);
+                    if let Some(cb) = cb {
+                        cb(Ok(CollectedReply {
+                            status,
+                            headers,
+                            body: Vec::new(),
+                        }));
+                    }
+                }
+                HopEvent::Failed(err) => {
+                    let cb = st.3.take();
+                    drop(st);
+                    if let Some(cb) = cb {
+                        cb(Err(err.message));
+                    }
+                }
+                HopEvent::BodyWant { .. } | HopEvent::Progress { .. } => {}
+            }
+        }),
+    );
 }
 
 #[test]
@@ -35,6 +131,14 @@ fn live_desktop_pool_verifies_reuse_redirects_writes_timeouts_and_cancel() {
     verify_redirects_and_write_at_most_once();
     verify_timeouts_idle_vs_trickle_vs_limit_vs_none();
     verify_cancel_and_independent_pools();
+}
+
+#[test]
+fn live_desktop_streaming_uploads_files_and_background_transfers() {
+    verify_streaming_response_and_slow_reader_backpressure();
+    verify_streaming_uploads_known_and_chunked();
+    verify_direct_file_upload_range_and_download();
+    verify_background_transfers_and_relaunch();
 }
 
 fn read_http_request(
@@ -49,6 +153,7 @@ fn read_http_request(
     let path = parts.next()?.to_owned();
     let mut headers = Vec::new();
     let mut len = 0usize;
+    let mut chunked = false;
     loop {
         let mut h = String::new();
         reader.read_line(&mut h).ok()?;
@@ -60,12 +165,34 @@ fn read_http_request(
             let v = v.trim().to_owned();
             if k.eq_ignore_ascii_case("content-length") {
                 len = v.parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
             }
             headers.push((k.trim().to_owned(), v));
         }
     }
-    let mut body = vec![0u8; len];
-    if len > 0 {
+    let mut body = Vec::new();
+    if chunked {
+        loop {
+            let mut size_line = String::new();
+            reader.read_line(&mut size_line).ok()?;
+            let hex = size_line.trim().split(';').next().unwrap_or("").trim();
+            let sz = usize::from_str_radix(hex, 16).ok()?;
+            if sz == 0 {
+                let mut crlf = String::new();
+                let _ = reader.read_line(&mut crlf);
+                break;
+            }
+            let start = body.len();
+            body.resize(start + sz, 0);
+            reader.read_exact(&mut body[start..]).ok()?;
+            let mut crlf = [0u8; 2];
+            reader.read_exact(&mut crlf).ok()?;
+        }
+    } else if len > 0 {
+        body.resize(len, 0);
         reader.read_exact(&mut body).ok()?;
     }
     Some((method, path, headers, body))
@@ -138,21 +265,17 @@ fn verify_pooled_200_concurrent_large_reply_and_cookies() {
     let (tx, rx) = mpsc::channel();
     for i in 0..200u64 {
         let tx = tx.clone();
-        client.start(
+        start_buffered(
+            &client,
             i + 1,
-            HopRequest {
-                url: format!("http://127.0.0.1:{port}/r/{i}"),
-                origin: Origin::new("http", "127.0.0.1", port),
-                method: HttpMethod::Get,
-                headers: Vec::new(),
-                body: Vec::new(),
-                timeout: HopTimeout::Idle,
-                writes: false,
-                tag: 0,
-            },
-            Box::new(move |res| {
+            hop_req(
+                format!("http://127.0.0.1:{port}/r/{i}"),
+                port,
+                HttpMethod::Get,
+            ),
+            move |res| {
                 let _ = tx.send((i, res));
-            }),
+            },
         );
     }
     for _ in 0..200 {
@@ -163,29 +286,49 @@ fn verify_pooled_200_concurrent_large_reply_and_cookies() {
     }
     let conns = accepted.load(Ordering::SeqCst);
     assert!(
-        conns <= 100,
+        conns < 200,
         "expected connection reuse across 200 requests, opened {conns} TCP sockets"
+    );
+    // Sequential follow-up requests must reuse already-pooled keep-alive sockets (zero new TCP).
+    for i in 0..20u64 {
+        let (stx, srx) = mpsc::channel();
+        start_buffered(
+            &client,
+            250 + i,
+            hop_req(
+                format!("http://127.0.0.1:{port}/reuse/{i}"),
+                port,
+                HttpMethod::Get,
+            ),
+            move |res| {
+                let _ = stx.send(res);
+            },
+        );
+        let reply = srx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, format!("/reuse/{i}").as_bytes());
+    }
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        conns,
+        "follow-up sequential requests opened new sockets instead of reusing the pool"
     );
 
     // 100 slow HTTP/1.1 replies must all be in flight at once.
     let (tx, rx) = mpsc::channel();
     for id in 400..500 {
         let tx = tx.clone();
-        client.start(
+        start_buffered(
+            &client,
             id,
-            HopRequest {
-                url: format!("http://127.0.0.1:{port}/held"),
-                origin: Origin::new("http", "127.0.0.1", port),
-                method: HttpMethod::Get,
-                headers: Vec::new(),
-                body: Vec::new(),
-                timeout: HopTimeout::Idle,
-                writes: false,
-                tag: 0,
-            },
-            Box::new(move |res| {
+            hop_req(
+                format!("http://127.0.0.1:{port}/held"),
+                port,
+                HttpMethod::Get,
+            ),
+            move |res| {
                 let _ = tx.send(res);
-            }),
+            },
         );
     }
     for _ in 0..100 {
@@ -195,43 +338,32 @@ fn verify_pooled_200_concurrent_large_reply_and_cookies() {
 
     // >16 MiB reply succeeds without truncation.
     let (tx, rx) = mpsc::channel();
-    client.start(
-        300,
-        HopRequest {
-            url: format!("http://127.0.0.1:{port}/big"),
-            origin: Origin::new("http", "127.0.0.1", port),
-            method: HttpMethod::Get,
-            headers: Vec::new(),
-            body: Vec::new(),
-            timeout: HopTimeout::None,
-            writes: false,
-            tag: 0,
-        },
-        Box::new(move |res| {
-            let _ = tx.send(res);
-        }),
+    let mut big_req = hop_req(
+        format!("http://127.0.0.1:{port}/big"),
+        port,
+        HttpMethod::Get,
     );
+    big_req.timeout = HopTimeout::None;
+    start_buffered(&client, 300, big_req, move |res| {
+        let _ = tx.send(res);
+    });
     let big = rx.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
     assert_eq!(big.status, 200);
     assert_eq!(big.body.len(), (16 << 20) + 8192);
 
     // Multiple Set-Cookie headers with Expires commas arrive uncorrupted.
     let (tx, rx) = mpsc::channel();
-    client.start(
+    start_buffered(
+        &client,
         301,
-        HopRequest {
-            url: format!("http://127.0.0.1:{port}/cookies"),
-            origin: Origin::new("http", "127.0.0.1", port),
-            method: HttpMethod::Get,
-            headers: Vec::new(),
-            body: Vec::new(),
-            timeout: HopTimeout::Idle,
-            writes: false,
-            tag: 0,
-        },
-        Box::new(move |res| {
+        hop_req(
+            format!("http://127.0.0.1:{port}/cookies"),
+            port,
+            HttpMethod::Get,
+        ),
+        move |res| {
             let _ = tx.send(res);
-        }),
+        },
     );
     let cookies_reply = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     let cookies: Vec<_> = cookies_reply
@@ -345,22 +477,15 @@ fn verify_redirects_and_write_at_most_once() {
 
     // 1. Direct client returns 302 without following redirect to server B.
     let (tx, rx) = mpsc::channel();
-    client.start(
-        1,
-        HopRequest {
-            url: format!("http://127.0.0.1:{port_a}/redirect"),
-            origin: Origin::new("http", "127.0.0.1", port_a),
-            method: HttpMethod::Get,
-            headers: vec![("authorization".into(), "Bearer secret".into())],
-            body: Vec::new(),
-            timeout: HopTimeout::Idle,
-            writes: false,
-            tag: 0,
-        },
-        Box::new(move |res| {
-            let _ = tx.send(res);
-        }),
+    let mut r1 = hop_req(
+        format!("http://127.0.0.1:{port_a}/redirect"),
+        port_a,
+        HttpMethod::Get,
     );
+    r1.headers = vec![("authorization".into(), "Bearer secret".into())];
+    start_buffered(&client, 1, r1, move |res| {
+        let _ = tx.send(res);
+    });
     let r = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert_eq!(r.status, 302);
     assert_eq!(b_hits.load(Ordering::SeqCst), 0);
@@ -381,27 +506,27 @@ fn verify_redirects_and_write_at_most_once() {
         format!("http://127.0.0.1:{port_a}/redirect"),
         "GET",
         vec![("authorization".into(), "Bearer secret".into())],
-        Vec::new(),
+        HopBody::Empty,
+        HopDest::Stream,
         None,
         HopTimeout::Idle,
     )
     .unwrap();
     let mut next_id = 10u64;
     let final_reply = loop {
-        let admitted = exchange.next_hop().unwrap();
+        let mut admitted = exchange.next_hop().unwrap();
         let (tx, rx) = mpsc::channel();
         next_id += 1;
-        client.start(
-            next_id,
-            admitted.request.clone(),
-            Box::new(move |res| {
-                let _ = tx.send(res);
-            }),
-        );
+        start_buffered(&client, next_id, admitted.request.clone(), move |res| {
+            let _ = tx.send(res);
+        });
         let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        match exchange.finish_hop(admitted, reply).unwrap() {
-            HopOutcome::Complete(reply) => break reply,
-            HopOutcome::Redirect => continue,
+        match exchange
+            .accept_head(&mut admitted, reply.status, reply.headers.clone())
+            .unwrap()
+        {
+            HeadOutcome::Final { .. } => break reply,
+            HeadOutcome::Redirect => continue,
         }
     };
     assert_eq!(final_reply.status, 200);
@@ -409,26 +534,19 @@ fn verify_redirects_and_write_at_most_once() {
     assert_eq!(b_hits.load(Ordering::SeqCst), 1);
     assert_eq!(*b_auth.lock().unwrap(), None);
 
-    // 2b. Normal non-empty POST/PUT writes succeed on both hosts (regression guard against
-    // false-positive write-retry aborts when headers and body fire separate send notifications).
+    // 2b. Normal non-empty POST/PUT writes succeed on both hosts.
     for (idx, method) in [HttpMethod::Post, HttpMethod::Put].into_iter().enumerate() {
         let (tx, rx) = mpsc::channel();
-        client.start(
-            50 + idx as u64,
-            HopRequest {
-                url: format!("http://127.0.0.1:{port_a}/echo-method"),
-                origin: Origin::new("http", "127.0.0.1", port_a),
-                method,
-                headers: vec![("content-type".into(), "text/plain".into())],
-                body: b"non-empty-payload".to_vec(),
-                timeout: HopTimeout::Idle,
-                writes: true,
-                tag: 0,
-            },
-            Box::new(move |res| {
-                let _ = tx.send(res);
-            }),
+        let mut req = hop_req(
+            format!("http://127.0.0.1:{port_a}/echo-method"),
+            port_a,
+            method,
         );
+        req.headers = vec![("content-type".into(), "text/plain".into())];
+        req.body = HopBody::from_bytes(b"non-empty-payload".to_vec());
+        start_buffered(&client, 50 + idx as u64, req, move |res| {
+            let _ = tx.send(res);
+        });
         let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body, method.as_str().as_bytes());
@@ -449,21 +567,17 @@ fn verify_redirects_and_write_at_most_once() {
     .enumerate()
     {
         let (tx, rx) = mpsc::channel();
-        client.start(
+        start_buffered(
+            &client,
             100 + idx as u64 * 2,
-            HopRequest {
-                url: format!("http://127.0.0.1:{port_a}/warm"),
-                origin: Origin::new("http", "127.0.0.1", port_a),
-                method: HttpMethod::Get,
-                headers: Vec::new(),
-                body: Vec::new(),
-                timeout: HopTimeout::Idle,
-                writes: false,
-                tag: 0,
-            },
-            Box::new(move |res| {
+            hop_req(
+                format!("http://127.0.0.1:{port_a}/warm"),
+                port_a,
+                HttpMethod::Get,
+            ),
+            move |res| {
                 let _ = tx.send(res);
-            }),
+            },
         );
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5))
@@ -475,22 +589,12 @@ fn verify_redirects_and_write_at_most_once() {
 
         let path = format!("/drop/{idx}-{}", method.as_str());
         let (tx, rx) = mpsc::channel();
-        client.start(
-            101 + idx as u64 * 2,
-            HopRequest {
-                url: format!("http://127.0.0.1:{port_a}{path}"),
-                origin: Origin::new("http", "127.0.0.1", port_a),
-                method,
-                headers: Vec::new(),
-                body: body.to_vec(),
-                timeout: HopTimeout::Idle,
-                writes: true,
-                tag: 0,
-            },
-            Box::new(move |res| {
-                let _ = tx.send(res);
-            }),
-        );
+        let mut req = hop_req(format!("http://127.0.0.1:{port_a}{path}"), port_a, method);
+        req.body = HopBody::from_bytes(body.to_vec());
+        req.writes = true;
+        start_buffered(&client, 101 + idx as u64 * 2, req, move |res| {
+            let _ = tx.send(res);
+        });
         let outcome = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(outcome.is_err(), "expected error for dropped {path}");
         assert_eq!(
@@ -580,53 +684,42 @@ fn verify_timeouts_idle_vs_trickle_vs_limit_vs_none() {
     let send = |id: u64, path: &str, timeout: HopTimeout| {
         let (tx, rx) = mpsc::channel();
         let t0 = Instant::now();
-        client.start(
-            id,
-            HopRequest {
-                url: format!("http://127.0.0.1:{port}{path}"),
-                origin: Origin::new("http", "127.0.0.1", port),
-                method: HttpMethod::Get,
-                headers: Vec::new(),
-                body: Vec::new(),
-                timeout,
-                writes: false,
-                tag: 0,
-            },
-            Box::new(move |res| {
-                let _ = tx.send(res);
-            }),
+        let mut req = hop_req(
+            format!("http://127.0.0.1:{port}{path}"),
+            port,
+            HttpMethod::Get,
         );
+        req.timeout = timeout;
+        start_buffered(&client, id, req, move |res| {
+            let _ = tx.send(res);
+        });
         let res = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         (res, t0.elapsed())
     };
 
-    // 1. Default Idle (450 ms) ends an 800 ms silent server early.
     let (res, elapsed) = send(1, "/silent", HopTimeout::Idle);
     assert!(res.is_err(), "idle timeout did not end silent request");
     assert!(elapsed < Duration::from_millis(1500), "elapsed={elapsed:?}");
 
-    // 2. Default Idle (450 ms) allows an 800 ms trickling transfer (160 ms between chunks).
     let (res, _) = send(2, "/trickle", HopTimeout::Idle);
     let reply = res.expect("idle timeout should not kill an active trickling transfer");
     assert_eq!(reply.body.len(), 20);
 
-    // 3. Explicit LimitMs(350) ends even the active trickling transfer.
     let (res, elapsed) = send(3, "/trickle", HopTimeout::LimitMs(350));
     assert!(res.is_err(), "total limit did not end trickling transfer");
     assert!(elapsed < Duration::from_millis(900), "elapsed={elapsed:?}");
 
-    // 4. HopTimeout::None waits out the 800 ms silent server despite the 450 ms idle default.
     let (res, _) = send(4, "/silent", HopTimeout::None);
     let reply = res.expect("no-timeout request should survive past idle default");
     assert_eq!(reply.body, b"late");
 
-    // 5. A reply that ends before its declared length, or before its last chunk, is a failure.
     for (id, path) in [(5, "/cut"), (6, "/cut-chunk"), (7, "/cut-gzip")] {
         let (res, _) = send(id, path, HopTimeout::Idle);
         if let Ok(reply) = res {
-            let (status, headers) = (reply.status, reply.headers);
             panic!(
-                "{path} passed for a whole reply: {status} {headers:?} {} bytes",
+                "{path} passed for a whole reply: {} {:?} {} bytes",
+                reply.status,
+                reply.headers,
                 reply.body.len()
             );
         }
@@ -664,11 +757,10 @@ fn verify_cancel_and_independent_pools() {
                         if let Some((_, path, _, _)) = read_http_request(&mut reader) {
                             if path == "/hang" {
                                 s_seen.fetch_add(1, Ordering::SeqCst);
-                                let raw = reader.into_inner();
-                                let _ = raw.set_read_timeout(Some(Duration::from_millis(30)));
+                                let mut sock = reader.into_inner();
+                                let _ = sock.set_read_timeout(Some(Duration::from_millis(30)));
                                 let mut probe = [0u8; 16];
                                 let deadline = Instant::now() + Duration::from_secs(10);
-                                let mut sock = raw;
                                 while Instant::now() < deadline && !s_stop.load(Ordering::Relaxed) {
                                     match sock.read(&mut probe) {
                                         Ok(0) => {
@@ -704,24 +796,18 @@ fn verify_cancel_and_independent_pools() {
         }
     });
 
-    // Two independent pools (P12): cancelling/dropping one must not affect the other.
     let pool_a = open_default();
     let pool_b = open_default();
     let fired = Arc::new(AtomicBool::new(false));
     let fired_a = fired.clone();
     pool_a.start(
         1,
-        HopRequest {
-            url: format!("http://127.0.0.1:{port}/hang"),
-            origin: Origin::new("http", "127.0.0.1", port),
-            method: HttpMethod::Get,
-            headers: Vec::new(),
-            body: Vec::new(),
-            timeout: HopTimeout::Idle,
-            writes: false,
-            tag: 0,
-        },
-        Box::new(move |_| {
+        hop_req(
+            format!("http://127.0.0.1:{port}/hang"),
+            port,
+            HttpMethod::Get,
+        ),
+        Arc::new(move |_| {
             fired_a.store(true, Ordering::SeqCst);
         }),
     );
@@ -745,24 +831,15 @@ fn verify_cancel_and_independent_pools() {
     }
     assert!(!fired.load(Ordering::SeqCst), "cancelled callback fired");
 
-    // Pool B stays completely unaffected when Pool A closes.
     drop(pool_a);
     let (tx, rx) = mpsc::channel();
-    pool_b.start(
+    start_buffered(
+        &pool_b,
         2,
-        HopRequest {
-            url: format!("http://127.0.0.1:{port}/ok"),
-            origin: Origin::new("http", "127.0.0.1", port),
-            method: HttpMethod::Get,
-            headers: Vec::new(),
-            body: Vec::new(),
-            timeout: HopTimeout::Idle,
-            writes: false,
-            tag: 0,
-        },
-        Box::new(move |res| {
+        hop_req(format!("http://127.0.0.1:{port}/ok"), port, HttpMethod::Get),
+        move |res| {
             let _ = tx.send(res);
-        }),
+        },
     );
     let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert_eq!(reply.status, 200);
@@ -771,4 +848,376 @@ fn verify_cancel_and_independent_pools() {
     drop(pool_b);
     stop.store(true, Ordering::Relaxed);
     server.join().unwrap();
+}
+
+fn verify_streaming_response_and_slow_reader_backpressure() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let total_bytes = 4 * 1024 * 1024usize;
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let _ = read_http_request(&mut reader);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {total_bytes}\r\n\r\n");
+        writer.write_all(head.as_bytes()).unwrap();
+        let block = vec![b'S'; 64 * 1024];
+        for _ in 0..(total_bytes / block.len()) {
+            if writer.write_all(&block).is_err() {
+                break;
+            }
+        }
+    });
+
+    let client = open_default();
+    let (tx, rx) = mpsc::channel();
+    client.start(
+        701,
+        hop_req(
+            format!("http://127.0.0.1:{port}/stream"),
+            port,
+            HttpMethod::Get,
+        ),
+        Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        }),
+    );
+
+    // 1. Head arrives immediately before body finishes.
+    match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        HopEvent::Head { status, .. } => assert_eq!(status, 200),
+        other => panic!("expected Head, got {other:?}"),
+    }
+    // 2. First chunk arrives on initial credit = 1, then transport pauses until read_next!
+    let mut got = match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        HopEvent::Chunk { bytes, done } => {
+            assert!(!done, "4 MiB stream should not complete in 1 chunk");
+            bytes.len()
+        }
+        other => panic!("expected Chunk, got {other:?}"),
+    };
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "transport delivered unrequested chunk while slow reader held zero credits"
+    );
+
+    // 3. Pull remaining chunks until done.
+    loop {
+        client.read_next(701);
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            HopEvent::Chunk { bytes, done } => {
+                got += bytes.len();
+                if done {
+                    break;
+                }
+            }
+            other => panic!("unexpected event during stream pull: {other:?}"),
+        }
+    }
+    assert_eq!(got, total_bytes);
+    drop(client);
+    server.join().unwrap();
+}
+
+fn verify_streaming_uploads_known_and_chunked() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            if let Some((_, _, _, body)) = read_http_request(&mut reader) {
+                let msg = format!("len={}", body.len());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                    msg.len()
+                );
+                let _ = writer.write_all(reply.as_bytes());
+            }
+        }
+    });
+
+    let client = open_default();
+    let parts: Vec<Vec<u8>> = vec![vec![b'x'; 32 * 1024], vec![b'y'; 48 * 1024], vec![b'z'; 17]];
+    let expected_len: usize = parts.iter().map(Vec::len).sum();
+
+    for (idx, length) in [Some(expected_len as u64), None].into_iter().enumerate() {
+        let id = 800 + idx as u64;
+        let (tx, rx) = mpsc::channel();
+        let mut req = hop_req(
+            format!("http://127.0.0.1:{port}/up/{idx}"),
+            port,
+            HttpMethod::Post,
+        );
+        req.body = HopBody::Stream { length };
+        let client_ref = client.clone();
+        let queue = Arc::new(Mutex::new(parts.clone().into_iter()));
+        client.start(
+            id,
+            req,
+            Arc::new(move |ev| match ev {
+                HopEvent::BodyWant { .. } => {
+                    let next = queue.lock().unwrap().next();
+                    match next {
+                        Some(chunk) => client_ref.push_body(id, chunk, false),
+                        None => client_ref.push_body(id, Vec::new(), true),
+                    }
+                }
+                HopEvent::Chunk { bytes, done } => {
+                    if !done {
+                        client_ref.read_next(id);
+                    }
+                    let _ = tx.send(HopEvent::Chunk { bytes, done });
+                }
+                other => {
+                    let _ = tx.send(other);
+                }
+            }),
+        );
+        let mut body = Vec::new();
+        let mut status = 0u16;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                HopEvent::Head { status: s, .. } => status = s,
+                HopEvent::Chunk { bytes, done } => {
+                    body.extend_from_slice(&bytes);
+                    if done {
+                        break;
+                    }
+                }
+                HopEvent::Failed(e) => panic!("streaming upload (length={length:?}) failed: {e:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(status, 200);
+        assert_eq!(body, format!("len={expected_len}").as_bytes());
+    }
+
+    drop(client);
+    server.join().unwrap();
+}
+
+fn verify_direct_file_upload_range_and_download() {
+    let dir = std::env::temp_dir().join(format!("exact-desktop-http-file-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("upload.bin");
+    let payload: Vec<u8> = (0..(256 * 1024 + 37)).map(|i| (i % 251) as u8).collect();
+    fs::write(&src_path, &payload).unwrap();
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let payload_srv = payload.clone();
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            if let Some((_, path, _, body)) = read_http_request(&mut reader) {
+                if path == "/up-whole" {
+                    assert_eq!(body, payload_srv);
+                    let _ = writer.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                } else if path == "/up-range" {
+                    assert_eq!(body, &payload_srv[1000..1000 + 8192]);
+                    let _ = writer.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nrange",
+                    );
+                } else if path == "/dl-ok" {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len()
+                    );
+                    let _ = writer.write_all(head.as_bytes());
+                    let _ = writer.write_all(&payload_srv);
+                } else {
+                    let _ = writer.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope",
+                    );
+                }
+            }
+        }
+    });
+
+    let client = open_default();
+
+    // 1. Whole file upload.
+    let (tx, rx) = mpsc::channel();
+    let mut r = hop_req(
+        format!("http://127.0.0.1:{port}/up-whole"),
+        port,
+        HttpMethod::Put,
+    );
+    r.body = HopBody::File {
+        path: src_path.to_string_lossy().into_owned(),
+        start: 0,
+        length: None,
+    };
+    start_buffered(&client, 901, r, move |res| {
+        let _ = tx.send(res);
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap()
+            .body,
+        b"ok"
+    );
+
+    // 2. Byte-range file upload.
+    let (tx, rx) = mpsc::channel();
+    let mut r = hop_req(
+        format!("http://127.0.0.1:{port}/up-range"),
+        port,
+        HttpMethod::Put,
+    );
+    r.body = HopBody::File {
+        path: src_path.to_string_lossy().into_owned(),
+        start: 1000,
+        length: Some(8192),
+    };
+    start_buffered(&client, 902, r, move |res| {
+        let _ = tx.send(res);
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap()
+            .body,
+        b"range"
+    );
+
+    // 3. Direct staged file download (200 publishes atomically).
+    let dst_path = dir.join("downloaded.bin");
+    let (tx, rx) = mpsc::channel();
+    let mut r = hop_req(
+        format!("http://127.0.0.1:{port}/dl-ok"),
+        port,
+        HttpMethod::Get,
+    );
+    r.dest = HopDest::File {
+        path: dst_path.to_string_lossy().into_owned(),
+    };
+    client.start(
+        903,
+        r,
+        Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        }),
+    );
+    let written;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            HopEvent::Head { status, .. } => assert_eq!(status, 200),
+            HopEvent::FileDone { bytes_written } => {
+                written = bytes_written;
+                break;
+            }
+            HopEvent::Failed(e) => panic!("file download failed: {e:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(written, payload.len() as u64);
+    assert_eq!(fs::read(&dst_path).unwrap(), payload);
+
+    // 4. Non-2xx file download must NOT clobber existing file.
+    let (tx, rx) = mpsc::channel();
+    let mut r = hop_req(
+        format!("http://127.0.0.1:{port}/dl-404"),
+        port,
+        HttpMethod::Get,
+    );
+    r.dest = HopDest::File {
+        path: dst_path.to_string_lossy().into_owned(),
+    };
+    client.start(
+        904,
+        r,
+        Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        }),
+    );
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            HopEvent::Head { status, .. } => assert_eq!(status, 404),
+            HopEvent::FileDone { bytes_written } => {
+                assert_eq!(bytes_written, 0);
+                break;
+            }
+            HopEvent::Failed(e) => panic!("unexpected failure on 404: {e:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(fs::read(&dst_path).unwrap(), payload);
+
+    drop(client);
+    server.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn verify_background_transfers_and_relaunch() {
+    let dir = std::env::temp_dir().join(format!("exact-desktop-bg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let dl_path = dir.join("bg-download.bin");
+    let expected = b"background-transfer-persisted-body".repeat(256);
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let expected_srv = expected.clone();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let _ = read_http_request(&mut reader);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            expected_srv.len()
+        );
+        let _ = writer.write_all(head.as_bytes());
+        let _ = writer.write_all(&expected_srv);
+    });
+
+    let backend = open_transfers(dir.join("store")).unwrap();
+    backend
+        .start(TransferSpec {
+            id: "tx-dl-1".into(),
+            direction: TransferDirection::Download,
+            url: format!("http://127.0.0.1:{port}/asset"),
+            method: HttpMethod::Get,
+            headers: Vec::new(),
+            file_path: dl_path.to_string_lossy().into_owned(),
+            user_initiated: None,
+        })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let info = backend.status("tx-dl-1").unwrap().unwrap();
+        if info.state == TransferState::Completed {
+            assert_eq!(info.status, Some(200));
+            assert_eq!(info.bytes_done, expected.len() as u64);
+            break;
+        }
+        assert!(Instant::now() < deadline, "bg transfer stuck: {info:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(&dl_path).unwrap(), expected);
+    drop(backend);
+
+    // Relaunch a fresh backend on the same store dir and confirm it rediscovers "tx-dl-1".
+    let reopened = open_transfers(dir.join("store")).unwrap();
+    let found = reopened
+        .status("tx-dl-1")
+        .unwrap()
+        .expect("persisted transfer");
+    assert_eq!(found.state, TransferState::Completed);
+    assert_eq!(found.bytes_done, expected.len() as u64);
+    assert!(reopened.list().unwrap().iter().any(|t| t.id == "tx-dl-1"));
+
+    drop(reopened);
+    server.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -178,6 +178,13 @@ component App:
                   text "Trail" testId="label"
                 footer:
                   text "End" testId="note"
+              section:
+                header margin-inline="-exact-card" padding-inline="10px 6px":
+                  text "Title" testId="title"
+                row:
+                  text "Trail"
+                footer direction="rtl" margin-inline="-exact-card" padding-inline="10px 6px":
+                  text "End" testId="rtl"
           button "Toggle" testId="toggle" press=toggle
 "#
         ));
@@ -221,6 +228,10 @@ component App:
                 [left, width - right.max(safe) - edges[1]],
                 "{width} {floor:?} {fixed} {step}"
             );
+            for (text, gaps) in [("title", [10., 6.]), ("rtl", [6., 10.])] {
+                let (tx, _, tw, _) = frame(node_id(&mut engine, text));
+                assert_eq!([tx - x, x + w - tx - tw], gaps, "{text} {width} {step}");
+            }
             for text in ["heading", "label", "note"] {
                 assert_eq!(frame(node_id(&mut engine, text)).0, left + 20., "{text}");
             }
@@ -260,5 +271,45 @@ component App:
         assert_eq!([x - cx, y - cy], [4.; 2], "{column:?}");
         let corner = [paint.top_left_x, paint.top_left_y];
         assert_eq!(corner, [radius - 4.; 2], "{column:?}");
+    }
+}
+
+#[test]
+fn grouped_labels_follow_both_card_edges() {
+    let plan = readable::compiled(
+        r#"component App:
+  view:
+    list listStyle="grouped" width="100%" height="100%":
+      section:
+        header margin-inline="-exact-card" padding-inline="10px 6px":
+          text "Amount" testId="title"
+        row testId="row":
+          text "One serving"
+        footer margin-inline="-exact-card":
+          text "Per person" testId="note"
+"#,
+        "macos",
+    );
+    for column in [Column::Mac, Column::Web] {
+        let mut inputs = host(sample_at(390., 800.).viewport());
+        inputs.column = column;
+        let mut engine = if column == Column::Web {
+            CoreEngine::selected(&plan, 1, inputs, exact_core_link::apple_window(true, false))
+                .unwrap()
+        } else {
+            CoreEngine::new(&plan, 1, inputs).unwrap()
+        };
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let [row, title, note] = ["row", "title", "note"].map(|id| {
+            let (x, _, w, _) = scene.window_frame(node_id(&mut engine, id)).unwrap();
+            [x, x + w]
+        });
+        if column == Column::Mac {
+            assert_eq!(row, [20., 370.]);
+        }
+        assert_eq!(title, [row[0] + 10., row[1] - 6.]);
+        assert_eq!(note, row);
     }
 }

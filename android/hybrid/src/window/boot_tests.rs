@@ -1245,7 +1245,7 @@ fn a_style_left_unset_at_launch_warns_with_its_repair_and_without_its_value() {
 }
 
 #[test]
-fn a_self_moving_inset_warns_on_the_refused_turn() {
+fn a_self_moving_inset_settles_without_an_error() {
     use exact_engine_api::{Answered, Engine, Question, SafeAreaInsets};
     let plan = contract::compile(
         r#"component App:
@@ -1287,16 +1287,10 @@ fn a_self_moving_inset_warns_on_the_refused_turn() {
     let snapshot = session.snapshot();
     let generation = snapshot.item(node).unwrap().node.generation;
     let index = session.engine.next_turn_index();
-    assert!(!session.press(snapshot.header.revision, node, generation, 0));
-    assert_eq!(
-        session.engine.refusal(index),
-        Some("layout.unstable-insets")
-    );
-    let warning = crate::turn_warning(&session.engine, index).unwrap();
-    let named = "turn CommitRefused. Action `show` refused because of layout.unstable-insets";
-    assert!(warning.starts_with(named), "{warning}");
-    assert!(warning.contains("inset") && warning.contains("padding"));
-    assert_eq!(session.take_error(), warning);
+    assert!(session.press(snapshot.header.revision, node, generation, 0));
+    assert_eq!(session.engine.refusal(index), None);
+    assert_eq!(crate::turn_warning(&session.engine, index), None);
+    assert_eq!(session.take_error(), "");
 }
 
 #[test]

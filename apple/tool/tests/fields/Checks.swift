@@ -1274,6 +1274,40 @@ extension FieldChecks {
     view.selectedRange = NSRange(location: 2, length: 1)
     view.delegate?.textViewDidChangeSelection?(view)
     await expect("retry selection") { shows("2:3:1:本") }
+    guard
+      let markdown = host.views.values.compactMap({ $0 as? UITextView }).first(where: {
+        $0.text.hasPrefix("Heading")
+      })
+    else { return failures.append("missing selectable Markdown") }
+    let storage = markdown.textStorage
+    func range(_ word: String) -> NSRange { (storage.string as NSString).range(of: word) }
+    guard storage.string == "Heading\n\nA bold word code gone link" else {
+      return failures.append("Markdown displayed \(storage.string.debugDescription)")
+    }
+    func font(_ word: String) -> UIFont? {
+      storage.attribute(.font, at: range(word).location, effectiveRange: nil) as? UIFont
+    }
+    if (font("Heading")?.pointSize ?? 0) <= (font("A")?.pointSize ?? 0) {
+      failures.append("Markdown heading size")
+    }
+    for (word, trait) in [
+      ("Heading", UIFontDescriptor.SymbolicTraits.traitBold), ("bold", .traitBold),
+      ("word", .traitItalic), ("code", .traitMonoSpace),
+    ] {
+      if font(word)?.fontDescriptor.symbolicTraits.contains(trait) != true {
+        failures.append("Markdown font for \(word)")
+      }
+    }
+    let strike = storage.attribute(
+      .strikethroughStyle, at: range("gone").location, effectiveRange: nil)
+    if (strike as? Int ?? 0) == 0 {
+      failures.append("Markdown strikethrough")
+    }
+    let link = storage.attribute(.link, at: range("link").location, effectiveRange: nil) as? URL
+    if link?.absoluteString != "https://example.test" { failures.append("Markdown link") }
+    markdown.selectedRange = range("bold")
+    markdown.delegate?.textViewDidChangeSelection?(markdown)
+    await expect("Markdown selection") { shows("11:15:1:bold") }
     var saved = "saved 2:3:1:生2:3:1:生"
     for (text, location, expected, action) in [
       ("🌊é B C", 7, "8:9:1:C", "Save phrase"),

@@ -105,6 +105,8 @@ final class SessionView: SessionViewBase {
   let isPrimaryWindow, rootedWindow: Bool
   var keyListeners = MacKeyListeners()
   var editorData = MacEditorData()
+  /// The last key that nothing on the page took.
+  weak var passedKey: NSEvent?
   var editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
@@ -122,7 +124,7 @@ final class SessionView: SessionViewBase {
       }
       if isWindowKey && !oldValue { prepareMacShortcutEditor(self) }
       if oldValue != isWindowKey {
-        sidebarLists.updateFocus()
+        sidebarLists.windowFocusChanged(self)
         refreshSelectionColours(self)
         publishWindowPage(self)
       }
@@ -169,6 +171,7 @@ final class SessionView: SessionViewBase {
   deinit { teardownForTermination() }
 
   private func retirePointerAndSheets() {
+    retireMacUnload(self)
     windowPage.stop()
     stopMacURLQueries(self)
     viewport.stop()
@@ -416,6 +419,7 @@ final class SessionView: SessionViewBase {
     attachRangeReader(self, raw)
     enableAppListPlacement(self, raw)
     updateWindowTextScale()
+    guard startMacCalls(self, planData) else { return }
     viewport.start(self, raw)
     if viewport.opening { resizeViewport(raw) } else { finishBoot(raw) }
   }
@@ -695,7 +699,7 @@ final class SessionView: SessionViewBase {
     case 16...52, 54...56, 100...101, Float.leastNormalMagnitude.bitPattern...:
       reveal.apply(self, arg, kind)
     case 2, 60:
-      if routeSheets.holdFocus(self, arg, selectAll: kind == 60) { return }
+      if routeSheets.holdFocus(self, arg, kind: kind) { return }
       if kind == 60 {
         selectMacFieldText(self, arg)
       } else {
@@ -703,6 +707,7 @@ final class SessionView: SessionViewBase {
       }
     case 66: clearMacDocumentSelection(self)
     case 80...85: videoSeek.apply(self, kind, arg)
+    case 103 where macOpenEditorFind(self, arg): return
     case 86...89, 103: frameCommands.apply(self, kind, arg)
     case 3: blurMacNode(activeFocusedMacNodeId())
     default:
@@ -732,7 +737,7 @@ final class SessionView: SessionViewBase {
   @discardableResult func focusMacNodeById(_ nodeId: UInt32, notifyEngine: Bool) -> Bool {
     if let focused = focusAppSearchField(self, nodeId, notifyEngine) { return focused }
     guard let snapshot, let node = snapshot.node(nodeId),
-      acceptsMacEditor(node, snapshot), let v = views[nodeId]
+      acceptsMacEditor(node, snapshot), let v = mountedMacView(self, nodeId)
     else { return false }
     let responderView =
       macTabKeyView(v.superview) ?? macNativeKeyView(v) ?? macFocusTargetView(v)
@@ -1016,7 +1021,7 @@ final class SessionView: SessionViewBase {
       "focused_test_id": testIds.first { ownsMacFocus($0.key) }?.value ?? "",
       "last_context_menu": lastContextMenuItems.map(\.title),
       "texts": (snapshot?.all ?? []).compactMap { id -> String? in
-        guard let node = snapshot?.node(id) else { return nil }
+        guard let node = snapshot?.node(id), !inClosedDialog(id) else { return nil }
         if node.width <= 0 && node.height <= 0 {
           let pid = snapshot?.parent(id) ?? -1
           let parentVisible =
@@ -1063,15 +1068,15 @@ final class SessionView: SessionViewBase {
         content.layer?.backgroundColor = (own ?? .windowBackgroundColor).cgColor
       }
     }
-    let still = stillMacUniform(self, content)
+    let restore = stillMacUniform(self, content)
     cacheMacDisplay(self, content, area, picture)
-    for (layer, contents) in still { layer.contents = contents }
+    restore()
     if bare { content.layer?.backgroundColor = nil }
   }
 
   var snapshotContent: NSView {
     let front = macInputWindow(self)
-    return (front === window ? frontAppDialog(self) : front?.contentView) ?? self
+    return front === window ? self : front?.contentView ?? self
   }
 
   struct MissingWorldFrame: Error {}
@@ -1122,7 +1127,8 @@ final class SessionView: SessionViewBase {
     else { return false }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: nodeId, generation: node.generation)
-    guard postAppText(self, target, value, snapshot) else { return false }
+    let text = limitedText(appSearchField(self, nodeId) ?? views[nodeId], value)
+    guard postAppText(self, target, text, snapshot) else { return false }
     take()
     return true
   }
@@ -1394,26 +1400,18 @@ final class SessionView: SessionViewBase {
             miss("A key step sends one key without modifiers. Write shortcut:\(parts[1]).")
             continue
           }
-          guard parts.count >= 2,
-            let event = NSEvent.keyEvent(
-              with: .keyDown, location: .zero, modifierFlags: [],
-              timestamp: ProcessInfo.processInfo.systemUptime,
-              windowNumber: window?.windowNumber ?? 0, context: nil, characters: parts[1],
-              charactersIgnoringModifiers: parts[1], isARepeat: false,
-              keyCode: value.flatMap(UInt16.init) ?? 0)
-          else {
+          guard parts.count >= 2 else {
             miss("Write key:<characters> or key:<characters>:<key code>.")
             continue
           }
           var took = false
           _ = timed {
-            took = dispatchMacKeyEvent(event)
+            took = pressScriptKey(parts[1], value.flatMap(UInt16.init) ?? 0)
             return true
           }
-          let editor = macInputWindow(self)?.firstResponder as? NSTextView
-          if !took, editor?.isEditable == true {
+          if !took {
             miss(
-              "A field has the focus and the app took no key. A key step types nothing: write type:<testId>:<text>, submit:<testId> or tab."
+              "Nothing took this key: no key listener or command of the page, and no native view with the focus. In a field, a key step only types one character: write type:<testId>:<text>, submit:<testId> or tab."
             )
             continue
           }

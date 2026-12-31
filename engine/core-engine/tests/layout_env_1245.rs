@@ -1199,6 +1199,8 @@ mod floating;
 mod owners;
 #[path = "layout_env_1245/scroll_padding.rs"]
 mod scroll_padding;
+#[path = "layout_env_1245/settling.rs"]
+mod settling;
 
 #[path = "layout_env_1245/keyboard_geometry.rs"]
 mod keyboard_geometry;
@@ -1322,3 +1324,7 @@ mod scroll_resize;
 #[cfg(exact_native)]
 #[path = "layout_env_1245/field_keys.rs"]
 mod field_keys;
+
+#[cfg(exact_native)]
+#[path = "layout_env_1245/bottom_bar.rs"]
+mod bottom_bar;

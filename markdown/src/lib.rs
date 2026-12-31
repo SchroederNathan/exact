@@ -53,6 +53,10 @@ pub use block::{
     source_lines, starts_list_item, starts_marked_block, SourceLine,
 };
 pub use block_move::BlockMove;
+
+/// Font size relative to body text for each heading level in a desktop editor.
+pub const EDITOR_HEADING_SCALES: [f64; 6] = [1.65, 1.42, 1.25, 1.16, 1.1, 1.0];
+
 pub use edit::{edit, edit_ranges, Command, Edit};
 pub use pieces::{
     link_runs, pieces, pieces_cell, pieces_mapped, pieces_with, spoken, AtomPiece, Piece, Role,

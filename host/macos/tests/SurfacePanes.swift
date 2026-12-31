@@ -61,6 +61,9 @@ final class SessionView: NSView {
   let snapshot: Snapshot? = Snapshot()
   var views: [UInt32: NSView] = [:]
   var takesSurfaceEvents = true
+  var takes = 0
+  var drained = false
+  func take() { takes += 1 }
   var events: [String] = []
   func postSurfaceEvent(_ id: UInt32, _ value: String, failed: Bool = false) {
     let kind = failed ? "imageerror" : "message"
@@ -241,7 +244,13 @@ final class SessionView: NSView {
   heard.sent[second.handle!] = ["title"]
   second.drainWorldOutputs()
   heard.posts = [("terminal", "newest")]
+  // The first game is ready, the third still loads and the last has no view.
+  heard.asks = [1, 3, 9]
+  heard.loading = log.handle
   drainMacWorldCommands(host)
+  // The main queue runs in order, so the answer's turn is over once this one runs.
+  DispatchQueue.main.async { host.drained = true }
+  while !host.drained { RunLoop.main.run(mode: .default, before: .distantFuture) }
   _ = forwardMacWorldKey(host, event: NSEvent(), down: true)
 
   let (fourth, fifth) = (add(4), add(5))
@@ -254,9 +263,87 @@ final class SessionView: NSView {
     && [first, second, log].map(\.keys) == [1, 0, 0]
     && [second, log, fourth, sixth].allSatisfy { $0.handle != nil && $0.failure == nil }
     && fifth.handle == nil
+    && heard.answers == [false, nil, nil] && host.takes == 1
     && host.events == [
       "2 message title",
       "5 imageerror At most 4 app surfaces can be mounted at a time. "
         + "Remove one before showing \"terminal\".",
     ]
+}
+
+// Platform colours
+@MainActor func platformInPane() -> Bool {
+  precondition(
+    NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+      == (CommandLine.arguments.last == "YES"))
+  heard = Heard()
+  let host = SessionView()
+  let window = NSWindow()
+  let view = SurfaceView(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
+  view.attach(to: host, 1)
+  host.views[1] = view
+  window.contentView = view
+  view.mountIfNeeded()
+  func named(_ name: String) -> UInt64 {
+    Array(name.utf8).withUnsafeBufferPointer {
+      host.surfaceColour(view, 1, .max - 1, $0.baseAddress, $0.count)
+    }
+  }
+  func check(_ name: NSAppearance.Name) {
+    let drawing = NSAppearance(named: name)!
+    for (property, colour) in [
+      ("systemMintColor", NSColor.systemMint), ("secondaryLabelColor", .secondaryLabelColor),
+    ] {
+      var expected: UInt64 = 0
+      drawing.performAsCurrentDrawingAppearance {
+        let rgb = colour.usingColorSpace(.sRGB)!
+        for c in [rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent] {
+          expected = expected << 8 | UInt64((min(1, max(0, c)) * 255).rounded())
+        }
+      }
+      precondition(named(property) == expected, property)
+    }
+  }
+  for (light, dark) in [
+    (NSAppearance.Name.aqua, NSAppearance.Name.darkAqua),
+    (.vibrantLight, .vibrantDark),
+  ] {
+    for (base, opposite, scheme) in [(light, dark, SceneScopeScheme.dark), (dark, light, .light)] {
+      view.appearance = NSAppearance(named: base)
+      check(base)
+      host.snapshot?.scope.scheme = scheme.rawValue
+      check(opposite)
+      host.snapshot?.scope.scheme = 0
+    }
+  }
+  precondition(named("named:Cover") == 0xfad9_8cff)
+  precondition(named("named:Missing") == .max)
+  precondition(named("fixtureAccent") == .max)
+  func drain() {
+    var ready = false
+    DispatchQueue.main.async { ready = true }
+    let limit = Date(timeIntervalSinceNow: 2)
+    while !ready && Date() < limit { RunLoop.main.run(mode: .default, before: limit) }
+    precondition(ready)
+  }
+  drain()
+  view.turned()
+  precondition(heard.platform == named("controlAccentColor"))
+  let accent = class_getClassMethod(NSColor.self, #selector(getter: NSColor.controlAccentColor))!
+  let fixture = class_getClassMethod(NSColor.self, #selector(getter: NSColor.fixtureAccent))!
+  method_exchangeImplementations(accent, fixture)
+  defer { method_exchangeImplementations(accent, fixture) }
+  func notify() {
+    NotificationCenter.default.post(name: NSColor.systemColorsDidChangeNotification, object: nil)
+    drain()
+  }
+  let before = heard.reads
+  notify()
+  let refreshed = heard.reads > before && heard.platform == 0xff00_ffff
+  window.contentView = nil
+  drain()
+  let reads = heard.reads
+  notify()
+  precondition(heard.reads == reads)
+  return refreshed
 }

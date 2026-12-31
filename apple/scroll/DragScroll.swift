@@ -2,6 +2,7 @@ import UIKit
 
 struct ScrollDrag {
   let node: UInt32, generation: UInt32
+  var pending = false
   var moved = false
   var velocity = CGPoint.zero
   var destination: CGPoint?
@@ -11,12 +12,20 @@ class DragScroll: DragScrollBase {
   var drag: ScrollDrag?
 }
 
-@MainActor func setScrollDrag(_ view: UIView, _ id: UInt32, _ generation: UInt32?) {
-  (view as? DragScroll)?.drag = generation.map { ScrollDrag(node: id, generation: $0) }
+@MainActor func setScrollDrag(
+  _ view: UIView, _ id: UInt32, _ generation: UInt32?, pending: Bool = false
+) {
+  guard let port = view as? DragScroll else { return }
+  // A wheel can deliver its projected stop before its first movement in range.
+  if !pending, let drag = port.drag, drag.pending, drag.node == id, drag.generation == generation {
+    port.drag?.pending = false
+  } else {
+    port.drag = generation.map { ScrollDrag(node: id, generation: $0, pending: pending) }
+  }
 }
 
 @MainActor func tracksScrollDrag(_ scroll: UIScrollView) -> Bool {
-  (scroll as? DragScroll)?.drag != nil
+  (scroll as? DragScroll)?.drag?.pending == false
 }
 
 @MainActor func markScrollDragMoved(_ scroll: UIScrollView) {
@@ -35,7 +44,7 @@ class DragScroll: DragScrollBase {
 @MainActor func scrollDragEndHook(
   _ host: SessionView, _ scroll: UIScrollView, _ id: UInt32, _ cancelled: Bool, _ decelerate: Bool
 ) {
-  guard let view = scroll as? DragScroll, let drag = view.drag else { return }
+  guard let view = scroll as? DragScroll, let drag = view.drag, !drag.pending else { return }
   view.drag = nil
   guard id == drag.node, let target = host.snapshot?.nativeTarget(id),
     target.target.generation == drag.generation

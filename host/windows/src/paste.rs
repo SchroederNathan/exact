@@ -5,54 +5,12 @@ use image::{codecs::bmp::BmpDecoder, codecs::png::PngEncoder, DynamicImage, Imag
 use serde_json::{json, Value};
 use std::io::Cursor;
 use std::path::Path;
-use std::time::Duration;
 
 const INVALID: &str = "INVALID_IMAGE";
 pub(crate) const LARGE: &str = "PAYLOAD_TOO_LARGE";
 const SAVE: &str = "SAVE_FAILED";
 const DENIED: &str = "PermissionDenied: Paste needs the active window";
-pub(crate) const UNAVAILABLE: &str = "UNAVAILABLE";
-
-pub(crate) fn no_window(operation: &str) -> &'static str {
-    if operation == exact_core_plan::clipboard_identity::READ_IMAGE {
-        "PermissionDenied: No app window"
-    } else {
-        "No app window"
-    }
-}
-
-/// A delayed owner can hold the clipboard beyond the caller's deadline.
-#[derive(Default)]
-pub(crate) struct Reader {
-    pending: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Reader {
-    pub(crate) fn within<T: Send + 'static>(
-        &mut self,
-        wait: Duration,
-        read: impl FnOnce() -> Result<T, &'static str> + Send + 'static,
-    ) -> Result<T, &'static str> {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|thread| !thread.is_finished())
-        {
-            return Err(UNAVAILABLE);
-        }
-        self.pending = None;
-        let (send, receive) = std::sync::mpsc::channel();
-        let thread = std::thread::Builder::new()
-            .spawn(move || {
-                let _ = send.send(read());
-            })
-            .map_err(|_| UNAVAILABLE)?;
-        receive.recv_timeout(wait).map_err(|_| {
-            self.pending = Some(thread);
-            UNAVAILABLE
-        })?
-    }
-}
+pub(crate) use crate::clipboard_data::UNAVAILABLE;
 
 pub(crate) type Offer = Result<(u32, Option<Vec<u8>>), &'static str>;
 
@@ -183,28 +141,6 @@ mod tests {
         include_bytes!("../../../modules/packages/clipboard/tests/image/assets/badge.png");
     const JPEG: &[u8] =
         include_bytes!("../../../modules/packages/clipboard/tests/image/assets/photo.jpg");
-
-    #[test]
-    fn only_a_read_reports_permission_denied_without_a_window() {
-        assert_eq!(no_window("readImage"), "PermissionDenied: No app window");
-        assert_eq!(no_window("writeImage"), "No app window");
-    }
-
-    #[test]
-    fn a_late_owner_cannot_deliver_a_picture_or_start_another_read() {
-        let (release, owner) = std::sync::mpsc::channel();
-        let mut reader = Reader::default();
-        let result = reader.within(Duration::ZERO, move || {
-            owner.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(PNG)
-        });
-        let retry = reader.within(Duration::from_secs(5), || Ok(()));
-        release.send(()).unwrap();
-        reader.pending.take().unwrap().join().unwrap();
-        assert_eq!(retry, Err(UNAVAILABLE));
-        assert_eq!(result, Err("UNAVAILABLE"));
-        assert_eq!(reader.within(Duration::from_secs(5), || Ok(PNG)), Ok(PNG));
-    }
 
     #[test]
     fn fallback_reads_only_formats_of_the_same_copy() {
@@ -394,6 +330,7 @@ mod tests {
         let pictures = Pasted::default();
         for (height, depth, pixels) in [
             (-2i32, 32u16, [0, 0, 255, 0, 0, 255, 0, 0]),
+            (2, 32, [0, 255, 0, 0, 0, 0, 255, 0]),
             (2, 24, [0, 255, 0, 1, 0, 0, 255, 2]),
         ] {
             let mut dib = vec![0; 40];

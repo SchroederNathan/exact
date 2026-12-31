@@ -16,6 +16,12 @@ class AudioManager {
 class MediaFormat(private val values: MutableMap<String, Any>) {
     companion object {
         const val MIMETYPE_VIDEO_AVC = "video/avc"
+        const val MIMETYPE_AUDIO_AAC = "audio/mp4a-latm"
+        const val KEY_COLOR_FORMAT = "color"
+        const val KEY_I_FRAME_INTERVAL = "interval"
+        const val KEY_BIT_RATE = "bits"
+        const val KEY_AAC_PROFILE = "profile"
+        fun createAudioFormat(type: String, rate: Int, channels: Int) = MediaFormat(mutableMapOf(KEY_MIME to type))
         const val KEY_MIME = "mime"
         const val KEY_DURATION = "durationUs"
         const val KEY_FRAME_RATE = "frame-rate"

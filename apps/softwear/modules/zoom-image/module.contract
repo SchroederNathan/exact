@@ -1,0 +1,4 @@
+module:
+  view zoom-image:
+    prop source: string
+    event dismissed()

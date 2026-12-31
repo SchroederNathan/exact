@@ -1,8 +1,9 @@
-//! One serial bytecode worker per login. Retiring a login drops its reply queue
+//! One serial bytecode worker per window and login. Retiring a login drops its reply queue
 //! immediately, even if the worker is still finishing its last call.
 use crate::carrier::{Completion, Inbox};
 #[cfg(test)]
 use crate::host::tests::kept_secrets;
+use crate::windows::{Shows, Workers};
 #[cfg(all(exact_app_secrets, not(test)))]
 use exact_apple_session::kept_secrets;
 use exact_auth_door::{AccountEngine, DoorCapability};
@@ -20,17 +21,17 @@ use exact_js_ibex::actor::{ActorInstance, ActorTicket};
 
 type Scope = (u64, u64);
 
-pub(crate) struct App {
+pub(crate) struct App<W: Shows> {
     plan: Arc<Plan>,
     script: Arc<Vec<u8>>,
-    live: Option<Worker>,
+    live: W::Workers<Worker>,
     #[cfg(feature = "account-actor")]
     sources: Vec<String>,
-    #[cfg(feature = "account-actor")]
-    epoch: u64,
 }
 
 struct Worker {
+    #[cfg(feature = "account-actor")]
+    epoch: u64,
     scope: Scope,
     // A callback may briefly hold the sender. Only this worker owns the login.
     #[cfg(feature = "account-sockets")]
@@ -66,6 +67,8 @@ struct Job {
     reply: Weak<Inbox>,
     #[cfg(feature = "account-actor")]
     sequence: u64,
+    #[cfg(feature = "account-actor")]
+    reader: Option<Arc<()>>,
     call: Option<Call<DoorCapability>>,
     #[cfg(feature = "account-files")]
     files: Option<crate::files::Partition>,
@@ -111,7 +114,7 @@ pub(super) fn failure(why: &str) -> Reply {
     )))
 }
 
-impl App {
+impl<W: Shows> App<W> {
     pub fn new(
         envelope: &[u8],
         script: Vec<u8>,
@@ -120,35 +123,41 @@ impl App {
         Ok(Self {
             plan: Arc::new(AccountEngine::running_plan(envelope)?),
             script: Arc::new(script),
-            live: None,
+            live: Default::default(),
             #[cfg(feature = "account-actor")]
             sources,
-            #[cfg(feature = "account-actor")]
-            epoch: 0,
         })
     }
 
-    #[cfg(feature = "account-actor")]
-    pub fn reset(&mut self, epoch: u64) {
-        if self.epoch != epoch && !self.sources.is_empty() {
-            if let Some(worker) = &self.live {
-                let _ = worker.sender.send(Work::Reset);
+    pub fn follow<
+        B: exact_secrets::LeasedBackend + 'static,
+        D: exact_store_api::StoreDirectory + 'static,
+    >(
+        &mut self,
+        scope: Scope,
+        _door: &mut exact_auth_door::AccountDoor<'static, B, D, W>,
+    ) {
+        self.live.retain_workers(|_id, worker| {
+            if worker.scope != scope {
+                return false;
             }
-            self.epoch = epoch;
-        }
-    }
-
-    #[cfg(feature = "account-actor")]
-    pub fn cancel_left(&mut self, mut accepts: impl FnMut(&DoorCapability) -> bool) {
-        if let Some(worker) = &mut self.live {
-            worker.readers.retain(|(cap, ticket)| {
-                if accepts(cap) {
-                    return true;
+            #[cfg(feature = "account-actor")]
+            if !self.sources.is_empty() {
+                let current = W::navigation_epoch(_door, _id);
+                if worker.epoch != current {
+                    let _ = worker.sender.send(Work::Reset);
+                    worker.epoch = current;
                 }
-                let _ = worker.sender.send(Work::Pull(ticket.clone(), false));
-                false
-            });
-        }
+                worker.readers.retain(|(cap, ticket)| {
+                    if _door.accepts_actor_read(cap) {
+                        return true;
+                    }
+                    let _ = worker.sender.send(Work::Pull(ticket.clone(), false));
+                    false
+                });
+            }
+            true
+        });
     }
 
     #[cfg(feature = "account-actor")]
@@ -157,8 +166,10 @@ impl App {
         cap: &DoorCapability,
         ticket: ActorTicket,
         opens: bool,
-    ) -> impl FnOnce(bool) + use<> {
-        let worker = self.live.as_mut().unwrap();
+    ) -> impl FnOnce(bool) + use<W> {
+        let worker = self.live.worker(cap.window(), || {
+            unreachable!("a reader came from this worker")
+        });
         if opens {
             worker.readers.push((cap.clone(), ticket.clone()));
         }
@@ -170,23 +181,14 @@ impl App {
         }
     }
 
-    pub fn follow(&mut self, scope: Scope) {
-        if self
-            .live
-            .as_ref()
-            .is_some_and(|worker| worker.scope != scope)
-        {
-            self.live = None;
-        }
-    }
-
-    pub fn inbox(&self) -> Option<&Inbox> {
-        self.live.as_ref().map(|worker| &*worker.inbox)
+    pub fn inboxes(&self) -> impl Iterator<Item = &Inbox> {
+        self.live.active().map(|worker| &*worker.inbox)
     }
 
     pub fn ask(
         &mut self,
         scope: Scope,
+        #[cfg(feature = "account-actor")] epoch: u64,
         call: Call<DoorCapability>,
         host: &Arc<Inbox>,
         #[cfg(feature = "account-files")] files: Option<crate::files::Partition>,
@@ -199,7 +201,7 @@ impl App {
             let mut call = call;
             if self.sources.contains(&call.source) {
                 call.capability.bind_actor(&call.source);
-                if let Some(retired) = call.capability.retired_actor(self.epoch) {
+                if let Some(retired) = call.capability.retired_actor(epoch) {
                     host.owe();
                     host.push(Completion::Called(call.capability, retired));
                     return;
@@ -207,7 +209,7 @@ impl App {
             }
             call
         };
-        let worker = self.live.get_or_insert_with(|| {
+        let worker = self.live.worker(call.capability.window(), || {
             let host = Arc::clone(host);
             let inbox = Inbox::new(Arc::new(move || host.wake()));
             let (sender, receiver) = mpsc::channel::<Work>();
@@ -218,7 +220,7 @@ impl App {
             #[cfg(feature = "account-sockets")]
             let login = Arc::new(());
             #[cfg(feature = "account-sockets")]
-            let sockets = sockets::Connections::new(Arc::downgrade(&login));
+            let owner = Arc::downgrade(&login);
             let (plan, script) = (self.plan.clone(), self.script.clone());
             let _ = std::thread::Builder::new().spawn(move || {
                 let carrier = IbexAppCarrier::from_plan(
@@ -235,7 +237,10 @@ impl App {
                 let mut actor = actor::Actor::default();
                 #[cfg(feature = "account-sockets")]
                 {
-                    actor.sockets = sockets;
+                    carrier = carrier.and_then(|app| {
+                        actor.sockets = sockets::Connections::new(owner, &script)?;
+                        Ok(app)
+                    });
                 }
                 loop {
                     #[cfg(feature = "account-actor")]
@@ -276,6 +281,8 @@ impl App {
                 }
             });
             Worker {
+                #[cfg(feature = "account-actor")]
+                epoch,
                 scope,
                 #[cfg(feature = "account-sockets")]
                 _login: login,
@@ -290,9 +297,17 @@ impl App {
             reply: Arc::downgrade(&worker.inbox),
             #[cfg(feature = "account-actor")]
             sequence: 0,
+            #[cfg(feature = "account-actor")]
+            reader: None,
             call: Some(call),
             #[cfg(feature = "account-files")]
             files,
         }));
+    }
+}
+
+impl App<exact_auth_door::Many> {
+    pub fn close(&mut self, id: u64) {
+        self.live.remove(&id);
     }
 }

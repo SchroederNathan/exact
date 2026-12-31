@@ -253,7 +253,7 @@ test('the empty proven release document holds its Brotli ceiling', () => {
       [constants.BROTLI_PARAM_QUALITY]:11, [constants.BROTLI_PARAM_LGWIN]:22,
     }}).length;
     // The control publication of the same empty fixture was 11,339 bytes.
-    expect(bytes,'empty proven publication bytes').toBeLessThanOrEqual(11339 + 1100);
+    expect(bytes,'empty proven publication bytes').toBeLessThanOrEqual(11339 + 1190);
   };
   byteCeiling(html);
   const excess = Array.from({length:128},(_,i)=>

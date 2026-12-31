@@ -275,7 +275,12 @@ fn browser_exports_replace_only_an_unbundled_default() {
     // A default that bundles keeps its implementation.
     assert!(build(dom, portable, true).unwrap()[0].contains("portable"));
 
-    assert!(build(portable, node, true).unwrap()[0].contains("portable"));
+    // Bun has a copy of `path` for browsers and none of `child_process`.
+    for module in ["node:path", "path", "child_process"] {
+        let node = node.replace("node:path", module);
+        let built = build(portable, &node, true).unwrap_or_else(|e| panic!("{module}: {e}"));
+        assert!(built[0].contains("portable"), "{module}");
+    }
     assert_eq!(
         build(portable, node, false).unwrap_err()["code"],
         "contract-ts-bundle"

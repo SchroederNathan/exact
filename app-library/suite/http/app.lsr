@@ -1,0 +1,40 @@
+// Typed Laser S suite program for `http` (LLP 1279 D2, D6).
+use exact_app
+use exact_types
+use text
+
+const EXACT_SOURCES = "loadProfile, saveItem"
+
+const TAG_PROFILE: u64 = 1
+const TAG_SAVE: u64 = 2
+const TAG_DENIED: u64 = 3
+
+record App:
+	_unused: u32
+
+fn loadProfile(edit app: App, call: u64):
+	http_get("https://api.example.test/profile").send(call, TAG_PROFILE, 0)
+
+fn saveItem(edit app: App, call: u64, kind: u8[]):
+	if kind == "denied":
+		http_get("https://denied.example.test/nope").send(call, TAG_DENIED, 0)
+		return
+	http_post("https://api.example.test/items").header("X-Client", "suite").json_bytes("\"tea\"").send(call, TAG_SAVE, 0)
+
+fn on_http(edit app: App, call: u64, tag: u64, ctx: u64, reply: HttpReply):
+	if not reply.ok:
+		exact_fail(call, "E_HTTP", reply_error(reply))
+		return
+	if tag == TAG_PROFILE:
+		answer_loadProfile(call, reply_body(reply))
+		return
+	if tag == TAG_DENIED:
+		answer_saveItem(call, reply_body(reply))
+		return
+	var out: u8[+]
+	out.add_number(reply.status)
+	out.add(':')
+	out.add_all(reply_header(reply, "x-tag"))
+	out.add(':')
+	out.add_all(reply_body(reply))
+	answer_saveItem(call, out)

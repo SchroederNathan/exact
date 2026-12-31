@@ -122,7 +122,22 @@ private fun document(ports: List<Int>) = """
       setTimeout(ready, taps.shift()?.() ?? 1100);
     });
     emit("early");
-    setTimeout(ready, 1100);
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const origin = "https://127.0.0.1:" + ports[8];
+    const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7'>" +
+      "<style>@import url(" + origin + "/style);</style>" +
+      "<image href='" + origin + "/image' width='7' height='7'/>" +
+      "<script href='" + origin + "/script'/></svg>";
+    Promise.all(["data:image/png;base64," + png, "data:image/svg+xml," + encodeURIComponent(svg)]
+      .map(async src => {
+        const image = new Image();
+        image.src = src;
+        await image.decode().catch(() => {});
+        return image.naturalWidth;
+      })).then(widths => {
+        if (widths.join() === "1,7") setTimeout(ready, 1100);
+        else document.title = "picture widths " + widths;
+      });
   </script>
 """
 
@@ -144,10 +159,16 @@ class ArtifactSheetTests : Activity() {
         bridge.openArtifactSheet(this, "network", document(closed.ports)) { heard += it }
         thread {
             val sheet = BottomSheetDialog.opened.last()
+            var pictureError: String? = null
             val ranInSheet = (4 downTo 1).all { left ->
-                val ready = wait { onUi { sheet.web.title } == "ready for $left" }
-                if (ready) onUi { sheet.web.tap() }
-                ready
+                val ready = wait {
+                    val title = onUi { sheet.web.title.orEmpty() }
+                    pictureError = title.takeIf { it.startsWith("picture widths") }
+                    pictureError != null || title == "ready for $left"
+                }
+                if (!ready || pictureError != null) return@all false
+                onUi { sheet.web.tap() }
+                true
             } && wait { json("end") in heard } && json("ran") in heard
             // The same document, later and without the sheet, reaches every port.
             runOnUiThread { openPlain(document(open.ports)) }
@@ -155,7 +176,7 @@ class ArtifactSheetTests : Activity() {
             val failure = when {
                 heard.any { it != json("ran") && it != json("end") } || heard.size > 2 ->
                     "heard by the app: $heard"
-                !ranInSheet -> "the document did not run"
+                !ranInSheet -> pictureError ?: "the document did not run"
                 !reachedAll -> "only ${open.arrived}"
                 closed.arrived.isNotEmpty() -> "reached by ${closed.arrived}"
                 else -> null

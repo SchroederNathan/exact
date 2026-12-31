@@ -181,6 +181,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                     out.flags |= 1 << (flag::INK_SIDE_SHIFT + side as u32);
                 }
             }
+            if paint.is_some_and(|p| p.tint == Some(exact_core_plan::paint::Tint::Current)) {
+                out.flags |= flag::TINT_INK;
+            }
         }
         let Some((look, up)) = look else {
             return Some(out);

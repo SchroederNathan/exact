@@ -83,8 +83,8 @@ impl Align {
 }
 
 /// A row of a list: whether the list scrolls sideways, the offsets of the list that satisfy the
-/// command, where the row starts and ends in the list's content, and how the scrollers around
-/// the list show the row. Lengths are float bits.
+/// command, where the row lies in the list's content, and how the scrollers around the list show
+/// the row. Offsets across count from the left edge. Lengths are float bits.
 #[cfg(feature = "list-seek")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowAim {
@@ -112,10 +112,15 @@ pub(crate) fn row_aim<const D: bool, const E: bool, const R: bool, const S: u32>
     };
     let across = engine.reports_scroll_x(node);
     let edge = if across { align.inline } else { align.block };
-    let (within, around) = match offset.as_number() {
+    let (mut within, around) = match offset.as_number() {
         Some(offset) => ([row[0] + offset; 2], Align::NEAREST),
         None => (edge.span(edges), align),
     };
+    let mut row = row;
+    if let Some([most, width]) = engine.leftward_strip(node) {
+        within = [most - within[1], most - within[0]];
+        row = [width - row[1], width - row[0]];
+    }
     within[0].is_finite().then_some((
         node,
         RowAim {

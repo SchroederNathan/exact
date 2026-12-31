@@ -68,6 +68,27 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 - On Linux, `aria-describedby` works on buttons, links, checkboxes, switches, sliders and text fields, including `textarea`. A `select` and a date, time or file input keep a description of their own, such as the current value.
 - Put help that everyone needs in visible text.
 
+### Clip a control and keep its name
+
+On the web and iOS, `clip-path="inset(...)"` hides part or all of a button and leaves its name and its place in the layout. VoiceOver on iOS can still read the button and press it.
+
+```contract
+component App:
+  state day = 10
+  action previous:
+    day = day - 1
+  view:
+    column:
+      text `Day ${day}`
+      button "Previous day" press=previous clip-path="inset(50%)"
+```
+
+- `inset(50%)` hides the whole button. A touch outside the visible part does not press it, so give people who see the screen another way to do the same thing.
+- On the web, the hidden button can still take keyboard focus. Make it visible when it has focus so people using a keyboard can see where they are.
+- On iOS, write a literal `inset()` with pixel lengths or percentages, or `none`. Put it on a `button`, or on a `text` that is not inside a button or another `text`. `exact check ios` refuses it on a link, an image or a box, and refuses rounded corners, other shapes and a computed value.
+- To change the clip on iOS while the app runs, put each literal on its own element in a branch of an `if`.
+- macOS, Android, Linux and Windows refuse `clip-path` on the button. Keep the control visible there.
+
 ### Give a button other names for Voice Control
 
 A person who uses Voice Control says "Tap" and the name of a button. A long name is hard to say, and a symbol has no visible name to read. On iOS and macOS, list the names that a person may say:
@@ -140,7 +161,7 @@ The source is drawn above the title. VoiceOver reads the title, the source and t
 
 - `order` takes a whole number and works among the children of one `row`, `column`, flex or grid box. Lower numbers come first, and the default is 0. It cannot move an element out of its row.
 - Where two of them overlap, the one with the higher `order` is drawn on top and takes the touch. A `z-index` still decides first.
-- On the web and macOS, Tab also follows the order in the view, so moving a button with `order` does not change when Tab reaches it.
+- On the web, macOS and Linux, Tab also follows the order in the view, so moving a button with `order` does not change when Tab reaches it.
 - On macOS, give a `popover` an `aria-label`. Without a name, AppKit reads its texts in the order they are drawn.
 - Keep the two orders the same unless the reading order makes better sense on its own. A sighted person who uses a screen reader or Tab sees the focus jump where they differ.
 
@@ -335,7 +356,7 @@ The hosts move the screen reader themselves when a screen changes:
 
 - **iOS:** opening a sheet moves VoiceOver into it. When the sheet closes, VoiceOver returns to the opener if it is still available and scrolls its row into view if needed. A banner leaves VoiceOver where it is. You can reach its controls after those of the page or dialog it covers. If folding the phone hides a pane, VoiceOver can still reach any dialog or banner that stays on screen. Put `role="status"` or `role="alert"` on the banner to announce its text once each time it opens. When you go back to a screen, VoiceOver returns to the element it was on there.
 - **Android:** TalkBack goes to the first item of a new sheet. Each screen remembers where TalkBack was and returns there when you come back.
-- **Linux:** opening a dialog moves focus to its visible `autofocus` control, else to its first control, else to the dialog itself. Closing it returns focus to the control that opened it.
+- **Linux:** opening a dialog moves focus to its visible `autofocus` control, else to its first control, else to the dialog itself. Closing it returns focus to the control that opened it. If that control is gone, hidden, disabled or `inert`, Tab goes on from where it was. In a toolbar or grid, its neighbour gets the focus instead.
 - **Web:** the browser handles dialogs and popovers.
 
 `tabindex` works on the web and macOS. On iOS and Android, together with a `keydown` or `keyup` handler, it lets the canvases and boxes listed above take the focus. On iOS it can also make a separator adjustable. A [spinbutton](#build-a-stepper) needs it on iOS, macOS and Android. On other elements, Android accepts `tabindex` without effect.
@@ -343,6 +364,28 @@ The hosts move the screen reader themselves when a screen changes:
 On Linux, write a literal `tabindex=0` on a box, as in `column tabindex=0 role="group" aria-label="Board" keydown=move`. Tab then stops at the box, and a click on it gives it the focus. A click on a button or field inside the box focuses that control instead. [Keyboard](interactions.md#keyboard) describes the keys that the box hears.
 
 `exact check linux` refuses any other value, a computed value, and `tabindex` on a `dialog`, a popover or an element that is not a box, such as a `button`, `input`, `text`, `scroll` or `canvas`. Buttons and text fields take the focus without it.
+
+On Linux, Tab follows the order in the view. It finishes one column before it enters the next, wherever they are drawn:
+
+```contract
+component App:
+  state sent = false
+  action send:
+    sent = true
+  view:
+    column gap=8:
+      row gap=16:
+        column gap=8:
+          button "Name"
+          button "Address"
+        column gap=8:
+          button "Card"
+          button "Expiry date"
+      button "Send" visibility=(sent ? "hidden" : "visible") press=send
+      button "Help"
+```
+
+Tab goes to "Name", "Address", "Card", "Expiry date", "Send" and "Help". "Send" hides itself and loses the focus, and the next Tab goes to "Help". The same happens when the focused control leaves the page or is turned off. In a toolbar or grid, its neighbour gets the focus instead. An `iframe` takes its place in this order too: Tab goes through the links and fields of its page, and then to the control after it.
 
 On Windows, `tabindex` lets an element take focus from a click, `focus("id")` or a screen reader. Tab visits positive values first, from lowest to highest. It then visits elements with `tabindex=0` and controls without `tabindex` together in page order. Tab skips negative values. A [toolbar or grid](controls.md#toolbars-and-grids) is one stop, whatever the `tabindex` of its buttons. Give a `scroll` or a list `tabindex=0` to scroll it with the arrow keys while it has focus.
 
@@ -562,13 +605,14 @@ component App:
       text (playing ? "Playing" : "Paused") testId="status"
 ```
 
-With VoiceOver on "Example sentence", "Listen" is in the Actions rotor on iOS and in the actions menu (VO-Command-Space) on macOS. With TalkBack it is under Actions in the TalkBack menu. It presses the button and leaves the screen reader on the sentence.
+With VoiceOver on "Example sentence", "Listen" is in the Actions rotor on iOS and in the actions menu (VO-Command-Space) on macOS. With TalkBack it is under Actions in the TalkBack menu. On Linux it is one of the AT-SPI actions of the element. It presses the button and leaves the screen reader on the sentence.
 
 - The action has the button's name. It goes away while the button is disabled or not shown.
 - Each id is a literal `id` of a `button` with `press` in the same component. In a list, put both in the same row.
 - Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it: on iOS and Android, a box that holds a visible button is not a single stop. Keep the button visible for everyone else.
 - A test runs the action by its name, as in the example below. `exact press "sentence" --action "Listen"` does it in an app that you opened with `exact open`, `exact press web` in the browser, `exact press ios` in the iOS simulator, and `exact press android` in [the app in front on an Android device](platforms/android.md#press-by-testid).
-- Browsers are still adding support, so a web reader may have only the button. Linux and Windows refuse the attribute, and `exact check` names the line to change.
+- Browsers are still adding support, so a web reader may have only the button. On Windows 11, an app names the buttons in the same UI Automation property as Chromium browsers. A reader that does not know the property, and any reader on Windows 10, has only the button.
+- On Linux, the element cannot be a `summary` or have a `press` or `href` of its own, because GTK reports nothing but the click of a button. `exact check` names the line. Put the attribute on the `text` or the merged box beside the button. Linux gives the actions in no fixed order, and on a `text` they are among GTK's own, such as `clipboard.copy`.
 
 ```contract-test
 test "Listen from the sentence":
@@ -601,6 +645,35 @@ component App:
 - A double tap without holding still runs `press`, without a pointer. `e.detail` is 0 then, so the playhead stays where it is.
 - iOS uses the point from version 17. Before that, and for a computed text that is no point, the touch starts in the middle.
 - Every other host refuses the attribute.
+
+On iOS and iPadOS, give VoiceOver names for the places where a [drag](interactions.md#drag-and-drop) can start or end. A clip can offer two destinations and keep its usual double tap.
+
+```contract
+component App:
+  state clip = "Take 1"
+  state timeline = "Take 2"
+  state playing = false
+  state width = 0
+  action sized(w: number, h: number):
+    width = w
+  action play:
+    playing = !playing
+  action insert(e: DragEvent):
+    let name = match e.items.at(0) { case some(item) => item.data, case none => "" }
+    if name != "":
+      timeline = (e.offsetX < width / 2 ? `${name} · ${timeline}` : `${timeline} · ${name}`)
+  view:
+    column gap=20:
+      link href="/" draggable=true dataTransfer=DataTransfer(type="x-exact/clip", data=clip) -exact-accessibility-drag-points="center: Move clip":
+        text clip
+      column role="button" aria-label=timeline resize=sized press=play dropAccept="x-exact/clip" drop=insert -exact-accessibility-drop-points="5% 50%: Insert before; 95% 50%: Insert after":
+        text timeline
+        text (playing ? "Playing" : "Paused")
+```
+
+Write a position as for the activation point, then a colon and the name VoiceOver should speak. Separate choices with a semicolon. Each position follows the element as it moves or resizes. An empty string clears the choices. Other hosts refuse both attributes.
+
+The names describe the drag and drop actions you already provide. Here the drop action uses `e.offsetX` to tell which half of the timeline received the clip.
 
 ### Keep details behind a short name
 
@@ -706,7 +779,7 @@ component App:
       button "Reset" id="reset" press=reset
 ```
 
-This app passes `exact check` on the web, iOS, macOS and Android.
+This app passes `exact check` on the web, iOS, macOS and Android. Linux and Windows refuse the value of an element of your own, such as `aria-valuenow`.
 
 - VoiceOver and TalkBack read "Boxes, 2 boxes". Swiping up or down on iOS and Android, and increasing or decreasing the value on macOS, sends `ArrowUp` or `ArrowDown` to the `keydown` action. A keyboard sends the same keys once the count has focus. On Android, a tap on the count gives it the focus.
 - iOS, macOS and Android need `tabindex` and `keydown` on the element, and no `press`. iOS and macOS refuse any other spinbutton. Without `aria-valuetext`, all three read `aria-valuenow`.

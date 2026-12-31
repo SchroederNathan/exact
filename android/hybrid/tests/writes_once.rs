@@ -1,0 +1,128 @@
+//! The clients of the platform send a request again when a reused connection closes before the
+//! reply. The host lets them repeat a read and never a write. Only a device has these clients:
+//!
+//! `cargo test -p exact-android --test writes_once -- --ignored`
+
+#[path = "jvm/tools.rs"]
+mod tools;
+
+use std::{fs, path::Path, process::Command};
+
+/// A case the host has to get wrong with the fault, and the fault.
+const FAULTS: [(&str, &str, &str); 5] = [
+    ("Platform write POST 8", "if (writes) {", "if (false) {"),
+    ("Platform write POST 0", "if (chunkedEmpty) -1L else ", ""),
+    (
+        "Platform read POST 7",
+        "RequestUploadProvider(body, writes)",
+        "RequestUploadProvider(body, true)",
+    ),
+    (
+        "Platform write DELETE 0",
+        "if (body.isNotEmpty() || writes) {\n                if",
+        "if (body.isNotEmpty()) {\n                if",
+    ),
+    (
+        "Pooled write DELETE 0",
+        "if (body.isNotEmpty() || writes) {\n                conn",
+        "if (body.isNotEmpty()) {\n                conn",
+    ),
+];
+
+fn run(command: &mut Command) -> String {
+    let out = command
+        .output()
+        .unwrap_or_else(|e| panic!("{command:?}: {e}"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{command:?}\n{stdout}\n{stderr}");
+    stdout
+}
+
+#[test]
+#[ignore = "sends requests on a connected Android device"]
+fn a_write_whose_connection_closes_is_not_sent_again() {
+    let level = Command::new("adb")
+        .args(["shell", "getprop", "ro.build.version.sdk"])
+        .output();
+    let level = level.map_or(String::new(), |out| {
+        String::from_utf8_lossy(&out.stdout).into()
+    });
+    if level.trim().parse::<u32>().unwrap_or(0) < 34 {
+        tools::unavailable("no device with API 34, or several without ANDROID_SERIAL");
+    }
+    let jdk = tools::Jdk::resolve(&["java"]);
+    let android_jar = tools::android_jar(36, false);
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
+    let sdk = android_jar.ancestors().nth(3).unwrap();
+    let d8 = fs::read_dir(sdk.join("build-tools"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("lib/d8.jar"))
+        .filter(|jar| jar.is_file())
+        .max()
+        .expect("d8 in the build tools of the SDK");
+
+    let stage = tempfile::tempdir().unwrap();
+    let dir = stage.path();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = root.join("app/src/main/java/exact/android");
+    let sources = [
+        host.join("HttpTransport.kt"),
+        host.join("PlatformHttpEngineBackend.kt"),
+        root.join("tests/writes_once/WritesOnce.kt"),
+    ]
+    .map(|path| fs::read_to_string(path).unwrap());
+
+    // The host's own code first, then a copy with each fault, in a package each.
+    let mut compile = kotlinc();
+    compile
+        .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn"])
+        .arg("-cp")
+        .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap());
+    let cases = std::iter::once(("", "", "")).chain(FAULTS);
+    for (i, (_, from, to)) in cases.clone().enumerate() {
+        let found: usize = sources.iter().map(|code| code.matches(from).count()).sum();
+        assert!(i == 0 || found == 1, "{from}: {found} places");
+        for (j, code) in sources.iter().enumerate() {
+            let package = format!("package exact.android.case{i}\n");
+            let code = code.replace(from, if i == 0 { from } else { to });
+            let file = dir.join(format!("Case{i}Source{j}.kt"));
+            fs::write(&file, code.replacen("package exact.android\n", &package, 1)).unwrap();
+            compile.arg(file);
+        }
+    }
+    let jar = dir.join("cases.jar");
+    run(compile.arg("-d").arg(&jar));
+    let dex = dir.join("writes-once.jar");
+    run(jdk
+        .command("java")
+        .arg("-cp")
+        .arg(&d8)
+        .arg("com.android.tools.r8.D8")
+        .args(["--min-api", "34", "--lib"])
+        .arg(&android_jar)
+        .arg("--output")
+        .args([&dex, &jar, &stdlib]));
+    let device = "/data/local/tmp/exact-writes-once.jar";
+    run(Command::new("adb").arg("push").arg(dex).arg(device));
+    let shown: Vec<_> = (0..cases.clone().count())
+        .map(|i| {
+            // The file with `main` is the third source.
+            let start = format!(
+                "CLASSPATH={device} app_process / exact.android.case{i}.Case{i}Source2Kt 2>&1; true"
+            );
+            run(Command::new("adb").args(["shell", &start]))
+        })
+        .collect();
+    run(Command::new("adb").args(["shell", "rm", device]));
+    for ((case, from, _), shown) in cases.zip(shown) {
+        println!("{from:?}\n{shown}");
+        assert_eq!(shown.contains("each write was sent once"), from.is_empty());
+        let (client, request) = case.split_once(' ').unwrap_or_default();
+        let wrong = |line: &str| line.starts_with(client) && line.contains(request);
+        assert!(
+            from.is_empty() || shown.lines().any(wrong),
+            "the fault must show in {case}"
+        );
+    }
+}

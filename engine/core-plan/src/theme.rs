@@ -178,7 +178,9 @@ pub fn surface_colour_value<'p>(
     let row = |at: usize| {
         let row = &p.theme[at];
         let value = p.str(row.value);
-        if row.slices.len != 0 || value.contains("var(") {
+        // The `var(…)` of a platform colour is for the web, and its fallback is fixed.
+        let dial = value.contains("var(") && platform_fallback(value).is_none();
+        if row.slices.len != 0 || dial {
             return varying(at);
         }
         Some(Cow::Borrowed(value))
@@ -222,6 +224,12 @@ pub fn surface_colours<'p>(p: &'p Plan, text: &'p str) -> impl Iterator<Item = S
     })
 }
 
+/// Whether the design gives `AccentColor` a colour of its own.
+pub fn designs_accent(p: &Plan) -> bool {
+    let mut roles = p.theme.iter().map(|row| p.str(row.role));
+    roles.any(|role| role.eq_ignore_ascii_case("AccentColor"))
+}
+
 /// The place in `COLOR_ROLES` of the role that `value` names.
 pub fn surface_role(value: &str) -> Option<usize> {
     let name = value.strip_prefix("-exact-").unwrap_or(value);
@@ -231,8 +239,34 @@ pub fn surface_role(value: &str) -> Option<usize> {
     })
 }
 
-/// The RGBA of a hex colour, or of the side of a `light-dark(#hex, #hex)` pair.
+/// The class colour or asset a folded token names for this host. A web colour
+/// may contain commas, and an asset name may contain spaces.
+pub fn platform_name<'a>(value: &'a str, host: &str) -> Option<&'a str> {
+    let args = value
+        .strip_prefix("-exact-platform-color(")?
+        .strip_suffix(')')?;
+    crate::computed::split_top(args, |c| c == ',').find_map(|part| {
+        let (platform, name) = part.trim().split_once(char::is_whitespace)?;
+        (platform == host).then(|| name.trim())
+    })
+}
+
+/// The last argument of a `-exact-platform-color(…)`: hex, or a `light-dark()` pair of hex.
+pub fn platform_fallback(value: &str) -> Option<&str> {
+    let args = value
+        .strip_prefix("-exact-platform-color(")?
+        .strip_suffix(')')?;
+    let start = match args.ends_with(')') {
+        true => args.rfind("light-dark(")?,
+        false => args.rfind(',')? + 1,
+    };
+    Some(args[start..].trim())
+}
+
+/// The RGBA of a hex colour, or of the side of a `light-dark(#hex, #hex)` pair. A platform colour
+/// is its fallback, as in a box of a native host.
 pub fn scheme_colour(value: &str, dark: bool) -> Option<u32> {
+    let value = platform_fallback(value).unwrap_or(value);
     let pair = value
         .strip_prefix("light-dark(")
         .and_then(|s| s.strip_suffix(')'));
@@ -263,7 +297,9 @@ pub fn colour_with<'p>(
         if crate::modes::follows(p, row) {
             return None;
         }
-        (row.slices.len == 0 && p.str(row.role).is_empty() && accepts(css)).then_some(css)
+        // A role takes a colour that is as fixed as hex.
+        let fits = p.str(row.role).is_empty() || css.starts_with("-exact-platform-color(");
+        (row.slices.len == 0 && fits && accepts(css)).then_some(css)
     })
 }
 

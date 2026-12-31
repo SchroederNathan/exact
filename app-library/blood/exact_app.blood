@@ -1,0 +1,431 @@
+// Blood 0.0.28 SDK for compiled app code beside `app.contract` (LLP 1279 D1, D4, D6).
+// Uses explicit state in `App` (stored via `std.hot` without globals or threads),
+// typed effects (`needs { exact.Host }`), and tagged callbacks (`on_http`, `on_drop`).
+namespace exact
+
+pub const PV_NUM: u8 = 0
+pub const PV_BOOL: u8 = 1
+pub const PV_TEXT: u8 = 2
+pub const PV_UNIT: u8 = 3
+pub const PV_NONE: u8 = 4
+pub const PV_SOME: u8 = 5
+pub const PV_LIST: u8 = 6
+pub const PV_RECORD: u8 = 7
+
+pub struct Error {
+    pub code: str
+    pub message: str
+}
+
+pub fn error(code: str, message: str) -> Error {
+    Error { code: code.clone(), message: message.clone() }
+}
+
+pub extern service Host {
+    fn library_entry(platform: u64) -> u64 = "exact_bld_library_entry"
+    fn answer_raw(call: u64, pv: [u8]) = "exact_bld_answer_raw"
+    fn answer_table(call: u64, table_h: u64) = "exact_bld_answer_table"
+    fn fail_raw(call: u64, code: [u8], msg: [u8]) = "exact_bld_fail_raw"
+    fn after_failure(call: u64) -> bool = "exact_bld_after_failure"
+    fn reopen(call: u64) = "exact_bld_reopen"
+    fn call_on_drop(call: u64, tag: u64, ctx: u64) = "exact_bld_call_on_drop"
+
+    fn http_new(method: [u8], url: [u8]) -> u64 = "exact_bld_http_new"
+    fn http_header(req: u64, name: [u8], val: [u8]) = "exact_bld_http_header"
+    fn http_bearer(req: u64, tok: [u8]) = "exact_bld_http_bearer"
+    fn http_body(req: u64, data: [u8]) = "exact_bld_http_body"
+    fn http_json_bytes(req: u64, data: [u8]) = "exact_bld_http_json_bytes"
+    fn http_timeout(req: u64, ms: u64) = "exact_bld_http_timeout"
+    fn http_no_timeout(req: u64) = "exact_bld_http_no_timeout"
+    fn http_send(call: u64, req: u64, tag: u64, ctx: u64) = "exact_bld_http_send"
+    fn http_spawn(call: u64, req: u64, tag: u64, ctx: u64) = "exact_bld_http_spawn"
+
+    fn reply_body_len(rep: u64) -> u32 = "exact_bld_reply_body_len"
+    fn reply_body_copy(rep: u64, mut dst: [u8]) = "exact_bld_reply_body_copy"
+    fn reply_header_len(rep: u64, name: [u8]) -> u32 = "exact_bld_reply_header_len"
+    fn reply_header_copy(rep: u64, name: [u8], mut dst: [u8]) = "exact_bld_reply_header_copy"
+    fn reply_error_len(rep: u64) -> u32 = "exact_bld_reply_error_len"
+    fn reply_error_copy(rep: u64, mut dst: [u8]) = "exact_bld_reply_error_copy"
+
+    fn table_open(table_h: u64, schema_id: u64, stride: u32, need_null_mask: bool) -> u32 = "exact_bld_table_open"
+    fn table_retain(table_h: u64) -> u64 = "exact_bld_table_retain"
+    fn table_release(table_h: u64) = "exact_bld_table_release"
+    fn table_from_bytes(data: [u8], schema_id: u64, stride: u32, need_null_mask: bool) -> u64 = "exact_bld_table_from_bytes"
+    fn table_bytes_len(table_h: u64) -> u32 = "exact_bld_table_bytes_len"
+    fn table_bytes_copy(table_h: u64, mut dst: [u8]) = "exact_bld_table_bytes_copy"
+    fn slab_f64(view_h: u64, row: u32, stride: u32, offset: u32) -> f64 = "exact_bld_slab_f64"
+    fn slab_bool(view_h: u64, row: u32, stride: u32, offset: u32) -> bool = "exact_bld_slab_bool"
+    fn slab_is_null(view_h: u64, row: u32, stride: u32, field_idx: u32) -> bool = "exact_bld_slab_is_null"
+    fn slab_str_len(view_h: u64, row: u32, stride: u32, offset: u32) -> u32 = "exact_bld_slab_str_len"
+    fn slab_str_copy(view_h: u64, row: u32, stride: u32, offset: u32, mut dst: [u8]) = "exact_bld_slab_str_copy"
+
+    fn builder_new(schema_id: u64, stride: u32, has_null_mask: bool) -> u64 = "exact_bld_builder_new"
+    fn builder_begin_row(bh: u64) -> bool = "exact_bld_builder_begin_row"
+    fn builder_set_null(bh: u64, field_idx: u32) = "exact_bld_builder_set_null"
+    fn builder_put_f64(bh: u64, offset: u32, v: f64) -> bool = "exact_bld_builder_put_f64"
+    fn builder_put_bool(bh: u64, offset: u32, v: bool) = "exact_bld_builder_put_bool"
+    fn builder_put_str(bh: u64, offset: u32, data: [u8]) -> bool = "exact_bld_builder_put_str"
+    fn builder_commit_row(bh: u64) = "exact_bld_builder_commit_row"
+    fn builder_finish(bh: u64) -> u64 = "exact_bld_builder_finish"
+    fn builder_free(bh: u64) = "exact_bld_builder_free"
+
+    fn json_decode(type_id: u32, data: [u8]) -> u64 = "exact_bld_json_decode"
+    fn json_encode(type_id: u32, pv: [u8]) -> u64 = "exact_bld_json_encode"
+    fn res_ok(res_h: u64) -> bool = "exact_bld_res_ok"
+    fn res_len(res_h: u64) -> u32 = "exact_bld_res_len"
+    fn res_copy(res_h: u64, mut dst: [u8]) = "exact_bld_res_copy"
+    fn res_free(res_h: u64) = "exact_bld_res_free"
+}
+
+fn str_bytes(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+@derive(Copy)
+pub struct Call {
+    pub raw: u64
+}
+
+pub fn answer_raw(call: Call, pv: [u8]) needs { Host } {
+    Host.answer_raw(call.raw, pv)
+}
+
+pub fn fail(call: Call, code: str, message: str) needs { Host } {
+    let cb = str_bytes(code)
+    let mb = str_bytes(message)
+    Host.fail_raw(call.raw, cb.view_of(), mb.view_of())
+}
+
+pub fn after_failure(call: Call) -> bool needs { Host } {
+    Host.after_failure(call.raw)
+}
+
+pub fn reopen(call: Call) needs { Host } {
+    Host.reopen(call.raw)
+}
+
+pub fn on_drop(call: Call, tag: u64, ctx: u64) needs { Host } {
+    Host.call_on_drop(call.raw, tag, ctx)
+}
+
+@derive(Copy)
+pub struct HttpReq {
+    pub raw: u64
+}
+
+pub fn http_request(method: str, url: str) -> HttpReq needs { Host } {
+    let mb = str_bytes(method)
+    let ub = str_bytes(url)
+    HttpReq { raw: Host.http_new(mb.view_of(), ub.view_of()) }
+}
+
+pub fn http_get(url: str) -> HttpReq needs { Host } { http_request("GET", url) }
+pub fn http_post(url: str) -> HttpReq needs { Host } { http_request("POST", url) }
+pub fn http_put(url: str) -> HttpReq needs { Host } { http_request("PUT", url) }
+pub fn http_patch(url: str) -> HttpReq needs { Host } { http_request("PATCH", url) }
+pub fn http_del(url: str) -> HttpReq needs { Host } { http_request("DELETE", url) }
+
+pub fn http_header(r: HttpReq, name: str, value: str) -> HttpReq needs { Host } {
+    let nb = str_bytes(name)
+    let vb = str_bytes(value)
+    Host.http_header(r.raw, nb.view_of(), vb.view_of())
+    r
+}
+
+pub fn http_bearer(r: HttpReq, token: str) -> HttpReq needs { Host } {
+    let tb = str_bytes(token)
+    Host.http_bearer(r.raw, tb.view_of())
+    r
+}
+
+pub fn http_body(r: HttpReq, data: str) -> HttpReq needs { Host } {
+    let db = str_bytes(data)
+    Host.http_body(r.raw, db.view_of())
+    r
+}
+
+pub fn http_body_bytes(r: HttpReq, data: [u8]) -> HttpReq needs { Host } {
+    Host.http_body(r.raw, data)
+    r
+}
+
+pub fn http_json_bytes(r: HttpReq, data: str) -> HttpReq needs { Host } {
+    let db = str_bytes(data)
+    Host.http_json_bytes(r.raw, db.view_of())
+    r
+}
+
+pub fn http_timeout_ms(r: HttpReq, ms: u64) -> HttpReq needs { Host } {
+    Host.http_timeout(r.raw, ms)
+    r
+}
+
+pub fn http_no_timeout(r: HttpReq) -> HttpReq needs { Host } {
+    Host.http_no_timeout(r.raw)
+    r
+}
+
+pub fn http_send(r: HttpReq, call: Call, tag: u64, ctx: u64) needs { Host } {
+    Host.http_send(call.raw, r.raw, tag, ctx)
+}
+
+pub fn http_spawn(r: HttpReq, call: Call, tag: u64, ctx: u64) needs { Host } {
+    Host.http_spawn(call.raw, r.raw, tag, ctx)
+}
+
+@derive(Copy)
+pub struct HttpReply {
+    pub raw: u64
+    pub status: u32
+    pub ok: bool
+}
+
+pub fn reply_body(rep: HttpReply) -> str needs { Host } {
+    let n: u64 = Host.reply_body_len(rep.raw).to_u64()
+    if n == 0 { return "" }
+    let b = std.bytes.Bytes.zeroed(n)
+    Host.reply_body_copy(rep.raw, mut b.slice_mut(0, n))
+    b.into_str_lossy()
+}
+
+pub fn reply_body_bytes(rep: HttpReply) -> std.bytes.Bytes needs { Host } {
+    let n: u64 = Host.reply_body_len(rep.raw).to_u64()
+    if n == 0 { return std.bytes.Bytes.new() }
+    let b = std.bytes.Bytes.zeroed(n)
+    Host.reply_body_copy(rep.raw, mut b.slice_mut(0, n))
+    b
+}
+
+pub fn reply_header(rep: HttpReply, name: str) -> str needs { Host } {
+    let nb = str_bytes(name)
+    let n: u64 = Host.reply_header_len(rep.raw, nb.view_of()).to_u64()
+    if n == 0 { return "" }
+    let b = std.bytes.Bytes.zeroed(n)
+    Host.reply_header_copy(rep.raw, nb.view_of(), mut b.slice_mut(0, n))
+    b.into_str_lossy()
+}
+
+pub fn reply_error(rep: HttpReply) -> str needs { Host } {
+    let n: u64 = Host.reply_error_len(rep.raw).to_u64()
+    if n == 0 { return "" }
+    let b = std.bytes.Bytes.zeroed(n)
+    Host.reply_error_copy(rep.raw, mut b.slice_mut(0, n))
+    b.into_str_lossy()
+}
+
+pub fn slab_str(view_h: u64, row: u32, stride: u32, offset: u32) -> str needs { Host } {
+    let n: u64 = Host.slab_str_len(view_h, row, stride, offset).to_u64()
+    if n == 0 { return "" }
+    let b = std.bytes.Bytes.zeroed(n)
+    Host.slab_str_copy(view_h, row, stride, offset, mut b.slice_mut(0, n))
+    b.into_str_lossy()
+}
+
+pub fn table_bytes(table_h: u64) -> std.bytes.Bytes needs { Host } {
+    let n: u64 = Host.table_bytes_len(table_h).to_u64()
+    if n == 0 { return std.bytes.Bytes.new() }
+    let b = std.bytes.Bytes.zeroed(n)
+    Host.table_bytes_copy(table_h, mut b.slice_mut(0, n))
+    b
+}
+
+pub fn builder_put_str(bh: u64, offset: u32, s: str) -> bool needs { Host } {
+    let sb = str_bytes(s)
+    Host.builder_put_str(bh, offset, sb.view_of())
+}
+
+// --- Pure Blood Plan Value writer & reader ---
+pub fn pv_w_f64(mut b: std.bytes.Bytes, v: f64) {
+    b.push_byte(PV_NUM)
+    b.push_u64_le(std.f64.to_bits(v))
+}
+
+pub fn pv_w_bool(mut b: std.bytes.Bytes, v: bool) {
+    b.push_byte(PV_BOOL)
+    b.push_byte(if v { 1 } else { 0 })
+}
+
+pub fn pv_w_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte(PV_TEXT)
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+pub fn pv_w_unit(mut b: std.bytes.Bytes) {
+    b.push_byte(PV_UNIT)
+}
+
+pub fn pv_w_none(mut b: std.bytes.Bytes) {
+    b.push_byte(PV_NONE)
+}
+
+pub fn pv_w_some(mut b: std.bytes.Bytes) {
+    b.push_byte(PV_SOME)
+}
+
+pub fn pv_w_list(mut b: std.bytes.Bytes, n: u32) {
+    b.push_byte(PV_LIST)
+    b.push_u32_le(n)
+}
+
+pub fn pv_w_rec(mut b: std.bytes.Bytes, n: u32) {
+    b.push_byte(PV_RECORD)
+    b.push_u32_le(n)
+}
+
+@derive(Copy)
+pub struct PvPos {
+    pub at: u64
+}
+
+pub fn get_u32_le(data: [u8], at: u64) -> u32 {
+    let b0: u32 = data[at].to_u32()
+    let b1: u32 = data[at + 1].to_u32()
+    let b2: u32 = data[at + 2].to_u32()
+    let b3: u32 = data[at + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn get_u64_le(data: [u8], at: u64) -> u64 {
+    let lo: u64 = get_u32_le(data, at).to_u64()
+    let hi: u64 = get_u32_le(data, at + 4).to_u64()
+    lo | (hi << 32)
+}
+
+pub fn pv_r_f64(data: [u8], mut p: PvPos) -> f64 fails { Error } {
+    if p.at + 9 > data.len() || data[p.at] != PV_NUM {
+        fail error("E_VALUE", "expected number")
+    }
+    let v = std.f64.from_bits(get_u64_le(data, p.at + 1))
+    p.at = p.at + 9
+    v
+}
+
+pub fn pv_r_bool(data: [u8], mut p: PvPos) -> bool fails { Error } {
+    if p.at + 2 > data.len() || data[p.at] != PV_BOOL {
+        fail error("E_VALUE", "expected bool")
+    }
+    let v = data[p.at + 1] != 0
+    p.at = p.at + 2
+    v
+}
+
+pub fn pv_r_str(data: [u8], mut p: PvPos) -> str fails { Error } {
+    if p.at + 5 > data.len() || data[p.at] != PV_TEXT {
+        fail error("E_VALUE", "expected string")
+    }
+    let n: u64 = get_u32_le(data, p.at + 1).to_u64()
+    if p.at + 5 + n > data.len() {
+        fail error("E_VALUE", "truncated string")
+    }
+    let b = std.bytes.Bytes.with_capacity(n)
+    if n > 0 {
+        b.resize(n, 0)
+        b.copy_from_slice(0, data, p.at + 5, n)
+    }
+    p.at = p.at + 5 + n
+    try { b.into_str()? } catch { _ => fail error("E_VALUE", "invalid utf-8") }
+}
+
+pub fn pv_r_unit(data: [u8], mut p: PvPos) fails { Error } {
+    if p.at + 1 > data.len() || data[p.at] != PV_UNIT {
+        fail error("E_VALUE", "expected unit")
+    }
+    p.at = p.at + 1
+}
+
+pub fn pv_r_opt(data: [u8], mut p: PvPos) -> bool fails { Error } {
+    if p.at + 1 > data.len() {
+        fail error("E_VALUE", "expected option")
+    }
+    let tag = data[p.at]
+    p.at = p.at + 1
+    if tag == PV_NONE { return false }
+    if tag == PV_SOME { return true }
+    fail error("E_VALUE", "expected option tag")
+}
+
+pub fn pv_r_list(data: [u8], mut p: PvPos) -> u32 fails { Error } {
+    if p.at + 5 > data.len() || data[p.at] != PV_LIST {
+        fail error("E_VALUE", "expected list")
+    }
+    let n = get_u32_le(data, p.at + 1)
+    p.at = p.at + 5
+    n
+}
+
+pub fn pv_r_rec(data: [u8], mut p: PvPos) -> u32 fails { Error } {
+    if p.at + 5 > data.len() || data[p.at] != PV_RECORD {
+        fail error("E_VALUE", "expected record")
+    }
+    let n = get_u32_le(data, p.at + 1)
+    p.at = p.at + 5
+    n
+}
+
+pub fn pv_r_skip(data: [u8], mut p: PvPos, depth: u32) fails { Error } {
+    if depth > 64 || p.at >= data.len() {
+        fail error("E_VALUE", "invalid value")
+    }
+    let tag = data[p.at]
+    p.at = p.at + 1
+    if tag == PV_NUM {
+        if p.at + 8 > data.len() { fail error("E_VALUE", "truncated") }
+        p.at = p.at + 8
+    } else if tag == PV_BOOL {
+        if p.at + 1 > data.len() { fail error("E_VALUE", "truncated") }
+        p.at = p.at + 1
+    } else if tag == PV_TEXT {
+        if p.at + 4 > data.len() { fail error("E_VALUE", "truncated") }
+        let n: u64 = get_u32_le(data, p.at).to_u64()
+        if p.at + 4 + n > data.len() { fail error("E_VALUE", "truncated") }
+        p.at = p.at + 4 + n
+    } else if tag == PV_UNIT || tag == PV_NONE {
+        ()
+    } else if tag == PV_SOME {
+        pv_r_skip(data, mut p, depth + 1)?
+    } else if tag == PV_LIST || tag == PV_RECORD {
+        if p.at + 4 > data.len() { fail error("E_VALUE", "truncated") }
+        let n = get_u32_le(data, p.at)
+        p.at = p.at + 4
+        let i: u32 = 0
+        while i < n {
+            pv_r_skip(data, mut p, depth + 1)?
+            i = i + 1
+        }
+    } else {
+        fail error("E_VALUE", "unknown tag")
+    }
+}
+
+// --- Schema-driven strict RFC 8259 JSON helpers with RFC 6901 error paths ---
+pub fn json_decode_pv(type_id: u32, data: [u8]) -> std.bytes.Bytes needs { Host } fails { Error } {
+    let h = Host.json_decode(type_id, data)
+    let ok = Host.res_ok(h)
+    let n: u64 = Host.res_len(h).to_u64()
+    let out = std.bytes.Bytes.zeroed(n)
+    if n > 0 {
+        Host.res_copy(h, mut out.slice_mut(0, n))
+    }
+    Host.res_free(h)
+    if !ok {
+        fail Error { code: "E_JSON", message: out.into_str_lossy() }
+    }
+    out
+}
+
+pub fn json_encode_pv(type_id: u32, pv: [u8]) -> str needs { Host } fails { Error } {
+    let h = Host.json_encode(type_id, pv)
+    let ok = Host.res_ok(h)
+    let n: u64 = Host.res_len(h).to_u64()
+    let out = std.bytes.Bytes.zeroed(n)
+    if n > 0 {
+        Host.res_copy(h, mut out.slice_mut(0, n))
+    }
+    Host.res_free(h)
+    let text = out.into_str_lossy()
+    if !ok {
+        fail Error { code: "E_JSON", message: text }
+    }
+    text
+}

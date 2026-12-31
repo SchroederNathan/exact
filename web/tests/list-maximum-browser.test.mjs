@@ -8,7 +8,7 @@ import { decodePng } from '../../tools/browser/png.mjs';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
 import { fixtureReady } from './support/browser.mjs';
-import { once } from './support/differential.mjs';
+import { once, rejectionMessage } from './support/differential.mjs';
 
 import { interestCopies, interestHints, keyboardPress, intrinsicBounds, intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
 import { blurWithoutHints, dialogHints, followingHints, pointerHints, pointerPolicies, shortcutHints } from './support/shortcut-hints.mjs';
@@ -160,6 +160,35 @@ async function visit(html, run, answer, host = browser) {
     server.stop(true);
   }
 }
+
+test('a cached group before the first counted row updates in development', async () => {
+  const html = publish('group-before-count', `type Page = { items: string[3], token: string? }
+type Group = { cards: number[], stamp: number }
+source read(cursor: string) -> Page:
+  origin serving
+  url "/items?cursor={cursor}"
+component App:
+  resource feed = read(cursor ?? "") pages cursor: string next page => page.token limit 3 as shape Page
+  state stamp = 1
+  derive groups = range(2).map(g => Group(cards=[g], stamp=stamp))
+  action tick:
+    stamp = stamp + 1
+  view:
+    column:
+      button groups.length.toString() press=tick
+      text feed.length.toString()
+      for x in [1,2,3] key=x:
+        let later = [1,2,3].filter(y => y > x + stamp)
+        text later.length.toString() testId="count"
+`, true);
+  await visit(html, async (page, url) => {
+    await page.goto(url.href);
+    const count = page.getByTestId('count').first();
+    expect(await count.textContent()).toBe('1');
+    await page.getByRole('button').click();
+    expect(await count.textContent()).toBe('0');
+  }, path => path === '/items' ? Response.json({items: [], token: null}) : null);
+});
 
 for (const dev of [false, true]) {
   test(`one publication uses its serving origin for typed reads and writes (dev=${dev})`, async () => {
@@ -660,7 +689,7 @@ test('keyboard records preserve native defaults except for handled shortcuts', a
 });
 
 test('reused components preserve percentage widths through startup and updates', () => componentPercent(publish, visit));
-symbolTests(publish, visit, build);
+symbolTests(publish, visit, build, suiteBrowser);
 templateImageTests(build, visit, suiteBrowser);
 
 test('a function selects declared SVG artwork on startup and after a press', () => functionIcons(build, visit));
@@ -1126,7 +1155,7 @@ impl Rows {
     });
     await exercise(html);
     const missingBound = once(html, 'keptBounds(row.slice())', 'row');
-    await expect(exercise(missingBound, true)).rejects.toThrow('Received: "64"');
+    expect(await rejectionMessage(exercise(missingBound, true))).toContain('Received: "64"');
   }, 30000);
 
   test(`${mode} typed write work follows the plan with tabs and scrollers`, async () => {

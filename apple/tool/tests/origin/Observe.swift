@@ -753,6 +753,7 @@ func originEditApplied(_ app: SessionView, _ revision: UInt64) {
 
 @MainActor
 func originStartupWitness(_ startup: OriginStartup, _ event: String) {
+  observeLocalScenes(startup, event)
   if event == "begin" {
     guard CommandLine.arguments.contains("--call-history") else { return }
     let defaults = UserDefaults.standard
@@ -769,3 +770,5 @@ func originStartupWitness(_ startup: OriginStartup, _ event: String) {
     reading?.record(event)
   }
 }
+
+@MainActor private func observeLocalScenes(_: some UIViewController, _: String) {}

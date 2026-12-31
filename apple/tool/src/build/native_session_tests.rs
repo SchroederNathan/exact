@@ -445,6 +445,8 @@ fn reloading_a_document_needs_the_command_drain() {
     let missing = refusals(host_without("command_drain"), &plan);
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert_eq!(missing[0].0, "command_drain");
+    let bindings = host_without("").emit(&plan).unwrap();
+    assert!(!bindings.required_cfgs.contains(&"exact_document_commands"));
 }
 
 #[test]

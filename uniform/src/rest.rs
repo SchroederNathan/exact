@@ -1,5 +1,5 @@
 //! A page without what the renderer does not draw.
-use crate::{Look, Page, Pictures, Scheme, Vectors, lower::lower_some};
+use crate::{Colours, Look, Page, Pictures, RowLine, Scheme, Vectors, lower::lower_some};
 use exact_painted::{Clipper, Drawing};
 
 /// How a page is lowered, whatever is on it.
@@ -12,6 +12,9 @@ pub struct Manner<'a> {
     pub by: [f32; 2],
     /// What states change, in the order of the nodes.
     pub looks: &'a [Look],
+    /// Those under rows, in the order of the nodes.
+    pub lines: &'a [RowLine],
+    pub colours: Colours<'a>,
 }
 
 /// Lowers a page as [`crate::lower`] does, without the drawings that it refuses, and gives why it

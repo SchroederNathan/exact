@@ -145,11 +145,8 @@ fn nibble(key: u64, shift: u8) -> u32 {
 }
 #[inline]
 fn prefix_of(key: u64, shift: u8) -> u64 {
-    if shift >= 60 {
-        0
-    } else {
-        key & (!0u64 << (shift + 4))
-    }
+    // At shifts 60 and 62 the four low zeros leave the entire mask empty.
+    key & (!15u64 << shift)
 }
 fn diff_shift<T>(a: u64, b: u64) -> u8 {
     debug_assert_ne!(a, b);

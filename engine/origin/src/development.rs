@@ -87,8 +87,13 @@ impl Collecting {
 
     #[cfg(all(feature = "app-modules", not(exact_core_product)))]
     pub fn open_actor_read(&mut self, capability: &Capability) -> Verdict {
+        self.open_stream_read(capability, false)
+    }
+
+    #[cfg(all(feature = "app-modules", not(exact_core_product)))]
+    pub fn open_stream_read(&mut self, capability: &Capability, lossless: bool) -> Verdict {
         match capability {
-            Capability::Engine(cap) => self.engine.open_actor_read(cap),
+            Capability::Engine(cap) => self.engine.open_stream_read(cap, lossless),
             Capability::Source(_) => Verdict::AppRefused,
         }
     }
@@ -115,6 +120,65 @@ impl Collecting {
             }
             Capability::Source(_) => Verdict::AppRefused,
         }
+    }
+
+    /// Show one plan-encoded sample of a compiled stream.
+    #[cfg(all(feature = "app-modules", not(exact_core_product)))]
+    pub fn publish_stream_value_bytes(
+        &mut self,
+        capability: &Capability,
+        sequence: u64,
+        bytes: &[u8],
+    ) -> Verdict {
+        match capability {
+            Capability::Engine(cap) => {
+                self.dispatch(|engine| engine.publish_stream_value_bytes(cap, sequence, bytes))
+            }
+            Capability::Source(_) => Verdict::AppRefused,
+        }
+    }
+
+    /// Show one IBSL v1 table sample of a compiled stream without copying across the boundary.
+    #[cfg(all(feature = "app-modules", not(exact_core_product)))]
+    pub fn publish_stream_table(
+        &mut self,
+        capability: &Capability,
+        sequence: u64,
+        table: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        match capability {
+            Capability::Engine(cap) => {
+                self.dispatch(|engine| engine.publish_stream_table(cap, sequence, table))
+            }
+            Capability::Source(_) => Verdict::AppRefused,
+        }
+    }
+
+    /// Show one raw `Bytes` sample of a compiled stream without copying across the boundary.
+    #[cfg(all(feature = "app-modules", not(exact_core_product)))]
+    pub fn publish_stream_bytes(
+        &mut self,
+        capability: &Capability,
+        sequence: u64,
+        bytes: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        match capability {
+            Capability::Engine(cap) => {
+                self.dispatch(|engine| engine.publish_stream_bytes(cap, sequence, bytes))
+            }
+            Capability::Source(_) => Verdict::AppRefused,
+        }
+    }
+
+    /// Run a root event of a package, as [`CoreEngine::module_activation`] does.
+    #[cfg(feature = "app-modules")]
+    pub fn module_activation(
+        &mut self,
+        package: &str,
+        name: &str,
+        decode: impl FnOnce(&exact_plan::Plan, exact_plan::TypesId) -> Option<Value>,
+    ) -> Verdict {
+        self.dispatch(|engine| engine.module_activation(package, name, decode))
     }
 
     /// Close a presented dialog on a host that admits no Cancel or Close handlers.
@@ -223,6 +287,12 @@ impl Collecting {
     #[cfg(feature = "development")]
     pub fn refresh_app_sources(&mut self) -> bool {
         self.dispatch(|engine| engine.refresh_app_sources())
+    }
+
+    /// Refresh named app-owned sources via [`CoreEngine::refresh_terminal_sources`].
+    #[cfg(feature = "development")]
+    pub fn refresh_terminal_sources(&mut self, sources: &[&str]) -> bool {
+        self.dispatch(|engine| engine.refresh_terminal_sources(sources) == Ok(true))
     }
 
     /// [`CoreEngine::refresh_account`] for the collection's window.

@@ -314,6 +314,16 @@ private final class PlacesServer: URLProtocol, @unchecked Sendable {
       }
       precondition(ready(), line: line)
     }
+    let ids = ["\u{304C}", "\u{304B}\u{3099}"]
+    let stops = zip(ids, [center, east]).map { MapMarker(id: $0, coordinate: $1, label: $0) }
+    let routes = zip(ids, [east, north]).map {
+      MapPolyline(id: $0, coordinates: [center, $1], color: "#d42e12", width: 6, zIndex: 1)
+    }
+    try map.update(
+      .init(
+        center: center, zoom: second.zoom, cameraPaddingBottom: nil, mapType: nil,
+        polylines: routes, polygons: nil, markers: stops, points: nil))
+    precondition(camera.overlays.count == 2 && camera.annotations.count == 2)
     try edit([center, east], z: 1)
     let polygon = camera.overlays[0]
     let line = camera.overlays[1]
@@ -573,6 +583,17 @@ private final class PlacesServer: URLProtocol, @unchecked Sendable {
     try file.write(to: folder.appendingPathComponent(path))
     try show(MapFilter(property: "kind", values: ["bar"]), address)
     wait { placeView("pier") != nil && placeView("ferry") == nil }
+    let distinct = String(decoding: file, as: UTF8.self)
+      .replacingOccurrences(of: "ferry", with: ids[0])
+      .replacingOccurrences(of: "pier", with: ids[1])
+    try Data(distinct.utf8).write(to: folder.appendingPathComponent("distinct.json"))
+    try show(nil, "distinct.json", cluster: false)
+    func titles() -> Set<Data> {
+      Set(camera.annotations.compactMap { ($0.title ?? nil).map { Data($0.utf8) } })
+    }
+    wait { titles() == Set(ids.map { Data($0.utf8) }) }
+    try show(MapFilter(property: "kind", values: ["bar"]), "distinct.json", cluster: false)
+    wait { titles() == [Data(ids[1].utf8)] }
     window.contentView = nil
     map.destroy()
     map.view.layoutSubtreeIfNeeded()

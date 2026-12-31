@@ -84,6 +84,43 @@ fn a_character_takes_the_shape_of_its_language() {
     assert_ne!(shown("ja"), shown("zh-Hans"));
 }
 
+#[test]
+fn small_capitals_are_glyphs_of_their_own() {
+    let mut shaper = CoreTextShaper::default();
+    let mut shown = |text: &str, features| {
+        let style = FontStyle {
+            features,
+            ..FontStyle::default()
+        };
+        let [(_, font)] = shaper.fallback(text, &style, Lang(0))[..] else {
+            panic!("more than one font");
+        };
+        assert_eq!(shaper.primary(&style), font);
+        let run = shaper.shape(&ShapeRequest {
+            shared: None,
+            paragraph: text,
+            target: 0..text.len(),
+            context: 0..text.len(),
+            font,
+            features,
+            level: BidiLevel(0),
+            script: Script(0),
+            lang: Lang(0),
+        });
+        assert_eq!(run.font, font);
+        run.glyphs.iter().map(|it| it.id).collect::<Vec<_>>()
+    };
+    let small = shown("Read it", FeatureSetId::SMALL_CAPS);
+    let all = shown("Read it", FeatureSetId::ALL_SMALL_CAPS);
+    let plain = shown("Read it", FeatureSetId(0));
+    let capitals = shown("READ IT", FeatureSetId(0));
+    assert_eq!(small[0], plain[0]);
+    assert!(small[1..4].iter().zip(&plain[1..]).all(|(a, b)| a != b));
+    assert!(small[1..4].iter().zip(&capitals[1..]).all(|(a, b)| a != b));
+    assert_ne!(all[0], plain[0]);
+    assert_eq!(all[1..], small[1..]);
+}
+
 /// What hit testing reads: the source range of the glyph under a point.
 fn hit(lines: &[Line], x: f64, y: f64) -> Option<std::ops::Range<usize>> {
     let line = lines
@@ -288,6 +325,25 @@ fn line_break_anywhere_and_break_all_end_lines_at_clusters() {
         assert_eq!(sources(text, &lines), ["abcd", "efghij ", "klmn", "op"]);
         assert!(lines.iter().all(|l| px(l.used) <= 40.));
     }
+}
+
+#[test]
+fn a_word_is_divided_as_its_language_divides_it() {
+    let shown = |word: &str, language: &str| {
+        let mut word = word.to_owned();
+        for at in exact_text_coretext::hyphens(&word, language)
+            .into_iter()
+            .rev()
+        {
+            word.insert(at, '-');
+        }
+        word
+    };
+    assert_eq!(shown("characteristic", "en"), "char-ac-ter-is-tic");
+    assert_eq!(shown("Gemüsesuppe", "de"), "Ge-mü-se-sup-pe");
+    assert_eq!(shown("at", "en"), "at");
+    // No dictionary has it.
+    assert_eq!(shown("characteristic", "xx"), "characteristic");
 }
 
 #[test]

@@ -3,21 +3,31 @@
 //! Android's per-opening pooled HTTP client ([`crate::library_http`]) when the app holds a
 //! `net.fetch` grant.
 
-#[cfg(exact_rust_sources)]
-compile_error!("exact_app_library and exact_rust_sources cannot both be enabled");
-
 use crate::Session;
 use exact_core_engine::Capability;
 use exact_engine_api::{Call, Engine};
-#[cfg(not(exact_local_calls))]
+#[cfg(not(any(exact_local_calls, exact_rust_sources)))]
 use exact_engine_api::{CallFailure, CallFailureKind, Reply};
 #[cfg(exact_app_http)]
 use exact_library_session::network::MakeClient;
-use exact_library_session::Libraries;
-pub use exact_library_session::{abi, AppLibraries};
+#[cfg(exact_app_sockets)]
+use exact_library_session::sockets::MakeSocketClient;
+pub use exact_library_session::{abi, AppLibraries, Libraries};
 use std::sync::Arc;
-#[cfg(exact_app_http)]
+#[cfg(any(exact_app_http, exact_app_sockets))]
 use std::sync::OnceLock;
+
+#[cfg(exact_app_http)]
+pub type MakeTransfers =
+    dyn Fn(&str) -> Option<Arc<dyn exact_service_http::BackgroundTransferBackend>> + Send + Sync;
+
+#[cfg(exact_app_http)]
+#[derive(Clone)]
+pub(crate) struct AndroidHttpInstall {
+    make_client: Arc<MakeClient>,
+    data_dir: Option<std::path::PathBuf>,
+    make_transfers: Option<Arc<MakeTransfers>>,
+}
 
 enum State {
     /// Initial calls released while the window opened, before `install_app_libraries` ran.
@@ -31,7 +41,37 @@ enum State {
 pub(crate) struct AppLibraryState {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(exact_app_http)]
-    http: Arc<OnceLock<Arc<MakeClient>>>,
+    http: Arc<OnceLock<AndroidHttpInstall>>,
+    #[cfg(exact_app_sockets)]
+    sockets: Arc<OnceLock<Arc<MakeSocketClient>>>,
+    #[cfg(any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
+    services: Arc<std::sync::OnceLock<crate::library_services::AndroidServiceConfig>>,
+    #[cfg(any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
+    life_targets: Arc<std::sync::Mutex<Vec<exact_library_session::Replies>>>,
+    #[cfg(any(test, exact_app_packages))]
+    pub(crate) packages_mailbox: crate::library_services::CompiledPackageMailbox,
+    #[cfg(any(test, exact_app_packages))]
+    packages_dirty: Arc<std::sync::atomic::AtomicBool>,
     epoch: u64,
     account: Option<String>,
     state: State,
@@ -43,6 +83,36 @@ impl Default for AppLibraryState {
             wake: None,
             #[cfg(exact_app_http)]
             http: Arc::new(OnceLock::new()),
+            #[cfg(exact_app_sockets)]
+            sockets: Arc::new(OnceLock::new()),
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            services: Arc::default(),
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            life_targets: Arc::default(),
+            #[cfg(any(test, exact_app_packages))]
+            packages_mailbox: Arc::default(),
+            #[cfg(any(test, exact_app_packages))]
+            packages_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             epoch: 0,
             account: None,
             state: State::Pending(Vec::new()),
@@ -50,10 +120,35 @@ impl Default for AppLibraryState {
     }
 }
 
+impl Drop for AppLibraryState {
+    fn drop(&mut self) {
+        #[cfg(any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh
+        ))]
+        self.life_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
+
 impl AppLibraryState {
     #[cfg(exact_app_http)]
-    pub(crate) fn set_http(&self, make_client: Arc<MakeClient>) {
-        let _ = self.http.set(make_client);
+    pub(crate) fn set_http(&self, install: AndroidHttpInstall) {
+        let _ = self.http.set(install);
+    }
+
+    #[cfg(exact_app_sockets)]
+    pub(crate) fn set_sockets(&self, make_ws: Arc<MakeSocketClient>) {
+        let _ = self.sockets.set(make_ws);
     }
 
     #[cfg(all(
@@ -70,7 +165,7 @@ impl AppLibraryState {
     }
 }
 
-#[cfg(not(exact_local_calls))]
+#[cfg(not(any(exact_local_calls, exact_rust_sources)))]
 fn unavailable_reply() -> Reply {
     Reply::Called(Err(CallFailure::new(
         CallFailureKind::Unavailable,
@@ -82,7 +177,69 @@ impl Session {
     /// Installs the per-opening pooled HTTP client factory for compiled app libraries.
     #[cfg(exact_app_http)]
     pub fn install_library_http(&mut self, make_client: Arc<MakeClient>) {
-        self.app_libraries.set_http(make_client);
+        self.app_libraries.set_http(AndroidHttpInstall {
+            make_client,
+            data_dir: None,
+            make_transfers: None,
+        });
+    }
+
+    /// Installs the per-opening pooled HTTP client factory together with file root and
+    /// background transfer backend factory.
+    #[cfg(exact_app_http)]
+    pub fn install_library_http_with_options(
+        &mut self,
+        make_client: Arc<MakeClient>,
+        data_dir: Option<std::path::PathBuf>,
+        make_transfers: Arc<MakeTransfers>,
+    ) {
+        self.app_libraries.set_http(AndroidHttpInstall {
+            make_client,
+            data_dir,
+            make_transfers: Some(make_transfers),
+        });
+    }
+
+    /// Installs the per-opening NIO WebSocket pool factory for compiled app libraries.
+    #[cfg(exact_app_sockets)]
+    pub fn install_library_sockets(&mut self, make_ws: Arc<MakeSocketClient>) {
+        self.app_libraries.set_sockets(make_ws);
+    }
+
+    /// Installs per-session Android Step 5a/5c services and returns a thread-safe lifecycle pusher.
+    #[cfg(any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background,
+        exact_app_packages,
+        exact_app_platform,
+        exact_app_streams,
+        exact_app_refresh
+    ))]
+    pub fn install_library_services(
+        &mut self,
+        config: crate::library_services::AndroidServiceConfig,
+    ) -> crate::library_services::LifePusher {
+        let _ = self.app_libraries.services.set(config);
+        crate::library_services::LifePusher::new(self.app_libraries.life_targets.clone())
+    }
+
+    #[cfg(any(test, exact_app_packages))]
+    pub(crate) fn take_compiled_package_requests(
+        &self,
+    ) -> Vec<crate::library_services::CompiledPackageRequest> {
+        self.app_libraries
+            .packages_dirty
+            .store(false, std::sync::atomic::Ordering::Release);
+        std::mem::take(
+            &mut *self
+                .app_libraries
+                .packages_mailbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// Opens the compiled libraries of `app` with `platform`, waking the owner through `wake`
@@ -104,23 +261,270 @@ impl Session {
                 wake();
             }
         });
-        #[cfg(exact_app_http)]
+        #[cfg(any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh,
+            exact_app_sockets
+        ))]
         {
+            #[cfg(exact_app_http)]
             let http = self.app_libraries.http.clone();
-            let make_client: Arc<MakeClient> = Arc::new(move || {
-                let make = http
-                    .get()
-                    .ok_or_else(|| "the Android HTTP pool is not installed".to_owned())?;
-                make()
-            });
+            #[cfg(exact_app_sockets)]
+            let sockets_cell = self.app_libraries.sockets.clone();
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            #[cfg_attr(not(any(test, exact_app_packages)), allow(unused_mut))]
+            let mut config = self
+                .app_libraries
+                .services
+                .get()
+                .cloned()
+                .unwrap_or_default();
+            #[cfg(any(test, exact_app_packages))]
+            if config.packages.is_none() {
+                let weak_wake = Arc::downgrade(&wake);
+                let dirty = self.app_libraries.packages_dirty.clone();
+                let pkg_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    dirty.store(true, std::sync::atomic::Ordering::Release);
+                    if let Some(wake) = weak_wake.upgrade() {
+                        wake();
+                    }
+                });
+                config.packages = Some((self.app_libraries.packages_mailbox.clone(), pkg_wake));
+            }
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            let staged_targets: Arc<
+                std::sync::Mutex<Vec<exact_library_session::Replies>>,
+            > = Arc::default();
             libraries.install(app, platform, |grants| {
-                exact_library_session::network::Network::new(grants, make_client.clone())
+                #[cfg(exact_app_http)]
+                let (make_http, http_closes) = {
+                    let installed = http.get().cloned();
+                    let file_root = installed
+                        .as_ref()
+                        .and_then(|i| i.data_dir.as_ref().map(|d| d.join("private")));
+                    let transfers = installed
+                        .as_ref()
+                        .and_then(|i| i.make_transfers.as_ref())
+                        .and_then(|f| f(grants));
+                    let http = http.clone();
+                    let make_client: Arc<MakeClient> = Arc::new(move || {
+                        let inst = http
+                            .get()
+                            .ok_or_else(|| "the Android HTTP pool is not installed".to_owned())?;
+                        (inst.make_client)()
+                    });
+                    exact_library_session::network::Network::new_with_options(
+                        grants,
+                        make_client,
+                        file_root,
+                        transfers,
+                    )?
+                };
+                #[cfg(not(exact_app_http))]
+                let (make_http, http_closes) = (exact_library_session::NoNetwork, ());
+
+                #[cfg(exact_app_sockets)]
+                let grants_owned = grants.to_owned();
+                #[cfg(exact_app_sockets)]
+                exact_library_session::sockets::SocketsBackend::validate_grants(&grants_owned)?;
+                #[cfg(exact_app_sockets)]
+                let ws_cell = sockets_cell.clone();
+                #[cfg(exact_app_sockets)]
+                let ws_closes_slot: Arc<
+                    std::sync::Mutex<Option<exact_library_session::sockets::SocketCloses>>,
+                > = Arc::default();
+                #[cfg(exact_app_sockets)]
+                let ws_closes_keep = ws_closes_slot.clone();
+
+                #[cfg(any(
+                    exact_app_timers,
+                    exact_app_life,
+                    exact_app_library_secrets,
+                    exact_app_files,
+                    exact_app_background,
+                    exact_app_packages,
+                    exact_app_platform,
+                    exact_app_streams,
+                    exact_app_refresh
+                ))]
+                let prepared =
+                    crate::library_services::PreparedAndroidServices::new(grants, &config)?;
+                #[cfg(any(
+                    exact_app_timers,
+                    exact_app_life,
+                    exact_app_library_secrets,
+                    exact_app_files,
+                    exact_app_background,
+                    exact_app_packages,
+                    exact_app_platform,
+                    exact_app_streams,
+                    exact_app_refresh
+                ))]
+                let targets = staged_targets.clone();
+                let make = move |replies: exact_library_session::Replies| {
+                    #[cfg(any(
+                        exact_app_timers,
+                        exact_app_life,
+                        exact_app_library_secrets,
+                        exact_app_files,
+                        exact_app_background,
+                        exact_app_packages,
+                        exact_app_platform,
+                        exact_app_streams,
+                        exact_app_refresh
+                    ))]
+                    targets
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(replies.clone());
+                    let base = make_http(replies.clone());
+                    #[cfg(any(
+                        exact_app_timers,
+                        exact_app_life,
+                        exact_app_library_secrets,
+                        exact_app_files,
+                        exact_app_background,
+                        exact_app_packages,
+                        exact_app_platform,
+                        exact_app_streams,
+                        exact_app_refresh
+                    ))]
+                    let mut bundle = prepared.compose(base, replies.clone());
+                    #[cfg(not(any(
+                        exact_app_timers,
+                        exact_app_life,
+                        exact_app_library_secrets,
+                        exact_app_files,
+                        exact_app_background,
+                        exact_app_packages,
+                        exact_app_platform,
+                        exact_app_streams,
+                        exact_app_refresh
+                    )))]
+                    let mut bundle =
+                        exact_library_session::services::ServiceBundle::new(base, replies.clone());
+
+                    #[cfg(exact_app_sockets)]
+                    {
+                        let ws_cell = ws_cell.clone();
+                        if let Ok((ws_backend, ws_closes)) =
+                            exact_library_session::sockets::SocketsBackend::new(
+                                &grants_owned,
+                                Arc::new(move || {
+                                    let make = ws_cell.get().ok_or_else(|| {
+                                        "the Android WebSocket pool is not installed".to_owned()
+                                    })?;
+                                    make()
+                                }),
+                                replies,
+                            )
+                        {
+                            *ws_closes_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(ws_closes);
+                            bundle = bundle.with_sockets(ws_backend);
+                        }
+                    }
+                    bundle
+                };
+                #[cfg(exact_app_sockets)]
+                let closes = (http_closes, ws_closes_keep);
+                #[cfg(not(exact_app_sockets))]
+                let closes = http_closes;
+                Ok((make, closes))
+            })?;
+            #[cfg(any(
+                exact_app_timers,
+                exact_app_life,
+                exact_app_library_secrets,
+                exact_app_files,
+                exact_app_background,
+                exact_app_packages,
+                exact_app_platform,
+                exact_app_streams,
+                exact_app_refresh
+            ))]
+            {
+                let new_targets =
+                    std::mem::take(&mut *staged_targets.lock().unwrap_or_else(|e| e.into_inner()));
+                *self
+                    .app_libraries
+                    .life_targets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = new_targets;
+            }
+        }
+        #[cfg(not(any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background,
+            exact_app_packages,
+            exact_app_platform,
+            exact_app_streams,
+            exact_app_refresh,
+            exact_app_sockets
+        )))]
+        {
+            #[cfg(exact_app_http)]
+            {
+                let http = self.app_libraries.http.clone();
+                libraries.install(app, platform, |grants| {
+                    let installed = http.get().cloned();
+                    let file_root = installed
+                        .as_ref()
+                        .and_then(|i| i.data_dir.as_ref().map(|d| d.join("private")));
+                    let transfers = installed
+                        .as_ref()
+                        .and_then(|i| i.make_transfers.as_ref())
+                        .and_then(|f| f(grants));
+                    let http = http.clone();
+                    let make_client: Arc<MakeClient> = Arc::new(move || {
+                        let inst = http
+                            .get()
+                            .ok_or_else(|| "the Android HTTP pool is not installed".to_owned())?;
+                        (inst.make_client)()
+                    });
+                    exact_library_session::network::Network::new_with_options(
+                        grants,
+                        make_client,
+                        file_root,
+                        transfers,
+                    )
+                })?;
+            }
+            #[cfg(not(exact_app_http))]
+            libraries.install(app, platform, |_| {
+                Ok((exact_library_session::NoNetwork, ()))
             })?;
         }
-        #[cfg(not(exact_app_http))]
-        libraries.install(app, platform, |_| {
-            Ok((exact_library_session::NoNetwork, ()))
-        })?;
         libraries.set_plan(self.engine.plan());
         #[cfg(all(exact_app_direct, feature = "ibex-carrier"))]
         if let Some(ibex) = self.ibex.take() {
@@ -169,14 +573,41 @@ impl Session {
         self.dispatch_parked_app_calls(queued, now_ms);
     }
 
-    /// Delivers ready answers from compiled app libraries and advances the loader.
+    /// Delivers ready answers, non-latest streams, refreshes, and package wakes from compiled app
+    /// libraries. `latest-value` stream samples stay buffered until [`Self::wake_app_libraries_frame`].
     pub fn wake_app_libraries(&mut self, now_ms: u64) -> bool {
         let fenced = self.sync_auth_fence_at(now_ms);
-        let answered = self.drain_app_libraries();
+        let answered = self.drain_app_libraries(false);
+        if answered {
+            self.pump_loader(now_ms);
+        }
+        #[cfg(any(test, exact_app_packages))]
+        let pkg_dirty = self
+            .app_libraries
+            .packages_dirty
+            .load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(not(any(test, exact_app_packages)))]
+        let pkg_dirty = false;
+        fenced || answered || pkg_dirty
+    }
+
+    /// Flushes coalesced `latest-value` stream samples on a display frame (Choreographer tick or
+    /// hidden fallback) (LLP 1279 step 5c).
+    pub fn wake_app_libraries_frame(&mut self, now_ms: u64) -> bool {
+        let fenced = self.sync_auth_fence_at(now_ms);
+        let answered = self.drain_app_libraries(true);
         if answered {
             self.pump_loader(now_ms);
         }
         fenced || answered
+    }
+
+    /// Whether any `latest-value` stream has an undelivered sample waiting for the next frame.
+    pub fn has_pending_latest_streams(&self) -> bool {
+        match &self.app_libraries.state {
+            State::Pending(_) => false,
+            State::Ready(libraries) => libraries.has_pending_latest_streams(),
+        }
     }
 
     pub fn app_libraries_idle(&self) -> bool {
@@ -186,16 +617,127 @@ impl Session {
         }
     }
 
-    pub(crate) fn drain_app_libraries(&mut self) -> bool {
+    /// Broadcasts an Android Activity/process lifecycle transition (`onStart`, `onStop`,
+    /// `onTrimMemory`) to installed compiled libraries.
+    pub fn push_app_libraries_life(&self, event: exact_library_session::LifeEvent) {
+        if let State::Ready(libraries) = &self.app_libraries.state {
+            libraries.push_life(event);
+        }
+    }
+
+    pub(crate) fn drain_app_libraries(&mut self, flush_latest: bool) -> bool {
         self.sync_app_libraries_account(false);
-        let State::Ready(libraries) = &mut self.app_libraries.state else {
-            return false;
+        let mut progressed = false;
+        #[cfg(any(test, exact_app_streams))]
+        enum StreamOp {
+            Opened(Capability, bool),
+            Sample(Capability, u64, exact_library_session::StreamSampleData),
+            Ended(Capability),
+            Failed(Capability, exact_engine_api::CallFailure),
+        }
+        #[cfg(any(test, exact_app_streams))]
+        let stream_ops = {
+            let mut ops = Vec::new();
+            if let State::Ready(libraries) = &mut self.app_libraries.state {
+                let engine = &self.engine;
+                libraries.retain(|cap| engine.check_reply_admitted(cap).is_ok());
+                libraries.drain_streams(flush_latest, |notice| {
+                    ops.push(match notice {
+                        exact_library_session::StreamNotice::Opened { cap, lossless } => {
+                            StreamOp::Opened(cap.clone(), lossless)
+                        }
+                        exact_library_session::StreamNotice::Sample {
+                            cap,
+                            sequence,
+                            sample,
+                        } => StreamOp::Sample(cap.clone(), sequence, sample),
+                        exact_library_session::StreamNotice::Ended { cap } => StreamOp::Ended(cap),
+                        exact_library_session::StreamNotice::Failed { cap, failure } => {
+                            StreamOp::Failed(cap, failure)
+                        }
+                    });
+                });
+            }
+            ops
         };
-        let engine = &self.engine;
-        libraries.retain(|cap| engine.check_reply_admitted(cap).is_ok());
-        let answers = libraries.answers();
+        #[cfg(any(test, exact_app_streams))]
+        for op in stream_ops {
+            let fenced = self.engine.sync_auth_fence();
+            self.sync_app_libraries_account(fenced);
+            if fenced {
+                progressed = true;
+                break;
+            }
+            use exact_library_session::StreamSampleData;
+            match op {
+                StreamOp::Opened(cap, lossless) => {
+                    if self.engine.open_stream_read(&cap, lossless)
+                        == exact_engine_api::Verdict::AppRefused
+                    {
+                        let rejected = cap.info().ticket;
+                        if let State::Ready(libraries) = &mut self.app_libraries.state {
+                            libraries.retain(|live| live.info().ticket != rejected);
+                        }
+                        let _ = self.engine.deliver(
+                            &cap,
+                            exact_engine_api::Reply::Called(Err(exact_engine_api::CallFailure::new(
+                                exact_engine_api::CallFailureKind::Unavailable,
+                                "compiled source opened a stream, which this caller cannot receive",
+                            ))),
+                        );
+                        progressed = true;
+                    }
+                }
+                StreamOp::Sample(cap, seq, sample) => {
+                    match sample {
+                        StreamSampleData::Bytes(b) => {
+                            let _ = self.engine.publish_stream_value_bytes(&cap, seq, &b);
+                        }
+                        StreamSampleData::Table(t) => {
+                            let _ = self.engine.publish_stream_table(&cap, seq, &t);
+                        }
+                        StreamSampleData::RawBytes(b) => {
+                            let _ = self.engine.publish_stream_bytes(&cap, seq, &b);
+                        }
+                    }
+                    progressed = true;
+                }
+                StreamOp::Ended(cap) => {
+                    let _ = self.engine.finish_actor_read(&cap);
+                    progressed = true;
+                }
+                StreamOp::Failed(cap, failure) => {
+                    let _ = self
+                        .engine
+                        .deliver(&cap, exact_engine_api::Reply::Called(Err(failure)));
+                    progressed = true;
+                }
+            }
+        }
+        #[cfg(any(test, exact_app_refresh))]
+        {
+            let refreshes = if let State::Ready(libraries) = &mut self.app_libraries.state {
+                libraries.take_refreshes()
+            } else {
+                Vec::new()
+            };
+            if !refreshes.is_empty() {
+                let refs: Vec<&str> = refreshes.iter().map(String::as_str).collect();
+                if self.engine.refresh_terminal_sources(&refs).unwrap_or(false) {
+                    progressed = true;
+                }
+            }
+        }
+        let answers = {
+            let State::Ready(libraries) = &mut self.app_libraries.state else {
+                return progressed;
+            };
+            let engine = &self.engine;
+            libraries.retain(|cap| engine.check_reply_admitted(cap).is_ok());
+            libraries.answers()
+        };
         if answers.is_empty() {
-            return false;
+            return progressed;
         }
         for (cap, reply) in answers {
             let fenced = self.engine.sync_auth_fence();
@@ -243,13 +785,19 @@ impl Session {
             let Some(call) = self.route_app_library(call, activation) else {
                 continue;
             };
-            #[cfg(exact_local_calls)]
+            #[cfg(exact_rust_sources)]
+            {
+                self.source_calls.pending.push(call);
+                progressed = true;
+                continue;
+            }
+            #[cfg(all(exact_local_calls, not(exact_rust_sources)))]
             {
                 if self.answer_by_script(call, activation) {
                     progressed = true;
                 }
             }
-            #[cfg(not(exact_local_calls))]
+            #[cfg(not(any(exact_local_calls, exact_rust_sources)))]
             {
                 let reply = self.answer_non_library_call(&call);
                 if !self.engine.sync_auth_fence() {
@@ -260,10 +808,14 @@ impl Session {
         }
         if progressed {
             self.pump_loader(now_ms);
+            #[cfg(exact_rust_sources)]
+            if !self.source_calls.pending.is_empty() {
+                self.dispatch_sources(now_ms);
+            }
         }
     }
 
-    #[cfg(not(exact_local_calls))]
+    #[cfg(not(any(exact_local_calls, exact_rust_sources)))]
     fn answer_non_library_call(&mut self, call: &Call<Capability>) -> Reply {
         #[cfg(feature = "ibex-carrier")]
         if let Some(carrier) = self.ibex.as_mut() {
@@ -278,7 +830,7 @@ impl Session {
         for _ in 0..16 {
             let fenced = self.engine.sync_auth_fence();
             self.sync_app_libraries_account(fenced);
-            let mut progressed = self.drain_app_libraries();
+            let mut progressed = self.drain_app_libraries(false);
             let _ = self.loader.pump(
                 crate::core_engine::core(&mut self.engine),
                 &mut self.transport,
@@ -297,12 +849,24 @@ impl Session {
                 let Some(call) = self.route_app_library(call, 0) else {
                     continue;
                 };
-                let reply = self.answer_non_library_call(&call);
-                if !self.engine.sync_auth_fence() {
-                    let _ = self.engine.deliver(&call.capability, reply);
-                } else {
-                    self.sync_app_libraries_account(true);
+                #[cfg(exact_rust_sources)]
+                {
+                    self.source_calls.pending.push(call);
+                    continue;
                 }
+                #[cfg(not(exact_rust_sources))]
+                {
+                    let reply = self.answer_non_library_call(&call);
+                    if !self.engine.sync_auth_fence() {
+                        let _ = self.engine.deliver(&call.capability, reply);
+                    } else {
+                        self.sync_app_libraries_account(true);
+                    }
+                    progressed = true;
+                }
+            }
+            #[cfg(exact_rust_sources)]
+            if !self.source_calls.pending.is_empty() && self.dispatch_sources(now_ms) {
                 progressed = true;
             }
             if !progressed {

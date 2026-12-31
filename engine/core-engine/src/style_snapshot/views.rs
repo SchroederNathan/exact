@@ -114,6 +114,12 @@ impl DevStyleSnapshot {
             .flat_map(|(_, frames)| frames_to_occurrences(frames))
     }
 
+    /// An expression of the plan as the node at `view` reads it.
+    pub fn view_value(&self, view: ViewId, code: Code) -> Option<Value> {
+        let (_, frames) = self.site_entry(view)?;
+        self.eval.eval_in(&self.plan, code, frames).ok()
+    }
+
     /// Authored plan `NodesId` and lexical [`SsrInstanceStep`] path for a snapshot `ViewId`.
     pub fn view_site_path(&self, view: ViewId) -> Option<(NodesId, Vec<SsrInstanceStep>)> {
         self.site_entry(view)

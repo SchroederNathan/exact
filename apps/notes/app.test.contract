@@ -58,3 +58,23 @@ test "Only a note marked as pinned shows a pin":
   expect tree missing "pinned-2"
   expect tree has "row-3"
   expect tree missing "pinned-3"
+
+test "A failed save belongs to the edited note":
+  at "/"
+  answer fetch "https://notes.example/notes" with 200 [{"id":1,"title":"Groceries"},{"id":2,"title":"Ideas"}]
+  answer fetch "https://notes.example/notes/1" with 200 {"id":1,"title":"Groceries"}
+  answer fetch "https://notes.example/notes/2" with 200 {"id":2,"title":"Ideas"}
+  tap "row-1"
+  type "title" "Tea"
+  answer fetch "https://notes.example/notes/1" method PATCH with 503 {}
+  tap "save"
+  expect tree has "error"
+  expect text "title" == "Tea"
+  back
+  tap "row-2"
+  expect tree missing "error"
+  expect text "title" == "Ideas"
+  back
+  tap "row-1"
+  expect tree has "error"
+  expect text "title" == "Tea"

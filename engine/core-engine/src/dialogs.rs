@@ -640,11 +640,23 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             true
         });
         dialogs.presented = open.to_vec();
+        self.retire_closes(&opened, parked);
+        #[cfg(exact_visible_visits)]
+        if DATA && ROUTES {
+            self.publish_route_allocations();
+        }
+    }
+
+    /// The new opening can reuse both the node and its generation. Any close that already waits
+    /// belongs to an earlier opening. Keep its turn.
+    fn retire_closes<'a>(
+        &mut self,
+        opened: &[Node],
+        parked: impl Iterator<Item = &'a mut ParkedInput>,
+    ) {
         if opened.is_empty() {
             return;
         }
-        // The new opening can reuse both the node and its generation. Any close that already
-        // waits belongs to an earlier opening. Keep its turn.
         let queue = self.queue.iter_mut();
         for queued in queue.chain(parked.map(|input| &mut input.item)) {
             let input = match &queued.event {

@@ -120,6 +120,7 @@ fn changed_text_fits_only_with_room_for_what_it_grows_by() {
         ("clean.normalize()", N9, 13),
         ("clean.normalize(\"NFD\")", N9, 13),
         ("foldAccents(clean)", N9, 13),
+        ("foldLatinAccents(clean)", N9, 13),
         ("clean.normalize(\"NFKC\")", N33, 3),
         ("foldAccents(clean.normalize(\"NFKD\").trim())", N33, 3),
     ] {

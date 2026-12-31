@@ -72,6 +72,7 @@ import { pictureCheck } from './inject.mjs';
 test('the shared walk preserves the separate embed and tagged feature rules', () => {
   const embed = "if (EMBED) drop(); else keep(); const label = 'EMBED', x = !EMBED, y = EMBED ? a : b;";
   assert.equal(withoutEmbed(embed), "keep(); const label = 'EMBED', x = true, y = false ? a : b;");
+  assert.equal(withoutEmbed('if (BRIDGE) a(); else if (EMBED) b();\nc();'), 'if (BRIDGE) a(); else ;\nc();');
   for (const [strip, flag, tag] of [[withoutTimestamps, 'gpuTimestamps', 'TIMESTAMPS'], [withoutCompute, 'computeCommands', 'COMPUTE']]) {
     const source = `/* ${tag} */ sideEffect(); /* ${tag}_END */ export const ${flag} = true; if (!${flag}) keep(); const x = ${flag} ? a : b, y = ${flag} || c;`;
     assert.equal(strip(source), `export const ${flag} = false; keep(); const x = b, y = c;`);
@@ -369,6 +370,8 @@ describe('delivery byte table', () => {
       await writeFile(join(root, sidecar), '[]');
       await assert.rejects(verifyByteTable(root, table, read), /refusals.json changed/);
       await writeFile(join(root, sidecar), '{}');
+      await verifyByteTable(root, { ...table, onGlb: [row] }, read);
+      await assert.rejects(verifyByteTable(root, { ...table, onGlb: [{ ...row, brotli: row.brotli + 1 }] }, read), /converter byte rows differ/);
       row.gzip++;
       await assert.rejects(verifyByteTable(root, table, read), /byte table files differ/);
       row.gzip--;
@@ -1130,12 +1133,13 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/pages.mjs', 'game/web/device-seams.mjs', 'game/web/gamepad.mjs', 'game/web/shake.mjs',
       'game/dev/content.mjs', 'game/dev/line.mjs', 'game/dev/place.mjs',
       'game/dev/presentation.mjs',
-      'game/web/head.mjs',
+      'game/web/glb.mjs', 'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
       'game/web/worker.mjs',
       'game/web/os-text.mjs',
       'game/web/refusal.mjs',
+      'game/web/convert.mjs',
       'game/web/wire.mjs',
       'game/web/record.mjs',
       'game/web/messages.json',
@@ -1169,6 +1173,7 @@ describe('delivery JavaScript bundling and minification', () => {
           './host.mjs': soundGate(await readFile('game/web/host.mjs', 'utf8'), false),
           './worker.mjs': soundGate(await readFile('game/web/worker.mjs', 'utf8'), false),
           './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'),
+          './convert.mjs': await readFile('game/web/convert.mjs', 'utf8'),
           './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
           './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
           './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'),

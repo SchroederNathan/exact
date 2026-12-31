@@ -10,7 +10,8 @@
 use crate::tables::{source_layouts, split_call_args};
 use crate::DynamicEntry;
 use exact_library_carrier::{
-    abi, Answer, AnswerValue, Carrier, Failure, Library, Replies, Request, Services, Table, Token,
+    abi, refuse_unsupported_service, Answer, AnswerValue, Carrier, ClockSample, Failure, Library,
+    Replies, Request, ServiceOp, Services, Table, Token,
 };
 use exact_plan::{Plan, Value};
 use exact_slab::{decode_table, RowLayout};
@@ -121,6 +122,54 @@ impl Services for BakeServices {
     fn stop(&mut self, _token: Token) {}
 
     fn close_opening(&mut self, _opening: u64) {}
+
+    fn clock(&mut self) -> Option<ClockSample> {
+        None
+    }
+
+    fn service(&mut self, op: ServiceOp) {
+        let what: Option<String> = match &op {
+            ServiceOp::TimerSet { .. } => Some("timer".into()),
+            ServiceOp::LifeBeginTask { .. } => Some("app life".into()),
+            ServiceOp::Secret { .. } => Some("secrets".into()),
+            ServiceOp::File { .. } => Some("files".into()),
+            ServiceOp::Bg { .. } => Some("background work".into()),
+            ServiceOp::HttpOpen { req, .. } => Some(format!("{} {}", req.method, req.url)),
+            ServiceOp::Transfer { .. } => Some("HTTP".into()),
+            ServiceOp::WsConnect { req, .. } => Some(format!("WebSocket {}", req.url)),
+            ServiceOp::WsSend { .. } => Some("WebSocket".into()),
+            ServiceOp::PackageCall { .. } | ServiceOp::PackageSubscribe { .. } => {
+                Some("device package".into())
+            }
+            ServiceOp::PlatformMain { .. } => Some("platform main thread".into()),
+            ServiceOp::TimerClear { .. }
+            | ServiceOp::LifeEndTask { .. }
+            | ServiceOp::HttpRead { .. }
+            | ServiceOp::HttpBodyChunk { .. }
+            | ServiceOp::HttpCancel { .. }
+            | ServiceOp::WsRead { .. }
+            | ServiceOp::WsClose { .. }
+            | ServiceOp::PackageUnsubscribe { .. } => None,
+        };
+        if let Some(what) = what {
+            let mut slot = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(what);
+            }
+        }
+        if let ServiceOp::TimerSet {
+            opening, timer_id, ..
+        } = op
+        {
+            self.replies.fire_timer(opening, timer_id);
+        } else {
+            refuse_unsupported_service(
+                &self.replies,
+                op,
+                "build-time evaluation cannot access host services",
+            );
+        }
+    }
 }
 
 struct LiveOpening {
@@ -199,27 +248,39 @@ struct RecordedCall {
 /// cross-call statefulness.
 pub struct Evaluator {
     plan: Plan,
-    library: Library,
+    libraries: Vec<Library>,
     layouts: BTreeMap<String, Vec<Option<RowLayout>>>,
-    last: Option<LiveOpening>,
-    first: Option<RecordedCall>,
+    last: Vec<Option<LiveOpening>>,
+    first: Vec<Option<RecordedCall>>,
 }
 
 impl Evaluator {
     /// Opens the library table exported by `entry` and precomputes flat-record list layouts for
     /// `plan`.
     pub fn new(entry: DynamicEntry, plan: &Plan) -> Result<Self, BakeError> {
-        // SAFETY: `entry` was returned by `load_dynamic_entry` and `Platform::NONE` is valid on
-        // build hosts.
-        let library =
-            unsafe { Library::new((entry.0)(&abi::Platform::NONE)) }.map_err(BakeError::Load)?;
-        let layouts = source_layouts(plan, library.sources());
+        Self::new_all(&[entry], plan)
+    }
+
+    /// Opens one or more library tables exported by `entries` and precomputes flat-record list
+    /// layouts for `plan`.
+    pub fn new_all(entries: &[DynamicEntry], plan: &Plan) -> Result<Self, BakeError> {
+        let mut libraries = Vec::with_capacity(entries.len());
+        let mut layouts = BTreeMap::new();
+        for &entry in entries {
+            // SAFETY: `entry` was returned by `load_dynamic_entry_named` and `Platform::NONE` is
+            // valid on build hosts.
+            let library = unsafe { Library::new((entry.0)(&abi::Platform::NONE)) }
+                .map_err(BakeError::Load)?;
+            layouts.extend(source_layouts(plan, library.sources()));
+            libraries.push(library);
+        }
+        let count = libraries.len();
         Ok(Self {
             plan: plan.clone(),
-            library,
+            libraries,
             layouts,
-            last: None,
-            first: None,
+            last: (0..count).map(|_| None).collect(),
+            first: (0..count).map(|_| None).collect(),
         })
     }
 
@@ -228,31 +289,42 @@ impl Evaluator {
         let layouts = source_layouts(plan, library.sources());
         Self {
             plan: plan.clone(),
-            library,
+            libraries: vec![library],
             layouts,
-            last: None,
-            first: None,
+            last: vec![None],
+            first: vec![None],
         }
     }
 
-    /// True when the loaded library exports `source`.
+    fn owner_of(&self, source: &str) -> Option<usize> {
+        self.libraries
+            .iter()
+            .position(|lib| lib.sources().any(|name| name == source))
+    }
+
+    /// True when any loaded library exports `source`.
     pub fn offers(&self, source: &str) -> bool {
-        self.library.sources().any(|name| name == source)
+        self.owner_of(source).is_some()
     }
 
     /// Evaluates `source(args)` on a fresh opening, replays on the same opening to catch
     /// per-source statefulness, and replays against the previous retained opening to catch
     /// cross-source state kept between calls.
     pub fn evaluate(&mut self, source: &str, args: &[Value]) -> Result<Value, BakeError> {
+        let idx = self.owner_of(source).ok_or_else(|| BakeError::Failed {
+            source: source.to_owned(),
+            code: Some("E_UNKNOWN".into()),
+            message: source.to_owned(),
+        })?;
         let encoded_args = Value::list(args.to_vec()).to_bytes();
         let (scalar, tables) = self.encode_args(source, &encoded_args)?;
-        let fresh = LiveOpening::open(self.library.clone());
+        let fresh = LiveOpening::open(self.libraries[idx].clone());
         let answer = fresh.call(source, scalar, tables)?;
         let value = self.value(source, &answer)?;
         self.replay(&fresh, source, &encoded_args, answer.bytes())?;
-        if let Some(previous) = self.last.take() {
+        if let Some(previous) = self.last[idx].take() {
             self.replay(&previous, source, &encoded_args, answer.bytes())?;
-            if let Some(first) = self.first.as_ref() {
+            if let Some(first) = self.first[idx].as_ref() {
                 let first_encoded = Value::list(first.args.clone()).to_bytes();
                 self.replay(
                     &previous,
@@ -262,22 +334,24 @@ impl Evaluator {
                 )?;
             }
         } else {
-            self.first = Some(RecordedCall {
+            self.first[idx] = Some(RecordedCall {
                 source: source.to_owned(),
                 args: args.to_vec(),
                 answer,
             });
         }
-        self.last = Some(fresh);
+        self.last[idx] = Some(fresh);
         Ok(value)
     }
 
-    /// Replays the first call on the retained opening so even a single-call stateful source is
+    /// Replays the first call on each retained opening so even a single-call stateful source is
     /// caught before the build accepts its answer.
     pub fn finish(mut self) -> Result<(), BakeError> {
-        if let (Some(first), Some(last)) = (self.first.take(), self.last.take()) {
-            let encoded = Value::list(first.args).to_bytes();
-            self.replay(&last, &first.source, &encoded, first.answer.bytes())?;
+        for idx in 0..self.libraries.len() {
+            if let (Some(first), Some(last)) = (self.first[idx].take(), self.last[idx].take()) {
+                let encoded = Value::list(first.args).to_bytes();
+                self.replay(&last, &first.source, &encoded, first.answer.bytes())?;
+            }
         }
         Ok(())
     }
@@ -458,7 +532,7 @@ fn find_clock_symbol(lang_id: &str, src: &str) -> Option<&'static str> {
             }
             None
         }
-        "c" => {
+        "c" | "cpp" => {
             for i in 0..tokens.len() {
                 if let Tok::Ident(id) = &tokens[i] {
                     let is_call = matches!(tokens.get(i + 1), Some(Tok::LParen));
@@ -466,6 +540,48 @@ fn find_clock_symbol(lang_id: &str, src: &str) -> Option<&'static str> {
                         "clock_gettime" if is_call => return Some("clock_gettime"),
                         "gettimeofday" if is_call => return Some("gettimeofday"),
                         "timespec_get" if is_call => return Some("timespec_get"),
+                        "time" if is_call => return Some("time"),
+                        "system_clock" | "steady_clock" | "high_resolution_clock"
+                            if lang_id == "cpp" =>
+                        {
+                            return Some("std::chrono clock");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None
+        }
+        "zig" => {
+            for i in 0..tokens.len() {
+                if let Tok::Ident(id) = &tokens[i] {
+                    match id.as_str() {
+                        "milliTimestamp" | "microTimestamp" | "nanoTimestamp" | "timestamp" => {
+                            return Some("std.time");
+                        }
+                        "Instant" | "Timer"
+                            if i >= 2
+                                && matches!(
+                                    (&tokens[i - 2], &tokens[i - 1]),
+                                    (Tok::Ident(m), Tok::Dot) if m == "time"
+                                ) =>
+                        {
+                            return Some("std.time");
+                        }
+                        "clock_gettime" => return Some("clock_gettime"),
+                        _ => {}
+                    }
+                }
+            }
+            None
+        }
+        "laser" | "blood" => {
+            for i in 0..tokens.len() {
+                if let Tok::Ident(id) = &tokens[i] {
+                    let is_call = matches!(tokens.get(i + 1), Some(Tok::LParen));
+                    match id.as_str() {
+                        "clock_gettime" if is_call => return Some("clock_gettime"),
+                        "gettimeofday" if is_call => return Some("gettimeofday"),
                         "time" if is_call => return Some("time"),
                         _ => {}
                     }

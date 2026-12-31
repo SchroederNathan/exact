@@ -357,3 +357,56 @@ component App:
 
 #[path = "state/design.rs"]
 mod design;
+
+/// Rows a turn keeps were checked before. The row it changes and the list's length are
+/// still checked, in the slot and in a derive over it.
+#[test]
+fn an_edit_that_keeps_most_rows_still_checks_the_changed_row_and_the_length() {
+    let mut p = compile(
+        r#"type Row = { id: number, n: number }
+component App
+  state rows: Row[] = range(16).map(i => Row(id=i, n=1))
+  state divisor = 1
+  derive shares = rows.map(row => row.id == 7 ? row with { n: row.n / divisor } : row)
+  action spoil
+    rows = rows.map(row => row.id == 7 ? row with { n: row.n / 0 } : row)
+  action divide(by: number)
+    divisor = by
+  action edit
+    rows = rows.map(row => row.id == 7 ? row with { n: 2 } : row)
+  action grow
+    rows = rows.concat([Row(id=16, n=1)])
+  view
+    text `${shares.length} ${shares.map(row => row.n).join(",")}`
+"#,
+    );
+    // Bound the list in the lowered plan, where no source rule has checked `grow`.
+    let list = p.slot(SlotsId(0)).ty.0 as usize;
+    p.list_maxima = vec![exact_plan::ListMaximaRow { maximum: 0 }; p.types.len()];
+    p.list_maxima[list].maximum = 16;
+    let mut s = exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+        .unwrap();
+    let action = |name: &str| {
+        let at = p.actions.iter().position(|a| p.str(a.name) == name);
+        ActionsId(at.unwrap() as u32)
+    };
+    let text =
+        |s: &exact_core_plan::Session| s.reader().node_at(0).unwrap().text.try_string().unwrap();
+    let first = text(&s);
+    for (name, args, cause) in [
+        ("spoil", vec![], "rows"),
+        ("divide", vec![Value::Number(0.)], "NonFiniteDerive"),
+        ("grow", vec![], "rows"),
+    ] {
+        let held = s.slot(SlotsId(0)).cloned();
+        let refused = format!("{:?}", s.action(action(name), &args).unwrap_err());
+        assert!(refused.contains(cause), "{name}: {refused}");
+        assert_eq!(s.slot(SlotsId(0)).cloned(), held, "{name}");
+        assert_eq!(text(&s), first, "{name}");
+    }
+    s.action(action("edit"), &[]).unwrap();
+    assert_eq!(
+        text(&s),
+        first.replacen("1,1,1,1,1,1,1,1", "1,1,1,1,1,1,1,2", 1)
+    );
+}

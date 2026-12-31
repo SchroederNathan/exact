@@ -60,7 +60,7 @@ final class MacTokenSearch: MacHeaderSearch, MacBorderSurface, MacDropLine {
   }
 
   var edgeLayers: MacBorderLayers?
-  private typealias Binding = (id: UInt32, generation: UInt32)
+  fileprivate typealias Binding = (id: UInt32, generation: UInt32)
   private var binding: Binding?
   private var shown = [SearchFilter]()
   private final class Edit {
@@ -206,7 +206,7 @@ final class MacTokenSearch: MacHeaderSearch, MacBorderSurface, MacDropLine {
   }
 
   @discardableResult
-  private func change(_ key: [UInt8], selected: Bool, binding: Binding) -> Bool {
+  fileprivate func change(_ key: [UInt8], selected: Bool, binding: Binding) -> Bool {
     guard let host, let current = self.binding, current == binding, isEditable, isEnabled,
       let window, window === macInputWindow(host), let scene = host.snapshot,
       scene.acceptsTarget(nodeId, generation: generation),
@@ -258,4 +258,10 @@ final class MacTokenSearch: MacHeaderSearch, MacBorderSurface, MacDropLine {
       }
     }
   }
+}
+
+@MainActor func addMacSearchToken(
+  _ field: any MacSingleLine, _ id: UInt32, _ generation: UInt32, _ key: [UInt8]
+) -> Bool {
+  (field as? MacTokenSearch)?.change(key, selected: true, binding: (id, generation)) == true
 }

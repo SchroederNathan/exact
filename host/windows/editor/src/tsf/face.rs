@@ -1,6 +1,6 @@
 //! A field keeps its author's type while the editor is over it (LLP 1271.002 D1).
 use super::{caret, format::Format, text_change, FontList, History, Reveal, Store};
-use crate::{Document, Field, Top};
+use crate::{Decoration, Document, Field, Top};
 use std::cell::RefMut;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_core::{Result, PCWSTR};
@@ -57,6 +57,57 @@ impl Typeface {
             tabular: self.tabular,
             list: self.list.clone(),
         })
+    }
+}
+
+impl Decoration {
+    pub fn text_range(&self) -> DWRITE_TEXT_RANGE {
+        DWRITE_TEXT_RANGE {
+            startPosition: self.range.start as u32,
+            length: self.range.len() as u32,
+        }
+    }
+
+    /// The editor and the page must break lines with the same letters.
+    pub fn apply_style(&self, factory: &IDWriteFactory, layout: &IDWriteTextLayout) -> Result<()> {
+        let range = self.text_range();
+        unsafe {
+            #[cfg(feature = "decorations")]
+            if let Some(style) = &self.source {
+                if let Some(weight) = style.weight {
+                    layout.SetFontWeight(DWRITE_FONT_WEIGHT(weight.clamp(1, 999).into()), range)?;
+                }
+                if style.normal {
+                    layout.SetFontStyle(DWRITE_FONT_STYLE_NORMAL, range)?;
+                }
+                #[cfg(feature = "markdown")]
+                if (1..=6).contains(&style.heading) {
+                    let scale = exact_markdown::EDITOR_HEADING_SCALES[style.heading as usize - 1];
+                    let base = IDWriteTextFormat::GetFontSize(layout);
+                    layout.SetFontSize(base * scale as f32, range)?;
+                }
+                if style.monospace {
+                    // A bundled face has a private collection without system fonts.
+                    let mut system = None;
+                    factory.GetSystemFontCollection(&mut system, false)?;
+                    layout.SetFontCollection(system.as_ref(), range)?;
+                    layout.SetFontFamilyName(windows_core::w!("Consolas"), range)?;
+                }
+                if style.underline {
+                    layout.SetUnderline(true, range)?;
+                }
+            }
+            if self.bold {
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
+            }
+            if self.strike {
+                layout.SetStrikethrough(true, range)?;
+            }
+            if self.italic {
+                layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -169,6 +220,16 @@ impl Store {
     }
 
     pub fn resume(&self, parked: Parked) {
+        #[cfg(feature = "markdown")]
+        let parked =
+            if self.document.borrow().markdown.is_some() && parked.document.markdown.is_none() {
+                Parked {
+                    document: parked.document.with_markdown(),
+                    ..parked
+                }
+            } else {
+                parked
+            };
         self.document.replace(parked.document);
         self.history.replace(parked.history);
     }

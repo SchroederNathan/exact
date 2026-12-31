@@ -164,3 +164,98 @@ fn find_in_a_note_returns_the_selection_and_undo_to_the_editor() -> Result<()> {
     }
     device.delete()
 }
+
+#[test]
+#[ignore = "rearranges a navigation bar in the system editor on iPadOS 27 and relaunches"]
+fn navigation_toolbar_restores_the_arrangement_with_current_actions() -> Result<()> {
+    let source = root().join("apple/tool/tests/navigation/customizable/app.contract");
+    let options = build::Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let product = build::build_app_core_from(options, "customizable", &source)?;
+    let test = include_str!("customizable/Observe.swift").replace("BUNDLE_ID", &product.identifier);
+    let device =
+        super::own_simulator::create(std::path::Path::new("xcrun"), "iPad Pro 11-inch (M5)")
+            .expect("iPadOS 27 or later");
+    observer::install(&device.udid, &product.bundle)?;
+    let out = tempfile::tempdir()?;
+    let log = observer::observe(&device.udid, out.path(), &test, "Test Case")?;
+    assert!(log
+        .lines()
+        .any(|line| line.contains("testArrangement") && line.contains("passed")));
+    Ok(())
+}
+
+#[test]
+fn customizable_navigation_items_follow_the_device_and_document() {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (chrome, mut harness, mut files) = super::chrome_bar_sources();
+    harness.push_str(include_str!("customizable/Projection.swift"));
+    let swift = root().join("apple/swift");
+    let source = dir.path().join("Chrome.swift");
+    let scene = dir.path().join("Harness.swift");
+    fs::write(&scene, harness).unwrap();
+    let custom = dir.path().join("Customization.swift");
+    let editor = include_str!("../../../bar-customization/Customization.swift");
+    files.extend([
+        source.clone(),
+        scene,
+        swift.join("ChromeBadge.swift"),
+        custom.clone(),
+    ]);
+    let paths = files.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    let compile = |name: &str, bar: &str, groups: &str| {
+        fs::write(&source, bar).unwrap();
+        fs::write(&custom, groups).unwrap();
+        let bin = dir.path().join(name);
+        super::compile_swift(
+            &paths,
+            &["TEXT_STYLES", "BUTTON", "ALERTS", "CUSTOMIZATION"],
+            &bin,
+        );
+        bin
+    };
+    let bin = compile("customization", &chrome, editor);
+    for (model, idiom) in [("iPad", "pad"), ("iPhone 17 Pro", "phone")] {
+        let device =
+            super::own_simulator::create(Path::new("xcrun"), model).expect("simulator runtime");
+        let output = super::run_on_sim(&device, &bin);
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(idiom),
+            "{model}: {output:?}"
+        );
+        let seed = |from: &str, to: &str, failure: &str| {
+            let mutant = compile("seed", &chrome.replace(from, to), &editor.replace(from, to));
+            let output = super::run_on_sim(&device, &mutant);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(failure),
+                "{from}: {error}"
+            );
+        };
+        if idiom == "pad" {
+            seed(
+                "if bar.customizationIdentifier == scope",
+                "if false",
+                "lost group on permission change",
+            );
+            seed(
+                "if centerContains(self, item, openingMenu: openingMenu)",
+                "if false",
+                "lost center menu",
+            );
+        } else {
+            seed(
+                "guard UIDevice.current.userInterfaceIdiom == .pad",
+                "guard true",
+                "lost ordinary phone actions",
+            );
+        }
+    }
+}

@@ -127,6 +127,16 @@ component App:
       column max-width=860 align-self="center":
         text "Tools"
 ---
+== lower-fixed-height
+component App:
+  state saved = false
+  action save:
+    saved = true
+  view:
+    column gap=8:
+      button "Save the letter" height=46 press=save
+      text (saved ? "Saved" : "Not saved")
+---
 == lower-fixed-text
 component App:
   view:
@@ -418,24 +428,6 @@ component App:
   view:
     column navigationKey=`${top(nav).id}`:
       text id
----
-== lower-signed-out-answer
-type Orders = { title: string }
-source getOrders(token: string) -> Orders:
-  url "https://notes.example/orders?of={token}"
-routes nav:
-  tab home "/"
-  login "/login"
-component App:
-  state token = "" persist
-  resource orders = getOrders(token) as shape Orders
-  action signOut():
-    token = ""
-    nav = reset(nav, "/login")
-  view:
-    column navigationKey=`${top(nav).id}`:
-      text orders.title
-      button "Sign out" press=signOut
 ---
 == lower-stale-answer
 source oneNote(id: string) -> string:

@@ -17,6 +17,10 @@ let barMenuTap: UInt32 = 1 << 30
 ) {}
 
 @MainActor func projectedOverflow(_: some UINavigationItem) -> [UIBarButtonItem] { [] }
+@MainActor func projectedTitleCommands(_: some UINavigationItem) -> [UIBarButtonItem] { [] }
+@MainActor private func installTitleCommands(
+  _: some UIViewController, _: (UInt32) -> [UIBarButtonItem]
+) {}
 
 // A module can install a menu anywhere in the navigation item. Replace
 // only the buttons created here, in UIKit order from the outside edge.
@@ -27,7 +31,7 @@ class ProjectedBarButton: UIBarButtonItem {
 
   // A tab can return to the window before the next projection of its navigation item.
   func detachReadout() {
-    guard customView != nil else { return }
+    guard customView != nil, !isBottomAction(self) else { return }
     if let bar = owner?.navigationItem {
       // Readouts occupy singleton groups. Removing the item alone leaves a gap.
       func remaining(_ items: [UIBarButtonItem]) -> [UIBarButtonItem]? {
@@ -57,6 +61,8 @@ class ProjectedBarButton: UIBarButtonItem {
   #endif
 
   final func applyFace(_ id: UInt32, in scene: Snapshot, host: SessionView) {
+    let previous = style
+    defer { refreshBottomAction(self, previous) }
     if !applyBarConfirmation(self, scene, id) {
       applyBarProminence(self, scene, id)
     }
@@ -137,6 +143,21 @@ struct BarGroup: Equatable {
 @MainActor private func preserveBarGroups<T>(_: T) -> (() -> Void)? { nil }
 @MainActor private func barGroups<T>(_: T, _: [UIBarButtonItem]) -> [UIBarButtonItemGroup] { [] }
 
+@MainActor @inline(__always) private func installBarCustomization(
+  _: some UINavigationItem, _: (UInt32) -> [(UIBarButtonItem, String)]
+) -> UInt32 { 0 }
+
+@MainActor @inline(__always) private func usesCustomCenter(_: some UINavigationItem) -> Bool {
+  false
+}
+
+@MainActor @inline(__always) private func centerContains(
+  _: some UINavigationItem, _: UIBarButtonItem, openingMenu _: Bool
+) -> Bool { false }
+
+@MainActor private func applyHeaderStyle<T>(_: T, _: UInt32) {}
+@MainActor private func installCenterActions<T>(_: T, _: [UIBarButtonItem]) {}
+
 extension UINavigationItem {
   // Read either representation in outside-edge order. Assign only for flat presentation.
   fileprivate(set) var leadingButtons: [UIBarButtonItem]? {
@@ -157,7 +178,14 @@ extension UINavigationItem {
     }
   }
 
-  func anchor(for item: UIBarButtonItem) -> UIBarButtonItem? {
+  func anchor(for item: UIBarButtonItem, openingMenu: Bool = false) -> UIBarButtonItem? {
+    if usesCustomCenter(self) {
+      if centerContains(self, item, openingMenu: openingMenu) { return item }
+    } else if barPlacementMask != 0,
+      centerItemGroups.contains(where: { $0.barButtonItems.contains(item) })
+    {
+      return item
+    }
     for group in leadingItemGroups + trailingItemGroups {
       if group.barButtonItems.contains(item) {
         return group.isDisplayingRepresentativeItem ? group.representativeItem : item
@@ -183,8 +211,11 @@ private struct ChromeBarItemKey: Equatable {
     var revised = self
     revised.spec = next.spec
     guard revised == next, barRole(flags) == nil else { return nil }
-    let (oldTitle, oldSymbol, _) = decodeChromeItemSpec(spec)
-    let (title, symbol, label) = decodeChromeItemSpec(next.spec)
+    var old = ChromeItemFields(spec)
+    var updated = ChromeItemFields(next.spec)
+    let (oldTitle, oldSymbol, _) = old.button()
+    let (title, symbol, label) = updated.button()
+    guard old.bytes.elementsEqual(updated.bytes) else { return nil }
     guard oldTitle.utf8.elementsEqual(title.utf8), oldSymbol.isEmpty, symbol.isEmpty, !label.isEmpty
     else { return nil }
     return (label, title.isEmpty ? label : title)
@@ -483,12 +514,12 @@ final class ChromeBarCache {
       if scene.node(id) != nil, let owner = (item as? ProjectedBarButton)?.owner,
         let row: ExactSceneChromeItem = scene.row(id, .chromeitem),
         entries[ObjectIdentifier(owner)]?.signature.route == row.route,
-        item.customView == nil || isBarSpinner(item)
+        item.customView == nil || isBarSpinner(item) || isBottomAction(item)
           || (ui.views[id] === item.customView && chromeReadoutRoute(ui, id, scene) == row.route)
       {
         return true
       }
-      if trackReadouts, item.customView != nil {
+      if trackReadouts, item.customView != nil, !isBottomAction(item) {
         (item as? ProjectedBarButton)?.detachReadout()
         releasedReadouts.append(id)
       }
@@ -521,9 +552,12 @@ final class ChromeBarCache {
   _: T?, _: @autoclosure () -> (label: String, fallback: String)?
 ) -> Bool { false }
 
-func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
-  var bytes = raw.utf8[...]
-  func readField() -> String {
+struct ChromeItemFields {
+  fileprivate var bytes: Substring.UTF8View
+
+  init(_ spec: String) { bytes = spec.utf8[...] }
+
+  mutating func read() -> String {
     guard let end = bytes.firstIndex(where: { !(48...57).contains($0) }), bytes[end] == 58,
       let length = Int(String(decoding: bytes[..<end], as: UTF8.self)), length >= 0
     else { return "" }
@@ -532,7 +566,13 @@ func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
     bytes = bytes[field.endIndex...]
     return String(decoding: field, as: UTF8.self)
   }
-  return (readField(), readField(), readField())
+
+  mutating func button() -> (String, String, String) { (read(), read(), read()) }
+}
+
+func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
+  var fields = ChromeItemFields(raw)
+  return fields.button()
 }
 
 private func publishesLayout(_: some UIView) -> Bool { false }
@@ -697,6 +737,12 @@ extension SessionView {
     return hidden
   }
   func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
+    currentBarItem(id, in: window, openingMenu: false)
+  }
+
+  func currentBarItem(_ id: UInt32, in window: UIWindow, openingMenu: Bool) -> (
+    UIViewController, UIBarButtonItem
+  )? {
     guard let item = projectedBarItems[id] as? ProjectedBarButton, let controller = item.owner,
       controller.viewIfLoaded?.window === window,
       let nav = controller.navigationController, nav.topViewController === controller
@@ -708,7 +754,8 @@ extension SessionView {
     let bar = controller.navigationItem
     return barPlacementMask != 0 && bar.pinnedTrailingGroup?.barButtonItems.contains(item) == true
       || barPlacementMask != 0 && projectedOverflow(bar).contains(item)
-      || bar.anchor(for: item) != nil ? (controller, item) : nil
+      || barPlacementMask != 0 && projectedTitleCommands(bar).contains(item)
+      || bar.anchor(for: item, openingMenu: openingMenu) != nil ? (controller, item) : nil
   }
 
   var projectedBarItems: [UInt32: UIBarButtonItem] {
@@ -756,6 +803,12 @@ extension SessionView {
       }
     #endif
     let hasHeader = chrome.map { $0.bar != 2 && $0.header != 0 } ?? false
+    // A change of header can release the editor even when the next bar has no items.
+    defer {
+      if !usesCustomCenter(bar) {
+        applyHeaderStyle(bar, hasHeader ? chrome?.title_mode ?? 0 : 0)
+      }
+    }
     let toolbar = bottomToolbar(routeNode, chrome, in: s)
     let projecting = hasHeader || backKey != nil || toolbar != nil
     var rows: [(UInt32, ChromeBarItemKey)] = []
@@ -852,7 +905,7 @@ extension SessionView {
         if item.flags & barMenuTap == 0 {
           barButton.primaryAction = UIAction { [weak self, weak barButton] _ in
             guard let self, let snap = snapshot, chromeItemRoute(id) == routeNode,
-              let barButton, projectedBarItems[id] === barButton,
+              let barButton, barButton.isEnabled, projectedBarItems[id] === barButton,
               snap.acceptsTarget(id, generation: generation)
             else { return }
             self.dispatchPress(id, generation: generation, snapshot: snap)
@@ -871,7 +924,11 @@ extension SessionView {
           barButton.accessibilityLabel = a11yLabel
         }
         barButton.applyFace(id, in: s, host: self)
-        if let spinner { showBarSpinner(spinner, in: barButton) }
+        if let spinner {
+          showBarSpinner(spinner, in: barButton)
+        } else if item.flags & bottom != 0 {
+          showBottomAction(barButton, title: title)
+        }
         projectChromeBadge(self, id, barButton)
       }
       applyBarPriority(barButton, item.flags)
@@ -915,15 +972,23 @@ extension SessionView {
         showToolbar(nav, controller, animated: false)
       }
     }
+    let custom = installBarCustomization(bar) { flag in
+      (sig.leading + sig.trailing).compactMap { key in
+        guard key.flags & flag != 0, let item = makeBarItem(key) else { return nil }
+        return (item, key.spec)
+      }
+    }
     if barPlacementMask != 0 {
       let commands = sig.leading + sig.trailing
       func placed(_ value: UInt32) -> [UIBarButtonItem] {
-        commands.compactMap { $0.flags & barPlacementMask == value << 23 ? makeBarItem($0) : nil }
+        commands.compactMap { $0.flags & barPlacementMask == value ? makeBarItem($0) : nil }
       }
-      installBarPlacements(bar, placed(1), placed(2))
+      installBarPlacements(bar, placed(1 << 23), placed(2 << 23))
+      if custom == 0 { installCenterActions(bar, placed(3 << 23)) }
+      installTitleCommands(controller, placed)
     }
     func ordinary(_ key: ChromeBarItemKey) -> UIBarButtonItem? {
-      key.flags & barPlacementMask == 0 ? makeBarItem(key) : nil
+      key.flags & (barPlacementMask | custom) == 0 ? makeBarItem(key) : nil
     }
     leftItems.append(contentsOf: sig.leading.compactMap(ordinary))
     if let button = title.button { leftItems.append(button) }
@@ -1272,6 +1337,13 @@ func arrangementOwnsBar(_: some UIView, _: UIViewController) -> Bool { false }
 @inline(__always) private func nativeViewsShown(_: some UIView) {}
 @MainActor private func nativeRootScrollView(_: some UIView, _: UIView?) -> UIScrollView? { nil }
 private func titleScroll(_: some UIView, _: UInt32, _: UIViewController) -> UIScrollView? { nil }
+
+@MainActor @inline(__always) func refreshBottomAction<T: UIBarButtonItem>(
+  _: T, _: UIBarButtonItem.Style
+) {}
+@MainActor @inline(__always) func isBottomAction<T: UIBarButtonItem>(_: T) -> Bool { false }
+@MainActor @inline(__always) private func showBottomAction<T: UIBarButtonItem>(_: T, title: String)
+{}
 
 /// An app whose buttons can show a spinner links the concrete overloads.
 @MainActor @inline(__always) private func barSpinner<T>(_: T) -> UIButton? { nil }

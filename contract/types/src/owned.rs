@@ -84,12 +84,17 @@ fn a_keyed_row_allows_independent_reads_and_reports_unsafe_uses_once() {
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].0, placement.0);
     }
+    // The request takes the value of a view `let` with it.
+    for app in [
+        source.replace("for id in [1, 2]", "let ids = [1, 2]\n      for id in ids"),
+        source.replace("Row(id=id)", "let v = id\n        Row(id=v)"),
+    ] {
+        assert_eq!(diagnostics(&app), []);
+    }
     let indexed = source.replace("for id in", "for id, i in");
     for app in [
         indexed.replace("key=id", "key=i"),
         indexed.replace("Row(id=id)", "Row(id=i)"),
-        source.replace("for id in [1, 2]", "let ids = [1, 2]\n      for id in ids"),
-        source.replace("Row(id=id)", "let v = id\n        Row(id=v)"),
         source.replace(
             "resource name = getName(id)",
             "resource first = lookup(id) as shape number\n  resource name = getName(first)",

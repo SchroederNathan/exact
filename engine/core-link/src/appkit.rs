@@ -43,7 +43,7 @@ pub fn appkit_scale_pairs(plan: &Plan) -> bool {
     crate::animation_bindings(plan)
         .any(|id| !all_stops(plan, &plan.binding(id), |s| !s.scales_axes()))
         || appkit_scale_keyframes(plan)
-            && plan.bindings.iter().any(|b| {
+            && plan.bindings.unique_iter().any(|b| {
                 let mut differ = false;
                 b.is_style(StyleId::Scale)
                     && (!closed_factors(plan, &b, |[x, y]| differ |= x != y) || differ)
@@ -124,7 +124,7 @@ fn vertical_conflicts(plan: &Plan, style: StyleId) -> BTreeSet<AdmissionSite> {
     let mut sites = BTreeSet::new();
     if !plan
         .bindings
-        .iter()
+        .unique_iter()
         .any(|b| b.is_style(StyleId::WritingMode))
     {
         return sites;

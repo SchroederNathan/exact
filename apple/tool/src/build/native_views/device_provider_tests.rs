@@ -211,6 +211,7 @@ class UISceneSession {{
 }}
 class SceneDelegate {{}}
 func appSceneDelegate(_ type: AnyClass) -> AnyClass {{ type }}
+@MainActor func prepareRenderer(_: UIApplication) {{}}
 {hooks}
 @MainActor class AppDelegate {{
 {method}
@@ -305,7 +306,7 @@ fn camera_prompt_guide() -> crate::Result<()> {
   for sentence in ["Read this aloud.", "Try the next sentence."] {
     try! feed.setProps(["front": "false", "sentence": sentence])
   }
-  print((feed.view as! Surface).model.sentence)
+  print((feed.view.subviews[0] as! Surface).model.sentence)
 }
 #endif
 "#,
@@ -625,12 +626,6 @@ fn audio_mixes_before_replacement_and_retires_pending_starts() {
             .replace("#if os(iOS)", "#if true")
             .replace("import UIKit", ""),
     );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn speech_stop_waits_for_the_last_words() {
-    run_installed("speech", include_str!("../../../tests/SpeechTest.swift"));
 }
 
 #[cfg(target_os = "macos")]
@@ -969,15 +964,8 @@ extension CaptionLabel {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-#[ignore = "compiles the installed camera state with a stand-in lens"]
-fn camera_review_keeps_the_shot_until_retake() {
-    run_provider(
-        include_str!("../../../tests/CameraPreview.swift"),
-        &fs::read_to_string(root().join("modules/schema/src/local/install/camera/Preview.swift"))
-            .unwrap(),
-    );
-}
+#[path = "camera_tests.rs"]
+mod camera;
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -1035,73 +1023,8 @@ component App:
 mod window_scene;
 
 #[cfg(target_os = "macos")]
-#[test]
-fn system_audio_records_two_channels_and_refuses_invalid_processes() {
-    run_installed(
-        "system-audio",
-        include_str!("../../../tests/SystemAudioTest.swift"),
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn system_audio_builds_without_microphone_access() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = dir.path();
-    for (file, content) in local::install::files("system-audio").unwrap() {
-        let path = app.join("modules/system-audio").join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    let entry = app.join("app.contract");
-    fs::write(
-        &entry,
-        r#"use openProcessAudio, readProcessAudio, ProcessAudioRead, closeProcessAudio, startProcessRecording, stopProcessRecording from "local/system-audio"
-
-component App:
-  mutation started as shape bool
-  mutation recording as shape bool
-  mutation opened as shape bool
-  mutation level as shape ProcessAudioRead
-  mutation closed as shape bool
-  action monitor:
-    send opened = openProcessAudio(pid=123)
-  action sample:
-    send level = readProcessAudio()
-  action release:
-    send closed = closeProcessAudio()
-  action start:
-    send started = startProcessRecording(pid=123)
-  action stop:
-    send recording = stopProcessRecording()
-  view:
-    column:
-      button "Monitor" press=monitor
-      button "Read" press=sample
-      button "Close" press=release
-      button "Record" press=start
-      button "Stop" press=stop
-"#,
-    )
-    .unwrap();
-    fs::write(
-        app.join("app.json"),
-        r#"{
-        "app":{"id":"dev.exact.meeting","name":"Meeting"},
-        "packages":["local/system-audio"],
-        "grants":["device.system-audio-recording"],
-        "apple":{"permissions":{"NSAudioCaptureUsageDescription":"Record the meeting."}}
-    }"#,
-    )
-    .unwrap();
-    let selected = packages_for(app, "macos");
-    assert_eq!(selected.purposes.len(), 1);
-    assert_eq!(
-        selected.purposes["NSAudioCaptureUsageDescription"],
-        "Record the meeting."
-    );
-    compile("macos", &selected);
-}
+#[path = "process_audio_tests.rs"]
+mod process_audio;
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -1301,13 +1224,13 @@ fn documents_open_text_in_place_on_both_apple_hosts() {
     .unwrap();
     compile_app(app);
     let source = include_str!(
-        "../../../../../modules/schema/src/local/install/documents/TextDocuments.swift"
+        "../../../../../modules/schema/src/local/install/documents/AppleDocuments.swift"
     );
     let provider = source
         .replace("import ExactAppModules", "")
         .replace("import ExactModules", "");
     run_provider(
-        include_str!("../../../tests/TextDocumentsTest.swift"),
+        include_str!("../../../tests/AppleDocumentsTest.swift"),
         &provider,
     );
 }
@@ -1388,17 +1311,21 @@ fn fit_actions_builds_for_both_apple_hosts() {
 }
 
 #[cfg(target_os = "macos")]
+fn with_avatar_renderer(source: &str) -> String {
+    source.replace(
+        "latest = values.map { (time, $0) }",
+        r#"latest = values.map { (time, $0) }
+    guard let values else { return renderer.reset() }
+    renderer.update(values, at: time)"#,
+    )
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn face_tracking_delivers_native_frames() {
     let fixture = include_str!("../../../tests/FaceTracking.swift");
-    let provider = provider_source("face-tracking")
-        .replace("import ARKit", "")
-        .replace(
-            "latest = values.map { (time, $0) }",
-            r#"latest = values.map { (time, $0) }
-    guard let values else { return renderer.reset() }
-    renderer.update(values, at: time)"#,
-        );
+    let provider =
+        with_avatar_renderer(&provider_source("face-tracking").replace("import ARKit", ""));
     run_provider(fixture, &provider);
     for (from, to) in [
         (
@@ -1415,7 +1342,40 @@ fn face_tracking_delivers_native_frames() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn face_tracking_builds_for_ios() {
+fn face_tracking_replays_mac_landmarks() {
+    let (context, _) = include_str!("../../../tests/FaceTracking.swift")
+        .split_once("final class ARFaceTrackingConfiguration")
+        .unwrap();
+    let replay = include_str!("../../../tests/MacFaceTracking.swift");
+    let (_, source) = local::install::files("face-tracking")
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| path == "macos/Provider.swift")
+        .unwrap();
+    let provider = source
+        .replace("import ExactAppModules", "")
+        .replace("import ExactModules", "");
+    let fixture = format!("{context}\n{replay}");
+    let provider = with_avatar_renderer(&provider)
+        .replace("NotificationCenter.default.removeObserver", "session.removeObserver")
+        .replace("await capture.start()", "await openCamera(capture)")
+        .replace(
+            "private var closed",
+            "fileprivate var openCamera: (FaceReader) async -> Bool = { _ in preconditionFailure() }\n  private var closed",
+        );
+    let faces = root().join("modules/packages/vision/tests/faces.jpg");
+    let (_dir, mut program) = build_provider(&fixture, &provider);
+    let result = program.arg(&faces).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let check = "try Task.checkCancellation()";
+    assert_eq!(provider.matches(check).count(), 2);
+    let (_dir, mut program) = build_provider(&fixture, &provider.replace(check, ""));
+    assert!(!program.arg(faces).output().unwrap().status.success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn face_tracking_builds_for_apple() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     for (name, content) in local::install::files("face-tracking").unwrap() {
@@ -1453,6 +1413,9 @@ component App:
         manifest["apple"]["permissions"][key]
     );
     compile("ios", &selected);
+    let mac = packages_for(app, "macos");
+    assert_eq!(mac.purposes[key], selected.purposes[key]);
+    compile("macos", &mac);
     let grant = manifest["grants"][0].as_str().unwrap();
     let privacy = exact_apple_stamp::plist::render_privacy_manifest(&[grant], &[]);
     let compact = privacy.split_whitespace().collect::<String>();

@@ -177,6 +177,7 @@ roster! {
         CanonicalLocale => canonical_locale,
         Normalize => normalize,
         FoldAccents => fold_accents,
+        FoldLatinAccents => fold_latin_accents,
         Graphemes => graphemes,
         IsIdeographic => is_ideographic,
         Sin => sin,
@@ -537,10 +538,7 @@ impl Args<'_> {
     fn length(&mut self) -> Result<Value, Trap> {
         let n = match &self.values[0] {
             Value::List(xs) => xs.len(),
-            _ => match self.text(0)? {
-                t if t.is_ascii() => t.len(),
-                t => exact_stdlib::text::length(t),
-            },
+            _ => exact_stdlib::text::length(self.text(0)?),
         };
         Ok(Value::Number(n as f64))
     }
@@ -590,19 +588,11 @@ impl Args<'_> {
             self.keep_list(kept.to_vec())
         } else {
             let text = self.text(0)?;
-            if !text.is_ascii() {
-                return Ok(Value::str(&strings::slice(text, start, end)));
-            }
-            let (from, to) = (
-                strings::clamp(start, text.len()),
-                strings::clamp(end, text.len()),
-            );
-            Ok(if from >= to {
-                Value::str("")
-            } else if from == 0 && to == text.len() {
+            let part = strings::slice_view(text, start, end);
+            Ok(if part.len() == text.len() {
                 self.values[0].clone()
             } else {
-                Value::str(&text[from..to])
+                Value::str(&part)
             })
         }
     }
@@ -661,6 +651,12 @@ impl Args<'_> {
     }
     fn fold_accents(&mut self) -> Result<Value, Trap> {
         self.same_or(exact_stdlib::unicode::fold_accents(
+            self.text(0)?,
+            MAX_STRING,
+        ))
+    }
+    fn fold_latin_accents(&mut self) -> Result<Value, Trap> {
+        self.same_or(exact_stdlib::unicode::fold_latin_accents(
             self.text(0)?,
             MAX_STRING,
         ))
@@ -757,13 +753,14 @@ impl Args<'_> {
         self.keep_list(xs)
     }
     fn split(&mut self) -> Result<Value, Trap> {
-        self.step(strings::pieces(self.text(0)?, self.text(1)?))?;
-        self.keep_list(
-            strings::split(self.text(0)?, self.text(1)?)
-                .into_iter()
-                .map(Value::from)
-                .collect(),
-        )
+        let count = strings::pieces(self.text(0)?, self.text(1)?);
+        self.step(count)?;
+        let values = if count == 1 {
+            alloc::vec![self.values[0].clone()]
+        } else {
+            strings::split(self.text(0)?, self.text(1)?, count)
+        };
+        self.keep_list(values)
     }
     fn encode_uri_component(&mut self) -> Result<Value, Trap> {
         self.bounded(exact_route::encode_uri_component(self.text(0)?))

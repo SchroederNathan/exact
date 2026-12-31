@@ -18,13 +18,34 @@ pub(crate) fn release_single_session(
         crate::list_hint::literal_range_count(plan, r.subject) >= Some(48)
     };
     let large = || plan.nodes.len() >= 48 || plan.regions.iter().any(large_range);
-    !options.development
-        && options.fragment.is_none()
+    options.fragment.is_none()
+        && whole_release(plan, options.development, census)
+        && (tx_split || large() || shared_columns(plan, census))
+}
+
+fn whole_release(plan: &Plan, development: bool, census: &crate::census::Census) -> bool {
+    !development
         && census.embed.is_none()
         && !census.edit_only
         && !census.split_regions
         && !crate::window_mode::repaints(plan)
-        && (tx_split || large() || shared_columns(plan, census))
+}
+
+/// Without a length in the source, a list whose rows hold state can be long. An edit in
+/// one of its rows must cost the same however many there are, on a small page too.
+pub(crate) fn open_row_edits(
+    plan: &Plan,
+    development: bool,
+    census: &crate::census::Census,
+) -> bool {
+    use crate::list_hint::{literal_list_count, literal_range_count};
+    census.fragment.is_none()
+        && whole_release(plan, development, census)
+        && crate::bindings::stateful_lists(plan).any(|id| {
+            let subject = plan.region(id).subject;
+            literal_range_count(plan, subject).is_none()
+                && literal_list_count(plan, subject).is_none()
+        })
 }
 
 // Copies of one shared column add data, so crossing the size threshold
@@ -116,22 +137,33 @@ pub(crate) fn cancellation_refreshes(plan: &Plan) -> bool {
     })
 }
 
-/// Slot writes invalidate pending work only when the plan declares mutations.
+/// Keep the smaller writer for pages without mutations. A mutation turn
+/// reads the live slots after its body, so immediate changes survive, then
+/// stages the edits in order and installs the result before guards run.
 pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
     if plan.mutations.is_empty() {
         "function applyWrite(i,v){const a=read();a[i]=v;restore(a);}"
+    } else if !development
+        && plan.router.is_none()
+        && plan
+            .mutations
+            .iter()
+            .all(|m| !active::writable(plan).contains(&m.slot.0))
+    {
+        // Sending a mutation alone never queues a write to its result slot.
+        "function applyWrite(i,v,a){a[i]=v;}"
     } else if !plan.conditional_mutations().is_empty() && cancellation_refreshes(plan) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);}}"
+        "function applyWrite(i,v,a){a[i]=v;if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);}}"
     } else if !plan.conditional_mutations().is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')withdraw(m);}}"
+        "function applyWrite(i,v,a){a[i]=v;if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')withdraw(m);}}"
     } else if newest_only_no_resources(plan, development) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}}"
+        "function applyWrite(i,v,a){a[i]=v;if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}}"
     } else if no_resources(plan, development)
         || !plan.mutation_failures.is_empty() && !cancellation_refreshes(plan)
     {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}}"
+        "function applyWrite(i,v,a){a[i]=v;if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}}"
     } else {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}"
+        "function applyWrite(i,v,a){a[i]=v;if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}"
     }
 }
 
@@ -242,7 +274,7 @@ pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
         && !crate::mode::retained(plan)
         && !plan.facts.drawings.enabled()
         && !plan.facts.worlds.reads_records()
-        && !plan.facts.modules.enabled()
+        && !plan.facts.modules.has_views()
         && !plan.facts.motion.enabled()
         && !plan.facts.media.enabled()
 }
@@ -250,7 +282,8 @@ pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
 /// The transactional cold patch skips binding the original readers and references.
 pub(crate) fn cold_patch_eligible(plan: &Plan, census: &crate::census::Census) -> bool {
     let facts = &plan.facts;
-    (facts.tx_split || !census.split_regions && fast_scopes(plan))
+    !facts.modules.enabled()
+        && (facts.tx_split || !census.split_regions && fast_scopes(plan))
         && (census.literal_regions || facts.cold_region.as_ref().is_none_or(|cold| !cold.has_url))
         && !crate::projection::nodes::scoped_ids(plan)
         && !crate::web_persist::has_persisted_slots(plan)
@@ -394,6 +427,8 @@ fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
     }
     crate::projection::nodes::plan_element(plan, &node)
         .is_ok_and(|(tag, _)| !matches!(tag.as_str(), "input" | "select" | "textarea" | "dialog"))
+        // Static markup cannot set even a literal scroll position.
+        && !crate::projection::props::moves(plan, &node)
         && crate::plan::bindings(plan, &node)
             .all(|b| expr_pure_static(plan, b.expr, allow_local_item))
         && children_static_pure(plan, Some(node_id), node.arm, allow_local_item)
@@ -428,6 +463,8 @@ pub(crate) fn defer_nav_eligible(
         && !startup
         && census.embed.is_none()
         && !crate::routes::split::active(plan, census)
+        // The first render and the router share the set of sheet presenters.
+        && !crate::routes::split::stacked_sheets(plan)
         && plan.resources.is_empty()
         // Window commands and reuse messages need the URL codec before the first link.
         && !crate::route_window::enabled(plan)
@@ -561,7 +598,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
     let url_encode = pick(encodes_paths(plan), URL_ENCODE.trim_end());
     Ok(format!(
         "const scopeKey={scope_key};{url_encode}{tabs_helpers}\
-const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
+const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
 let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn;\
 let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
@@ -757,8 +794,8 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     let mut local_decls = String::new();
     for (declared, locals) in [
         (
-            "const requests=new Map();",
-            "let entry,pending;const requests=new Map();",
+            "const requests=new Map(),opener=Symbol();",
+            "let entry,pending;const requests=new Map(),opener=Symbol();",
         ),
         ("foreign,fresh={}", "let foreign,fresh={};"),
     ] {
@@ -782,7 +819,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
         "published?url:url+location.hash",
         "url+(routeURL(routeAddress(),true).url===url?location.hash:'')",
     )?;
-    take(&["function routeFocus("], "routeFocus")?;
+    take(&["function routeFocus(", "function routePath("], "focus")?;
     // The tail owns focus, scroll, commit, pop, entrychange and pageshow.
     let mut tail_part = rest.to_owned();
     tail_part.patch("function routeCommit(){", "function _routeCommit(){")?;
@@ -811,7 +848,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     // Adoption skips the children of a kept block. Their markup can omit keys
     // or repeat one site key for several rows. Only the block itself has a row key.
     tail_part.after(
-        "for(let key of path||[]){",
+        "for(let key of path){",
         "if(typeof key==='number'){node=node?.children[key];continue;}",
     )?;
     let contexts = crate::routes::tab_contexts(plan);
@@ -835,7 +872,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
           const {key,node}=left;
           left={key,publication:scopeKey,at:Date.now(),focus:routeTrace(node),focusVisit:routeTop()[0]",
     );
-    tail_part.patch("focus=routePath(node)", "focus=routeTrace(node)")?;
+    tail_part.patch("routePath(node);", "routeTrace(node);")?;
     // Back can recreate a visit with a new ID. Its frame identifies which key to update.
     let frames = tail_part.contains("focusFrame:routeOwner(node)");
     tail_part.push_str(choose(
@@ -850,7 +887,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     if places {
         let node =
             crate::routes::select_template(route_scroll::SCROLL_NODE, "frame-record", frames);
-        let nodes = route_scroll::capture_nodes(plan, &boxes, "routeScrollers()", &node, false);
+        let (nodes, ..) = route_scroll::capture_nodes(plan, &boxes, None, &node, false);
         tail_part +=
             &format!(",scroll:{{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}}");
     }
@@ -1068,6 +1105,7 @@ fn mutation_handler(
     census: &mut crate::census::Census,
     index: usize,
     action: Option<exact_plan::ActionsId>,
+    reply_slot: Option<u32>,
 ) -> String {
     let Some(id) = action else {
         return "null".into();
@@ -1075,6 +1113,7 @@ fn mutation_handler(
     let owner = plan.slot(plan.mutations[index].slot).owner;
     let mut scope = crate::expr::Scope::at_arm(plan, owner);
     scope.instances = owner.is_some();
+    scope.reply_slot = reply_slot;
     // The handler takes the row list of a routed page. No view function binds `v` around it.
     scope.flat = scope.uses_route_frames(plan);
     let body = census.action_expression(plan, id, &scope, &format!("mutation:{index}"));
@@ -1095,6 +1134,64 @@ fn mutation_handler(
         String::new()
     };
     format!("({key}{params})=>{{{body}}}")
+}
+
+/// Compare the complete handlers with only their own result reads marked.
+/// A local mutation still needs the frame of its instance.
+fn reply_callbacks(
+    plan: &Plan,
+    census: &mut crate::census::Census,
+    development: bool,
+    reached: &[u32],
+    route: Option<&RouteRequests>,
+    js: &mut String,
+) -> Result<Vec<String>, String> {
+    let mut callbacks = vec![String::new(); plan.mutations.len()];
+    let mut groups = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (index, row) in plan.mutations.iter().enumerate() {
+        if route.is_some_and(|r| !r.mutations.contains(&index)) {
+            continue;
+        }
+        let share = !development && plan.mutations.len() > 1 && plan.slot(row.slot).owner.is_none();
+        let body = mutation_handler(plan, census, index, row.then, share.then_some(row.slot.0));
+        if !share || !body.contains(crate::expr::REPLY_READ) {
+            callbacks[index] = body;
+            continue;
+        }
+        let slot = reached
+            .binary_search(&row.slot.0)
+            .map_err(|_| "mutation slot")?;
+        groups.entry(body).or_default().push((index, slot));
+    }
+    for (body, callers) in groups {
+        let first = callers[0].0;
+        if callers.len() > 1 {
+            // Read at the original point, even in a deferred write. Each
+            // mutation still owns its queue and its result.
+            let name = format!("$a{first}");
+            let declaration = format!(
+                ",{name}=$v=>{}",
+                body.replace(crate::expr::REPLY_READ, "$v()")
+            );
+            let reads = body.matches(crate::expr::REPLY_READ).count();
+            let mut inline = 0;
+            let mut shared = declaration.len();
+            for &(index, slot) in &callers {
+                let binding = format!("s{slot}");
+                inline += body.len() + reads * (binding.len() - 1);
+                callbacks[index] = format!("{name}(()=>{binding})");
+                shared += callbacks[index].len();
+            }
+            if shared < inline {
+                js.push_str(&declaration);
+                continue;
+            }
+        }
+        for (index, slot) in callers {
+            callbacks[index] = body.replace(crate::expr::REPLY_READ, &format!("s{slot}"));
+        }
+    }
+    Ok(callbacks)
 }
 
 /// Emit `const sources=[...],resources=[...],mutations=[...` tables, applying
@@ -1158,8 +1255,17 @@ pub(crate) fn emit_source_tables(
     let emit_mutations =
         !(crate::resource::sources::read_only(plan) && !crate::admission::auth::declared(plan));
     let mut mutation_rows: Vec<String> = Vec::new();
+    let mut shared = String::new();
     if emit_mutations {
         mutation_rows.reserve(plan.mutations.len());
+        let callbacks = reply_callbacks(
+            plan,
+            census,
+            development,
+            reached,
+            route.as_ref(),
+            &mut shared,
+        )?;
         for (mutation_id, row) in plan.mutations.iter().enumerate() {
             let slot = reached
                 .binary_search(&row.slot.0)
@@ -1173,10 +1279,7 @@ pub(crate) fn emit_source_tables(
                 ));
                 continue;
             }
-            let mut handlers = format!(
-                "then:{}",
-                mutation_handler(plan, census, mutation_id, row.then)
-            );
+            let mut handlers = format!("then:{}", callbacks[mutation_id]);
             if let Some([pending, failure]) = plan.mutation_status(mutation_id) {
                 let at = |id| reached.binary_search(&id).map_or(-1, |i| i as i64);
                 handlers.push_str(&format!(
@@ -1188,7 +1291,7 @@ pub(crate) fn emit_source_tables(
             handlers.push_if(plan.receives_replies(mutation_id), ",takes:true");
             let failure = plan.failure_action(mutation_id);
             if failure.is_some() || plan.receives_replies(mutation_id) {
-                let failed = mutation_handler(plan, census, mutation_id, failure);
+                let failed = mutation_handler(plan, census, mutation_id, failure, None);
                 handlers.push_str(&format!(",completed:[],failed:{failed}"));
             }
             let id = exact_plan::MutationsId(mutation_id as u32);
@@ -1212,7 +1315,9 @@ pub(crate) fn emit_source_tables(
         js.push(',');
     }
     if emit_mutations {
-        js.push_str("],mutations=[");
+        js.push(']');
+        js.push_str(&shared);
+        js.push_str(",mutations=[");
         for row in &mutation_rows {
             js.push_str(row);
             js.push(',');
@@ -1363,7 +1468,7 @@ pub(crate) fn emit_sibling_mutation_registration(
     for m in route.mutations {
         let row = &plan.mutations[m];
         let dec = mutation_decoder(plan, m)?;
-        let then_fn = mutation_handler(plan, census, m, row.then);
+        let then_fn = mutation_handler(plan, census, m, row.then, None);
         muts.push(format!("[{m},{dec},{then_fn}]"));
     }
     let mut registration = format!(

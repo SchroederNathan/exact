@@ -2466,9 +2466,9 @@
           "u32",
           [
             0,
-            31
+            511
           ],
-          "Bits 0 and 1 select the kernel SymbolRendering mode. Bit 2 requests a native replacement when the resolved symbol changes. Bits 3 and 4 select the kernel SymbolScale."
+          "Bits 0 and 1 select the kernel SymbolRendering mode. Bit 2 requests a native replacement when the resolved symbol changes. Bits 3 and 4 select the kernel SymbolScale. Bits 5 and 6 select SymbolVariableValueMode and bits 7 and 8 select SymbolColorRenderingMode."
         ],
         [
           "palette_count",
@@ -2629,9 +2629,9 @@
           "u32",
           [
             0,
-            31
+            63
           ],
-          "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2), text replacement (4), writing suggestions (8) or the spaces of a cut and a paste (16)."
+          "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2), text replacement (4), inline predictions (8), spacing on cut and paste (16) or Writing Tools (32)."
         ],
         [
           "search",
@@ -2776,7 +2776,7 @@
             1,
             6
           ],
-          "1 title, 2 message, 3 actions, 4 one action of the dialog `owner`. 5: the popover `node` opens beside the box `owner`, which `position-anchor` names. 6 is a checkable menu action that keeps its owner open"
+          "1 title, 2 message, 3 actions, 4 one action of the dialog `owner`. 5: the popover `node` opens beside the box `owner`, which `position-anchor` names. 6 is a menu action that keeps its owner open"
         ],
         [
           "style",
@@ -3176,8 +3176,8 @@
         [
           "title_mode",
           "u32",
-          [0, 2],
-          "Navigation title placement. 0 inline, 1 large, 2 leading inline."
+          [0, 4],
+          "Navigation title placement. 0 inline, 1 large, 2 leading inline, 3 editor, 4 browser."
         ],
         [
           "scroll",
@@ -3276,7 +3276,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect, bit 5 passive readout, bit 6 bottom toolbar (header names the toolbar), bit 7 flexible space, bit 8 search field sticky at the top edge, bit 9 pressed search button or selected title segment, bit 10 scope selector, bit 11 search control, bit 12 default header action, bits 13 and 14 system role (1 close, 2 cancel, 3 confirm), bit 15 search scopes that wait for the first character, bit 16 search field stacked below the title, bit 17 title segment (a tab of the header's tab list), bits 18 and 19 bar axis (0 automatic, 1 horizontal only, 2 vertical preferred), bit 20 Back control that shows its title when nonempty and the chevron otherwise (header is 0 when the bar has no other item for it), bit 25 inline title field (bit 1 also set when read-only); results is the controlled direct child of the route, the tab list of a segment or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
+        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect, bit 5 passive readout, bit 6 bottom toolbar (header names the toolbar), bit 7 flexible space, bit 8 search field sticky at the top edge, bit 9 pressed search button or selected title segment, bit 10 scope selector, bit 11 search control, bit 12 default header action, bits 13 and 14 system role (1 close, 2 cancel, 3 confirm), bit 15 search scopes that wait for the first character, bit 16 search field stacked below the title, bit 17 title segment (a tab of the header's tab list), bits 18 and 19 bar axis (0 automatic, 1 horizontal only, 2 vertical preferred), bit 20 Back control that shows its title when nonempty and the chevron otherwise (header is 0 when the bar has no other item for it), bits 21 and 22 visibility priority (1 low, 2 high), bits 23 and 24 placement (1 pinned trailing, 2 overflow, 3 center), bit 25 inline title field (bit 1 also set when read-only), bits 26 and 27 initial window toolbar display (1 icons with labels, 2 icons, 3 labels), bit 28 title menu on a button (bits 23 and 24 are zero) or button placement on a search field, bit 29 customizable navigation button (spec appends the toolbar id and button id as two more length-prefixed strings); results is the controlled direct child of the route, the tab list of a segment or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
       }
     },
     {
@@ -3588,6 +3588,7 @@
     {
       "name": "BoxShadow",
       "rows": "shadows",
+      "standalone": "box_paint",
       "feature": "native",
       "presented": true,
       "key": [
@@ -4391,6 +4392,7 @@
     {
       "name": "ForegroundBlur",
       "rows": "foreground_blurs",
+      "standalone": "box_paint",
       "feature": "native",
       "presented": true,
       "key": [
@@ -4557,8 +4559,12 @@
           "u32",
           [
             0,
-            3
+            7
           ]
+        ],
+        [
+          "start",
+          "u32"
         ],
         [
           "wire",
@@ -4571,12 +4577,14 @@
         "android": "Nothing"
       },
       "rules": {
-        "flags": "bit 0 has_enter, bit 1 has_exit. Base64 EXKA carries keyframes in v1 and adds a timeline in v2."
+        "flags": "bit 0 has_enter, bit 1 has_exit, bit 2 has_start. Base64 EXKA carries keyframes in v1 and adds a timeline in v2.",
+        "start": "With has_start, when the enter animations start, in milliseconds that wrap at 2^32. The row keeps the clock of `performanceNow()`, and the host converts it to the clock of the device."
       }
     },
     {
       "name": "LinearGradient",
       "rows": "gradients",
+      "standalone": "box_paint",
       "feature": "native",
       "presented": true,
       "key": [
@@ -4686,7 +4694,7 @@
           "u32",
           [
             0,
-            123
+            379
           ]
         ],
         [
@@ -4702,7 +4710,7 @@
       ],
       "rules": {
         "type_select": "The macOS workspace table uses this string for keyboard selection independently of cell text and accessible names.",
-        "flags": "Bit 0 marks an explicit Tab rank, including zero. Bit 1 retains focus on a click. Bits 2 and 3 govern Return on descendants, with 0 for inheritance, 1 for platform handling and 2 for activation as with Space. Bit 4 declines the click that activates the window. Bit 5 marks a control owned by its sibling search field. Bit 6 marks a toolbar with `aria-orientation=\"vertical\"`."
+        "flags": "Bit 0 marks an explicit Tab rank, including zero. Bit 1 retains focus on a click. Bits 2 and 3 govern Return on descendants, with 0 for inheritance, 1 for platform handling and 2 for activation as with Space. Bit 4 declines the click that activates the window. Bit 5 marks a control owned by its sibling search field. Bit 6 marks a toolbar with `aria-orientation=\"vertical\"`. Bits 7 and 8 give an alert’s Quit policy, 0 for the AppKit default, 1 to allow Quit and 2 to block it."
       }
     },
     {
@@ -5569,7 +5577,7 @@
       "key": ["node"],
       "fields": [
         ["node", "u32"],
-        ["flags", "u32", [0, 4095]],
+        ["flags", "u32", [0, 8191]],
         ["up", "u32", "The number of nodes above this one up to the element whose hover this is. 0 is the node itself."],
         ["ink_up", "u32", "The same for `ink`, which a text inherits."],
         ["opacity", "f32", [0.0, 1.0]],
@@ -5591,7 +5599,7 @@
         ["border_roles", "u32", "One byte for each side, the top one lowest."]
       ],
       "rules": {
-        "flags": "bit 0 has_opacity, bit 1 has_scale, bit 2 has_bg, bit 3 has_ink, bits 4 to 7 a border side (top, right, bottom, left) that takes its own colour, bits 8 to 11 one that follows the ink. Every value replaces the resting one"
+        "flags": "bit 0 has_opacity, bit 1 has_scale, bit 2 has_bg, bit 3 has_ink, bits 4 to 7 a border side (top, right, bottom, left) that takes its own colour, bits 8 to 11 one that follows the ink, bit 12 the tint of a picture, which follows it. Every value replaces the resting one"
       }
     },
     {
@@ -5825,6 +5833,7 @@
       "touch_callout",
       "content_visibility",
       "contain_intrinsic_height",
+      "view_that_fits",
       "direction",
       "mode"
     ],
@@ -5863,6 +5872,8 @@
       "symbol_palette",
       "symbol_rendering",
       "symbol_scale",
+      "symbol_color_rendering_mode",
+      "symbol_variable_value_mode",
       "symbol_value",
       "symbol_variant",
       "tint_color"
@@ -5981,6 +5992,7 @@
     },
     {
       "name": "GradientLayer",
+      "standalone": "box_paint",
       "feature": "native",
       "fields": [
         ["start_x", "f32"],
@@ -6455,6 +6467,7 @@
   "field_decorations_version_bit": 2097152,
   "access_sets_version_bit": 4194304,
   "markdown_labels_version_bit": 1048576,
+  "box_paint_version_bit": 8388608,
   "native_version": 358,
   "admission_version": 359,
   "field_traits": {
@@ -6746,6 +6759,7 @@
     "textReplacement",
     "smartInsertDelete",
     "writingSuggestions",
+    "writingTools",
     "keyboardContext",
     "keyboardAccessory",
     "enterKeyHint",
@@ -7076,6 +7090,10 @@
     [
       "url-result",
       81
+    ],
+    [
+      "beforeunload",
+      82
     ]
   ],
   "geometry_events": [
@@ -7155,6 +7173,7 @@
     "animation_timeline": "keyframe_anim",
     "animation_range": "keyframe_anim",
     "animation": "keyframe_anim",
+    "animation_start_time": "keyframe_anim",
     "exit_animation": "keyframe_anim"
   },
   "appearance_sources": {

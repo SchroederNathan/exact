@@ -47,7 +47,7 @@ fn bundle(
 
 #[test]
 fn named_imports_suspend_and_resume_on_the_declared_provider() {
-    let op = "module:\n  async read(label: string) -> string\n";
+    let op = "module:\n  async read(label: string, voice: option<string>) -> string\n";
     let root = fixture(&[("one", op), ("two", op)]);
     let app = root.path();
     let entry = app.join("app.contract");
@@ -56,7 +56,7 @@ import {read as first} from "local/one";
 import {read as second} from "local/two";
 export async function lookup(): Promise<string> {
   const label = await first({label:"start"});
-  return await second({label});
+  return await second({label, voice:null});
 }
 "#;
     fs::write(app.join("app.ts"), ts).unwrap();
@@ -70,7 +70,10 @@ export async function lookup(): Promise<string> {
             "const label = await first({label:\"start\"});",
             "const pair=await Promise.all([first({label:'a'}),second({label:'b'})]);",
         )
-        .replace("return await second({label});", "return pair.join('-');");
+        .replace(
+            "return await second({label, voice:null});",
+            "return pair.join('-');",
+        );
     fs::write(app.join("app.ts"), parallel).unwrap();
     let both = IbexAppCarrier::from_plan(
         plan.clone(),
@@ -121,7 +124,7 @@ export async function lookup(): Promise<string> {
         assert_eq!(r.operation, "read");
         assert_eq!(
             Value::from_bytes(&r.args).unwrap(),
-            Value::list(vec![Value::record(vec![Value::str(label)])])
+            Value::list(vec![Value::record(vec![Value::str(label), Value::NONE])])
         );
         call.complete(r.id, Ok(Value::str(answer).to_bytes()))
             .unwrap();
@@ -339,4 +342,47 @@ export function lookup(): string {
         .modules
         .iter()
         .all(|m| !m.path.contains("local/")));
+}
+
+#[test]
+fn local_stream_opens_with_omitted_and_null_options() {
+    let op =
+        "module:\n  stream readings(label: string, voice: option<string>): string latest-value\n";
+    let tmp = fixture(&[("one", op)]);
+    let app = tmp.path();
+    fs::write(
+        app.join("app.ts"),
+        r#"
+import {readings} from "local/one";
+export async function lookup(): Promise<string> {
+  for await (const item of readings({label:"first"})) return item;
+  for await (const item of readings({label:"second", voice:null})) return item;
+  return "done";
+}
+"#,
+    )
+    .unwrap();
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let bytes = compile_to_ibc(&bundle(app, &plan).unwrap()).unwrap();
+    let carrier = IbexAppCarrier::from_plan(plan, bytes, Default::default())
+        .unwrap()
+        .with_local_streams();
+    let empty = Value::list(vec![]).to_bytes();
+    let mut call = carrier.start_local_call("lookup", &empty);
+    for label in ["first", "second"] {
+        let requests = call.take_requests();
+        let [request] = requests.as_slice() else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(request.operation, "readings");
+        assert_eq!(
+            Value::from_bytes(&request.args).unwrap(),
+            Value::list(vec![Value::record(vec![Value::str(label), Value::NONE])])
+        );
+        call.complete(request.id, Ok(empty.clone())).unwrap();
+    }
+    assert_eq!(
+        call.take_reply(),
+        Some(Reply::Called(Ok(Value::str("done").to_bytes())))
+    );
 }

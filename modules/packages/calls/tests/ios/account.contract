@@ -1,0 +1,63 @@
+use callEvents, CallEvent from "@exact/calls"
+use signalCall from "local/transport"
+
+type Entry = {
+  id: string,
+  kind: string,
+}
+
+type Account = {
+  state: string,
+  subject: string,
+  error: string,
+}
+
+type AuthOutcome = {
+  ok: bool,
+  code: string,
+  message: string,
+  retryable: bool,
+}
+
+type Receipt = {
+  ok: bool,
+}
+
+source registerCalls(token: string, registration: string) -> Receipt:
+  url "http://127.0.0.1:8787/api/calls"
+  method "POST"
+  header "Authorization" "Bearer {secret:auth.access_token}"
+  body json
+
+collection history: Entry key id origin:
+  order (id)
+  partition account keep-sealed
+
+component App:
+  resource account = exactAccount() as shape Account
+  resource event = callEvents() as shape CallEvent
+  mutation attempt as shape AuthOutcome
+  mutation registered as shape Receipt
+  action signIn:
+    send attempt = exactSignIn()
+  action signOut:
+    send attempt = exactSignOut()
+  task register when event.kind == "token" key=`${event.registration}/${event.token}`:
+    change(subscribe)
+  action subscribe:
+    send registered = registerCalls(event.token, event.registration)
+  task follow when event.id != "" key=`${event.id}/${event.kind}`:
+    change(forward)
+  action forward:
+    write history.add(Entry(kind=event.kind))
+    signalCall(id=event.id, kind=event.kind)
+  view:
+    column:
+      if account.state == "signed-in":
+        button "Sign out" press=signOut testId="sign-out"
+        list virtualized=true height=384 estimated-item-height=48:
+          for entry in history:
+            row height=48:
+              text entry.kind
+      else:
+        button "Sign in" press=signIn testId="sign-in"

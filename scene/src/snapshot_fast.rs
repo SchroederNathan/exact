@@ -78,6 +78,11 @@ pub(super) enum InPlace {
 }
 
 impl Snapshot {
+    /// The current slot in `item_at`. It can change on removal and need not be in reading order.
+    pub fn item_slot(&self, node: u32) -> Option<usize> {
+        self.items.index.get(&node).map(|&slot| slot as usize)
+    }
+
     pub(super) fn install_parents(
         &mut self,
         items: &[Item],

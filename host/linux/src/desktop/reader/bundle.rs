@@ -51,7 +51,7 @@ impl Bundle {
             ..Guest::new(&network, &content, POLICY)
         };
         let view = prepare(&webkit, owner, guest)?;
-        navigation(&webkit, &view, owner, url.clone());
+        navigation(&webkit, &view, owner, url.clone(), None);
         let current = owner.clone();
         view.connect_local("close", false, move |_| {
             refuse(&current);

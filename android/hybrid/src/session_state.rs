@@ -86,6 +86,8 @@ pub struct Session {
     activity_sends: activities::Waiting,
     #[cfg(exact_local_calls)]
     local_calls: local_calls::LocalCalls,
+    #[cfg(all(feature = "data-actor", exact_local_calls))]
+    data_actor: Option<Box<data_actor::Actor>>,
     #[cfg(all(exact_app_http, feature = "ibex-carrier", exact_local_calls))]
     app_http: app_http::AppHttp,
     #[cfg(exact_app_library)]
@@ -152,6 +154,10 @@ pub struct BootInputs<'a> {
     pub material: Option<exact_core::style_ir::BodyFont>,
     pub kept: Option<&'a [u8]>,
     pub ibc: Option<Vec<u8>>,
+    #[cfg(all(exact_local_calls, feature = "data-actor"))]
+    /// Retained sources and a wake callback. A wake can race session teardown.
+    /// Post through a weak owner and ignore the wake if the session has ended.
+    pub data_actor: Option<(Vec<String>, std::sync::Arc<dyn Fn() + Send + Sync>)>,
     /// The rows of `event_streams`, as `Manifest::android_streams` gives them.
     #[cfg(exact_event_streams)]
     pub event_streams: &'a str,

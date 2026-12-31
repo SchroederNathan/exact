@@ -153,6 +153,15 @@ fn hybrid_sdk(needs_rust: bool) -> Result<(sdk::Sdk, Option<std::path::PathBuf>)
 }
 
 fn workspace() -> Result<std::path::PathBuf> {
+    for var in ["EXACT_ROOT", "EXACT_TOOLCHAIN_ROOT"] {
+        if let Some(root) = std::env::var_os(var).map(std::path::PathBuf::from) {
+            if root.join("app-library/sdk/Cargo.toml").is_file() {
+                return root
+                    .canonicalize()
+                    .map_err(|e| format!("{var} {}: {e}", root.display()));
+            }
+        }
+    }
     let root = contract::root::checkout();
     let fix = format!("restore {} or build this program again", root.display());
     root.canonicalize().map_err(|e| format!("{fix}: {e}"))

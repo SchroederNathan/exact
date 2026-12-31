@@ -47,6 +47,7 @@ pub(crate) struct OwnerPolicy {
     pub scroll_drag_start: bool,
     pub scroll_drag_end: bool,
     pub snap_changes: bool,
+    pub scroll_status: bool,
     pub status_bar_ports: bool,
     pub sibling_scrolls: bool,
     pub scroll_changes: bool,
@@ -125,6 +126,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             exact_kernel_style::style::env::reads_bar_inset(s)
         });
     let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
+    let scroll_drag_start = exact_core_plan::scroll_drags(plan);
+    let element_scroll = exact_core_link::plan_uses_element_scroll(plan);
+    // A drag listener must recognize the app's animation even without a scrollend handler.
+    let track_requests = scroll_drag_start
+        && (element_scroll
+            || selection::native_property(plan, &[PropId::ScrollTop, PropId::ScrollLeft]));
     OwnerPolicy {
         chain,
         insets,
@@ -180,19 +187,21 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         scroll_phase: exact_core_plan::geometry_scroll_phase(plan),
         scroll_geometry: selection::geometry_scroll(plan),
         scroll_indicators: selection::scroll_indicators(plan),
-        scroll_drag_start: exact_core_plan::scroll_drags(plan),
+        scroll_drag_start,
         scroll_drag_end: selection::scroll_drag_end(plan),
         snap_changes: exact_core_plan::snap_changes(plan),
+        scroll_status: selection::scroll_status(plan),
         status_bar_ports: arrangement || super::super::multiple_ports(plan),
         sibling_scrolls: super::super::sibling_scrolls(plan),
         scroll_changes: listens(exact_plan::EventKind::Scroll),
         list_strip: exact_core_plan::lists::uses_strip(plan),
         scroll_completion: listens(exact_plan::EventKind::Scrollend)
             || exact_core_plan::snap_changes(plan)
-            || exact_core_plan::presentation::has_swipe_toggles(plan),
+            || exact_core_plan::presentation::has_swipe_toggles(plan)
+            || track_requests,
         reorder_credit: insets.scroll_credit && has(PropId::ReorderFor),
         section_reorder: exact_core_plan::lists::uses_section_reorder(plan),
-        element_scroll: exact_core_link::plan_uses_element_scroll(plan),
+        element_scroll,
         resize_end: exact_core_plan::any_command(plan, |name, n| {
             name == "scrollIntoView" && n == 4
         }),

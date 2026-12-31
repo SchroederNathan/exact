@@ -11,7 +11,7 @@ use exact_game_asset::{Catalogue, Entry, Kind, Model, Refused, Shelf};
 use exact_game_clips::{Clip, ClipId, FrameClips, Library, Mode, Playback, Playing, ONE};
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::*;
-use exact_game_glb::{catalogue, convert, Budget, Converted};
+use exact_game_glb::{catalogue, convert, digest, Budget, Converted};
 use exact_game_post::{Grade, Post, ViewPost};
 use exact_game_render_core::Renderer;
 use exact_gpu_device::{Capabilities, Command, Frame};
@@ -346,6 +346,9 @@ impl Run {
     fn load(&mut self, place: &str, model: &Converted) -> usize {
         let mut load = self.start(place, model).unwrap();
         for frames in 1.. {
+            if let Models::Moving(state) = &self.models {
+                assert_eq!(state.clips(Model::named(place)), None);
+            }
             let done = self.step(&mut load).unwrap();
             self.shoot();
             if done {
@@ -583,7 +586,7 @@ fn a_load_that_does_not_fit_leaves_the_old_model() {
         // Eight nodes and two joints, in a producer with eight rows.
         (same, true, converted(LEFT, &chain(5)), short(rows, 10, 8)),
         // A producer without animations has no reader for one.
-        (same, false, arm(LEFT), Refused::Version.into()),
+        (same, false, arm(LEFT), LoadRefused::Moving),
     ];
     for (take, moving, model, why) in cases {
         let plan = Plan {
@@ -672,12 +675,40 @@ fn a_damaged_upload_is_refused_by_name() {
         assert_eq!(why, Some(Refused::Place.into()));
         // A model record with a byte changed anywhere.
         let listed = listing(&sent, |_| {});
-        for at in [0, 5, 8, 40, 60] {
+        // Byte 5 says whether the model moves, and 1 ^ 3 says that it does.
+        for (at, change) in [
+            (0, 0x7f),
+            (5, 0x7f),
+            (5, 3),
+            (8, 0x7f),
+            (40, 0x7f),
+            (60, 0x7f),
+        ] {
             let mut records = sent.clone().records();
-            records[0].1[at] ^= 0x7f;
+            records[0].1[at] ^= change;
             let why = run.give(LEFT, &listed, records).err();
             assert_eq!(why, Some(Refused::Digest.into()), "byte {at}");
         }
+        // A picture of a version that no reader has. Only a model can move.
+        let mut records = sent.clone().records();
+        let named = listing(&sent, |_| {});
+        let named = Catalogue::read(&named).unwrap();
+        let picture = |digest| {
+            let mut entries = (0..named.len()).filter_map(|i| named.entry(i));
+            entries.any(|e| e.kind == Kind::ModelPicture && e.digest == digest)
+        };
+        let (name, bytes) = records.iter_mut().find(|r| picture(r.0)).unwrap();
+        let was = *name;
+        bytes[5] = 3;
+        *name = digest(bytes);
+        let now = *name;
+        let listed = listing(&sent, |e| {
+            if e.digest == was {
+                e.digest = now;
+            }
+        });
+        let why = run.give(LEFT, &listed, records).err();
+        assert_eq!(why, Some(Refused::Version.into()));
         run.shoot();
         assert!(run.frames.last() == Some(&before));
     }
@@ -738,13 +769,27 @@ fn animated_models_replace_one_another() {
     let uploads = [arm(LEFT), smiling(LEFT), painted(LEFT, 0)];
     let mut run = Run::late(plan);
     run.load(RIGHT, &held);
+    let clips = |run: &Run| {
+        let Models::Moving(state) = &run.models else {
+            unreachable!()
+        };
+        state.clips(Model::named(LEFT))
+    };
+    assert_eq!(clips(&run), None);
     let unattached = run.last();
     let order = [0, 1, 2, 1, 0];
     let shown = order.map(|i| {
         run.load(LEFT, &uploads[i]);
+        let expected = uploads[i]
+            .clips
+            .iter()
+            .map(|clip| (clip.name().to_owned(), clip.length()))
+            .collect();
+        assert_eq!(clips(&run), Some(expected));
         run.last()
     });
     run.unload(LEFT);
+    assert_eq!(clips(&run), None);
     let pictures = run.pictures();
     let expected = uploads.map(|model| made(plan, &[model, held.clone()]));
     assert!(expected[0] != expected[1] && expected[1] != expected[2]);

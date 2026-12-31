@@ -132,5 +132,6 @@ private fun ExactCanvasView.sendContext(target: SceneNode, event: MotionEvent, b
     // The session runs the closest action, whose own box the first two numbers are for.
     val acts = generateSequence(target) { scene.nodes[it.parentId] }.firstOrNull { it.asksContext && it.actsOnContext } ?: target
     val place = pointerPlace(acts.id, event.x, event.y)
-    commitGesture(target.id, CONTEXTMENU, "$place,0,$buttons,${event.pointerType(0) or event.heldKeys}")
+    val flags = event.pointerType(0) or event.heldKeys or event.pointerLocks()
+    commitGesture(target.id, CONTEXTMENU, event.menuSample("$place,0,$buttons,$flags", density))
 }

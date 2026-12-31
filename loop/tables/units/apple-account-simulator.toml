@@ -5,7 +5,7 @@ budget_ms = 1200000
 builds = "Builds the account-origin unit's Rust archive through the device recipe's wrapper snapshot in the row's own compiler directory, links Notebook signed in and Hello as Simulator release apps under private names and Notebook signed in as the app of `exact build ios`, and builds the XCTest driver in the row's product directory."
 
 prebuilt = ["cache:apple-simulator"]
-exclusive = ["simulator", "cache:apple-account-origin"]
+exclusive = ["simulator", "cache:apple-account-origin", "build:apple-session"]
 simulator_slots = 1
 
 gate = false

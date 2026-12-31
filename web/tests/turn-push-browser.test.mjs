@@ -21,6 +21,10 @@ function once(source, pattern, edit) {
   return source.replace(pattern, edit);
 }
 
+// Give the visits of a page that names its tab nothing of the tab.
+const withoutTab = source => once(source, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\.map\(\(v,i\)=>i\?v:\[v\[0\]\]\)\]\)/,
+  match => match.replace(/items\.map.*(?=\]\)$)/, '[],'));
+
 function instrument(source) {
   const count = key => match => match + `r.pushWork.${key}++;`;
   const state = JSON.stringify({...Object.fromEntries(Object.keys(bound).map(key => [key, 0])), ms: 0});
@@ -31,7 +35,7 @@ function instrument(source) {
   source = once(source, /function walk\(a,b\)\{/, count('retire'));
   source = once(source, /function kept\([^)]*\)\{/, count('reads'));
   source = once(source, /bindingCache.set\(identity,\{inputs,value,scope:captured.scope\}\);/, count('writes'));
-  source = once(source, /for\(const row of rows\)\{(?=let node=old\.get\(row.key\);|\$work\.patchRows\+\+;if\(row\.group\)\{let unit=old\.get\(row.key\);)/, count('compares'));
+  source = once(source, /for\(const row of rows\)\{(?=let node=old\.get\(row\.key\);|\$work\.patchRows\+\+;if\(ordered&&)/, count('compares'));
   return once(source, /const next=members\([^)]*\),live=new Set\(next\),removed=old.members.filter\(key=>!live.has\(key\)\);/,
     match => match + 'r.pushWork.members+=old.members.length+next.length;');
 }
@@ -251,15 +255,23 @@ describe('routed push work', () => {
     });
     // With the arriving pane and visibility changes fixed, each retained
     // visit adds at most one kept read, retirement check and DOM comparison.
-    const over = row => {
+    const over = (row, labels = 0) => {
       const limits = {...bound, capture: 20, writes: 24,
-        reads: row.depth + 21, retire: row.depth + 15, compares: row.depth + 12};
+        reads: row.depth + 21 + labels, retire: row.depth + 15, compares: row.depth + 12};
       return workFailures(row, limits);
     };
     const release = publish('retained-visits', app, 'release');
     const dev = publish('retained-visits', app, 'development');
     dev.home = instrument(dev.home);
-    const measured = sizes.map(depth => () => deepPush(depth, dev));
+    // A page that names its tab does not depend on the tab's stack. The arriving one reads its label.
+    const naming = resolve(temp, 'retained-visits-named');
+    mkdirSync(naming);
+    copyFileSync(resolve(app, 'app.json'), resolve(naming, 'app.json'));
+    writeFileSync(resolve(naming, 'app.contract'), once(readFileSync(resolve(app, 'app.contract'), 'utf8'),
+      /column testId="detail"/, match => match + ' aria-label=tab.name'));
+    const named = publish('retained-visits-named', naming, 'development');
+    named.home = instrument(named.home);
+    const measured = [dev, named].flatMap(app => sizes.map(depth => () => deepPush(depth, app)));
     const jobs = [...measured, ...sizes.map(depth => () => deepPush(depth, release))];
     if (!process.env.EXACT_PUSH_CONTROL) {
       const home = once(dev.home, /\(items\[0\]\[0\]===routeTop\(\)\[0\]\)/, () => 'nav');
@@ -268,12 +280,14 @@ describe('routed push work', () => {
       jobs.push(() => deepPush(sizes.at(-1), {...dev, home}), () => deepPush(sizes.at(-1), {...dev, home: extra}));
     }
     const results = await together(jobs);
-    const rows = results.slice(0, sizes.length);
+    const rows = results.slice(0, measured.length);
     console.info('PUSH_VISITS=' + JSON.stringify(rows));
-    expect(rows.map(over)).toEqual(rows.map(() => []));
-    expect(rows.map(({capture, writes}) => [capture, writes])).toEqual(rows.map(() => [rows[0].capture, rows[0].writes]));
+    expect(rows.map((row, i) => over(row, i < sizes.length ? 0 : 1))).toEqual(rows.map(() => []));
+    for (const app of [rows.slice(0, sizes.length), rows.slice(sizes.length)]) {
+      expect(app.map(({capture, writes}) => [capture, writes])).toEqual(app.map(() => [app[0].capture, app[0].writes]));
+    }
     if (!process.env.EXACT_PUSH_CONTROL) {
-      const [seed, repeated] = results.slice(2 * sizes.length);
+      const [seed, repeated] = results.slice(measured.length + sizes.length);
       console.info('PUSH_VISIBILITY_SEED=' + JSON.stringify(seed));
       expect(over(seed)).toEqual(['capture', 'retire', 'reads', 'writes']);
       console.info('PUSH_READ_SEED=' + JSON.stringify(repeated));
@@ -480,8 +494,7 @@ describe('routed push work', () => {
         const actual = await read(publication);
         expect(actual.slice(0, 3)).toEqual(expected);
         if (process.env.EXACT_PUSH_CONTROL) continue;
-        const home = once(publication.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
-          match => match.replace('[k,items]', '[k,[],]'));
+        const home = withoutTab(publication.home);
         const seeded = await read({...publication, home});
         console.info('PUSH_TAB_READ_SEED=' + JSON.stringify({kind, mode, seeded}));
         expect(seeded.slice(0, 3)).not.toEqual(expected);
@@ -490,6 +503,104 @@ describe('routed push work', () => {
       }
     }, 60000);
   }
+
+  test('Back in one tab keeps the element, text and scroll place of every page that stays', async () => {
+    const app = variant('tab-history', () => `routes nav:
+  tab home "/":
+    detail "/detail/:id"
+  tab other "/other"
+  notfound
+component App:
+  state title = "Home"
+  action open(id: string):
+    nav = push(nav, path("detail", id))
+  action pick(name: string):
+    nav = select(nav, name)
+  action rename:
+    title = "Start"
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigationBack="back":
+      for id in ["1", "2", "3"] key=id:
+        button "Open" press=open(id) testId=\`open-\${id}\`
+      button "Home" press=pick("home") testId="pick-home"
+      button "Other" press=pick("other") testId="pick-other"
+      button "Rename" press=rename testId="rename"
+      for tab in nav.tabs key=tab.name:
+        text (tab.name == "home" ? title : tab.name) testId=\`title-\${tab.name}\`
+        text \`\${tab.stack.length} deep\` testId=\`depth-\${tab.name}\`
+        for visit in tab.stack key=visit.id:
+          column navigationKey=\`\${visit.id}\` testId="page":
+            Page(tab=tab.name, visit=(visit.name == "detail" ? visit.params.id : "root"))
+component Page(tab: string, visit: string):
+  state note = ""
+  action edit(value: string):
+    note = value
+  view:
+    column testId=\`content-\${tab}\`:
+      text \`\${tab} \${visit}\`
+      input input=edit value=note testId=\`note-\${tab}-\${visit}\` aria-label="Note"
+      scroll height=100 testId=\`port-\${tab}-\${visit}\`:
+        for item in range(40) key=item:
+          text \`Item \${item}\`
+`);
+    for (const mode of ['release', 'development']) {
+      await opened(publish('tab-history', app, mode), async (page, server, errors) => {
+        const frames = () => page.evaluate(() =>
+          new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const turn = async (action, path) => {
+          await page.evaluate(() => { globalThis.changes = []; });
+          await action();
+          await page.waitForURL(new URL(path, server).href);
+          await frames();
+          return page.evaluate(() => globalThis.changes);
+        };
+        const click = name => () => page.getByTestId(name).click();
+        const fill = (visit, top) => page.evaluate(([visit, top]) => {
+          const port = document.querySelector(`[data-testid=port-home-${visit}]`);
+          port.scrollTop = top;
+          for (const node of [port, document.querySelector(`[data-testid=note-home-${visit}]`)]) node.first = true;
+        }, [visit, top]);
+        const places = () => page.evaluate(() =>
+          [...document.querySelectorAll('[data-testid^=note-home-]')].map(note => {
+            const port = document.querySelector('[data-testid=' + note.dataset.testid.replace('note', 'port') + ']');
+            return [note.dataset.testid.slice(10), note.value, port.scrollTop, !!note.first && !!port.first];
+          }));
+        // Each page made or removed under the tabs, and any other node.
+        await page.evaluate(() => {
+          const name = node => node.dataset?.testid ?? node.nodeName;
+          new MutationObserver(records => {
+            for (const {addedNodes, removedNodes} of records) {
+              for (const node of addedNodes) globalThis.changes.push('+' + name(node));
+              for (const node of removedNodes) globalThis.changes.push('-' + name(node));
+            }
+          }).observe(document.querySelector('main'), {childList: true, subtree: true});
+        });
+        const kept = [];
+        for (const [visit, top] of [['root', 40], ['1', 80], ['2', 120], ['3', 160]]) {
+          if (visit !== 'root') expect(await turn(click(`open-${visit}`), `/detail/${visit}`)).toEqual(['+page']);
+          await page.getByTestId(`note-home-${visit}`).fill(`Typed in ${visit}`);
+          await fill(visit, top);
+          kept.push([visit, `Typed in ${visit}`, top, true]);
+        }
+        expect(await places()).toEqual(kept);
+        for (const path of ['/detail/2', '/detail/1']) {
+          expect(await turn(() => page.goBack(), path)).toEqual(['-page']);
+          kept.pop();
+          expect(await places()).toEqual(kept);
+          expect(await page.getByTestId('depth-home').innerText()).toBe(`${kept.length} deep`);
+        }
+        // The first visit to a tab makes its page.
+        for (const made of [['+content-other'], []]) {
+          expect(await turn(click('pick-other'), '/other')).toEqual(made);
+          expect(await turn(click('pick-home'), '/detail/1')).toEqual([]);
+        }
+        expect(await turn(click('rename'), '/detail/1')).toEqual([]);
+        expect(await page.getByTestId('title-home').innerText()).toBe('Start');
+        expect(await places()).toEqual(kept);
+        expect(errors).toEqual([]);
+      });
+    }
+  }, 60000);
 
   test('one numeric split pane limits visibility narrowing for both pane sites', async () => {
     const source = `routes nav:
@@ -608,8 +719,7 @@ theme
       const document = publish('tab-mode', app, mode);
       await adopts(document);
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-        const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
-          match => match.replace('[k,items]', '[k,[],]'));
+        const home = withoutTab(document.home);
         expect(await rejectionMessage(adopts({...document, home}))).toMatch(/Inherited mode: .*undefined/);
       }
     }
@@ -791,8 +901,7 @@ theme
       const document = publish('handler-tab-reader', app, mode);
       await chooses(document);
       if (mode === 'development' && !process.env.EXACT_PUSH_CONTROL) {
-        const home = once(document.home, /each\(items\[0\]\[1\],j\d+,j\d+,\[k,items\]\)/,
-          match => match.replace('[k,items]', '[k,[],]'));
+        const home = withoutTab(document.home);
         expect(await rejectionMessage(chooses({...document, home}))).toContain('Tab argument displayed None after press');
       }
     }

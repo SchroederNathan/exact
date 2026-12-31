@@ -196,6 +196,13 @@ int32_t exact_turn(void *open, const exact_batch *events, exact_batch *work) {
         int kind = (int)take_number(&in);
         if (kind == EXACT_OPENED) {
             (void)take_bool(&in);
+        } else if (kind == EXACT_CLOCK) {
+            (void)take_number(&in);
+            (void)take_number(&in);
+            (void)take_number(&in);
+            (void)take_number(&in);
+            uint32_t words = take_count(&in, EXACT_LIST);
+            for (uint32_t w = 0; w < words; w++) (void)take_number(&in);
         } else if (kind == EXACT_KEPT) {
             uint64_t h = (uint64_t)take_number(&in);
             bool ok = take_bool(&in);

@@ -592,3 +592,48 @@ fn a_strip_read_from_the_right_is_refused_by_name() {
     );
     exact_core_link::emit(&page("")).expect("without a window the strip builds every card");
 }
+
+#[test]
+fn kept_fields_follow_keys_and_leave_in_request_order() {
+    let mut chat = Chat::boot(
+        r#"component App:
+  state rows = range(200)
+  state keep = [2, 3]
+  action prepend:
+    rows = [999].concat(rows)
+  action replace:
+    keep = [3, 4]
+  action remove:
+    rows = rows.filter(n => n != 3)
+  view:
+    column:
+      button "Prepend" press=prepend testId="prepend"
+      button "Replace" press=replace testId="replace"
+      button "Remove" press=remove testId="remove"
+      list virtualized=true listStyle="none" height=200 estimated-item-height=40 keep-mounted=keep testId="feed":
+        for i in rows key=i:
+          row height=40:
+            input aria-label=`Word ${i}` testId=`word-${i}`
+"#,
+    );
+    chat.take();
+    let field = |chat: &Chat, name: &str| {
+        let t = chat.target(name);
+        (t.node, t.generation)
+    };
+    let second = field(&chat, "word-2");
+    let third = field(&chat, "word-3");
+    let gone = |chat: &Chat, name: &str| !chat.session.test_ids.values().any(|id| id == name);
+    chat.scroll(4000., 7800., false);
+    assert!(gone(&chat, "word-4"));
+    chat.press("prepend");
+    assert_eq!(field(&chat, "word-2"), second);
+    assert_eq!(field(&chat, "word-3"), third);
+    chat.press("replace");
+    assert!(gone(&chat, "word-2"));
+    assert_eq!(field(&chat, "word-3"), third);
+    let fourth = field(&chat, "word-4");
+    chat.press("remove");
+    assert!(gone(&chat, "word-3"));
+    assert_eq!(field(&chat, "word-4"), fourth);
+}

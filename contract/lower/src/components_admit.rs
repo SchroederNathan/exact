@@ -7,12 +7,14 @@ use crate::components::{
 };
 use crate::components_admit_sites::{
     attr_is_literal, attrs_of, holding, places_scroller, propagate_dimension_props, prune_elements,
-    Selection, SiteFilter, UseContexts, ID_REFS,
+    reads_rows, Selection, SiteFilter, UseContexts, ID_REFS,
 };
 use crate::components_empty;
-use crate::components_frames::{action_prop_params, is_scroller, Signatures, SVG_INNER_TAGS};
+use crate::components_frames::{
+    action_prop_params, is_scroller, plain_scroller, Signatures, SVG_INNER_TAGS,
+};
 use crate::components_inputs::{expanded_input_refusals, shared_inputs, text_menu_needs_caller};
-use crate::components_slots::{self, Scrolled};
+use crate::components_slots::{one_place, one_scroller, Scrolled};
 use crate::labelled_by::untyped;
 use contract_syntax::{inline::calls, is_scroll_document, Attr, Component, Expr, File, Node, Span};
 use contract_types::Checked;
@@ -40,7 +42,7 @@ const BODY_TAGS: &[&str] = &[
 ];
 /// A use can share a body under these parents. Section containers, `ul`, `ol`, `li` and
 /// table cells lower to a `view` whose semantic tag leaves child lowering unchanged. A
-/// `list` that [`reads_rows`] is excepted.
+/// `list` that [`reads_rows`] is excepted, and a `scroll` counts if it is a [`plain_scroller`].
 const PLAIN: &[&str] = &[
     "view", "column", "row", "button", "link", "main", "header", "section", "nav", "article",
     "aside", "dialog", "footer", "fieldset", "legend", "list", "ul", "ol", "li", "td", "th",
@@ -161,17 +163,6 @@ fn derive_depth(c: &Component) -> usize {
         depth[i] = most + 1;
     }
     depth.into_iter().max().unwrap_or(0).max(1)
-}
-
-/// Whether a `list` lowers by the element at the root of its rows, which a call hides: a
-/// virtualized list reads its size and margins, and `reorderdrop` the size of a tile.
-fn reads_rows(tag: &str, attrs: &[Attr]) -> bool {
-    tag == "list"
-        && attrs.iter().any(|a| match a.name.as_str() {
-            "virtualized" => !matches!(a.value, Expr::Bool(false, _)),
-            "reorderdrop" => true,
-            _ => false,
-        })
 }
 
 /// Whether a call's children hold the page's own scroll. The boxes around that scroller decide
@@ -303,7 +294,8 @@ fn use_contexts<'a>(
                     })
                 });
                 let reads_place = at.dialog && around.reads_dialog(file, name, args, children)
-                    || at.scroller && scrollers.contains(name.as_str());
+                    || at.scroller && scrollers.contains(name.as_str())
+                    || at.windowed && around.scrolled.has_window(name);
                 let sized_scroll = strict
                     && around.scrolled.in_sized_box(name)
                     && around.children_may_scroll(children);
@@ -349,11 +341,14 @@ fn use_contexts<'a>(
                     tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
                 let styled_list =
                     tag == "list" && !attr_is_literal(attrs, styles, "listStyle", "none");
-                let virtual_cell = styled_list && crate::collection::is_virtual_list(tag, attrs);
+                let windowed = crate::collection::is_virtual_list(tag, attrs);
+                let virtual_cell = styled_list && windowed;
                 let merges = attrs.iter().filter(|a| a.name == "a11y-merge");
                 let bad_a11y_merge = merges.clone().any(|a| !matches!(a.value, Expr::Bool(..)));
                 let dialog = tag == "dialog";
-                at.plain = PLAIN.contains(&tag.as_str()) && !bad_button && !reads_rows(tag, attrs);
+                at.plain = !bad_button
+                    && !reads_rows(tag, attrs)
+                    && (PLAIN.contains(&tag.as_str()) || tag == "scroll" && plain_scroller(attrs));
                 at.popover = contract_syntax::inline::is_popover(attrs);
                 at.merged |= merges
                     .clone()
@@ -372,6 +367,7 @@ fn use_contexts<'a>(
                             }
                     });
                 at.cell |= virtual_cell;
+                at.windowed |= windowed;
                 at.boxed |= crate::buttons::boxes_buttons(n);
                 at.dialog |= dialog;
                 at.scroller |= !around.scrollers.is_empty() && places_scroller(n, styles);
@@ -408,6 +404,7 @@ struct Place {
     bad: bool,
     /// Inside a virtualized list with the platform's rows.
     cell: bool,
+    windowed: bool,
     /// Where a button is a box.
     boxed: bool,
     dialog: bool,
@@ -444,7 +441,7 @@ pub fn preview_types(checked: Checked<'_>) -> contract_types::Types {
         file,
         &types,
         &checked.expanded,
-        &Around::new(file, false, false).tied,
+        &Around::new(file, false, None).tied,
     );
     let known = signatures
         .into_iter()
@@ -454,7 +451,7 @@ pub fn preview_types(checked: Checked<'_>) -> contract_types::Types {
 }
 
 impl<'a> Around<'a> {
-    fn new(file: &'a File, runs: bool, mounted: bool) -> Self {
+    fn new(file: &'a File, runs: bool, web: Option<bool>) -> Self {
         let components = &file.components;
         let naming: BTreeSet<_> = (components.iter())
             .filter(|c| !names_elsewhere(c).is_empty())
@@ -464,7 +461,7 @@ impl<'a> Around<'a> {
         let scrolls = |n: &Node| matches!(n, Node::Element { tag, .. } if is_scroller(tag));
         let has_scroll = |n: &Node| matches!(n, Node::Element { tag, .. } if tag == "scroll");
         Self {
-            mounted: mounted.then(|| {
+            mounted: web.unwrap_or(false).then(|| {
                 let naming = holding(components, |c| naming.contains(c.name.as_str()));
                 components_empty::names_nothing(file, naming)
             }),
@@ -472,7 +469,7 @@ impl<'a> Around<'a> {
                 naming.contains(c.name.as_str()) || !naming.is_empty() && ids(c)
             }),
             scrollers: holding(components, |c| Node::walk(&c.view).any(scrolls)),
-            scrolled: Scrolled::new(components),
+            scrolled: Scrolled::new(file, web.is_none()),
             ids: holding(components, ids),
             runs,
             scroll_holders: holding(components, |c| Node::walk(&c.view).any(has_scroll)),
@@ -656,11 +653,7 @@ pub(crate) fn prepare_with_expanded_tier(
     // Without the checks that `keep_keyed_calls` leaves out, a shared body can lose a style or
     // a native look of its caller.
     let strict = !allow_frames || !file.vnext().is_some_and(|v| v.keep_keyed_calls);
-    let anchored = |c: &Component| {
-        Node::walk(&c.view).any(|n| {
-            matches!(n, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "contextTarget"))
-        })
-    };
+    let anchored = |c: &Component| crate::tags::has_context_target(&c.view);
     if file.components.len() <= 1 || file.components.iter().any(anchored) {
         if let Some(cs) = census.as_deref_mut() {
             cs.reject_all_unset("has-context-target");
@@ -747,8 +740,8 @@ pub(crate) fn prepare_with_expanded_tier(
     let mut no_label_template = BTreeSet::new();
     let mut candidates = BTreeMap::new();
     let mut images = BTreeMap::new();
-    let mounted = options.web_target && options.web_mounted_references;
-    let around = std::cell::LazyCell::new(|| Around::new(file, !options.android_target, mounted));
+    let web = options.web_target.then_some(options.web_mounted_references);
+    let around = std::cell::LazyCell::new(|| Around::new(file, !options.android_target, web));
     let signatures = std::cell::LazyCell::new(|| {
         crate::components_frames::bare_signatures(file, types, expanded, &around.tied)
     });
@@ -837,8 +830,8 @@ pub(crate) fn prepare_with_expanded_tier(
                     keyed.contains(c.name.as_str()),
                     strict,
                     draws(c),
-                    options.web_target
-                        && components_slots::one_scroller(c, &file.components, &style_map),
+                    one_scroller(c, &file.components, &style_map),
+                    options.web_target || one_place(c, &file.components, &style_map),
                 ),
                 &around.tied,
                 &options.declared_views,

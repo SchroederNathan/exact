@@ -323,7 +323,24 @@ fn fixed_text_skips_measurement_and_invalidates_on_change() {
         session
             .turn(|turn| turn.set_style_value(text_id, StylePropId::WIDTH, None))
             .unwrap();
-        assert_eq!(seen.borrow().last().map(String::as_str), Some(latest));
+        // A text without words has nothing to measure.
+        let measured = if latest.is_empty() { "300" } else { latest };
+        assert_eq!(seen.borrow().last().map(String::as_str), Some(measured));
+    }
+    // Spaces are measured only while they are kept.
+    session.turn(|turn| turn.set_text(text_id, "  ")).unwrap();
+    for (keyword, measured) in [(1, "  "), (0, "400")] {
+        session
+            .turn(|turn| {
+                let kept = StyleOperand::Value(StyleValue::Keyword(keyword));
+                turn.set_style_value(text_id, StylePropId::WHITE_SPACE, Some(kept))
+            })
+            .unwrap();
+        if keyword == 0 {
+            session.turn(|turn| turn.set_text(text_id, "400")).unwrap();
+            session.turn(|turn| turn.set_text(text_id, " ")).unwrap();
+        }
+        assert_eq!(seen.borrow().last().map(String::as_str), Some(measured));
     }
     session
         .turn(|turn| turn.set_style_value(text_id, StylePropId::WIDTH, Some(fixed)))

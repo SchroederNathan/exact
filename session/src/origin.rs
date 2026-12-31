@@ -741,13 +741,14 @@ pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> Strin
 /// `.shells/app.json`, which the compile reads in its place, does not count.
 fn authored_id(app: &Path) -> Result<Option<String>, String> {
     let path = app.join("app.json");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+    let mut json: serde_json::Value = match std::fs::read(&path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => serde_json::Value::Null,
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let json: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    contract::apply_variant(&mut json)?;
     let id = json.pointer("/app/id").and_then(serde_json::Value::as_str);
     Ok(id.filter(|id| !id.is_empty()).map(str::to_owned))
 }
@@ -950,6 +951,49 @@ impl<D: Door> Carries for Collected<D> {
 
     fn reread(&mut self) -> bool {
         self.dispatch(|engine| engine.refresh_app_sources())
+    }
+
+    fn refresh_sources(&mut self, sources: &[&str]) -> bool {
+        if sources.is_empty() {
+            self.dispatch(|engine| engine.refresh_app_sources())
+        } else {
+            self.dispatch(|engine| engine.refresh_terminal_sources(sources))
+        }
+    }
+
+    fn open_compiled_stream(&mut self, cap: &Self::Capability, lossless: bool) -> Verdict {
+        self.engine.open_stream_read(cap, lossless)
+    }
+
+    fn publish_compiled_stream_value(
+        &mut self,
+        cap: &Self::Capability,
+        sequence: u64,
+        bytes: &[u8],
+    ) -> Verdict {
+        self.engine.publish_stream_value_bytes(cap, sequence, bytes)
+    }
+
+    fn publish_compiled_stream_table(
+        &mut self,
+        cap: &Self::Capability,
+        sequence: u64,
+        table: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        self.engine.publish_stream_table(cap, sequence, table)
+    }
+
+    fn publish_compiled_stream_bytes(
+        &mut self,
+        cap: &Self::Capability,
+        sequence: u64,
+        bytes: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        self.engine.publish_stream_bytes(cap, sequence, bytes)
+    }
+
+    fn finish_compiled_stream(&mut self, cap: &Self::Capability) -> Verdict {
+        self.engine.finish_actor_read(cap)
     }
 
     fn keep_settings(&mut self, store: Arc<dyn exact_core_plan::RootSettings>) {

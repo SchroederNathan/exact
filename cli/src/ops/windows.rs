@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod image;
 pub(super) mod providers;
 #[cfg(any(windows, test))]
 mod receipt;
@@ -85,8 +86,17 @@ fn verify_runner(
             api::Runner::Sockets => " --features sockets",
             api::Runner::Video => " --features video",
         };
-        format!("In the Exact source, run `cargo build --release -p exact-windows-app --bin {program}{features}` and copy the program to {}.", path.display())
+        format!(
+            "In a new PowerShell window at the root of the Exact source, set \
+             `$env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static'`, run \
+             `cargo build --release -p exact-windows-app --bin {program}{features}` \
+             and copy `{program}.exe` from the `release` folder of Cargo's target directory to {}.",
+            path.display()
+        )
     };
+    if release && (answer.is_some() || path.is_file()) {
+        image::check_file(&path).map_err(|why| format!("{why} {}", fix()))?;
+    }
     match answer
         .as_deref()
         .map(|a| a.strip_suffix(" debug").unwrap_or(a))
@@ -155,8 +165,8 @@ fn functions(
     super::linux::compile_script_with_direct(compile, map, plan, native, direct, release)
 }
 
-pub(super) fn check_collection(root: &Path, plan: &Plan) -> Result<(), String> {
-    stage::check_app_code(root, exact_library_build::Host::Windows, plan, true)?;
+pub(super) fn check_collection(root: &Path, _plan: &Plan) -> Result<(), String> {
+    exact_library_build::detect_all_for(root, exact_library_build::Host::Windows)?;
     Err(COLLECTION.into())
 }
 
@@ -167,20 +177,19 @@ pub(super) fn check(
     plan: &Plan,
     pack: bool,
 ) -> Vec<api::Refusal> {
-    let app_code =
-        match stage::check_app_code(root, exact_library_build::Host::Windows, plan, false) {
-            Ok(info) => info,
-            Err(why) => return vec![api::Refusal::from(why)],
-        };
+    let app_code = match stage::check_app_code(root, exact_library_build::Host::Windows, plan) {
+        Ok(info) => info,
+        Err(why) => return vec![api::Refusal::from(why)],
+    };
     let described = api::describe(root, false);
     let unnamed = described.as_ref().err().cloned();
     let mut app = described.unwrap_or_default();
     if let Some(code) = app_code.as_ref().filter(|c| c.used) {
         app.app_code = Some(api::AppCode::new(code.sends_http, code.owned.clone()));
-        app.script = !code.script_sources.is_empty();
+        app.script = root.join("app.ts").is_file() && !code.script_sources.is_empty();
     }
     let streams = streams(root, plan, false).map(|rows| app.streams = rows);
-    let modules = providers::collect(root, plan, &mut app);
+    let mut modules = providers::collect(root, plan, &mut app);
     let provider_error = match &modules {
         Ok(Some(stage)) if pack && stage.queries.is_some() => {
             let names = exact_core_plan::app_sources(plan).join(", ");
@@ -215,13 +224,19 @@ pub(super) fn check(
         let errors = resources::read(root, manifest).err();
         refusals.extend(errors.into_iter().flatten().map(api::Refusal::from));
     }
-    refusals.extend(api::Art::collect(root, plan).err().unwrap_or_default());
+    refusals.extend(
+        artwork(root, plan, modules.as_mut().ok().and_then(Option::as_mut))
+            .err()
+            .unwrap_or_default(),
+    );
     refusals.extend(unnamed.or(streams.err()).map(api::Refusal::from));
     refusals
 }
 
 pub(super) struct Package {
     testing: bool,
+    #[cfg(any(windows, test))]
+    display_calls: BTreeSet<String>,
     pub(super) app: api::App,
     pub(super) runner: api::Runner,
     /// It has a folder, which one process holds at a time.
@@ -298,6 +313,9 @@ impl Package {
             &tool,
             &output,
         )?;
+        if release {
+            image::check_file(&output)?;
+        }
         Ok((output, surface))
     }
 
@@ -309,6 +327,24 @@ impl Package {
     pub(super) fn is_cargo_built(&self) -> bool {
         self.modules.is_some()
     }
+}
+
+fn artwork(
+    root: &Path,
+    plan: &Plan,
+    stage: Option<&mut Stage>,
+) -> Result<api::Art, Vec<api::Refusal>> {
+    let Some(stage) = stage.filter(|s| s.provider_images) else {
+        return api::Art::collect(root, plan);
+    };
+    api::Art::collect_with(root, plan, |name, file| {
+        if file.is_empty() || !exact_linux_api::providers::Saved::accepts(name, file) {
+            return false;
+        }
+        // The check cannot load a DLL. The build verifies the decoder mark.
+        stage.decoder_for.get_or_insert_with(|| name.to_owned());
+        true
+    })
 }
 
 pub(super) fn compile(root: &Path, dev: bool) -> Result<Package, String> {
@@ -340,11 +376,11 @@ pub(super) fn compile_with(
         let all: Vec<_> = refusals.into_iter().map(|r| r.message).collect();
         all.join("\n")
     };
-    let app_code = stage::check_app_code(root, exact_library_build::Host::Windows, &plan, false)?;
+    let app_code = stage::check_app_code(root, exact_library_build::Host::Windows, &plan)?;
     let mut app = api::describe(root, dev)?;
     if let Some(code) = app_code.as_ref().filter(|c| c.used) {
         app.app_code = Some(api::AppCode::new(code.sends_http, code.owned.clone()));
-        app.script = !code.script_sources.is_empty();
+        app.script = root.join("app.ts").is_file() && !code.script_sources.is_empty();
     }
     if testing && !root.join("app.json").exists() {
         app.id = "local.exact.test".into();
@@ -359,12 +395,12 @@ pub(super) fn compile_with(
         let mut full = full.clone();
         select_scroll_views(root, map, &mut full);
         let mut full_app = app.clone();
-        providers::collect(root, &full, &mut full_app)?;
+        let mut libraries = providers::collect(root, &full, &mut full_app)?;
         api::admit(&full, &full_app).map_err(listed)?;
         surfaces(map, &full)?;
-        api::Art::collect(root, &full).map_err(listed)?;
+        artwork(root, &full, libraries.as_mut()).map_err(listed)?;
     }
-    let modules = providers::stage(root, &plan, &mut app, testing, portable)?;
+    let mut modules = providers::stage(root, &plan, &mut app, testing, portable)?;
     let runner = api::admit(&plan, &app).map_err(listed)?;
     if app.script && exact_core_plan::has_app_sources(&plan) {
         let native = app_code
@@ -379,7 +415,7 @@ pub(super) fn compile_with(
     }
     app.surfaces
         .retain(|name| plan.surfaces.iter().any(|s| plan.str(s.name) == name));
-    let art = api::Art::collect(root, &plan).map_err(listed)?;
+    let art = artwork(root, &plan, modules.as_mut()).map_err(listed)?;
     let keeps = api::keeps(&app, &plan);
     let (bytes, app_code_encode) = match app_code.as_ref().filter(|c| c.used) {
         Some(code) => (
@@ -390,6 +426,12 @@ pub(super) fn compile_with(
     };
     Ok(Package {
         testing,
+        #[cfg(any(windows, test))]
+        display_calls: if testing {
+            receipt::display_calls(&plan, &map)
+        } else {
+            BTreeSet::new()
+        },
         app,
         runner,
         keeps,
@@ -423,6 +465,9 @@ fn pack(
             release,
             &dll,
         )?;
+        if release {
+            image::check_file(&dll)?;
+        }
         let mut sealed = package.app.clone();
         let digest = if let Some(code) = &mut sealed.app_code {
             code.seal(&dll)?;
@@ -715,11 +760,8 @@ pub(super) fn build(request: &Request) -> Outcome {
 
 fn build_inner(request: &Request) -> Result<Outcome, String> {
     let release = request.flag("release");
-    let output = request.cwd.join(
-        request
-            .string("out")
-            .unwrap_or("target/exact-windows/build"),
-    );
+    let default = format!("target/exact-windows/{}", contract::for_variant("build"));
+    let output = request.cwd.join(request.string("out").unwrap_or(&default));
     let portable = output
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"));

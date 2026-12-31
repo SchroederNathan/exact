@@ -6,6 +6,7 @@ pub(super) const CALLS: &[(&str, &[&str])] = &[
     ("barcodes", &["detectBarcodes"]),
     ("crop", &["cropImage"]),
     ("faces", &["detectFaces"]),
+    ("resize", &["resizeImage"]),
     ("text", &["detectText"]),
 ];
 
@@ -13,7 +14,7 @@ pub fn schema() -> ModuleSchema {
     let (interface, _) =
         parse::read(include_str!("../module.contract"), PACKAGE_ID).expect("vision interface");
     let mut schema = interface.schema;
-    schema.doc = "Crop a still image, read barcodes and text, or find faces.".into();
+    schema.doc = "Crop or resize a still image, read barcodes and text, or find faces.".into();
     native_targets(
         &mut schema,
         |target| match target {
@@ -22,17 +23,17 @@ pub fn schema() -> ModuleSchema {
             Target::Web => Some(("createImageBitmap", None)),
             _ => None,
         },
-        "Use @exact/vision on iOS or macOS, detectFaces or cropImage on Android or cropImage on the web.",
+        "Use @exact/vision on iOS or macOS, detectFaces, cropImage or resizeImage on Android, or cropImage or resizeImage on the web.",
     );
     for row in &mut schema.providers[0].targets {
         let (slices, remedy) = match row.target {
             Target::Android => (
-                vec!["faces".into(), "crop".into()],
-                "Android supports detectFaces and cropImage. Use detectBarcodes and detectText on iOS or macOS.",
+                vec!["faces".into(), "crop".into(), "resize".into()],
+                "Android supports detectFaces, cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS.",
             ),
             Target::Web => (
-                vec!["crop".into()],
-                "The web supports cropImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android.",
+                vec!["crop".into(), "resize".into()],
+                "The web supports cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android.",
             ),
             _ => continue,
         };
@@ -50,7 +51,17 @@ pub fn schema() -> ModuleSchema {
             .find(|(_, names)| names.contains(&op.name.as_str()))
             .unwrap();
         op.slice = slice.into();
-        let source = format!("swift/{}.swift", codegen::pascal_slug(slice));
+        let name = codegen::pascal_slug(slice);
+        let copies = matches!(slice, "crop" | "resize");
+        let mut swift = vec!["swift/Picture.swift".into(), format!("swift/{name}.swift")];
+        let mut kotlin = vec!["android/Picture.kt".into(), format!("android/{name}.kt")];
+        if copies {
+            swift.push("swift/Copies.swift".into());
+            kotlin.extend(["android/Copies.kt".into(), "android/Region.kt".into()]);
+        }
+        if slice != "crop" {
+            kotlin.push("android/Decode.kt".into());
+        }
         schema.slices.push(SliceDecl {
             name: slice.into(),
             link_unit: format!("exact_pkg_vision_{slice}"),
@@ -58,23 +69,18 @@ pub fn schema() -> ModuleSchema {
                 .into_iter()
                 .map(|target| BundleContribution::AdapterSources {
                     target,
-                    paths: vec!["swift/Picture.swift".into(), source.clone()],
+                    paths: swift.clone(),
                 })
-                .chain(matches!(slice, "faces" | "crop").then(|| {
+                .chain((copies || slice == "faces").then_some({
                     BundleContribution::AdapterSources {
                         target: Target::Android,
-                        paths: vec![
-                            "android/Picture.kt".into(),
-                            format!("android/{}.kt", codegen::pascal_slug(slice)),
-                        ],
+                        paths: kotlin,
                     }
                 }))
-                .chain(
-                    (slice == "crop").then(|| BundleContribution::AdapterSources {
-                        target: Target::Web,
-                        paths: vec!["web/vision.mjs".into()],
-                    }),
-                )
+                .chain(copies.then(|| BundleContribution::AdapterSources {
+                    target: Target::Web,
+                    paths: vec!["web/vision.mjs".into()],
+                }))
                 .collect(),
             ..core.clone()
         });

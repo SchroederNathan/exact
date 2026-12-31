@@ -57,13 +57,13 @@ pub fn paths(bytes: &[u8], names: &[String]) -> Result<Vec<String>, String> {
     Ok(out.into_iter().collect())
 }
 
-struct ObservedScope {
+struct ObservedScope<'a> {
+    plan: &'a Plan,
     slots: Vec<Value>,
-    derives: Vec<Option<Rc<[Step]>>>,
     routes: Option<Routes>,
 }
 
-impl Scope for ObservedScope {
+impl Scope for ObservedScope<'_> {
     fn routes(&self) -> Option<&Routes> {
         self.routes.as_ref()
     }
@@ -76,7 +76,10 @@ impl Scope for ObservedScope {
     }
 
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
-        self.derives.get(id as usize).and_then(|s| s.clone())
+        let body = exact_core_eval::executable_code(self.plan, id)?;
+        exact_core_eval::lower(self.plan.code(body))
+            .ok()
+            .map(Rc::from)
     }
 
     fn cut(&self, region: Option<u32>) -> Option<u16> {
@@ -114,23 +117,14 @@ pub fn observed(
             _ => Ok(Value::Unit),
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let derives = plan
-        .derives
-        .iter()
-        .map(|row| {
-            exact_core_eval::lower(plan.code(row.body))
-                .ok()
-                .map(Rc::from)
-        })
-        .collect::<Vec<_>>();
     let routes = plan
         .router
         .is_some()
         .then(|| Routes::new(&plan))
         .transpose()?;
     let mut scope = ObservedScope {
+        plan: &plan,
         slots,
-        derives,
         routes,
     };
     let mut out = vec![];

@@ -1147,12 +1147,17 @@ extension StyleCornerClipMain {
     snapshot.routeChildren.append(12)
     mounted(false, "pushed list moved a sibling under the bar")
     snapshot.routeChildren.removeLast()
+    snapshot.list = nil
+    scroll.refreshControl = UIRefreshControl()
+    mounted(true, "painted page clipped the refresh control and stopped above the tab bar")
+    snapshot.routeChildren.append(12)
+    mounted(false, "refresh control moved a sibling under the bar")
+    snapshot.routeChildren.removeLast()
     host.viewportCover = true
     parent.addSubview(scroll)
     snapshot.nodes[11]?.frame = small
     check(place(small) == small, "covered full screen list extended twice")
     host.viewportCover = false
-    snapshot.list = nil
     check(place(small) == full, "full screen list stopped below the large title")
     parent.top = 60
     check(place(small) == small, "authored gap was removed")

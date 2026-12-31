@@ -74,7 +74,7 @@ struct MacFieldCommand {
   {
     let id = words[0]
     let revision = UInt64(words[2]) | UInt64(words[3]) << 32
-    guard arg <= 2, revision == batch, let field = MacSelectableField(host, id),
+    guard arg <= 4, revision == batch, let field = MacSelectableField(host, id),
       field.row.generation == words[1],
       edits.owns(id, field.row.generation) || macFieldSettled(host, field.row)
     else { return "unavailable" }
@@ -91,7 +91,13 @@ struct MacFieldCommand {
     let project = area?.editorRange(forSourceRange:) ?? { @MainActor range in range }
     guard let range = project(source) else { return "unavailable" }
     draft.selectionWatch.bind(host, id, field.view, editor)
-    editor?.setSelectedRange(range)
+    if arg > 2 {
+      guard words[4] == words[5], let area else { return "unavailable" }
+      area.setSelectedRange(
+        range, affinity: arg == 3 ? .upstream : .downstream, stillSelecting: false)
+    } else {
+      editor?.setSelectedRange(range)
+    }
     draft.selectionWatch.selected(
       range, direction: arg == 2 ? "backward" : arg == 1 ? "forward" : "none")
     return "selected"

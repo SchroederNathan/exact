@@ -1,7 +1,7 @@
 //! The vocabulary as JSON: one name's entry, or everything.
 
 use super::{
-    concepts, entry, event, family, frames, idiom, kind, means, only_on, prop_type, recipes,
+    concepts, entry, event, family, frames, hosts, idiom, kind, means, only_on, prop_type, recipes,
     refusal, routed, rows_of, Concept, Entry, APPEARANCE, AUTOCAPITALIZE, COLOR_SCHEME,
     CONTEXTMENU, DETENT, GRID_TRACKS, KEEP_MOUNTED, METADATA, NAVIGATE, OVERFLOW_WRAP,
     REACH_MARGIN, REQUIRES, SEARCH_TYPE, SHEET_RADIUS, TEXT_PX_WIDTH, TRANSCRIPT_END, TRANSFER,
@@ -64,6 +64,7 @@ pub(super) fn one_json(name: &str) -> (Value, bool) {
     }
     if let Some(command) = command {
         doc["command"] = command.into();
+        refused_by(&mut doc, hosts::of_command(name));
     }
     if let Some(f) = &function {
         doc["function"] = function_json(f);
@@ -116,7 +117,14 @@ fn function_json(f: &Function) -> Value {
     if routed(f) {
         doc["routes"] = true.into();
     }
+    refused_by(&mut doc, hosts::of_function(&f.name));
     doc
+}
+
+fn refused_by(doc: &mut Value, hosts: Vec<&str>) {
+    if !hosts.is_empty() {
+        doc["refusedBy"] = hosts.into();
+    }
 }
 
 fn row_json(row: StyleId) -> Value {
@@ -220,7 +228,9 @@ pub(super) fn attr_json(name: &str, a: &AttrTarget) -> Value {
         AttrTarget::Surface => {}
         AttrTarget::DataTransfer => {
             doc["type"] = TRANSFER.into();
-            doc["props"] = json!(vocab::TRANSFER_FIELDS.map(|(_, p)| p.name()));
+            let mut props = vocab::TRANSFER_FIELDS.map(|(_, p)| p.name()).to_vec();
+            props.dedup();
+            doc["props"] = json!(props);
         }
         AttrTarget::RequiredLayout => {
             doc["type"] = "\"value-row\" | \"navigation-bar\"".into();
@@ -235,6 +245,7 @@ pub(super) fn attr_json(name: &str, a: &AttrTarget) -> Value {
     if let Some(only) = only_on(name) {
         doc["only"] = only.into();
     }
+    refused_by(&mut doc, hosts::of_attribute(name, a));
     if let Some(note) = frames::note(name).or_else(|| vocab::host_note(name)) {
         let key = if doc.get("note").is_some() {
             "iframe"

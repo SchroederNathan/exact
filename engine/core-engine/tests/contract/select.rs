@@ -3,8 +3,12 @@ use exact_core_engine::CoreEngine;
 use exact_scene::Label;
 
 fn open(source: &str) -> (CoreEngine, Snapshot, u32) {
+    open_with(source, host(VIEWPORT))
+}
+
+fn open_with(source: &str, inputs: exact_core_engine::HostInputs) -> (CoreEngine, Snapshot, u32) {
     let plan = contract::compile(source).unwrap();
-    let mut engine = CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+    let mut engine = CoreEngine::new(plan, 1, inputs).unwrap();
     engine.set_native_button_sizing(true);
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -228,4 +232,47 @@ component Choice:
     assert_eq!(options(&scene, select), [("Team", "team")]);
     press(&mut engine, &mut scene);
     assert_eq!(options(&scene, select), [("Free", "free")]);
+}
+
+#[cfg(exact_select_control)]
+#[test]
+fn popup_measures_the_case_it_shows() {
+    use std::{cell::RefCell, rc::Rc};
+    struct Record(Rc<RefCell<Vec<String>>>);
+    impl exact_engine_api::StyledPlatform for Record {
+        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> exact_engine_api::Metrics {
+            self.0
+                .borrow_mut()
+                .extend(r.runs.iter().map(|run| run.text.to_string()));
+            host(VIEWPORT).platform.measure(r)
+        }
+    }
+    let measured = Rc::new(RefCell::new(Vec::new()));
+    let mut inputs = host(VIEWPORT);
+    inputs.platform = Box::new(Record(measured.clone()));
+    let (mut engine, mut scene, select) = open_with(
+        r#"component App:
+  state loud = false
+  action shout:
+    loud = true
+  view:
+    column:
+      select align-self="flex-start" text-transform=(loud ? "uppercase" : "none") aria-label="Street":
+        option "Straße" value="street"
+        option "ab" value="other"
+      button "Change" press=shout
+"#,
+        inputs,
+    );
+    assert_eq!(scene.item(select).unwrap().node.width, 48. + MENU_PAD);
+    measured.borrow_mut().clear();
+    press(&mut engine, &mut scene);
+    assert_eq!(
+        options(&scene, select),
+        [("STRASSE", "street"), ("AB", "other")]
+    );
+    for label in ["STRASSE", "AB"] {
+        assert!(measured.borrow().iter().any(|s| s == label), "{measured:?}");
+    }
+    assert_eq!(scene.item(select).unwrap().node.width, 56. + MENU_PAD);
 }

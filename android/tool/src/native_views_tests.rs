@@ -872,13 +872,25 @@ fn contacts_through_generated_calls() {
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn clipboard_through_generated_calls() {
     run_generated_calls("clipboard", "paste", "exact.android.ReadTextTestKt");
-    let doubles = ["android-write"];
-    run_with_doubles(
-        "clipboard",
-        "sensitive",
-        "exact.android.WriteTestKt",
-        &doubles,
-    );
+    let temp = tempfile::tempdir().unwrap();
+    let vectors = include_str!("../../../modules/packages/clipboard/vectors/link.json");
+    let cases: Vec<serde_json::Value> = serde_json::from_str(vectors).unwrap();
+    let mut checks = String::from("package exact.android\nfun links() {\n");
+    for case in cases {
+        let literal = |name: &str| case[name].to_string().replace('$', "\\$");
+        checks.push_str(&format!(
+            "    checkLink({}, {}, {}, {})\n",
+            literal("url"),
+            literal("title"),
+            literal("html"),
+            literal("error"),
+        ));
+    }
+    checks.push_str("}\n");
+    let file = temp.path().join("Links.kt");
+    std::fs::write(&file, checks).unwrap();
+    let doubles = ["android-write", file.to_str().unwrap()];
+    run_with_doubles("clipboard", "copy", "exact.android.WriteTestKt", &doubles);
 }
 
 #[test]

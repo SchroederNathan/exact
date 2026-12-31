@@ -103,6 +103,7 @@ final class WindowSource: NSObject {
     var result = WindowSample(scheme: scheme.reading)
     guard let window else { return result }
     result.scheme.read(fullscreen: fullscreen)
+    sampleSidebarSize(host, &result.scheme)
     previewPreferences(host, &result.scheme)
     sampleOrientation(window, &result.scheme)
     reportWindowButtons(window, &result.scheme)
@@ -158,3 +159,5 @@ final class WindowSource: NSObject {
 @inline(__always) private func previewPreferences<T>(_: NSView, _: inout T) {}
 
 @inline(__always) private func sampleOrientation<T>(_: NSWindow, _: inout T) {}
+
+@inline(__always) private func sampleSidebarSize<T>(_ host: NSView, _ reading: inout T) {}

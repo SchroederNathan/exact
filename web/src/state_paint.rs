@@ -1,4 +1,5 @@
 //! The rules of a control's states: hover, focus, press and disabled paint, hints and hit slop.
+//! A distinct attribute name lets the browser skip rules for unrelated controls.
 use super::styles::*;
 use crate::control_emission::when;
 use exact_kernel_style::StyleId;
@@ -31,7 +32,7 @@ pub(crate) fn state_paint(
         ("", selector)
     };
     format!(
-        r#"{press}[data-exact-control="{site}"]{choice}:not(:disabled,[aria-disabled=true]){state}{{{declaration}!important}}"#
+        "{press}[data-exact-control-{site}]{choice}:not(:disabled,[aria-disabled=true]){state}{{{declaration}!important}}"
     )
 }
 
@@ -75,8 +76,8 @@ fn child_paint(
     let number = owner.0;
     let state = state_selector(plan, number as usize, property, selector);
     let holds = format!(":not(:disabled,[aria-disabled=true]){state}");
-    let owner_box = format!(r#"[data-exact-control="{number}"]"#);
-    let child = format!(r#"[data-exact-control="{site}"]"#);
+    let owner_box = format!("[data-exact-control-{number}]");
+    let child = format!("[data-exact-control-{site}]");
     // A component in its own slot has elements of one number inside each other. Each child belongs
     // to the nearest.
     let nearest = if fills_itself(plan, owner) {
@@ -116,7 +117,7 @@ pub(crate) fn shared_control_paint<'a>(
 ) -> String {
     let mut shared = std::collections::BTreeMap::<String, (&str, Vec<String>)>::new();
     for (site, rules) in sites {
-        let owner = format!(r#"[data-exact-control="{site}"]"#);
+        let owner = format!("[data-exact-control-{site}]");
         let (_, owners) = shared
             .entry(rules.replace(&owner, "&"))
             .or_insert((rules, Vec::new()));
@@ -169,6 +170,15 @@ fn looks_at(plan: &exact_plan::Plan, site: usize) -> impl Iterator<Item = &exact
     plan.looks[first..]
         .iter()
         .take_while(move |look| look.node.0 as usize == site)
+}
+
+pub(crate) fn press_styles(
+    plan: &exact_plan::Plan,
+    site: usize,
+) -> impl Iterator<Item = exact_plan::BindingsId> + '_ {
+    looks_at(plan, site)
+        .filter(|look| look.held() == 3)
+        .flat_map(|look| look.bindings.iter())
 }
 
 /// Whether every button that can be disabled takes this look, with no hover or focus look beside
@@ -233,7 +243,7 @@ pub(crate) fn control_paint(
         let rule = census.control_paint.entry(site).or_default();
         if selector == "::placeholder" {
             rule.push_str(&format!(
-                r#"[data-exact-control="{site}"]{selector}{{{}opacity:1}}"#,
+                "[data-exact-control-{site}]{selector}{{{}opacity:1}}",
                 css.text
             ));
         } else {
@@ -253,7 +263,7 @@ pub(crate) fn control_paint(
                     ":focus-visible{outline:none}"
                 };
                 rule.push_str(&format!(
-                    r#"[data-exact-control="{site}"]>canvas[data-exact-world]{ring}"#
+                    "[data-exact-control-{site}]>canvas[data-exact-world]{ring}"
                 ));
             }
             if !css.text.is_empty() {
@@ -309,7 +319,7 @@ pub(crate) fn control_paint(
         if dims_disabled(plan, site, &node) && !dims_alike(plan, census) {
             let rule = census.control_paint.entry(site).or_default();
             rule.push_str(&format!(
-                r#":disabled[data-exact-control="{site}"]{{opacity:.45}}"#
+                ":disabled[data-exact-control-{site}]{{opacity:.45}}"
             ));
         }
         let mut slop = std::collections::BTreeMap::new();
@@ -324,10 +334,7 @@ pub(crate) fn control_paint(
                 eased.push(row);
             }
         };
-        for id in looks_at(plan, site)
-            .filter(|l| l.held() == 3)
-            .flat_map(|l| l.bindings.iter())
-        {
+        for id in press_styles(plan, site) {
             ease(
                 &mut eased,
                 StyleId::from_bit(plan.binding(id).id.into()).expect("a validated style"),
@@ -344,7 +351,7 @@ pub(crate) fn control_paint(
                 {
                     let rule = census.control_paint.entry(site).or_default();
                     for part in ["inner", "outer"] {
-                        rule.push_str(&format!("input[data-exact-control=\"{site}\"][type=number]::-webkit-{part}-spin-button{{-webkit-appearance:none;margin:0}}"));
+                        rule.push_str(&format!("input[data-exact-control-{site}][type=number]::-webkit-{part}-spin-button{{-webkit-appearance:none;margin:0}}"));
                     }
                 }
                 if let Some((selector, property)) = StyleId::from_bit(b.id.into()).and_then(part) {
@@ -352,7 +359,7 @@ pub(crate) fn control_paint(
                     if changing_hint(plan, &b) {
                         // Without a colour, `revert` gives the browser's own hint back.
                         census.control_paint.entry(site).or_default().push_str(&format!(
-                            r#"[data-exact-control="{site}"]{selector}{{color:var({},revert);opacity:1}}"#,
+                            "[data-exact-control-{site}]{selector}{{color:var({},revert);opacity:1}}",
                             css_name(StyleId::PlaceholderColor)
                         ));
                         continue;
@@ -393,7 +400,7 @@ pub(crate) fn control_paint(
         if !eased.is_empty() {
             let rule = census.control_paint.entry(site).or_default();
             rule.push_str(&format!(
-                r#"@media (prefers-reduced-motion:no-preference){{:where([data-exact-control="{site}"]){{transition:{}}}}}"#,
+                "@media (prefers-reduced-motion:no-preference){{:where([data-exact-control-{site}]){{transition:{}}}}}",
                 eased.join(",")
             ));
         }
@@ -405,7 +412,7 @@ pub(crate) fn control_paint(
             if tag != "button" || top != bottom || left != right {
                 return Err((site, "a button with symmetric hit slop".into()));
             }
-            let owner = format!(r#"[data-exact-control="{site}"]"#);
+            let owner = format!("[data-exact-control-{site}]");
             // A visible hint ignores pointer input and can use ::before for blur.
             let gutter = crate::control_emission::pick(
                 census.tooltips.show_shortcuts && material_hint(plan, site),
@@ -424,7 +431,7 @@ pub(crate) fn control_paint(
         if separate.contains(&site) {
             return true;
         }
-        let owner = format!(r#"[data-exact-control="{site}"]"#);
+        let owner = format!("[data-exact-control-{site}]");
         let key = (rules.replace(&owner, "&"), choices.remove(&site));
         let number = *first.entry(key).or_insert(site);
         if site == number {

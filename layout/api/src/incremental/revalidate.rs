@@ -266,8 +266,8 @@ impl LayoutJob {
         heap.clear();
         // Only a turn of distinct source replacements has a saved source for each
         // dirty node in the same order. A repeated post or another edit takes the full path.
-        let posts =
-            !self.state.txn.other_dirty && self.state.txn.dirty.len() == self.state.txn.undo.len();
+        let txn = &self.state.txn;
+        let posts = !txn.other_dirty && !txn.new_lines && txn.dirty.len() == txn.undo.len();
         self.state.txn.walked = None;
         self.state.txn.over_gap = None;
         self.state.txn.as_wide = AsWide::No;
@@ -348,6 +348,12 @@ impl LayoutJob {
             }
         }
         self.state.txn.dirty_set.reclaim(&self.state.arena);
+        // An edited root leaves the records of its last resize waiting, as its next resize takes
+        // their place. Beside another edited box or root, its layout is recorded at once instead.
+        let edited = |r| single_root == Some(r) || self.state.txn.scratch_queued.contains(&r);
+        if !resized && self.state.deferred.waiting.iter().any(|w| edited(w.root)) {
+            self.asking().apply_waiting();
+        }
         self.state.deferred.edits.count(resized);
         let result: Result<(), LayoutRefusal> = async {
             while let Some((depth, node)) =

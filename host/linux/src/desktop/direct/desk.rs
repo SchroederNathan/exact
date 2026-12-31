@@ -27,30 +27,13 @@ fn settings(id: &str, key: &str) -> Option<gio::Settings> {
         .then(|| gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None))
 }
 
-// The desktop names its accents and leaves the colors to each toolkit.
-fn accent(name: &str) -> Option<u32> {
-    Some(match name {
-        "blue" => 0x3584e4ff,
-        "teal" => 0x2190a4ff,
-        "green" => 0x3a944aff,
-        "yellow" => 0xc88800ff,
-        "orange" => 0xed5b00ff,
-        "red" => 0xe62d42ff,
-        "pink" => 0xd56199ff,
-        "purple" => 0x9141acff,
-        "slate" => 0x6f8396ff,
-        "brown" => 0xb39169ff,
-        _ => return None,
-    })
-}
-
 fn system(interface: &gio::Settings) -> System {
     let schema = interface.settings_schema();
     let has = |key| schema.as_ref().is_some_and(|s| s.has_key(key));
     let named = has("accent-color").then(|| interface.string("accent-color"));
     System {
         dark: interface.string("color-scheme") == "prefer-dark",
-        accent: named.and_then(|name| accent(&name)),
+        accent: named.and_then(|name| appearance::accent(&name)),
         reduced: has("enable-animations") && !interface.boolean("enable-animations"),
         pointers: 0,
         hours: appearance::hours(interface),

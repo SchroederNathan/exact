@@ -36,7 +36,7 @@ private final class OriginWake: Sendable {
 
 // The writer's thread calls OriginWake.signal and nothing else.
 @MainActor
-final class OriginStartup: UIViewController, UIWindowSceneDelegate {
+class OriginStartup: UIViewController, UIWindowSceneDelegate {
   var window: UIWindow?
   private(set) var mounted: SessionView?
   private var start: OpaquePointer?
@@ -45,7 +45,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
   private var automaticRetry: DispatchWorkItem?
   private var usedAutomaticRetry = false
   private var openingViewport: (size: CGSize, font: Float)?
-  private var hasPositiveLayout = false
+  private(set) var hasPositiveLayout = false
   private var pendingReadySession: UnsafeMutableRawPointer?
   private var pendingReadyViewport: (size: CGSize, font: Float)?
   private var refusal: UIStackView?
@@ -81,10 +81,10 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
 
   private func layout(_ mounted: SessionView, in area: CGRect) {
     if adoptOrigin(self, mounted, area) {
-      let shortcut = openingShortcut(self, "")
+      let shortcut = openingShortcut(self, takeOriginLink(self) ?? "")
       let record = takeOriginRecord(self)
       if !shortcut.isEmpty {
-        mounted.open(shortcut)
+        mounted.open(shortcut, launching: true)
       } else if record.map(mounted.restoreWindowActivity) != true {
         mounted.take()
       }
@@ -101,10 +101,14 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     return (size, font)
   }
 
-  func begin(viewport predicted: (size: CGSize, font: Float)? = nil) {
+  func startAttempt() {
     attempt = wake.advance()
     refusal?.removeFromSuperview()
     refusal = nil
+  }
+
+  func begin(viewport predicted: (size: CGSize, font: Float)? = nil) {
+    startAttempt()
     do {
       let plan =
         originDeliveryPlan(self) ?? Bundle.main.path(forResource: "origin", ofType: "plan") ?? ""
@@ -136,13 +140,29 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize)
   }
 
-  private func woke(_ token: Int) {
+  func woke(_ token: Int) {
     guard token == attempt else { return }
     if automaticRetry != nil {
       retryAutomatically(token)
     } else {
       pump(token)
     }
+  }
+
+  // The store is already open while a ready scene waits for a positive layout.
+  var collectionSession: UnsafeMutableRawPointer? { mounted?.session ?? pendingReadySession }
+  var identity: UInt64 { 1 }
+
+  func distribute(_ raw: UnsafeMutableRawPointer, viewport: (size: CGSize, font: Float), id: Int)
+    -> Bool
+  {
+    false
+  }
+
+  func receive(_ raw: UnsafeMutableRawPointer, viewport: (size: CGSize, font: Float)) {
+    pendingReadySession = raw
+    pendingReadyViewport = viewport
+    self.pump(attempt)
   }
 
   private func pump(_ token: Int) {
@@ -180,6 +200,10 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         guard let session, let openingViewport else {
           preconditionFailure("Ready must transfer a session with its opening viewport")
         }
+        if distribute(session, viewport: openingViewport, id: token) {
+          dropStart()
+          return
+        }
         let windowless = openingWithoutWindow(self)
         let area =
           windowless
@@ -200,21 +224,23 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
           return
         }
         let font = bodyFont
-        let host = SessionView(frame: area, identity: 1, openAtCreation: false)
-        transferOriginDelivery(self, to: host)
+        let host = SessionView(frame: area, identity: identity, openAtCreation: false)
         host.session = session
         attachRangeReader(host, session)
         enableListPlacement(session)
+        installOriginAppCode(self, host)
         let changed = area.size != openingViewport.size || font != openingViewport.font
         if changed
           && !exact_origin_view_resize(session, Float(area.width), Float(area.height), font)
         {
           let message = host.sessionError()
           host.dispose()
+          closeOriginDelivery(self)
           dropStart()
           show(message, retry: ExactOriginNever)
           return
         }
+        transferOriginDelivery(self, to: host)
         host.font = font
         guard prepareOrigin(self, host) else {
           dropStart()
@@ -229,7 +255,8 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         }
         view.addSubview(host)
         host.open(
-          openingShortcut(self, "exact3:///"), launching: true, restoring: takeOriginRecord(self))
+          openingShortcut(self, takeOriginLink(self) ?? "exact3:///"), launching: true,
+          restoring: takeOriginRecord(self))
         originStartupWitness(self, "mounted")
         dropStart()
       default:
@@ -242,7 +269,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     }
   }
 
-  private func show(_ message: String, retry: ExactOriginRetry) {
+  func show(_ message: String, retry: ExactOriginRetry) {
     let background = window == nil && openingWithoutWindow(self)
     refuseOrigin(self, message)
     if background { return }
@@ -321,7 +348,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
       return startup.scene(scene, willConnectTo: session, options: options)
     }
     guard let scene = scene as? UIWindowScene else { return }
-    connectOriginRecord(self, session, options)
+    connectOriginRoute(self, session, options)
     connectShortcut(self, options)
     let window = UIWindow(windowScene: scene)
     originStartupWitness(self, "connected")
@@ -368,6 +395,12 @@ private func transferOriginDelivery(_: some UIViewController, to _: SessionView)
 
 private func closeOriginDelivery(_: some UIViewController) {}
 
+@MainActor private func connectOriginRoute(
+  _ owner: OriginStartup, _ session: some UISceneSession, _ options: UIScene.ConnectionOptions
+) {
+  connectOriginRecord(owner, session, options)
+}
+@MainActor private func takeOriginLink(_: some UIViewController) -> String? { nil }
 @MainActor private func connectOriginRecord(
   _: some UIViewController, _: UISceneSession, _: UIScene.ConnectionOptions
 ) {}
@@ -385,3 +418,6 @@ private func closeOriginDelivery(_: some UIViewController) {}
 @MainActor private func prepareOrigin<T>(_: T, _: SessionView) -> Bool { true }
 @MainActor private func refuseOrigin<T>(_: T, _: String) {}
 @MainActor private func finishPendingModuleTurn<T>(_: T) -> Bool { false }
+@MainActor private func installOriginAppCode<T>(_: T, _: SessionView) {}
+
+func originSceneDelegate<T>(_ type: T.Type) -> AnyClass where T: UIViewController { type }

@@ -1,6 +1,13 @@
 //! Delivers the action that an input selected, and holds what a host installs and reports beside its events.
 use super::*;
 
+/// Whether a key down lets an action open a picker, as the repeats of a held key do
+/// (https://html.spec.whatwg.org/multipage/interaction.html#activation-triggering-input-event).
+#[cfg(any(exact_native, exact_engine_development, not(exact_core_no_std)))]
+pub(in super::super) fn key_is_press(key: &str) -> bool {
+    key != "Escape"
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
@@ -31,12 +38,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 self.plan.type_(self.plan.param(p).ty).kind == exact_plan::TypeKind::Record
             })
         };
-        if record_arg() {
-            self.deliver_action(id, kind, Some(record), writes)
-        } else if record_arg() {
-            self.deliver_action_args(id, kind, &[Value::str(&key), record], writes)
+        let press = if key_is_press(&key) {
+            kind
         } else {
-            self.deliver_action(id, kind, Some(Value::str(&key)), writes)
+            EventKind::Keyup
+        };
+        if record_arg() {
+            self.deliver_action_as(id, kind, press, Some(record), writes)
+        } else if record_arg() {
+            let args = [Value::str(&key), record];
+            let sample = self.prepare_handler(id, kind);
+            let session = self.session.as_mut().expect("mounted target");
+            let result = session.dispatch_at_args(id, kind, &args, sample);
+            self.finish_input_as(id, kind, press, None, result, writes)
+        } else {
+            self.deliver_action_as(id, kind, press, Some(Value::str(&key)), writes)
         }
     }
 
@@ -200,10 +216,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         payload: Option<Value>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
+        self.deliver_action_as(id, kind, kind, payload, writes)
+    }
+
+    fn deliver_action_as(
+        &mut self,
+        id: SlotId,
+        kind: EventKind,
+        press: EventKind,
+        payload: Option<Value>,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
         let sample = self.prepare_handler(id, kind);
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_at(id, kind, payload, sample);
-        self.finish_input(id, kind, None, result, writes)
+        self.finish_input_as(id, kind, press, None, result, writes)
     }
 
     fn prepare_handler(&mut self, id: SlotId, _kind: EventKind) -> Option<f64> {
@@ -228,6 +255,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         &mut self,
         id: SlotId,
         kind: EventKind,
+        action: Option<exact_plan::ActionsId>,
+        result: Result<Vec<SlotsId>, exact_core_plan::ActionError>,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        self.finish_input_as(id, kind, kind, action, result, writes)
+    }
+
+    /// `_press` is `kind`, or a kind that lets no action open a picker.
+    fn finish_input_as(
+        &mut self,
+        id: SlotId,
+        kind: EventKind,
+        _press: EventKind,
         action: Option<exact_plan::ActionsId>,
         result: Result<Vec<SlotsId>, exact_core_plan::ActionError>,
         writes: &mut Vec<Write>,
@@ -269,7 +309,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.append_writes(&changed, writes);
         let windows = self.project_changes(&changed, offset_only);
         #[cfg(not(exact_core_no_std))]
-        self.collect_host_commands(Some((id, kind)));
+        self.collect_host_commands(Some((id, _press)));
         self.apply_changes(windows);
         #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
         if kind == EventKind::Press && self.view.dialogs.selected && !changed.is_empty() {

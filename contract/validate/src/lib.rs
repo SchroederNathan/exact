@@ -409,6 +409,42 @@ fn bin_code(op: BinOp) -> Option<u8> {
     })
 }
 
+// Stage 2 checks actions and derives. Only the app locale can turn a
+// shortcut there because these bodies have no enclosing element.
+fn shortcut_label(arena: &mut DagArena, plan: &Plan, chord: &str, target: &str) -> NodeId {
+    let label = |key: &str| DagNode::Str(exact_stdlib::shortcut::label(key, target));
+    let normal = arena.mk(label(chord.strip_prefix("Physical+").unwrap_or(chord)));
+    let (Some(slot), "ios" | "macos", Some(other)) = (
+        plan.locale,
+        target,
+        contract_lower::opposite_shortcut(chord),
+    ) else {
+        return normal;
+    };
+    let mut rtl: Vec<_> = plan
+        .locales
+        .iter()
+        .filter(|t| t.rtl)
+        .map(|t| plan.str(t.name))
+        .collect();
+    if rtl.is_empty() {
+        return normal;
+    }
+    rtl.sort_unstable();
+    let names = rtl
+        .into_iter()
+        .map(|name| arena.mk(DagNode::Str(name.into())))
+        .collect();
+    let list = arena.mk(DagNode::List(names));
+    let locale = arena.mk(DagNode::Slot(slot.0));
+    let turn = arena.mk(DagNode::StdlibCall(
+        Stdlib::Includes as u8,
+        vec![list, locale],
+    ));
+    let flipped = arena.mk(label(&other));
+    arena.mk_ternary(turn, flipped, normal)
+}
+
 fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<NodeId, String> {
     match expr {
         Expr::Number(n, _) => Ok(arena.mk(DagNode::Number(n.to_bits()))),
@@ -490,13 +526,16 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
             let f = Stdlib::from_name(name)
                 .filter(|_| !ctx.px.fns.contains(name.as_str()))
                 .ok_or_else(|| format!("call `{name}` outside Stage 2"))?;
-            if let (Stdlib::FormatShortcut, [Expr::Str(chord, _)], Platform::Target(target)) =
-                (f, args.as_slice(), ctx.px.platform)
-            {
-                let label = exact_stdlib::shortcut::label(chord, target);
-                return Ok(arena.mk(DagNode::Str(label)));
-            }
-            let mut vs = eval_ast_list(arena, ctx, args)?;
+            let mut vs =
+                if let (Stdlib::FormatShortcut, [Expr::Str(chord, _)]) = (f, args.as_slice()) {
+                    let key = chord.strip_prefix("Physical+").unwrap_or(chord);
+                    if let Platform::Target(target) = ctx.px.platform {
+                        return Ok(shortcut_label(arena, ctx.px.plan, chord, target));
+                    }
+                    vec![arena.mk(DagNode::Str(key.into()))]
+                } else {
+                    eval_ast_list(arena, ctx, args)?
+                };
             for &d in f.omitted(args.len()) {
                 vs.push(arena.mk(match d {
                     exact_plan::StdlibDefault::Number(n) => DagNode::Number(n.to_bits()),

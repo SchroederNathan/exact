@@ -1,10 +1,9 @@
 import { expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
-import { interceptPublication, openRoutedSample, serve } from './support.mjs';
+import { clockSample, interceptPublication, openRoutedSample, serve } from './support.mjs';
 
 const publication = process.env.EXACT_CALTRAIN_SITE;
-const sample = 'const $clockAt=c.now()-$clockOrigin;';
 
 function instrumentClock() {
   let now = 0, reads = 0, timer;
@@ -25,6 +24,7 @@ function instrumentClock() {
 
 for (const mode of ['release', 'development']) {
   test.skipIf(!publication)(`${mode} timer reads are bounded independently of retained rows`, async () => {
+    const sample = clockSample(mode);
     const browser = await suiteBrowser();
     try {
       for (const rows of [8, 64]) {

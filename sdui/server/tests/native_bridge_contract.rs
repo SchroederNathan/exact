@@ -89,6 +89,7 @@ fn check_android_jail_source(kt: &str) -> Result<(), String> {
         "403",
         "Content-Security-Policy",
         "default-src 'none'",
+        "img-src data:; ",
         "connect-src 'none'",
         "frame-src 'none'",
         "object-src 'none'",
@@ -113,9 +114,6 @@ fn check_android_jail_source(kt: &str) -> Result<(), String> {
                 "ExactSduiBridge.kt missing Tier 2b invariant {required:?}"
             ));
         }
-    }
-    if kt.contains("data:image/svg+xml") {
-        return Err("ExactSduiBridge.kt CSP must omit data:image/svg+xml".into());
     }
     Ok(())
 }
@@ -173,6 +171,7 @@ fn kotlin_bridge_and_rust_jni_are_in_1_to_1_symbol_parity() {
         .expect("ExactSduiBridge.kt <-> ExactSduiBridge.java");
     assert!(kt.contains("ERR_QUARANTINED: Int = -6"));
     assert!(java.contains("ERR_QUARANTINED = -6"));
+    assert!(java.contains("img-src data:;"));
     assert!(example.contains("exact_sdui_host::android_sdui_jni!()"));
     assert!(cargo_toml.contains("name = \"sdui_android\""));
     assert!(cargo_toml.contains("crate-type = [\"cdylib\"]"));
@@ -224,11 +223,10 @@ fn apple_and_android_tier_2b_artifact_jails_enforce_llp_1020() {
             "SduiBridge.swift missing Tier 2b invariant {required:?}"
         );
     }
-    assert!(
-        !swift.contains("data:image/svg+xml"),
-        "SduiBridge.swift CSP must omit data:image/svg+xml"
+    assert_eq!(
+        exact_sdui_server::demo::ARTIFACT_CSP,
+        exact_pkg_webview::artifact_jail::ARTIFACT_SANDBOX_CSP
     );
-
     let kt = fs::read_to_string(root.join("sdui/android/ExactSduiBridge.kt")).unwrap();
     check_android_jail_source(&kt).unwrap();
 }

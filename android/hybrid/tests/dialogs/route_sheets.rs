@@ -634,3 +634,18 @@ fn the_first_page_lets_the_sheet_reach_the_top_of_the_screen() {
     plain.press("home-filters");
     assert!(!plain.top().full_size);
 }
+
+#[test]
+fn a_route_sheet_tracks_zero_and_unset_radii_without_other_edits() {
+    let source = APP.replace(" ${asked}", "").replace(
+        "column navigationKey=",
+        "column border-radius=(asked == 1 ? none : 0) navigationKey=",
+    );
+    let mut app = App::open(&source, "/", false);
+    app.press("home-draft");
+    assert!(app.top().radius_written);
+    app.press("keep");
+    assert!(!app.top().radius_written);
+    app.press("keep");
+    assert!(app.top().radius_written);
+}

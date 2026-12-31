@@ -298,7 +298,7 @@ impl Live {
                 Shown::Picture(picture) => {
                     live.picture.replace(Some(picture));
                     match view.filter(|view| view.is_mapped()) {
-                        Some(view) => view.queue_draw(),
+                        Some(view) => view.redraw(),
                         None => live.inbox.painted(PERIOD),
                     }
                 }
@@ -474,7 +474,7 @@ impl WidgetImpl for ViewData {
             let weak = view.downgrade();
             let scaled = surface.connect_scale_notify(move |_| {
                 if let Some(view) = weak.upgrade() {
-                    view.queue_draw();
+                    view.redraw();
                 }
             });
             signals.push((surface.upcast(), scaled));
@@ -485,7 +485,7 @@ impl WidgetImpl for ViewData {
                 let Some(view) = weak.upgrade() else { return };
                 // It also does when the canvas only moves.
                 if view.imp().place() {
-                    view.queue_draw();
+                    view.redraw();
                 }
                 if view.imp().snapped.replace(false) {
                     let (interval, _) = clock.refresh_info(clock.frame_time());
@@ -532,13 +532,9 @@ impl WidgetImpl for ViewData {
     }
 
     fn snapshot(&self, frame: &gtk4::Snapshot) {
-        // The scale can change without a new layout.
-        self.resize();
-        self.place();
-        if let Some(picture) = self.live().and_then(|live| live.picture.borrow().clone()) {
-            let [x, y, w, h] = self.placed.get();
-            frame.append_texture(&picture, &graphene::Rect::new(x, y, w, h));
-            self.snapped.set(true);
+        // The stage of the uniform renderer shows it.
+        if !cfg!(feature = "uniform") {
+            self.obj().paint(frame);
         }
         self.parent_snapshot(frame);
     }
@@ -598,6 +594,25 @@ impl ViewData {
     }
 }
 impl View {
+    pub fn paint(&self, frame: &gtk4::Snapshot) {
+        let data = self.imp();
+        // The scale can change without a new layout.
+        data.resize();
+        data.place();
+        if let Some(picture) = data.live().and_then(|live| live.picture.borrow().clone()) {
+            let [x, y, w, h] = data.placed.get();
+            frame.append_texture(&picture, &graphene::Rect::new(x, y, w, h));
+            data.snapped.set(true);
+        }
+    }
+
+    /// Draws the view again, or the stage that shows it.
+    fn redraw(&self) {
+        self.queue_draw();
+        #[cfg(feature = "uniform")]
+        super::uniform::redraw(self);
+    }
+
     pub fn apply(&self, c: &Control) {
         let data = self.imp();
         data.size.set((c.rect.w, c.rect.h));

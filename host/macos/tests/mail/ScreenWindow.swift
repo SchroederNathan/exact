@@ -14,7 +14,24 @@ class ScreenWindow: NSWindow {
     }
     set { super.styleMask = newValue.subtracting(.fullScreen) }
   }
-  override func toggleFullScreen(_ sender: Any?) { toggles += 1 }
+  override func toggleFullScreen(_ sender: Any?) {
+    toggles += 1
+    if !full { enterSpace() }
+  }
+
+  func enterSpace(hover: Bool = true) {
+    let proposed: NSApplication.PresentationOptions = [
+      .fullScreen, .autoHideMenuBar, .autoHideDock, .disableCursorLocationAssistance,
+    ]
+    let options =
+      delegate?.window?(self, willUseFullScreenPresentationOptions: proposed) ?? proposed
+    let expected = hover ? proposed.union(.autoHideToolbar) : proposed
+    guard options == expected else {
+      fatalError(
+        "toolbar \(toolbar?.items.map(\.label) ?? []), options \(options), expected \(expected)")
+    }
+    NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: self)
+  }
 
   func finish(_ full: Bool) {
     self.full = full
@@ -44,8 +61,12 @@ extension ExactMacAppDelegate {
     }
     var asked = 0
     func press(_ name: String, toggles: Int) {
-      guard let node = find(name), host.performAccessiblePress(node) else {
-        fatalError("press \(name) refused")
+      if name == "toolbar" {
+        (window.toolbar!.items[0].view as! NSButton).performClick(nil)
+      } else {
+        guard let node = find(name), host.performAccessiblePress(node) else {
+          fatalError("press \(name) refused")
+        }
       }
       asked += 1
       // The page sets the opacity last, so the window has handled the full screen command.
@@ -57,6 +78,26 @@ extension ExactMacAppDelegate {
     func fact(_ value: String) { until(value) { text("fact") == value } }
 
     fact("window browser")
+    guard let bar = window.toolbar, bar.isVisible, bar.allowsUserCustomization,
+      bar.items.map(\.label) == ["Enter", "Toggle"]
+    else { fatalError("missing viewer commands") }
+    let toggle = bar.items[1].itemIdentifier
+    bar.removeItem(at: 1)
+    bar.insertItem(withItemIdentifier: toggle, at: 0)
+    bar.displayMode = .iconAndLabel
+    let arranged = bar.items
+    func checkToolbar(visible: Bool) {
+      precondition(window.toolbar === bar && bar.isVisible == visible)
+      precondition(bar.items.elementsEqual(arranged, by: ===) && bar.displayMode == .iconAndLabel)
+    }
+    let hiddenMenu: NSApplication.PresentationOptions = [.fullScreen, .hideDock, .hideMenuBar]
+    precondition(
+      window.delegate?.window?(window, willUseFullScreenPresentationOptions: hiddenMenu)
+        == hiddenMenu)
+    let dock: NSApplication.PresentationOptions = [.fullScreen, .hideDock]
+    precondition(
+      window.delegate?.window?(window, willUseFullScreenPresentationOptions: dock)
+        == dock.union([.autoHideMenuBar, .autoHideToolbar]))
     press("toggle", toggles: 1)
     guard text("fact") == "window browser" else { fatalError("the command changed the fact") }
     // During the animation the window has the style but not yet the screen.
@@ -68,14 +109,28 @@ extension ExactMacAppDelegate {
     window.finish(true)
     fact("full fullscreen")
     press("enter", toggles: 1)
-    press("toggle", toggles: 2)
+    checkToolbar(visible: true)
+    press("toolbar", toggles: 2)
+    // Simulate AppKit leaving the toolbar in its full-screen state during exit.
+    bar.isVisible = false
     window.finish(false)
+    checkToolbar(visible: true)
     fact("window browser")
     // The green button.
+    window.enterSpace()
     window.finish(true)
     fact("full fullscreen")
     window.finish(false)
     fact("window browser")
+    checkToolbar(visible: true)
+    bar.isVisible = false
+    window.enterSpace(hover: false)
+    window.finish(true)
+    checkToolbar(visible: false)
+    bar.isVisible = true
+    window.finish(false)
+    checkToolbar(visible: false)
+    bar.isVisible = true
     let refusals: [(Bool) -> Void] = [
       { window.hidden = $0 }, { window.minimized = $0 }, { window.fixed = $0 },
       { window.collectionBehavior = $0 ? .fullScreenNone : [] },

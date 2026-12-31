@@ -15,8 +15,8 @@ type Answer = Result<Value, String>;
 /// JSON syntax and recursion limits are serde_json's (`crate::parse`).
 pub fn from_json_text(text: &str, shape: &Shape) -> Result<Value, String> {
     let mut parser = Parser::new(text.as_bytes());
-    let value = Node(Some(shape), unique_records(shape, text.len()), None)
-        .decode(&mut parser)
+    let value = parser
+        .value(Node(Some(shape), None))
         .map_err(|e| e.to_string())?;
     parser.end().map_err(|e| e.to_string())?;
     value
@@ -55,11 +55,7 @@ pub fn reply_reusing(text: &str, shape: &Shape, rows: &RefCell<Rows>) -> Result<
     let bytes = text.as_bytes();
     let mut parser = Parser::new(bytes);
     let decoded = parser
-        .value(Envelope(
-            shape,
-            unique_records(shape, bytes.len()),
-            Some(rows),
-        ))
+        .value(Envelope(shape, Some(rows)))
         .and_then(|reply| parser.end().map(|()| reply));
     // Only an envelope with a value replaces what was kept: an answer's other envelopes
     // (a call begun, a fetch asked for) pass between its replies and keep nothing.
@@ -177,107 +173,18 @@ thread_local!(static COLLIDE: std::cell::Cell<bool> = const { std::cell::Cell::n
 impl json::Reply {
     pub(crate) fn decode(bytes: &[u8], shape: &Shape) -> Result<json::Reply, Error> {
         let mut parser = Parser::new(bytes);
-        let reply = parser.value(Envelope(shape, unique_records(shape, bytes.len()), None))?;
+        let reply = parser.value(Envelope(shape, None))?;
         parser.end()?;
         Ok(reply)
     }
 }
 
-// A shape is shared by every row in an answer. This optional preflight uses
-// at most one node/name comparison per input byte, capped at 4,096. Tiny answers
-// must not scan huge unused shapes. Exhaustion retains the tree decoder.
-fn unique_records(shape: &Shape, bytes: usize) -> bool {
-    struct Checked {
-        small: [usize; 16],
-        len: usize,
-        spill: Option<std::collections::HashSet<usize>>,
-    }
-    impl Checked {
-        fn contains(&self, ptr: usize) -> bool {
-            if let Some(set) = &self.spill {
-                set.contains(&ptr)
-            } else {
-                self.small[..self.len].contains(&ptr)
-            }
-        }
-        fn insert(&mut self, ptr: usize) {
-            if let Some(set) = &mut self.spill {
-                set.insert(ptr);
-            } else if self.len < self.small.len() {
-                self.small[self.len] = ptr;
-                self.len += 1;
-            } else {
-                let mut set = std::collections::HashSet::with_capacity(32);
-                set.extend(self.small);
-                set.insert(ptr);
-                self.spill = Some(set);
-            }
-        }
-    }
-    fn visit(shape: &Shape, depth: usize, work: &mut usize, checked: &mut Checked) -> bool {
-        if depth > crate::MAX_DEPTH || *work == 0 {
-            return false;
-        }
-        *work -= 1;
-        match shape.without_default() {
-            Shape::Record(fields) => {
-                if checked.contains(fields.as_ptr() as usize) {
-                    return true;
-                }
-                let unique = fields.iter().enumerate().all(|(i, (name, inner))| {
-                    let Some(remaining) = work.checked_sub(i) else {
-                        return false;
-                    };
-                    *work = remaining;
-                    !fields[..i].iter().any(|(other, _)| name == other)
-                        && visit(inner, depth + 1, work, checked)
-                });
-                if unique {
-                    checked.insert(fields.as_ptr() as usize);
-                }
-                unique
-            }
-            Shape::Option(inner) | Shape::List(inner) => visit(inner, depth + 1, work, checked),
-            _ => true,
-        }
-    }
-    let mut checked = Checked {
-        small: [0; 16],
-        len: 0,
-        spill: None,
-    };
-    visit(shape, 0, &mut bytes.min(4096), &mut checked)
-}
-
 // None validates and discards a subtree, including numeric overflow and depth.
-// The third field is the source's kept rows, when its reply reuses them.
+// The second field is the source's kept rows, when its reply reuses them.
 #[derive(Clone, Copy)]
-struct Node<'a>(Option<&'a Shape>, bool, Option<&'a RefCell<Rows>>);
+struct Node<'a>(Option<&'a Shape>, Option<&'a RefCell<Rows>>);
 
 impl Node<'_> {
-    /// Hand-built shapes may repeat a field name: those decode through the
-    /// value tree, as they always have; plan record fields are distinct.
-    fn needs_tree(&self) -> bool {
-        match self.inner() {
-            Some(Shape::Record(fields)) => {
-                !self.1
-                    && fields
-                        .iter()
-                        .enumerate()
-                        .any(|(i, (name, _))| fields[..i].iter().any(|(other, _)| name == other))
-            }
-            _ => false,
-        }
-    }
-
-    fn decode(self, parser: &mut Parser<'_>) -> Result<Answer, Error> {
-        if self.needs_tree() {
-            let tree = parser.value(Tree)?;
-            return Ok(from_lean(&tree, self.0.unwrap_or(&Shape::Unit)));
-        }
-        parser.value(self)
-    }
-
     fn nonnull(self, f: impl FnOnce(Node<'_>) -> Answer) -> Answer {
         let mut shape = self.0.map(Shape::without_default);
         let mut options = 0;
@@ -285,7 +192,7 @@ impl Node<'_> {
             shape = Some(inner.without_default());
             options += 1;
         }
-        let mut value = f(Node(shape, self.1, self.2))?;
+        let mut value = f(Node(shape, self.1))?;
         for _ in 0..options {
             value = Value::Option(Some(Rc::new(value)));
         }
@@ -352,44 +259,33 @@ impl Visit for Node<'_> {
         // An element of a record shape is looked up by its bytes; one decoded
         // is kept for the next reply, and decoded without the rows, so what it
         // holds isn't kept twice.
-        let node = Node(inner, self.1, None);
-        let rows = match (self.2, inner) {
-            (Some(rows), Some(shape @ Shape::Record(_))) if !node.needs_tree() => {
-                Some((rows, shape))
-            }
-            _ => None,
-        };
-        loop {
-            let item = if let Some((rows, shape)) = rows {
-                let Some(start) = items.next_start()? else {
-                    break;
-                };
-                let hit = rows.borrow_mut().get(shape, items.rest(start));
-                match hit {
-                    Some((value, len)) => {
-                        items.skip_to(start + len);
-                        Ok(value)
-                    }
-                    None => {
-                        let item = items.visit_at(start, node)?;
-                        if let Ok(value) = &item {
-                            let end = items.at();
-                            rows.borrow_mut()
-                                .keep(shape, &items.rest(start)[..end - start], value);
+        let node = Node(inner, None);
+        while let Some(start) = items.next_start()? {
+            let item = match (self.1, inner) {
+                (Some(rows), Some(shape @ Shape::Record(fields)))
+                    if fields.name_order().is_some() =>
+                {
+                    let hit = rows.borrow_mut().get(shape, items.rest(start));
+                    match hit {
+                        Some((value, len)) => {
+                            items.skip_to(start + len);
+                            Ok(value)
                         }
-                        item
+                        None => {
+                            let item = items.visit_at(start, node)?;
+                            if let Ok(value) = &item {
+                                let end = items.at();
+                                rows.borrow_mut().keep(
+                                    shape,
+                                    &items.rest(start)[..end - start],
+                                    value,
+                                );
+                            }
+                            item
+                        }
                     }
                 }
-            } else if node.needs_tree() {
-                match items.next(Tree)? {
-                    Some(tree) => from_lean(&tree, node.0.unwrap_or(&Shape::Unit)),
-                    None => break,
-                }
-            } else {
-                match items.next(node)? {
-                    Some(item) => item,
-                    None => break,
-                }
+                _ => items.visit_at(start, node)?,
             };
             if inner.is_some() && error.is_none() {
                 match item {
@@ -408,9 +304,19 @@ impl Visit for Node<'_> {
         }))
     }
     fn object(self, members: &mut Members<'_, '_>) -> Result<Answer, Error> {
-        let fields = match self.inner() {
-            Some(Shape::Record(fields)) => &fields[..],
-            _ => &[],
+        let (fields, order) = match self.inner() {
+            Some(Shape::Record(fields)) => {
+                // Only an object needs the names. A hand-built shape can repeat a
+                // name, in which case the value tree supplies both fields.
+                let Some(order) = fields.name_order() else {
+                    return Ok(from_lean(
+                        &Tree.object(members)?,
+                        self.0.unwrap_or(&Shape::Unit),
+                    ));
+                };
+                (&fields[..], order)
+            }
+            _ => (&[][..], &[][..]),
         };
         let mut stack_slots: [Option<Answer>; 16] = [const { None }; 16];
         let mut heap_slots: Vec<Option<Answer>> = Vec::new();
@@ -425,18 +331,23 @@ impl Visit for Node<'_> {
         while let Some(key) = members.key()? {
             let found = if fields.get(cursor).is_some_and(|(name, _)| name == key) {
                 Some(cursor)
-            } else {
+            } else if order.is_empty() {
                 fields.iter().position(|(name, _)| name == key)
+            } else {
+                order
+                    .binary_search_by(|&i| fields[i].0.as_str().cmp(key))
+                    .ok()
+                    .map(|k| order[k])
             };
             match found {
                 Some(i) => {
                     cursor = i + 1;
-                    let node = Node(Some(&fields[i].1), self.1, self.2);
-                    slots[i] = Some(node_value(members, node)?);
+                    let node = Node(Some(&fields[i].1), self.1);
+                    slots[i] = Some(members.value(node)?);
                 }
                 None => {
                     let name = key.to_owned();
-                    let _ = node_value(members, Node(None, self.1, None))?;
+                    let _ = members.value(Node(None, None))?;
                     if extra.as_ref().is_none_or(|old| name < *old) {
                         extra = Some(name);
                     }
@@ -463,17 +374,7 @@ impl Visit for Node<'_> {
     }
 }
 
-/// A member's value through `Node::decode`'s rules (the tree fallback for
-/// repeated field names applies to members as it does at the top).
-fn node_value(members: &mut Members<'_, '_>, node: Node<'_>) -> Result<Answer, Error> {
-    if node.needs_tree() {
-        let tree = members.value(Tree)?;
-        return Ok(from_lean(&tree, node.0.unwrap_or(&Shape::Unit)));
-    }
-    members.value(node)
-}
-
-struct Envelope<'a>(&'a Shape, bool, Option<&'a RefCell<Rows>>);
+struct Envelope<'a>(&'a Shape, Option<&'a RefCell<Rows>>);
 
 impl Envelope<'_> {
     fn other(self, fields: Json) -> json::Reply {
@@ -510,7 +411,7 @@ impl Visit for Envelope<'_> {
         let mut value = None;
         while let Some(key) = members.key()? {
             if key == "value" {
-                value = Some(node_value(members, Node(Some(self.0), self.1, self.2))?);
+                value = Some(members.value(Node(Some(self.0), self.1))?);
             } else {
                 let key = std::sync::Arc::new(key.to_owned());
                 let v = members.value(Tree)?;

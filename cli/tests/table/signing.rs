@@ -46,5 +46,33 @@ pub fn offline_signing() -> [String; 2] {
     );
     assert_eq!(replay.findings[0].id, "sign.refused");
     assert!(!dir.0.join("next/update.json").exists());
+    invoke("keys config.json --out static --signed-head");
+    assert!(!dir.0.join("static/release/timestamp.pk8").exists());
+    invoke(&command.replace("private/", "static/"));
+    let bytes = std::fs::read(dir.0.join("next/update.json")).unwrap();
+    let update: exact_delivery::host::SignedUpdateMetadata =
+        serde_json::from_slice(&bytes).unwrap();
+    assert!(update.timestamp.is_none());
+    let (_, head) = exact_trust::parse_targets(update.targets.as_bytes()).unwrap();
+    assert_eq!(
+        head.expires_at - head.issued_at,
+        exact_trust::DEFAULT_SIGNED_HEAD_MAX_AGE
+    );
+    let mut host = exact_delivery::host::HostSession::launch_bootstrap_assets_json(
+        &std::fs::read(dir.0.join("static/delivery.json")).unwrap(),
+        dir.0.join("store"),
+        dir.0.clone(),
+        b"{}",
+        exact_delivery::PriorTermination::Unknown,
+    )
+    .unwrap();
+    assert_eq!(
+        host.stage_metadata_json(&bytes, head.issued_at + 2 * 86_400)
+            .unwrap()
+            .0
+            .sequence,
+        1
+    );
+    assert!(host.stage_metadata_json(&bytes, head.expires_at).is_err());
     [keys, sign]
 }

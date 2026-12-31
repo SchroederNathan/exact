@@ -225,9 +225,6 @@ impl Plan<'_> {
         self.regions.iter().enumerate().any(|(id, region)| {
             crate::viewport_list::nested_each(self, id)
                 && crate::regions::included(self, region.parent, region.arm)
-                && self
-                    .arm_path(region.arm)
-                    .all(|(arm, _)| !crate::bindings::dead_length_arms(self).contains(&arm))
         })
     }
 

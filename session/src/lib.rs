@@ -55,6 +55,10 @@ mod handles;
 mod hosts;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod libraries;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod libraries_net;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod libraries_services;
 mod observed;
 mod origin;
 #[cfg(test)]
@@ -205,6 +209,45 @@ pub trait Carries: Engine {
     }
     /// Read the app's data source again, after it woke. Whether any resource asked.
     fn reread(&mut self) -> bool;
+    /// Refresh specific named app sources, or all app sources when `sources` is empty.
+    fn refresh_sources(&mut self, _sources: &[&str]) -> bool {
+        self.reread()
+    }
+    /// Opens a compiled-code stream (`latest-value` or `every-value` / lossless).
+    fn open_compiled_stream(&mut self, _cap: &Self::Capability, _lossless: bool) -> Verdict {
+        Verdict::AppRefused
+    }
+    /// Publishes one plan-encoded compiled stream sample.
+    fn publish_compiled_stream_value(
+        &mut self,
+        _cap: &Self::Capability,
+        _sequence: u64,
+        _bytes: &[u8],
+    ) -> Verdict {
+        Verdict::AppRefused
+    }
+    /// Publishes one IBSL v1 table sample without copying.
+    fn publish_compiled_stream_table(
+        &mut self,
+        _cap: &Self::Capability,
+        _sequence: u64,
+        _table: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        Verdict::AppRefused
+    }
+    /// Publishes one raw `Bytes` sample without copying.
+    fn publish_compiled_stream_bytes(
+        &mut self,
+        _cap: &Self::Capability,
+        _sequence: u64,
+        _bytes: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        Verdict::AppRefused
+    }
+    /// Finishes an open compiled stream cleanly.
+    fn finish_compiled_stream(&mut self, _cap: &Self::Capability) -> Verdict {
+        Verdict::AppRefused
+    }
     /// Read `persist` state from `store` at the first open, as a relaunched app does.
     fn keep_settings(&mut self, _store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {}
     /// Ask again who is signed in. Whether any resource asked.
@@ -329,6 +372,49 @@ impl Carries for CoreEngine {
 
     fn reread(&mut self) -> bool {
         self.refresh_app_sources()
+    }
+
+    fn refresh_sources(&mut self, sources: &[&str]) -> bool {
+        if sources.is_empty() {
+            self.refresh_app_sources()
+        } else {
+            self.refresh_terminal_sources(sources).unwrap_or(false)
+        }
+    }
+
+    fn open_compiled_stream(&mut self, cap: &Self::Capability, lossless: bool) -> Verdict {
+        CoreEngine::open_stream_read(self, cap, lossless)
+    }
+
+    fn publish_compiled_stream_value(
+        &mut self,
+        cap: &Self::Capability,
+        sequence: u64,
+        bytes: &[u8],
+    ) -> Verdict {
+        CoreEngine::publish_stream_value_bytes(self, cap, sequence, bytes)
+    }
+
+    fn publish_compiled_stream_table(
+        &mut self,
+        cap: &Self::Capability,
+        sequence: u64,
+        table: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        CoreEngine::publish_stream_table(self, cap, sequence, table)
+    }
+
+    fn publish_compiled_stream_bytes(
+        &mut self,
+        cap: &Self::Capability,
+        sequence: u64,
+        bytes: &exact_engine_api::SharedBytes,
+    ) -> Verdict {
+        CoreEngine::publish_stream_bytes(self, cap, sequence, bytes)
+    }
+
+    fn finish_compiled_stream(&mut self, cap: &Self::Capability) -> Verdict {
+        CoreEngine::finish_actor_read(self, cap)
     }
 
     fn test_viewport(&mut self, sample: ViewportSample) -> Verdict {
@@ -648,6 +734,8 @@ trait SessionEngine {
     fn holds(&mut self, until: &api::Until) -> Result<String, String>;
     fn wake(&mut self, msg: Msg);
     fn settle(&mut self, faults: Option<&test_faults::Faults>) -> bool;
+    /// When `settle` can answer differently without a message.
+    fn next_quiet(&self) -> Option<Instant>;
     fn close_board(&mut self);
     fn end(&mut self) -> api::Ended;
 }
@@ -746,6 +834,9 @@ impl<E: Carries + Resolved + Provenance> SessionEngine for Local<E> {
                 .carried
                 .as_ref()
                 .is_some_and(carried::Carried::library_busy)
+    }
+    fn next_quiet(&self) -> Option<Instant> {
+        self.carried.as_ref().and_then(carried::Carried::next_quiet)
     }
     fn close_board(&mut self) {
         drop(self.state.board.take());

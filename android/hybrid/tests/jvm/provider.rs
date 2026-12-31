@@ -172,3 +172,30 @@ fn kv_storage_keeps_drafts_in_the_session_and_preferences_in_app_files() {
 fn recognition_keeps_the_last_words_of_one_foreground_take() {
     run("speech", "Recognition");
 }
+
+#[test]
+#[ignore = "compiles the installed face tracker against a controllable front camera"]
+fn face_tracking_follows_the_camera_and_activity() {
+    let root = repo_root();
+    let hybrid = root.join("android/hybrid");
+    let stage = TempDir(std::env::temp_dir().join(format!("exact-face-{}", std::process::id())));
+    fs::create_dir(&stage.0).unwrap();
+    let provider = root.join("modules/schema/src/local/install/face-tracking/Provider.kt");
+    let source = fs::read_to_string(provider).unwrap();
+    let installed = stage.0.join("Provider.kt");
+    // Connect the renderer at the same point as the guide.
+    fs::write(
+        &installed,
+        source.replace(
+            "// Copy values into the renderer here. A null sample resets the avatar.",
+            "activity.samples.add(values?.get(24))",
+        ),
+    )
+    .unwrap();
+    let mut sources = vec![
+        installed,
+        hybrid.join("app/src/main/java/exact/android/nativeviews/ExactNativeApi.kt"),
+    ];
+    collect_files(&hybrid.join("tests/jvm/face"), "kt", None, &mut sources);
+    check("FaceTest", "exact.local.face_tracking", &sources);
+}

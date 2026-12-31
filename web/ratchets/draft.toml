@@ -13,7 +13,11 @@
 # document and script +303 raw, +102 / +97 Brotli.
 # An edit after no composition reads the field's value once less: document and script +16 raw,
 # +3 / +13 Brotli.
-raw = 9057
-brotli = 2868
-script = 7974
-script_brotli = 2567
+# New text that extends the letter before the caret keeps the caret behind it: document and script
+# +84 raw, +15 / +20 Brotli.
+# A pen that taps with its side button held keeps the button it pressed: document and script +23 raw,
+# +28 / +17 Brotli.
+raw = 9164
+brotli = 2921
+script = 8081
+script_brotli = 2620

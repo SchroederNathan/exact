@@ -2,13 +2,22 @@
 
 use super::bytes::SmallStack;
 use super::{
-    ActionsId, ArmsId, ComponentDefFramesRow, ComponentDefsId, ComponentUseFramesRow,
-    ComponentUsesId, ComponentUsesRow, NodesId, NodesRow, Plan, PlanError, RegionsId,
-    MAX_SITE_DEPTH,
+    ActionsId, ArmsId, ComponentDefFramesRow, ComponentDefsId, ComponentSlotsRow,
+    ComponentUseFramesRow, ComponentUsesId, ComponentUsesRow, NodesId, NodesRow, Plan, PlanError,
+    RegionsId, MAX_SITE_DEPTH,
 };
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{vec, vec::Vec};
 use exact_sort::SmallSort;
+
+/// What an arm without a place of its own belongs to.
+#[derive(Clone, Copy)]
+enum Carrier<'p> {
+    /// A body, and the call that places it.
+    Body(&'p ComponentUsesRow),
+    /// The `children` of a call, and the slot that places them.
+    Fill(&'p ComponentUsesRow, &'p ComponentSlotsRow),
+}
 
 const EMPTY_REGION: u32 = u32::MAX;
 const POINTER_REQUIRED: u32 = 13;
@@ -94,7 +103,8 @@ impl Plan {
 
     /// Resolve declaration parents for a batch of nodes in this validated plan.
     /// Definitions can share an arm. Use the first definition even when it has
-    /// no calls, and the first call to that definition in plan order.
+    /// no calls, and the first call to that definition in plan order. The nodes
+    /// that fill a call's slot are inside the element around the first slot of its body.
     pub fn layout_parents(&self) -> impl Fn(&NodesRow) -> Option<NodesId> + '_ {
         let mut by_arm = Vec::new();
         if !self.component_defs.is_empty() && !self.component_uses.is_empty() {
@@ -104,7 +114,20 @@ impl Plan {
             }
             by_arm.resize(self.arms.len(), None);
             for (def, caller) in self.component_defs.iter().zip(first).rev() {
-                by_arm[def.arm.0 as usize] = caller;
+                by_arm[def.arm.0 as usize] = caller.map(Carrier::Body);
+            }
+            if !self.component_slots.is_empty() {
+                let mut slots = vec![None; self.component_defs.len()];
+                for slot in self.component_slots.iter().rev() {
+                    slots[slot.def.0 as usize] = Some(slot);
+                }
+                for frame in &self.component_use_frames {
+                    let call = self.component_use(frame.use_id);
+                    let slot = slots[call.def.0 as usize];
+                    if let Some((fill, slot)) = frame.slot_arm.zip(slot) {
+                        by_arm[fill.0 as usize] = Some(Carrier::Fill(call, slot));
+                    }
+                }
             }
         }
         move |node| self.declaration_parent(node, |id| by_arm.get(id.0 as usize).copied().flatten())
@@ -124,30 +147,52 @@ impl Plan {
     /// Resolve a single declaration without allocating a batch index.
     pub fn layout_parent(&self, node: &NodesRow) -> Option<NodesId> {
         self.declaration_parent(node, |id| {
-            let def = self.component_defs.iter().position(|d| d.arm == id)?;
-            self.component_uses.iter().find(|u| u.def.0 as usize == def)
+            let mut frames = self.component_use_frames.iter();
+            let fill = frames.rfind(|f| f.slot_arm == Some(id)).and_then(|f| {
+                let call = self.component_use(f.use_id);
+                let slot = self.component_slots.iter().find(|s| s.def == call.def)?;
+                Some(Carrier::Fill(call, slot))
+            });
+            fill.or_else(|| {
+                let def = self.component_defs.iter().position(|d| d.arm == id)?;
+                let mut calls = self.component_uses.iter();
+                let call = calls.find(|u| u.def.0 as usize == def)?;
+                Some(Carrier::Body(call))
+            })
         })
     }
 
     fn declaration_parent<'p>(
         &'p self,
         node: &NodesRow,
-        caller: impl Fn(ArmsId) -> Option<&'p ComponentUsesRow>,
+        carrier: impl Fn(ArmsId) -> Option<Carrier<'p>>,
     ) -> Option<NodesId> {
         let (mut parent, mut arm) = (node.parent, node.arm);
-        while parent.is_none() {
+        // The calls whose bodies the walk entered through their slots.
+        let mut entered: Vec<&ComponentUsesRow> = Vec::new();
+        for _ in 0..=MAX_SITE_DEPTH {
+            if parent.is_some() {
+                return parent;
+            }
             let id = arm?;
             let region = self.region(self.arm(id).region);
             // Validation requires both body and fill carriers to be roots.
-            // Only a body can continue into a caller.
-            (parent, arm) = if region.parent.is_none() && region.arm.is_none() {
-                let site = caller(id)?;
-                (site.parent, site.arm)
-            } else {
+            (parent, arm) = if region.parent.is_some() || region.arm.is_some() {
                 (region.parent, region.arm)
+            } else if let Some(call) = entered.pop_if(|call| self.component_def(call.def).arm == id)
+            {
+                (call.parent, call.arm)
+            } else {
+                match carrier(id)? {
+                    Carrier::Body(call) => (call.parent, call.arm),
+                    Carrier::Fill(call, slot) => {
+                        entered.push(call);
+                        (slot.parent, slot.arm)
+                    }
+                }
             };
         }
-        parent
+        None
     }
 
     /// If `action` is an action-prop placeholder of a framed component def, return `(def, index)`.
@@ -219,6 +264,28 @@ impl Plan {
             .map_or(self.timers.len(), |row| row.timers.start as usize)
     }
 
+    /// A list supplies both arguments at activation, including its hidden arm.
+    pub fn is_list_press(&self, handler: &super::HandlersRow) -> bool {
+        handler.event == super::EventKind::Press
+            && handler.args.len == 0
+            && self
+                .action(handler.action)
+                .params
+                .iter()
+                .last()
+                .is_some_and(|i| self.str(self.param(i).name) == "@list")
+    }
+
+    /// UIKit needs the modifier flags even when no action reads a MouseEvent.
+    pub fn needs_press_detail(&self) -> bool {
+        self.reads_mouse_record() || self.has_list_primary()
+    }
+
+    /// Whether the release archive needs activation of a list selection.
+    pub fn has_list_primary(&self) -> bool {
+        self.handlers.iter().any(|h| self.is_list_press(h))
+    }
+
     /// Whether a press handler accepts the optional mouse record.
     pub fn takes_mouse_record(&self) -> bool {
         self.takes_event_record(super::EventKind::Press, 0)
@@ -268,6 +335,13 @@ impl Plan {
             && self.takes_record(core::iter::once(handler), 0, |id| {
                 self.reads_field(id, |field| field == 1)
             })
+    }
+
+    /// Whether the handler reads the last InputEvent field or forwards the record.
+    pub fn reads_selection_affinity(&self, handler: &super::HandlersRow) -> bool {
+        self.takes_record(core::iter::once(handler), 0, |id| {
+            self.reads_field(id, |field| field == 9)
+        })
     }
 
     /// Whether an `input` handler uses `isComposing` or forwards the whole record.
@@ -398,10 +472,11 @@ impl Plan {
     /// Whether one of these handlers supplies a trailing record to a selected action.
     pub fn takes_record<'a>(
         &self,
-        mut handlers: impl Iterator<Item = &'a super::HandlersRow>,
+        handlers: impl Iterator<Item = &'a super::HandlersRow>,
         scalars: u32,
         selected: impl Fn(super::ActionsId) -> bool,
     ) -> bool {
+        let mut handlers = handlers.filter(|h| !self.is_list_press(h));
         let takes = |action, bound| self.action(action).params.len > bound && selected(action);
         let mut min_prop = u32::MAX;
         let mut max_prop = 0u32;

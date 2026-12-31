@@ -465,3 +465,24 @@ fn plan_setting_is_read_as_data_beside_cargo_warnings() {
 }
 
 const PROBE_TABLE: &str = "[env]\nEXACT_ANDROID_PLAN_PROBE = { value = 'local' }\n";
+
+#[test]
+fn every_homebrew_jdk_is_a_candidate_with_the_oldest_first() {
+    let opt = tempfile::tempdir().unwrap();
+    for keg in [
+        "openjdk",
+        "openjdk@21",
+        "openjdk@8",
+        "openjdk@17",
+        "openjph",
+        "opencv",
+    ] {
+        std::fs::create_dir(opt.path().join(keg)).unwrap();
+    }
+    let home = "libexec/openjdk.jdk/Contents/Home";
+    assert_eq!(
+        crate::sdk::homebrew(opt.path()),
+        ["openjdk@8", "openjdk@17", "openjdk@21", "openjdk"]
+            .map(|keg| opt.path().join(keg).join(home))
+    );
+}

@@ -7,7 +7,7 @@ pub use live::Selection;
 
 pub const MAC_STANDALONE: &str = "Live queries from rust.module.package need a standalone macOS build. Run `exact build macos` from source without a host pack.";
 
-pub const IOS_STANDALONE: &str = "Live queries from rust.module.package need a standalone iOS build with the direct profile. Build from source without a host pack. Add `--release` for an unsigned release.";
+pub const IOS_STANDALONE: &str = "Live queries from rust.module.package need a standalone iOS build. Build from source without a host pack (or supply `--store-input` for `--profile app-store`).";
 
 /// The crate that answers live queries. One in `rust/` has fixed answers instead.
 /// A drawing-only crate (`export_draw!` without `export!`) beside compiled app code draws its
@@ -186,7 +186,7 @@ mod tests {
             "exact_logic_abi::export!(keeps_data::Account, keeps_data::Account);",
         );
         file("data/Cargo.toml", "[package]\nname = \"keeps-data\"\n[dependencies]\nexact-data-seam = { path = \"../../sdk/data/seam\" }\n");
-        let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+        let _plan = contract::compile_path(&app.join("app.contract")).unwrap();
         let select = |grants: &str| {
             file(
                 "data/src/lib.rs",
@@ -215,5 +215,62 @@ mod tests {
         assert_eq!(linked(&plain), [(carrier, &[][..])]);
         let refusal = select("GRANTS").unwrap_err();
         assert!(refusal.contains("one string"), "{refusal}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rust_queries_report_a_failed_worker_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("main.swift");
+        std::fs::write(
+            &stub,
+            r#"
+import Foundation
+class ScreenController {}
+@MainActor class SessionView: NSObject {
+  var session: Int? = 1
+  var refusals = 0
+  func take() { _ = pumpQueries(self) }
+  func refuse(_ message: String) { refusals += 1 }
+}
+protocol AppWorkerOwner {}
+class AppWorker {
+  class Wake {}
+  let wake = Wake()
+  let raw = 0
+  @MainActor init?(owner: SessionView, plan: UnsafeBufferPointer<UInt8>, ibc: Data) {
+    if owner.session == 1 { return nil }
+  }
+  @MainActor func scheduleStreamFrame(_ flush: @escaping @MainActor () -> Bool) {}
+}
+func exact_mac_calls_pump(_ worker: Int, _ session: Int) -> Bool { false }
+func pumpLibraryStreamFrame(_ worker: Int, _ session: Int) -> Bool { true }
+func hasPendingLibraryLatestStream(_ worker: Int) -> Bool { false }
+for session in [1, 2] {
+  let view = SessionView()
+  view.session = session
+  installIbexCarrier(ScreenController(), view)
+  view.take()
+  view.take()
+  closeIbexCarrierHost(view)
+  view.take()
+  print(view.refusals)
+}
+"#,
+        )
+        .unwrap();
+        let bin = dir.path().join("probe");
+        assert!(std::process::Command::new("xcrun")
+            .args(["swiftc", "-swift-version", "6"])
+            .arg(crate::root().join("apple/queries/Queries.swift"))
+            .arg(stub)
+            .arg("-o")
+            .arg(&bin)
+            .status()
+            .unwrap()
+            .success());
+        let result = std::process::Command::new(bin).output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"1\n1\n");
     }
 }

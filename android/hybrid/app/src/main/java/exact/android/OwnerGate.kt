@@ -50,8 +50,9 @@ internal open class OwnerGate(threadName: String) : Executor {
     }
 
     /**
-     * Move to the fast cores for the turns a touch or key is about to ask for. The scheduler may
-     * wake a thread that has slept on a slow core, where a turn takes about three times as long.
+     * Move to the fast cores for the turns that a start, a touch or a key is about to ask for. The
+     * scheduler may wake a thread that is new or has slept on a slow core, where a turn takes about
+     * three times as long.
      */
     fun wake() = runOnCores(fast = true)
 
@@ -115,7 +116,7 @@ internal open class OwnerGate(threadName: String) : Executor {
 
 private const val ALL_CORES = -1L
 
-/** How long the owner stays on the fast cores after the last touch or key. A fling ends sooner. */
+/** How long the owner stays on the fast cores after a start or the last touch or key. A fling ends sooner. */
 internal const val AWAKE_MS = 3_000L
 
 /** Each core's relative speed, or 0 for a core that is off or whose speed the kernel does not say. */

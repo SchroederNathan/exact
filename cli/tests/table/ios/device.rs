@@ -172,3 +172,64 @@ fn a_photo_is_found_by_its_time_on_phones() {
         assert!(refusal.is_some(), "{host}: {:?}", out.findings);
     }
 }
+
+#[test]
+fn age_range_checks_are_reads_and_only_a_press_can_request_sharing() {
+    let entry = include_str!("../../../../modules/packages/age-range/tests/search/app.contract");
+    let manifest = include_str!("../../../../modules/packages/age-range/tests/search/app.json");
+    let tests =
+        include_bytes!("../../../../modules/packages/age-range/tests/search/app.test.contract");
+    let files = [
+        ("app.json", manifest.as_bytes()),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in ["exact check ios", "exact test"] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    for host in ["macos", "android", "web", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        assert!(
+            out.findings.iter().any(|f| {
+                (f.id == "contract-module-target-unsupported"
+                    || f.message.contains("[contract-module-target-unsupported]"))
+                    && f.message.contains("@exact/age-range")
+                    && f.message.contains("iOS")
+            }),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+    let missing = manifest.replace("\"device.age-range\"", "");
+    let (out, _) = run(
+        "exact check ios",
+        &[("app.json", missing.as_bytes()), files[1]],
+    );
+    assert!(
+        out.findings
+            .iter()
+            .any(|f| f.message.contains("device.age-range")),
+        "{:?}",
+        out.findings
+    );
+    let too_many = entry.replace("[13, 16, 18]", "[13, 16, 18, 21]");
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", too_many.as_bytes())],
+    );
+    assert!(finding(&out, "[contract-module-bound]").is_some());
+    let read = entry.replace(
+        "= isEligibleForAgeFeatures()",
+        "= requestAgeRange(ageGates=[18])",
+    );
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", read.as_bytes())],
+    );
+    assert!(
+        finding(&out, "[contract-module-kind]").is_some(),
+        "{:?}",
+        out.findings
+    );
+}

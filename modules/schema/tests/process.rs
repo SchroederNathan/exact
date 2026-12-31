@@ -1,19 +1,20 @@
 //! The module of `exact module install process`, beside a double of the interface that its build
 //! generates. `exact-linux` builds and loads the real one.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use implementation::Provider;
+#[cfg(unix)]
 use std::{
-    collections::VecDeque,
-    env, fs,
-    os::unix::fs::PermissionsExt,
+    collections::VecDeque, fs, os::unix::fs::PermissionsExt, process::Command, thread,
+    time::Instant,
+};
+use std::{
+    env,
     path::Path,
-    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[path = "../src/local/install/process/lib.rs"]
@@ -81,6 +82,7 @@ mod api {
         pub args: Vec<String>,
         pub cwd: Option<String>,
         pub env: Option<String>,
+        pub timeout_ms: Option<f64>,
     }
 
     pub struct StartArgs {
@@ -88,6 +90,7 @@ mod api {
         pub args: Vec<String>,
         pub cwd: Option<String>,
         pub env: Option<String>,
+        pub timeout_ms: Option<f64>,
         pub input: Option<String>,
     }
 
@@ -161,7 +164,11 @@ fn asks(command: &str, args: &[&str], env: Option<&str>) -> RunArgs {
     RunArgs {
         command: command.into(),
         args: args.iter().map(|arg| arg.to_string()).collect(),
+        #[cfg(unix)]
         cwd: Some("/tmp".into()),
+        #[cfg(windows)]
+        cwd: Some(env::temp_dir().to_string_lossy().into_owned()),
+        timeout_ms: None,
         env: env.map(str::to_owned),
     }
 }
@@ -215,7 +222,7 @@ fn run(provider: &mut Provider, args: RunArgs) -> Result<api::ProcessResult, Str
 
 fn write(provider: &mut Provider, text: &str) -> Call {
     let args = WriteInputArgs {
-        command: "sh".into(),
+        command: SHELL.into(),
         input: "lines".into(),
         text: text.into(),
     };
@@ -224,13 +231,14 @@ fn write(provider: &mut Provider, text: &str) -> Call {
 
 fn close(provider: &mut Provider) -> Call {
     let args = CloseInputArgs {
-        command: "sh".into(),
+        command: SHELL.into(),
         input: "lines".into(),
     };
     Call::new(|context| provider.close_input(context, args))
 }
 
 /// Polls, because neither a process nor a file that a script writes tells this one.
+#[cfg(unix)]
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + LIMIT;
     while !done() {
@@ -282,6 +290,7 @@ impl Drop for Output {
 }
 
 impl Page {
+    #[cfg(unix)]
     fn open(provider: &mut Provider, args: RunArgs) -> Self {
         Self::start(provider, args, None).unwrap()
     }
@@ -294,6 +303,7 @@ impl Page {
             args: args.args,
             cwd: args.cwd,
             env: args.env,
+            timeout_ms: args.timeout_ms,
             input: input.map(str::to_owned),
         };
         let call = Call::new(|context| provider.start(context, args, sender));
@@ -312,11 +322,98 @@ impl Page {
         (output, text)
     }
 
+    #[cfg(unix)]
     fn rest(self) -> VecDeque<Text> {
         std::iter::from_fn(|| self.line()).collect()
     }
 }
 
+#[cfg(unix)]
+const SHELL: &str = "sh";
+#[cfg(windows)]
+const SHELL: &str = "powershell";
+
+#[test]
+fn a_time_limit_ends_a_silent_command() {
+    let mut provider = Provider::default();
+    #[cfg(unix)]
+    let mut args = asks(SHELL, &["-c", "sleep 60"], None);
+    #[cfg(windows)]
+    let mut args = asks(
+        SHELL,
+        &["-NoProfile", "-Command", "Start-Sleep 60"],
+        Some("login"),
+    );
+    args.timeout_ms = Some(100.);
+    assert!(run(&mut provider, args).unwrap_err().contains("Timeout"));
+}
+
+#[cfg(windows)]
+#[test]
+fn cancelling_a_windows_write_frees_its_turn() {
+    let mut provider = Provider::default();
+    let args = asks(
+        SHELL,
+        &[
+            "-NoProfile",
+            "-Command",
+            "Write-Output $PID; Start-Sleep 60",
+        ],
+        Some("login"),
+    );
+    let page = Page::start(&mut provider, args, Some("lines")).unwrap();
+    let id = page.next().1.parse::<u32>().unwrap();
+    let call = write(&mut provider, &"x".repeat(MUCH));
+    assert!(call.deferred);
+    call.cancelled.store(true, Ordering::Release);
+    assert!(call.answer().unwrap_err().contains("cancelled"));
+    close(&mut provider).answer().unwrap();
+    page.0.close();
+    assert_stopped(&mut provider, id);
+}
+
+#[cfg(windows)]
+fn assert_stopped(provider: &mut Provider, id: u32) {
+    let check = format!("$p = Get-Process -Id {id} -ErrorAction SilentlyContinue; if ($p -and !$p.WaitForExit(10000)) {{ exit 1 }}; exit 0");
+    let args = asks(SHELL, &["-NoProfile", "-Command", &check], Some("login"));
+    assert_eq!(run(provider, args).unwrap().code, 0.);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_runs_without_a_console_and_closes_the_tree() {
+    let mut provider = Provider::default();
+    let shell = |script: &str| asks(SHELL, &["-NoProfile", "-Command", script], Some("login"));
+    let result = run(
+        &mut provider,
+        shell("[Console]::Error.Write('err'); Write-Output $pwd.Path; exit 7"),
+    )
+    .unwrap();
+    assert_eq!(result.code, 7.);
+    assert_eq!(result.stderr, "err");
+    assert_eq!(Path::new(result.stdout.trim()), env::temp_dir());
+    assert_eq!(result.env, "login");
+    let args = shell(
+        r#"
+Add-Type -Name Native -Namespace Test -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'
+[Test.Native]::GetConsoleWindow().ToInt64()
+[Console]::ReadLine()
+$p = Start-Process powershell -ArgumentList '-NoProfile -Command Start-Sleep 60' -NoNewWindow -PassThru
+$p.Id
+[Console]::In.ReadToEnd() | Out-Null
+"#,
+    );
+    let page = Page::start(&mut provider, args, Some("lines")).unwrap();
+    assert_eq!(page.next().1, "0");
+    write(&mut provider, "hello\n").answer().unwrap();
+    assert_eq!(page.next().1, "hello");
+    let id = page.next().1.parse::<u32>().unwrap();
+    close(&mut provider).answer().unwrap();
+    assert_eq!(page.next(), ("exit".into(), "0".into()));
+    assert_stopped(&mut provider, id);
+}
+
+#[cfg(unix)]
 #[test]
 fn a_command_answers_with_its_outputs_and_code_and_no_shell_reads_its_arguments() {
     let mut provider = Provider::default();
@@ -367,6 +464,7 @@ fn a_command_answers_with_its_outputs_and_code_and_no_shell_reads_its_arguments(
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_line_arrives_while_the_command_goes_on_and_the_code_comes_last() {
     let dir = tempfile::tempdir().unwrap();
@@ -392,6 +490,7 @@ fn a_line_arrives_while_the_command_goes_on_and_the_code_comes_last() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_slow_command_lets_the_next_call_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -409,6 +508,7 @@ fn a_slow_command_lets_the_next_call_run() {
     assert_eq!(said, (3., "out\n", "err\n"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_command_reads_what_the_page_writes_until_the_page_ends_it() {
     let script = "echo ready; while read -r line; do echo \"got $line\"; done; echo over; exit 5";
@@ -445,6 +545,7 @@ fn a_command_reads_what_the_page_writes_until_the_page_ends_it() {
     assert_eq!(empty.next(), ("exit".into(), "0".into()));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_command_that_closes_its_input_refuses_further_calls_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -475,6 +576,7 @@ fn a_command_that_closes_its_input_refuses_further_calls_at_once() {
 /// More than a pipe holds.
 const MUCH: usize = 1 << 20;
 
+#[cfg(unix)]
 #[test]
 fn writes_keep_their_order_when_the_command_reads_slowly() {
     let dir = tempfile::tempdir().unwrap();
@@ -497,6 +599,7 @@ fn writes_keep_their_order_when_the_command_reads_slowly() {
     assert_eq!(lines, expected);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_blocked_write_ends_with_its_call_or_its_command() {
     // The command reads nothing.
@@ -525,6 +628,7 @@ fn a_blocked_write_ends_with_its_call_or_its_command() {
     until("the end of the first", || !runs(&id));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_long_line_comes_in_parts_that_keep_their_characters() {
     let script =
@@ -537,6 +641,7 @@ fn a_long_line_comes_in_parts_that_keep_their_characters() {
     assert_eq!(lines[3].2, "end");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_line_of_the_greatest_length_is_one_line() {
     let script = "line() { head -c $1 /dev/zero | tr '\\0' a; }; line 65536; echo; line 65536; printf '\\r\\n'; line 65537; echo; echo; printf end";
@@ -612,6 +717,7 @@ fn a_signal_to_the_app_does_not_end_the_reading() {
     assert_eq!(rest, [("stdout", "two"), ("exit", "3")]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_closed_stream_and_a_cancelled_call_end_the_command_and_what_it_started() {
     // The second script ignores the request to end.
@@ -639,8 +745,10 @@ fn a_closed_stream_and_a_cancelled_call_end_the_command_and_what_it_started() {
 }
 
 /// Names the file where a second process of this test says what it started.
+#[cfg(unix)]
 const STARTED: &str = "EXACT_PROCESS_STARTED";
 
+#[cfg(unix)]
 #[test]
 fn the_commands_of_an_app_that_was_killed_end_too() {
     if let Some(file) = env::var_os(STARTED) {
@@ -660,6 +768,7 @@ fn the_commands_of_an_app_that_was_killed_end_too() {
     until("the end of both", || !ids.split_whitespace().any(runs));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_command_waits_when_the_page_does_not_take_its_lines() {
     const TOTAL: usize = 100;
@@ -686,6 +795,7 @@ fn a_command_waits_when_the_page_does_not_take_its_lines() {
     assert_eq!(taken, TOTAL * 1_000_000);
 }
 
+#[cfg(unix)]
 fn shell(dir: &Path, name: &str, script: &str) -> std::path::PathBuf {
     let path = dir.join(name);
     fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -694,6 +804,7 @@ fn shell(dir: &Path, name: &str, script: &str) -> std::path::PathBuf {
 }
 
 /// Only this test reads or changes `SHELL`.
+#[cfg(unix)]
 #[test]
 fn the_login_shell_gives_its_environment_once_or_the_minimal_one_stands_in() {
     let dir = tempfile::tempdir().unwrap();
@@ -740,4 +851,15 @@ fn the_login_shell_gives_its_environment_once_or_the_minimal_one_stands_in() {
     if cfg!(target_os = "macos") {
         assert!((Duration::from_secs(5)..LIMIT).contains(&began.elapsed()));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_full_stream_does_not_prevent_a_timeout() {
+    let mut args = asks("sh", &["-c", "echo $$; exec yes"], None);
+    args.timeout_ms = Some(1000.);
+    let page = Page::open(&mut Provider::default(), args);
+    let pid = page.next().1;
+    until("the timeout while delivery waits", || !runs(&pid));
+    assert_eq!(page.rest().back().unwrap().1, "timeout");
 }

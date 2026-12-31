@@ -3,7 +3,9 @@ package exact.android
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -26,6 +28,16 @@ open class SoundActivity : MotionActivity() {
     override fun onStart() {
         super.onStart()
         sounds.visible = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (FAST_SOUND) sounds.resumeTrial()
+    }
+
+    override fun onPause() {
+        if (FAST_SOUND) sounds.pauseTrial()
+        super.onPause()
     }
 
     override fun onStop() {
@@ -62,6 +74,17 @@ internal class SoundPlayer(private val context: Context) {
     /** Another app has the focus for a moment, and Android will say when it is back. */
     private var waiting = false
     private val tick = Runnable { watch() }
+
+    private val trial = if (FAST_SOUND) Trial() else null
+
+    fun resumeTrial() {
+        trial?.resumed = true
+    }
+
+    fun pauseTrial() {
+        trial?.resumed = false
+        handler.postAtFrontOfQueue { trial?.reset(restore = true) }
+    }
 
     /** Runs on the owner. */
     fun drain(handle: Long) {
@@ -115,12 +138,13 @@ internal class SoundPlayer(private val context: Context) {
             Log.w("Exact", "Sound not loaded: ${files[index]}", error)
             ByteArray(0)
         }
-    })
+    }, FAST_SOUND)
 
     private fun watch() {
         val dropped = SoundOutput.dropped(output)
         if (dropped > 0) Log.w("Exact", "Sound dropped: $dropped came too late")
         // The device changes when headphones connect, for example.
+        if (FAST_SOUND && SoundOutput.disconnected(output)) trial?.finish(false)
         if (SoundOutput.failed(output)) return end("the audio device changed")
         val now = SystemClock.uptimeMillis()
         if (SoundOutput.busy(output)) {
@@ -130,7 +154,8 @@ internal class SoundPlayer(private val context: Context) {
             if (quietSince == 0L) quietSince = now
             if (now - quietSince >= QUIET_MS) return halt()
         }
-        handler.postDelayed(tick, WATCH_MS)
+        if (FAST_SOUND) trial?.sample()
+        if (open) handler.postDelayed(tick, WATCH_MS)
     }
 
     /** Drops every voice. The engine hears of it with the next turn, and a later hit starts again. */
@@ -142,9 +167,78 @@ internal class SoundPlayer(private val context: Context) {
 
     private fun halt() {
         handler.removeCallbacks(tick)
+        if (FAST_SOUND) trial?.reset()
         if (open) SoundOutput.stop(output)
         open = false
         if (!waiting) releaseFocus()
+    }
+
+    private inner class Trial {
+        @Volatile var resumed = false
+        private var low: AudioTrack? = null
+        private var deep: AudioTrack? = null
+        private var done = false
+        private var before = 0
+        private val samples = IntArray(3)
+        private var count = 0
+        private val second = Runnable {
+            if (!resumed || SoundOutput.disconnected(output)) {
+                finish(false)
+            } else {
+                deep = silent(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
+                if (deep == null || !SoundOutput.reopen(output)) finish()
+            }
+        }
+
+        private var restorePending = false
+
+        fun reset(restore: Boolean = false) {
+            // A stop before the next poll closes the stream itself.
+            val pending = restore && (restorePending || deep != null)
+            finish(false)
+            restorePending = pending
+            count = 0
+            done = false
+        }
+
+        fun sample() {
+            if (restorePending) {
+                restorePending = false
+                if (!SoundOutput.reopen(output)) end("cannot restore sound output")
+                return
+            }
+            if (!resumed || done || (low != null && deep == null)) return
+            val delay = SoundOutput.latency(output, deep == null)
+            if (delay <= 0) {
+                Log.i("Exact", if (delay == 0) "fastSound already fast" else "fastSound missing timestamp")
+                return finish()
+            }
+            samples[count++] = delay
+            if (count < samples.size) return
+            count = 0
+            samples.sort()
+            val median = samples[1]
+            if (deep == null) {
+                before = median
+                low = silent(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                if (low == null) finish() else handler.postDelayed(second, 60L)
+            } else {
+                Log.i("Exact", "fastSound beforeUs=$before afterUs=$median")
+                if (median >= before) finish() else done = true
+            }
+        }
+
+        fun finish(restore: Boolean = true) {
+            restorePending = false
+            handler.removeCallbacks(second)
+            val changed = deep != null
+            deep?.release()
+            low?.release()
+            deep = null
+            low = null
+            done = true
+            if (restore && changed && !SoundOutput.reopen(output)) end("cannot restore sound output")
+        }
     }
 
     private fun holdFocus(): Boolean {
@@ -183,3 +277,26 @@ private const val PLAY: Byte = 1
 private const val LOOP: Byte = 4
 private const val WATCH_MS = 250L
 private const val QUIET_MS = 5_000L
+
+private fun silent(mode: Int): AudioTrack? {
+    var track: AudioTrack? = null
+    try {
+        val data = ByteArray(16384)
+        track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(data.size)
+            .setPerformanceMode(mode)
+            .build()
+        check(track.write(data, 0, data.size) == data.size)
+        check(track.setLoopPoints(0, data.size / 4, -1) == 0)
+        track.play()
+        return track
+    } catch (error: RuntimeException) {
+        track?.release()
+        Log.w("Exact", "fastSound could not start a silent track", error)
+        return null
+    }
+}

@@ -1,0 +1,25 @@
+// Blood gap program for `timers` (LLP 1279 step 5).
+namespace app
+
+pub const EXACT_SOURCES: str = "waitFor, raceTimeout, checkClock"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn waitFor(mut app: App, call: exact.Call, ms: f64) needs { exact.Host } {
+    let _ = ms
+    exact_types.answer_waitFor(call, "unsupported")
+}
+
+pub fn raceTimeout(mut app: App, call: exact.Call) needs { exact.Host } {
+    exact_types.answer_raceTimeout(call, "unsupported")
+}
+
+pub fn checkClock(mut app: App, call: exact.Call) needs { exact.Host } {
+    exact_types.answer_checkClock(call, "unsupported")
+}

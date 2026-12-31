@@ -1,6 +1,6 @@
 //! The pictures that declared sources answer (LLP 1162.003). Each stays in memory while a
 //! resource holds it.
-use super::{allow, failure, refused, response, Response};
+use super::{allow, failure, refused, response, room, Response};
 use crate::HttpAnswer;
 use exact_core_engine::{Capability, Picture};
 use exact_engine_api::{FailureKind, Reply, Work};
@@ -67,6 +67,8 @@ struct Store {
     display: Mutex<Option<Box<Display>>>,
     /// One worker at a time decodes with it, because a codec holds the whole photo.
     codec: Mutex<Option<Codec>>,
+    #[cfg(feature = "provider-images")]
+    modules: Mutex<Option<exact_linux_api::providers::Decoder>>,
 }
 
 impl Store {
@@ -99,6 +101,31 @@ impl Store {
 
     /// The upright size of a picture that decodes to its end with the decoder that will show it.
     fn check(&self, bytes: &[u8]) -> Result<Checked, String> {
+        let checked = self.built_in(bytes);
+        #[cfg(feature = "provider-images")]
+        if checked.is_err() {
+            if let Some(size) = self.module(bytes) {
+                return size.map(|size| Checked {
+                    size,
+                    preview: None,
+                });
+            }
+        }
+        checked
+    }
+
+    /// The size that a module of the app gives, or `None` if none can get or know the file.
+    #[cfg(feature = "provider-images")]
+    fn module(&self, bytes: &[u8]) -> Option<Result<(u32, u32), String>> {
+        if !exact_linux_api::providers::Saved::accepts(SOURCE_PICTURE, bytes) {
+            return None;
+        }
+        let decode = self.modules.lock().unwrap().clone()?;
+        let _turn = self.codec.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(decode(bytes, (1, 1))?.map(|(_, natural)| natural))
+    }
+
+    fn built_in(&self, bytes: &[u8]) -> Result<Checked, String> {
         if !exact_linux_api::heif(bytes) {
             // A box of one pixel has a large JPEG reduced the most.
             let still = exact_linux_api::own_still(bytes, (1, 1))?;
@@ -162,6 +189,12 @@ impl SourcePictures {
     /// Read HEIC and AVIF with the `codec` of the computer. Without one they are no pictures.
     pub fn decode_with(&self, codec: Codec) {
         *self.store.codec.lock().unwrap() = Some(codec);
+    }
+
+    /// Ask the app's modules for the size of a picture that the computer cannot read.
+    #[cfg(feature = "provider-images")]
+    pub fn ask_modules(&self, decoder: Option<exact_linux_api::providers::Decoder>) {
+        *self.store.modules.lock().unwrap() = decoder;
     }
 
     /// The file at an address that a resource still holds.
@@ -289,13 +322,13 @@ impl Store {
 /// The body, or `None` above the limit. It stops once nobody wants the picture.
 fn body(mut reply: Response, answer: &HttpAnswer) -> Result<Option<Vec<u8>>, ureq::Error> {
     let most = MOST as u64 + 1;
+    let mut bytes = room(&reply, most);
     let mut reader = reply
         .body_mut()
         .with_config()
         .limit(most + 1)
         .reader()
         .take(most);
-    let mut bytes = Vec::new();
     while !answer.closed() {
         if (&mut reader).take(64 << 10).read_to_end(&mut bytes)? == 0 {
             break;

@@ -1,0 +1,25 @@
+routes nav:
+  home "/"
+    red "/red/:id"
+    blue "/blue/:id"
+    gold "/gold/:id"
+
+component App:
+  state field = "a b"
+  state address = "-"
+  action visit(tab: number, value: string):
+    let item = value == "😀" ? value.slice(0, 1) : value
+    let url = tab < 2 ? path("red", item) : tab < 3 ? path("blue", item) : path("gold", item)
+    address = url
+    nav = push(nav, url)
+  view:
+    column:
+      input bind=field aria-label="Segment"
+      button "Red" press=visit(1, field)
+      button "Blue" press=visit(2, "東京")
+      button "Gold" press=visit(3, "42")
+      button "Empty" press=visit(1, "")
+      button "Slash" press=visit(2, "a/b")
+      button "Half" press=visit(3, "😀")
+      text address testId="address"
+      text top(nav).url testId="url"

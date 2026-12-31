@@ -2,6 +2,7 @@
 use super::*;
 use crate::active::events;
 use crate::control_emission::RowHooks;
+use crate::projection::props;
 use crate::regions::Edit;
 use exact_plan::EventKind as E;
 
@@ -71,15 +72,14 @@ pub(super) fn hooks(
         || std::mem::replace(&mut row_hooks.retire, "viewportRetire(node);".into()),
     );
     if offsets {
-        row_hooks
-            .attrs
-            .insert_str(0, "if(name==='scrollLeft'||name==='scrollTop')continue;");
-        row_hooks.record.push_str("scrollOffsets(node,row.attrs);");
+        row_hooks.attrs.insert_str(0, props::SKIP_OFFSETS);
+        row_hooks.record.push_str(props::PLACE_OFFSETS);
     }
     row_hooks.window_rows = census.list_windows.enabled();
     row_hooks.window_items = census.list_windows.patch_items;
     row_hooks.window_reach = census.list_windows.reach;
     row_hooks.window_across = census.list_windows.across;
+    row_hooks.window_leftward = census.list_windows.leftward;
     row_hooks.window_snaps = census.list_windows.snaps;
     row_hooks.window_measured_reach = (
         census.list_windows.measured_reach,
@@ -168,7 +168,7 @@ pub(super) fn hooks(
         // the authored style and that result are unchanged.
         // The development and SDUI writers manage their own styles.
         if !development && !census.sdui_document && crate::routes::split::has_resizable(plan) {
-            row_hooks.attrs.push_str("if(name==='style'&&node._split?.[0]===value&&node._split[1]===node.getAttribute('style'))continue;");
+            row_hooks.attrs.push_str("if(name==='style'){const kept=routeSplitKept.get(node);if(kept&&kept.source===value&&kept.result===node.getAttribute(name))continue;}");
         }
         row_hooks.record.push_str("routeSplitRemember(node,row);");
         let runtime = crate::routes::split::runtime_for(
@@ -206,6 +206,7 @@ pub(super) fn hooks(
     let mount = crate::projection::props::idref::field::mount(plan);
     row_hooks.hosted = mount.hosted;
     row_hooks.embedded = mount.embedded;
+    row_hooks.styled_markdown = mount.styled_markdown;
     row_hooks.pointer_fields = mount.pointer_fields;
     row_hooks.formats = events::selects_formats(plan);
     row_hooks.choices = events::chooses_several(plan);

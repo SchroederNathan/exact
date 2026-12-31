@@ -233,6 +233,17 @@ extension FoldHostProbeMain {
     bar.requests = 0
     list.frame.origin.y = 0
     check(bar.requests == 0, "unselected list invalidated the large title")
+    let box = UIView(frame: content.bounds)
+    content.addSubview(box)
+    list.frame = box.bounds
+    let wrapper = UIView(frame: box.bounds)
+    box.addSubview(wrapper)
+    wrapper.addSubview(list)
+    page.setContentScrollView(list, for: .top)
+    bar.requests = 0
+    box.frame = CGRect(x: 0, y: 153, width: 390, height: 657)
+    list.frame.size.height = 617
+    check(bar.requests > 0, "a list in a page that moved clipped the large title")
   }
 
   // While UIKit pushes a page with animation, each layout of the page can move the large title and

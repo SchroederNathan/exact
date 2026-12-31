@@ -224,7 +224,7 @@ where
 // HTTP drains the engine's mixed cancellation queue. Keep only the calls handed to this provider.
 #[derive(Default)]
 pub(crate) struct SourceCalls {
-    #[cfg(exact_local_calls)]
+    #[cfg(any(exact_local_calls, exact_app_library))]
     pub(crate) pending: Vec<Call<Capability>>,
     issued: BTreeMap<Ticket, Capability>,
     dispatching: Option<Vec<Capability>>,
@@ -266,9 +266,9 @@ impl SourceSession for Session {
     fn take_source_calls(&mut self, now_ms: u64) -> Vec<Call<Capability>> {
         self.drain_engine();
         self.pump_loader(now_ms);
-        #[cfg(exact_local_calls)]
+        #[cfg(any(exact_local_calls, exact_app_library))]
         let mut calls = std::mem::take(&mut self.source_calls.pending);
-        #[cfg(not(exact_local_calls))]
+        #[cfg(not(any(exact_local_calls, exact_app_library)))]
         let mut calls = self.engine.released_calls();
         calls.retain(|call| self.engine.check_reply_admitted(&call.capability).is_ok());
         let caps = calls.iter().map(|c| c.capability.clone());

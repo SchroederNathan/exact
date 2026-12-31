@@ -483,6 +483,11 @@ const SEEDS: &[(&str, &str, &str)] = &[
         "launch must read the boot record once",
     ),
     (
+        "seeded_retires_across_incompatible_schema",
+        "host_session::retirement_respects_the_healthy_updates_writes",
+        "keep incompatible stream",
+    ),
+    (
         "seeded_host_keeps_stale_activation_epoch",
         "host_session::report_unhealthy_then_suspend_and_resume_keep_the_recovered_release",
         "resume must accept the recovered launch's activation epoch",

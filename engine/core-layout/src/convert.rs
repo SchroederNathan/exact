@@ -252,7 +252,7 @@ impl CoreLayoutDriver {
         if style.typography().clamp > 0 && ov == [0, 0] {
             ov = [1, 1];
         }
-        if kind.is_scroll() && !style.written(StylePropId::OVERFLOW_Y) {
+        if kind.is_scroll() && !style.authored(StylePropId::OVERFLOW_Y) {
             ov[1] = 3;
         }
         let display = match style.display {
@@ -341,7 +341,7 @@ impl CoreLayoutDriver {
                 // The initial value is `normal`, which a grid does not stretch
                 // images or boxes with a ratio for (CSS Grid 2 §6.2).
                 Align::Stretch
-                    if display == Display::Grid && !style.written(StylePropId::ALIGN) =>
+                    if display == Display::Grid && !style.authored(StylePropId::ALIGN) =>
                 {
                     AlignItems::Normal
                 }
@@ -371,6 +371,21 @@ impl CoreLayoutDriver {
             aspect_ratio,
             ..Default::default()
         };
+        if matches!(display, Display::Flex | Display::Grid) && self.shows_every_text(kind, style) {
+            // The words are the one item of such a text. A block keeps their lines, and puts them
+            // where the item would stand.
+            out.display = Display::Block;
+            out.align_content = match out.align_items {
+                _ if display == Display::Flex && out.flex_direction.is_column() => {
+                    pick(&CONTENT, split_overflow(style.justify).0)?.1
+                }
+                AlignItems::Center => AlignContent::Center.allow_overflow(),
+                AlignItems::End | AlignItems::FlexEnd => AlignContent::End.allow_overflow(),
+                AlignItems::SafeCenter => AlignContent::Center,
+                AlignItems::SafeEnd | AlignItems::SafeFlexEnd => AlignContent::End,
+                _ => AlignContent::Normal,
+            };
+        }
         if kind == LayoutKind::VirtualRow {
             out.part = Some(BoxPart::VirtualRow);
             // Keep the port height in the cache key even though the wrapper sizes to content.
@@ -457,18 +472,18 @@ impl CoreLayoutDriver {
         }
         if kind == LayoutKind::ProgressBar {
             let em = style.text.size(style.font_size).max(0.);
-            if !style.written(StylePropId::WIDTH) && matches!(out.size[0], LengthValue::Auto) {
+            if !style.authored(StylePropId::WIDTH) && matches!(out.size[0], LengthValue::Auto) {
                 out.size[0] = LengthValue::Px(10. * em);
             }
-            if !style.written(StylePropId::HEIGHT) && matches!(out.size[1], LengthValue::Auto) {
+            if !style.authored(StylePropId::HEIGHT) && matches!(out.size[1], LengthValue::Auto) {
                 out.size[1] = LengthValue::Px(em);
             }
-            if !style.written(StylePropId::BOX_SIZING) {
+            if !style.authored(StylePropId::BOX_SIZING) {
                 out.box_sizing = BoxSizing::BorderBox;
             }
         }
-        // A canvas is 300 by 150. It can hold boxes, so it is a box of that size and ratio and
-        // no leaf: the minimum a row takes from a leaf's natural size is written here.
+        // A canvas with boxes in it is no leaf (`solver_kind`), but a box of 300 by 150 with that
+        // ratio: the minimum a row takes from a leaf's natural size is written here.
         if kind == LayoutKind::Canvas {
             use LengthValue::{Auto, Px};
             if out.size == [Auto; 2] {
@@ -488,8 +503,11 @@ impl CoreLayoutDriver {
         // Admission passes content sizing only for an `input` that wraps its value.
         let editor = kind == LayoutKind::TextArea
             || kind == LayoutKind::Field && style.content_sized_field();
-        // No automatic minimum: an editor with lines scrolls and an `svg` clips.
-        let clips = editor || kind == LayoutKind::Svg && !style.written(StylePropId::OVERFLOW_X);
+        // No automatic minimum: an editor with lines scrolls. An `svg` hides what overflows an axis
+        // the author leaves unsaid, and one such axis is enough (SVG 2 §6.8, CSS Overflow 3 §3.1).
+        let overflow = [StylePropId::OVERFLOW_X, StylePropId::OVERFLOW_Y];
+        let clips =
+            editor || kind == LayoutKind::Svg && !overflow.iter().all(|&p| style.authored(p));
         for (axis, min) in out.min_size.iter_mut().enumerate() {
             if *min == LengthValue::Auto && (clips || axis == 0 && kind == LayoutKind::ProgressBar)
             {
@@ -508,7 +526,7 @@ impl CoreLayoutDriver {
                 | LayoutKind::Dates
                 | LayoutKind::DateTimeLocal
                 | LayoutKind::Color
-                    if !style.written(StylePropId::BOX_SIZING) =>
+                    if !style.authored(StylePropId::BOX_SIZING) =>
                 {
                     out.box_sizing = BoxSizing::BorderBox;
                 }
@@ -567,7 +585,7 @@ const SAFE: u16 = 1;
 const UNSAFE: u16 = 2;
 
 /// Splits an alignment keyword into its position and `SAFE`, `UNSAFE` or 0.
-fn split_overflow(code: u16) -> (u16, u16) {
+pub(crate) fn split_overflow(code: u16) -> (u16, u16) {
     if SAFE_ALIGNMENT {
         (code & 15, code >> 4)
     } else {

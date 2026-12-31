@@ -83,6 +83,17 @@ fn list_selection_tracks_keys_across_recycling() -> Result<()> {
 }
 
 #[test]
+#[ignore = "uses Shift and Command with a pointer on an owned iPad simulator"]
+fn list_selection_reserves_modified_clicks() -> Result<()> {
+    drag_test_on(
+        "list/cards",
+        "x-select-pad",
+        "testListModifiers",
+        Simulator::pad,
+    )
+}
+
+#[test]
 #[ignore = "selects one row at a time with real touches on an owned iOS simulator"]
 fn one_optional_key_selects_one_row() -> Result<()> {
     drag_test("gestures/one-key", "one-key", "testOneKey")
@@ -142,6 +153,12 @@ fn a_row_says_when_its_swipe_actions_open_and_close() -> Result<()> {
 #[ignore = "flips, chooses and drags controls that call a module on an owned iOS simulator"]
 fn a_choice_starts_a_presenting_call_and_a_drag_does_not() -> Result<()> {
     drag_test("gestures/activation", "activation", "testChoiceActivates")
+}
+
+#[test]
+#[ignore = "swipes and holds whole-row grips with real touches on an owned iOS simulator"]
+fn a_swipe_scrolls_a_row_grip_and_a_hold_lifts_it() -> Result<()> {
+    drag_test("gestures/row-grip", "row-grip", "testRowGrip")
 }
 
 #[test]
@@ -319,8 +336,12 @@ fn drag_test_on(
         reference: false,
     };
     let product = build::build_app_core_from(options, app, &source)?;
-    let observer =
-        include_str!("gestures/Drags.swift").replace("PRODUCT_IDENTIFIER", &product.identifier);
+    let observer = concat!(
+        include_str!("gestures/Drags.swift"),
+        include_str!("gestures/RowGrip.swift"),
+        include_str!("gestures/ListModifiers.swift")
+    )
+    .replace("PRODUCT_IDENTIFIER", &product.identifier);
     let name = format!("{app}-{}", std::process::id());
     let mut device = create(&name)?;
     let result = device

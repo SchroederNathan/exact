@@ -49,6 +49,7 @@ routes nav:
   stocktake "/docs/examples/stocktake" render=build
   sentry "/docs/examples/sentry" render=build
   sentryDiagnostics "/docs/examples/sentry/diagnostics" render=build
+  softwear "/docs/examples/softwear" render=build
   shop "/docs/examples/shop" render=build
   sdui "/docs/examples/sdui" render=build
   terminalHarness "/docs/examples/terminal-harness" render=build
@@ -68,6 +69,13 @@ routes nav:
   docsLearnContractForHumansTimeAndLocalization "/docs/learn/contract-for-humans/time-and-localization" render=build
   typescript "/docs/learn/typescript" render=build
   rust "/docs/learn/rust" render=build
+  c "/docs/learn/c" render=build
+  cpp "/docs/learn/cpp" render=build
+  zig "/docs/learn/zig" render=build
+  laserS "/docs/learn/laser-s" render=build
+  blood "/docs/learn/blood" render=build
+  swift "/docs/learn/swift" render=build
+  kotlin "/docs/learn/kotlin" render=build
   forma "/docs/learn/forma" render=build
   styles "/docs/learn/styles" render=build
   motion "/docs/learn/motion" render=build

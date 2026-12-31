@@ -86,7 +86,12 @@ component Home(visitId: string):
           button "Lose" press=lose
         button "Skip" id="next" disabled=missing press=next
         button "Remain" press=next
-      column keydown=listen:
+      column role="grid" aria-label="Files" direction="rtl":
+        row role="row":
+          row role="gridcell":
+            button "Open" press=next
+            button "Cut" press=next
+      column keydown=listen direction=(firstWeek ? "ltr" : "rtl"):
         text heard
         column role="grid" aria-label="Days":
           for week in [0, 1] key=week:

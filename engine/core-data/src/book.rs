@@ -121,16 +121,15 @@ impl<'a> ResourceRows<'a> {
     /// Whether an iterator of the actor is open for this resource or for one of its members.
     pub fn is_actor_read(&self, index: usize) -> bool {
         let row = &self.rows[index];
-        matches!(row.sample.get(), SampleKind::Actor(_))
-            || row.family().is_some_and(|family| family.live.streams())
+        matches!(
+            row.sample.get(),
+            SampleKind::Actor(_) | SampleKind::LosslessActor(_)
+        ) || row.family().is_some_and(|family| family.live.streams())
     }
 
-    pub fn is_family(&self, index: usize) -> bool {
-        self.rows[index].family().is_some()
-    }
-
-    pub fn actor_reads(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.rows.len()).filter(|&i| self.is_actor_read(i))
+    /// Whether the resource has members or pages, which hold its value.
+    pub fn is_list(&self, index: usize) -> bool {
+        self.rows[index].family.is_some()
     }
 
     #[cfg(exact_rereads)]
@@ -188,11 +187,14 @@ impl dyn Book {
             })
     }
 
-    /// Only the actor knows at call time whether the result is an iterator.
-    pub fn open_actor_read(&mut self, cap: Capability) -> bool {
+    /// Keep a call open for more values. Only the answer tells whether a call is a stream. With
+    /// `lossless`, `change` tasks run for each value.
+    pub fn open_stream_read(&mut self, cap: Capability, lossless: bool) -> bool {
         let index = match self.target(cap) {
             Some(Target::Resource(index)) => index,
-            Some(Target::Member { family, id }) => return self.open_member_read(family, id, cap),
+            Some(Target::Member { family, id }) => {
+                return self.open_member_read(family, id, cap, lossless);
+            }
             _ => return false,
         };
         let row = &self.resources().rows[index];
@@ -202,8 +204,26 @@ impl dyn Book {
         {
             return false;
         }
-        row.sample.set(SampleKind::Actor(0));
+        row.sample.set(if lossless {
+            SampleKind::LosslessActor(0)
+        } else {
+            SampleKind::Actor(0)
+        });
         true
+    }
+
+    /// Whether `cap` is currently an open every-value (lossless) stream.
+    pub fn is_lossless_actor_read(&self, cap: Capability) -> bool {
+        let rows = &self.resources().rows;
+        match self.target(cap) {
+            Some(Target::Resource(index)) => {
+                matches!(rows[index].sample.get(), SampleKind::LosslessActor(_))
+            }
+            Some(Target::Member { family, id }) => {
+                (rows[family].family()).is_some_and(|family| family.live.is_lossless(id, cap))
+            }
+            _ => false,
+        }
     }
 
     /// Zero until the current lease has committed its first sample.
@@ -229,6 +249,7 @@ impl dyn Book {
         if row.held.active == Some(cap) {
             row.sample.set(match row.sample.get() {
                 SampleKind::Actor(_) => SampleKind::Actor(sequence),
+                SampleKind::LosslessActor(_) => SampleKind::LosslessActor(sequence),
                 SampleKind::Stream(_) => SampleKind::Stream(sequence),
                 _ => return,
             });
@@ -383,6 +404,8 @@ book! {
                             let mut row = core::mem::take(&mut data.mutations[index]);
                             row.detach();
                             data.install_row(index, row, now);
+                            #[cfg(any(not(exact_core_product), exact_push_wakes))]
+                            data.update_wakes(None);
                         }
                     },
                 })
@@ -480,6 +503,9 @@ book! {
         facts: host_facts::HostFacts,
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
+        // The last accepted scene owns pane widths across unrelated host updates.
+        #[cfg(exact_visible_visits)]
+        let facts = host_facts::HostFacts { navigation: host.sample.navigation.clone(), ..facts };
         // Attaching the window counter leaves the other host resources unchanged.
         #[cfg(any(not(exact_core_product), exact_frame_counts))]
         if host.sample.frames != facts.frames {
@@ -544,7 +570,20 @@ book! {
 
     #[cfg(any(not(exact_core_product), exact_push_wakes))]
     fn sends_pending(&self, after: u64, through: u64) -> bool {
-        self.mutations.iter().any(|row| row.sends_pending(after, through))
+        self.mutations.iter().flat_map(|row| row.outstanding()).any(|seq| {
+            let root = self.wake_root(seq);
+            after < root && root <= through
+        })
+    }
+
+    #[cfg(any(not(exact_core_product), exact_push_wakes))]
+    fn reply_root(&self, index: usize) -> u64 {
+        self.wake_root(self.mutations[index].reply_sequence())
+    }
+
+    #[cfg(any(not(exact_core_product), exact_push_wakes))]
+    fn inherit_wake(&mut self, root: u64, before: u64) {
+        self.update_wakes(Some((root, before)));
     }
 
     /// The ticket of the next request.
@@ -849,7 +888,10 @@ book! {
     ) -> Result<Option<Question>, Trap> {
         let res = &self.resources[index];
         let sample = layout.or_else(|| match res.sample.get() {
-            SampleKind::None | SampleKind::Stream(_) | SampleKind::Actor(_) => None,
+            SampleKind::None
+            | SampleKind::Stream(_)
+            | SampleKind::Actor(_)
+            | SampleKind::LosslessActor(_) => None,
             #[cfg(any(not(exact_core_product), exact_socket_streams))]
             SampleKind::Socket(_) => None,
             SampleKind::Viewport => self
@@ -948,11 +990,17 @@ book! {
         value.ok_or_else(|| self.body_failure(plan, target, body))
     }
 
-    fn open_member_read(&mut self, family: usize, id: usize, cap: Capability) -> bool {
+    fn open_member_read(
+        &mut self,
+        family: usize,
+        id: usize,
+        cap: Capability,
+        lossless: bool,
+    ) -> bool {
         MEMBERS
             && self.resources[family]
                 .family_mut()
-                .is_some_and(|family| family.live.open_stream(id, cap))
+                .is_some_and(|family| family.live.open_stream(id, cap, lossless))
     }
 
     fn member_answer(

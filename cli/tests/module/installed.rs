@@ -1049,6 +1049,35 @@ fn installed_documents_edit_text_on_apple_and_android_and_folders_on_android() {
     }
     write(
         "app.contract",
+        r#"use ChosenDocument, createDocument, exportDocument from "local/documents"
+
+component App:
+  mutation chosen as shape ChosenDocument[] then fill
+  mutation saved as shape bool
+  action export:
+    send chosen = createDocument(name="words", mime="text/csv")
+  action fill:
+    match (chosen ?? []).at(0):
+      some(document):
+        send saved = exportDocument(id=document.id, path="app:/data/words.csv")
+      none:
+  view:
+    button "Export" press=export
+"#,
+    );
+    let apple = app.join("modules/documents/apple");
+    let (whole, earlier) = ("AppleDocuments.swift", "TextDocuments.swift");
+    for (from, to) in [(whole, earlier), (earlier, whole)] {
+        for host in ["android", "ios", "macos"] {
+            let (passed, said) = run(&["check", host]);
+            let has_both = host == "android" || from == whole;
+            assert_eq!(passed, has_both, "{host} with {from}: {said}");
+            assert!(has_both || said.contains("Use openDocuments, readText, writeText."));
+        }
+        fs::rename(apple.join(from), apple.join(to)).unwrap();
+    }
+    write(
+        "app.contract",
         include_str!("../../../modules/schema/src/local/install/documents/editor.contract"),
     );
     let (passed, said) = run(&["check", "android"]);
@@ -1110,7 +1139,7 @@ test "a folder is listed and kept":
 
 /// The page of the guide. `exact-linux` runs it too.
 #[test]
-fn the_process_module_checks_each_program_on_linux_and_macos() {
+fn the_process_module_checks_each_program_on_desktop_hosts() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
     let write_for = |hosts: &str, grants: &str| {
@@ -1156,7 +1185,7 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
         ),
     ] {
         write(grants);
-        for host in ["linux", "macos"] {
+        for host in ["linux", "macos", "windows"] {
             let (passed, said) = check(page, host);
             assert!(!passed && said.contains(remedy), "{host} {grants}: {said}");
         }
@@ -1177,6 +1206,8 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
     let (passed, said) = check(&computed, "linux");
     assert!(passed, "{said}");
     for source in [page, &computed] {
+        let (passed, said) = check(source, "windows");
+        assert!(passed, "{said}");
         let (passed, said) = check(source, "macos");
         assert!(passed, "{said}");
     }
@@ -1187,15 +1218,12 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
         !passed && said.contains("process.run") && said.contains("--profile direct"),
         "{said}"
     );
-    for (host, instead) in [
-        ("windows", "with `std::process::Command`"),
-        ("ios", "on a server"),
-        ("android", "on a server"),
-        ("web", "on a server"),
-    ] {
+    for host in ["ios", "android", "web"] {
         let (passed, said) = check(page, host);
         assert!(
-            !passed && said.contains("runs programs on macOS and Linux") && said.contains(instead),
+            !passed
+                && said.contains("runs programs on macOS, Linux and Windows")
+                && said.contains("on a server"),
             "{host}: {said}"
         );
         // A host that never runs the module needs no grant for it.
@@ -1203,7 +1231,7 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
             write(grants);
             let (passed, said) = check(page, host);
             assert!(
-                !passed && said.contains("runs programs on macOS and Linux"),
+                !passed && said.contains("runs programs on macOS, Linux and Windows"),
                 "{said}"
             );
             assert!(!said.contains("manifest-grant-missing"), "{host}: {said}");
@@ -1359,127 +1387,5 @@ fn window_resize_finishes_without_another_size() {
     assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
 }
 
-#[test]
-fn live_watch_pulse() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = dir.path();
-    let manifest = app.join("app.json");
-    fs::write(&manifest, r#"{
-      "app":{"id":"org.example.workout","name":"Workout"},
-      "grants":["device.health-read","device.workout-processing"],
-      "apple":{"permissions":{"NSHealthShareUsageDescription":"Show heart rate during your workout."}},
-      "watch":{"source":"watch.contract","component":"Workout"}
-    }"#).unwrap();
-    let run = |args: &str| {
-        exact_cli::run(
-            &args
-                .split_whitespace()
-                .map(String::from)
-                .collect::<Vec<_>>(),
-            app,
-        )
-    };
-    for module in ["watch-pulse", "watch-workout"] {
-        let result = run(&format!("module install {module}"));
-        assert_eq!(result.verdict, Verdict::Pass, "{result:?}");
-    }
-    let guide = include_str!("../../../modules/AUTHORING.md");
-    for (file, source) in [
-        (
-            "watch.contract",
-            include_str!("../../../modules/schema/src/local/install/watch-workout/watch.contract"),
-        ),
-        (
-            "app.contract",
-            include_str!("../../../modules/schema/src/local/install/watch-pulse/app.contract"),
-        ),
-    ] {
-        assert!(guide.contains(source), "{file}");
-        fs::write(app.join(file), source).unwrap();
-    }
-    let check = || run("check ios --strict");
-    let result = check();
-    assert_eq!(result.verdict, Verdict::Pass, "{result:?}");
-    let wrong_host = run("check android --strict");
-    assert!(
-        wrong_host
-            .findings
-            .iter()
-            .any(|f| f.message.contains("watch-pulse")),
-        "{wrong_host:?}"
-    );
-    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    doc["watch"]["sync"] = serde_json::json!({"state":["saved"]});
-    fs::write(manifest, doc.to_string()).unwrap();
-    let conflict = check();
-    assert!(
-        conflict
-            .findings
-            .iter()
-            .any(|f| f.message.contains("watch.sync") && f.message.contains("WatchConnectivity")),
-        "{conflict:?}"
-    );
-}
-
-#[test]
-fn only_ios_accepts_a_speech_audio_session() {
-    let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path();
-    fs::write(
-        app.join("app.json"),
-        r#"{"app":{"id":"example.cards","name":"Cards"}}"#,
-    )
-    .unwrap();
-    let install = ["module", "install", "speech-synthesis"].map(String::from);
-    let out = exact_cli::run(&install, app);
-    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
-    let check = |host: &str, refusal: Option<&str>| {
-        let out = exact_cli::run(&["check".into(), host.into()], app);
-        let said = format!("{:?}", out.findings);
-        match refusal {
-            None => assert_eq!(out.verdict, Verdict::Pass, "{host}: {said}"),
-            Some(why) => assert!(
-                out.verdict != Verdict::Pass && said.contains(why),
-                "{host}: {said}"
-            ),
-        }
-    };
-    let guide = include_str!("../../../modules/AUTHORING.md");
-    let (_, section) = guide
-        .split_once(r#"pass `audioSession="ambient"`"#)
-        .unwrap();
-    let (_, example) = section.split_once("```contract\n").unwrap();
-    let (page, _) = example.split_once("```").unwrap();
-    let entry = app.join("app.contract");
-    fs::write(&entry, page).unwrap();
-    check("ios", None);
-    for host in ["macos", "android", "web"] {
-        check(host, Some("Omit `audioSession`"));
-    }
-    let (_, status) = section
-        .split_once("subscribe to `speechSynthesisAudioStatus()`")
-        .unwrap();
-    let (_, example) = status.split_once("```contract\n").unwrap();
-    let (card, _) = example.split_once("```").unwrap();
-    fs::write(&entry, card).unwrap();
-    check("ios", None);
-    for host in ["macos", "android", "web"] {
-        check(
-            host,
-            Some("Remove `speechSynthesisAudioStatus` from `local/speech-synthesis`"),
-        );
-    }
-    fs::write(&entry, page.replace("ambient", "recording")).unwrap();
-    check("ios", Some("recording"));
-    fs::write(&entry, "component Cards:\n  view:\n    text \"Tea\"\n").unwrap();
-    let ts = app.join("app.ts");
-    let call = r#"import { speak as say } from "local/speech-synthesis"
-async function listen() {
-  return say({ text: "tea", lang: "en-US", rate: null, queue: null, voice: null, audioSession: "voicePrompt" })
-}"#;
-    fs::write(&ts, call).unwrap();
-    check("ios", None);
-    check("web", Some("pass `null` in TypeScript"));
-    fs::write(&ts, call.replace(r#""voicePrompt""#, "null")).unwrap();
-    check("web", None);
-}
+#[path = "devices.rs"]
+mod devices;

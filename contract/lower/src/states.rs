@@ -38,7 +38,7 @@ const RUNNER_ROWS: [&str; 6] = [
 /// The rows `:hover` and `:focus-visible` take. Their `color` reaches the
 /// subtree as the node's own does (a descendant that writes its own keeps
 /// it). The web draws them; the other hosts show the resting style.
-const HOST_ROWS: [&str; 11] = [
+pub(crate) const HOST_ROWS: [&str; 11] = [
     "scale",
     "background-color",
     "color",
@@ -584,8 +584,10 @@ impl Lowerer<'_> {
             }
         }
         if let Some(target) = target {
+            // What Exact's own look adds is not the author's to remove.
             let refused = parts
                 .iter()
+                .filter(|(_, row, _)| row.written)
                 .find_map(|(state, row, _)| Some((refused_target(target, state, &row.name)?, row)));
             if let Some((why, row)) = refused {
                 return err("lower-state-target", why, row.span);
@@ -601,6 +603,10 @@ impl Lowerer<'_> {
                 let fns = &self.fns;
                 shorthands::computed_list(&row.name, &row.value, &|f| fns.get(f).map(|(_, b)| *b))?;
             }
+            // Exact's own look also has rows that only a state in the fold below can take.
+            if !row.written && !literal_rows(state) {
+                continue;
+            }
             if let Some(e) = refusal(state, row, true) {
                 return Err(e);
             }
@@ -612,7 +618,7 @@ impl Lowerer<'_> {
                 "opacity" => "-exact-press-opacity",
                 _ => continue,
             };
-            if base.iter().any(|a| a.name == paint) {
+            if base.iter().any(|a| a.written && a.name == paint) {
                 return err(
                     "lower-state-press-paint",
                     format!("`{}` in `:{state}` and `{paint}` both say the press's look: keep one spelling", row.name),

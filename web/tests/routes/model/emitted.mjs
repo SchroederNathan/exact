@@ -323,8 +323,8 @@ export function site(out, prepareScript, variant = '') {
         const blocks = [...html.matchAll(/<script(?: data-exact-(?:inspector|route-requests))?>([\s\S]*?)<\/script>/g)].map(match => match[1]);
         let activation = blocks.pop();
         if (!activation) throw Error('no activation in ' + row.document);
-        // A page with a long script waits for its first event. The model drives the session at once.
-        if (activation.includes('function _boot(')) activation = once(activation, /if\(!aw&&\(location\.search.*?\)\)wake\(\);/, 'wake();');
+        // Start the session before installing the first-event listeners that wake would abort.
+        if (activation.includes('function _boot(')) activation = once(activation, 'function wake(){', 'return wake();$&');
         if (html.includes('<script type="importmap">')) {
           if (prepareScript) throw Error('Expected inline script for ' + variant);
           scripts.set(row.document, {split: splitScript(out, html, activation)});

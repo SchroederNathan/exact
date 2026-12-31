@@ -60,6 +60,33 @@ component App:
 }
 
 #[test]
+fn only_an_app_that_resets_clears_the_answers_of_its_guards() {
+    const CLEARS: &str = "row.pending=true;row.failed=false;";
+    for (out, clears) in [("reset", true), ("go", false)] {
+        let source = r#"type Session = { signedIn: bool }
+source load() -> Session:
+  url "https://session.example/now"
+routes nav:
+  home "/" render=client
+    account "/account" render=client:
+      when session.signedIn else redirect login
+    login "/login" render=client
+component App:
+  resource session = load() as shape Session else empty()
+  action out:
+    nav = OUT(nav, "/login")
+  view:
+    button "Sign out" press=out
+"#;
+        let plan = contract::compile(&source.replace("OUT", out)).unwrap();
+        let hooks = std::collections::BTreeMap::from(
+            guarded_turn(&crate::plan::Plan::new(&plan), false, "").unwrap(),
+        );
+        assert_eq!(hooks["/*guard.enforce*/"].contains(CLEARS), clears, "{out}");
+    }
+}
+
+#[test]
 fn host_text_reads_keep_the_route_frame_without_touching_the_cache() {
     let host = include_str!("host-dev.js")
         .split_once("function hostProperty")
@@ -467,7 +494,7 @@ fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
     .unwrap();
     let plan = crate::plan::Plan::new(&compiled);
     let runtime = full_transaction();
-    let wire = |template| crate::window_mode::turn(&plan, template, false);
+    let wire = |template| crate::window_mode::turn(&plan, template, false, &Default::default());
     let installed = wire(runtime.clone()).unwrap();
     assert!(installed.contains("commitView();/*cache.accept*/publishMode(mode);"));
     for anchor in [
@@ -570,4 +597,25 @@ fn the_inspector_only_lists_touch_callout_when_bound() {
         push_host_style_schema(&Plan::new(&compiled), &mut schema);
         assert_eq!(schema.contains("\"touch_callout\":"), !attr.is_empty());
     }
+}
+
+#[test]
+fn buffered_writes_settle_once_and_roll_back_together() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/requests/app.contract")).unwrap();
+    let helper = crate::tx_opt::apply_write(&Plan::new(&compiled), false);
+    let runtime = transaction_template(include_str!("mutation.js"), true)
+        .unwrap()
+        .replace("/*mode.body*/", "body();");
+    let check = r#"
+const writes=[-1,-1];
+let slots=[0,0], installs=0;
+const read=()=>slots.slice(), restore=a=>{slots=a;installs++};
+const r={},view=()=>read(),patch=(_,a)=>{if(a[0]<0)throw Error('refused')};
+if(turn(()=>{write(0,1);slots[1]=2;write(0,3)})!=='Accepted')throw turn.error;
+if(String(slots)!=='3,2'||installs!==1)throw Error('expected one install, got '+installs);
+if(turn(()=>{write(0,-1);write(1,4)})!=='CommitRefused'||String(slots)!=='3,2')throw Error('rollback');
+if(turn(()=>{})!=='Accepted'||installs!==3)throw Error('empty turn');
+"#;
+    crate::tests::run_js(&format!("{runtime}{helper}{check}"));
 }

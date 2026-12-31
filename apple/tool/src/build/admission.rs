@@ -64,16 +64,7 @@ pub(super) fn admit(
     let mut haptics = haptics::Patterns::default();
     let mut app_bytecode = None;
     let mut share_handler = None;
-    let compiled = if let BuildAction::Embed { compiled, .. } = action {
-        let compiled = *compiled.take().expect("one admission per build");
-        let fix = build_fix(platform);
-        (own.config.uikit.bar_menus, own.packages) =
-            crate::admit::check_product(&compiled, app_dir, false, false, None, Vec::new(), &fix)?;
-        own.configure_plan_providers(&compiled.0, &manifest.json, (false, false, false))?;
-        let bytes = compiled.0.encode();
-        let vectors = own.vector_data(&compiled.0, false, false)?;
-        Some((compiled, bytes, vectors))
-    } else if reference {
+    let compiled = if reference {
         reject_if!(manifest.json.get("controls").is_some() =>
             Failure::check("Remove controls from the reference app or build a standalone app."));
         reject_if!(manifest.json.get("share_target").is_some() =>
@@ -93,10 +84,25 @@ pub(super) fn admit(
             BuildAction::ListSwift(..) if own.is_core() => origin::Target::Core,
             _ => origin::Target::Standalone(app_dir, compile_only),
         };
-        let (mut compiled, selected) =
-            origin::compile_for_build(None, source, target, qualify_origin, |errors| {
-                Failure::compilation_refusals(errors, &fix)
-            })?;
+        let errors = |errors| Failure::compilation_refusals(errors, &fix);
+        let (mut compiled, selected) = if let BuildAction::Embed { compiled, .. } = action {
+            let (plan, map) = *compiled.take().expect("one admission per build");
+            origin::admit_compiled(
+                contract::PortCompiled::Ordinary(plan, map),
+                source,
+                target,
+                qualify_origin,
+                errors,
+            )?
+        } else {
+            origin::compile_for_build(None, source, target, qualify_origin, errors)?
+        };
+        if own.embedded {
+            reject_if!(clipboard::clipboard_writer(&compiled.0, &manifest.json)? =>
+                Failure::check("Remove copyText, writeText and copyImage or build a standalone iOS app with ExactClipboardAdapter."));
+            reject_if!(manifest.json["renderer"] == "uniform" =>
+                Failure::check("Remove the uniform renderer from app.json. An embedded session needs native text."));
+        }
 
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
@@ -120,7 +126,7 @@ pub(super) fn admit(
         let canvas = selected_canvas.is_some()
             || (!gpu && selection::app_drawers_requested(&compiled.0, app_dir, compile_only));
         let app = !shared_host && !canvas;
-        let standalone = app && origin.is_none() && standalone_drawing(&manifest.json, gpu);
+        let standalone = app && origin.is_none() && standalone_drawing(&manifest.json);
         // Only the scene of an account origin opens the inbox.
         let shares =
             standalone || (app && !gpu && origin.as_ref().is_some_and(|o| o.account.is_some()));
@@ -153,24 +159,20 @@ pub(super) fn admit(
             compiled.0.encode()
         };
         if !shared_host {
-            app_code::check_ios(
-                app_dir,
-                &compiled.0,
-                manifest,
-                origin.is_some(),
-                canvas || gpu,
-            )
-            .map_err(|why| Failure::finding(why, &fix))?;
+            app_code::check_ios(app_dir, &compiled.0, manifest, origin.is_some(), canvas)
+                .map_err(|why| Failure::finding(why, &fix))?;
             own.config.queries = queries::ios(app_dir, manifest, &compiled.0, origin.is_some())
                 .map_err(|why| Failure::finding(why, &fix))?;
         }
         if own.config.queries.is_none() && origin.as_ref().is_none_or(|o| o.account_sources) {
-            app_bytecode = app_bytecode::resolve(
+            let host_answers = own.embedded && origin.is_none();
+            app_bytecode = app_bytecode::resolve_for_host(
                 app_dir,
                 &compiled.0,
                 &compiled.1,
                 development,
                 resident.is_some(),
+                host_answers,
             )
             .map_err(|why| Failure::finding(why, &fix))?;
         }
@@ -220,6 +222,9 @@ pub(super) fn admit(
         };
         if !tier2_promotions.is_empty() && !own.is_tier2() {
             let diagnostic = selection::format_tier2_promotion_diagnostic(&tier2_promotions);
+            reject_if!(own.embedded => Failure::check(format!(
+                "{diagnostic}. Remove these styles or build a standalone iOS app with Tier-2 text."
+            )));
             if origin.is_some() || has_canvas {
                 let kind = if origin.is_some() { "origin" } else { "Canvas" };
                 refusals.push(format!(
@@ -263,6 +268,7 @@ pub(super) fn admit(
             app_dir,
             has_canvas,
             gpu,
+            own.tools.is_some(),
             session.map(|session| (manifest, session)),
             refusals,
             &check,

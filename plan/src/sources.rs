@@ -1,5 +1,5 @@
 //! Which resource sources the runner, the host and the account subsystem answer.
-use crate::TypeKind;
+use crate::{Plan, SourcesRow, TypeKind};
 
 /// The choices of the widgets of one `kind` on the Home Screen, `placedWidgets(kind="…")`.
 pub const PLACED_WIDGETS: &str = "placedWidgets";
@@ -77,6 +77,18 @@ pub fn runner_owned_source(name: &str) -> bool {
 /// Whether a host supplies this source outside the app's data module.
 pub fn host_owned_source(name: &str) -> bool {
     runner_owned_source(name) || is_account_source(name)
+}
+
+impl Plan {
+    /// Sources the app's data module implements, in declaration order.
+    pub fn app_sources(&self) -> impl Iterator<Item = &SourcesRow> {
+        self.sources.iter().filter(|row| {
+            let name = self.str(row.name);
+            !host_owned_source(name)
+                && self.fetch_named(name).is_none()
+                && self.module_named(name).is_none()
+        })
+    }
 }
 
 /// An admitted resource's answer boundary.

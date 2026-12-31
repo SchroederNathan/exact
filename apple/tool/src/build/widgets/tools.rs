@@ -49,7 +49,7 @@ pub fn lower(
     if plan.tools.is_empty() || !standalone || manifest.json.pointer("/intents/tools").is_none() {
         return Ok(None);
     }
-    if app_dir.join("delivery.json").is_file() {
+    if contract::delivery_file(app_dir).is_file() {
         return Err((0,"App Intents bind the action and result in the bundled plan. Remove delivery.json or the tool declarations.".into()));
     }
     let descriptors = project_apple_intents(&agent_manifest(plan).map_err(|e| (0, e))?);
@@ -278,6 +278,8 @@ component Shelf:
   tool logPages writes idempotent closed "Set the page you're on in a book." = logPages
   tool markPage writes idempotent closed "Mark a page." = logPages
   action logPages(id: string, page: number):
+    setPage(id, page)
+  action setPage(id: string, page: number):
     if id == "seed-2":
       currentPage = page
   view:
@@ -289,7 +291,7 @@ component Shelf:
         "host":{"ios":{"minimumOS":"17.0"}},
         "intents":{"entities":{"book":{"title":"Book","rows":"bookRows"}},
           "tools":{"markPage":{"title":"Mark Page","apple":{"phrases":["Mark page in ${applicationName}"]}},"logPages":{"title":"Log Pages","apple":{"phrases":["Log pages in ${applicationName}"]},"parameters":{
-            "id":{"title":"Book","entity":"book"},"page":{"title":"Page","type":"integer"}
+            "id":{"title":"Book","entity":"book","prompt":"Which book?"},"page":{"title":"Page","type":"integer"}
           }}}},
         "widgets":[{"kind":"library","component":"Card","props":"Props","refresh":"timeline",
           "preview":{"title":"Piranesi"},"families":["systemSmall"],
@@ -327,7 +329,9 @@ component Shelf:
     assert!(tools.link_entity(&kinds[0]));
     assert!(tools.swift.contains("struct Rows_book: EntityStringQuery"));
     let swift = tools.swift;
-    assert!(swift.contains("var input_id: Row_book"));
+    assert!(swift.contains(
+        r#"@Parameter(title: "Book", requestValueDialog: "Which book?") var input_id: Row_book"#
+    ));
     assert!(swift.contains("var input_page: Int"));
     let id = swift.find("arguments.entity(arg_input_id.id").unwrap();
     let page = swift.find("arguments.integer(arg_input_page)").unwrap();

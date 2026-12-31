@@ -8,7 +8,7 @@ mod substitutes;
 use crate::process::capture;
 use crate::tree::{self as inputs, Inputs};
 use crate::units::Units;
-use crate::{under, validate_path, AppendLine, Finding};
+use crate::{under, validate_path, Finding};
 use regex::{Regex, RegexBuilder, RegexSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[derive(Clone)]
 pub struct CheckOptions {
     pub root: PathBuf,
     pub range: Option<String>,
@@ -33,6 +34,10 @@ pub struct CheckReport {
     pub passed: bool,
     pub wall_ms: u64,
     pub findings: Vec<CheckFinding>,
+    /// What a landing leaves to the checks of `main` (LLP 1176.000 D4, D5): faults that `main`
+    /// already has, and the files of the change that are over the source cap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_to_main: Vec<CheckFinding>,
     pub unchecked: Vec<String>,
     pub by_category: BTreeMap<String, usize>,
     pub by_directory: BTreeMap<String, usize>,
@@ -51,8 +56,6 @@ pub struct CheckFinding {
     pub command: String,
     #[serde(default)]
     pub fix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub append: Option<AppendLine>,
 }
 
 #[derive(Default, Deserialize)]
@@ -120,21 +123,60 @@ impl CheckReport {
         self.findings.extend_from_slice(&file.findings);
     }
 
-    /// Line counts are settled on main, so that landings do not wait for each other.
-    fn leave_source_cap_to_main(&mut self) {
-        let (long, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.findings)
-            .into_iter()
-            .partition(|f| f.category == "source-cap");
+    /// Moves the findings that `held` rejects to `left_to_main`.
+    fn hold(&mut self, held: impl FnMut(&CheckFinding) -> bool) {
+        let (kept, left): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.findings).into_iter().partition(held);
         self.findings = kept;
-        self.by_category.remove("source-cap");
-        for finding in long {
+        for finding in &left {
             let directory = finding.file.split('/').next().unwrap_or(&finding.file);
-            if let Some(count) = self.by_directory.get_mut(directory) {
-                *count -= 1;
+            for (counts, key) in [
+                (&mut self.by_directory, directory),
+                (&mut self.by_category, finding.category.as_str()),
+            ] {
+                if let Some(count) = counts.get_mut(key) {
+                    *count -= 1;
+                }
             }
         }
         self.by_directory.retain(|_, count| *count > 0);
+        self.by_category.retain(|_, count| *count > 0);
+        self.left_to_main.extend(left);
         self.passed = self.findings.is_empty();
+    }
+
+    /// Leaves the findings that `main` also has: the same reason, on a line of the same text, in
+    /// the same file. The line may have moved.
+    fn hold_only_new(&mut self, inputs: &Inputs, main: &Self, main_inputs: &Inputs) {
+        let identity = |inputs: &Inputs, finding: &CheckFinding| {
+            let bytes = inputs.get(&finding.file).and_then(|input| input.bytes().ok());
+            let line = bytes.and_then(|b| b.split(|b| *b == b'\n').nth(finding.line.max(1) - 1));
+            let CheckFinding { file, category, fix, .. } = finding;
+            (file.clone(), category.clone(), fix.clone(), line.map(<[u8]>::to_vec))
+        };
+        let mut known = BTreeMap::<_, usize>::new();
+        for finding in &main.findings {
+            *known.entry(identity(main_inputs, finding)).or_default() += 1;
+        }
+        self.hold(|finding| match known.get_mut(&identity(inputs, finding)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// Adds the findings of `declare` and the audits beside it.
+    fn absorb(&mut self, other: Self) {
+        self.budgets = other.budgets;
+        for finding in &other.findings {
+            let directory = finding.file.split('/').next().unwrap_or(&finding.file);
+            *self.by_directory.entry(directory.into()).or_default() += 1;
+            *self.by_category.entry(finding.category.clone()).or_default() += 1;
+        }
+        self.findings.extend(other.findings);
+        self.left_to_main.extend(other.left_to_main);
     }
 
     /// Adds undeclared Rust and build-script inputs found by unit discovery.
@@ -167,7 +209,6 @@ impl CheckReport {
             category: category.into(),
             command: command.into(),
             fix: (category == "ownership-coverage").then(|| command.into()),
-            append: None,
         });
     }
 }
@@ -209,8 +250,17 @@ pub(crate) fn for_gate(
                 .filter_map(|p| inputs.get(*p)),
             )?;
             let mut report = check_inputs(&options, &inputs, Some(cache), deadline, &work)?;
+            let main_inputs = || inputs::inventory_with(root, change.0, deadline, work.clone());
+            // Line counts are settled on main, so that landings do not wait for each other.
             if admission {
-                report.leave_source_cap_to_main();
+                report.hold(|finding| finding.category != "source-cap");
+                report.left_to_main.retain(|finding| changed.contains(&finding.file));
+                if !report.findings.is_empty() {
+                    let main = main_inputs()?;
+                    let options = CheckOptions { range: None, ..options.clone() };
+                    let faults = check_inputs(&options, &main, Some(cache), deadline, &work)?;
+                    report.hold_only_new(&inputs, &faults, &main);
+                }
             }
             let previous = |file: &str| {
                 let old =
@@ -244,31 +294,44 @@ pub(crate) fn for_gate(
                 }
             }
             if let Some(units) = units {
-                report.declare(units, &inputs, Some(cache))?;
                 let command = format!("scripts/gate --base {}", change.0);
-                use crate::hourly::{apple_trace, timings};
-                let previous_timings = || {
-                    timings::RECORD_PATHS
-                        .in_revision(root, change.0, false, &work, deadline)
-                        .map(|(_, text)| text)
+                let audit = |units: &Units, inputs: &Inputs| {
+                    use crate::hourly::{apple_trace, timings};
+                    let mut report = CheckReport::default();
+                    report.declare(units, inputs, Some(cache))?;
+                    let previous_timings = || {
+                        timings::RECORD_PATHS
+                            .in_revision(root, change.0, false, &work, deadline)
+                            .map(|(_, text)| text)
+                    };
+                    for refusal in timings::refusals(
+                        units,
+                        inputs,
+                        changed,
+                        previous_timings,
+                        admission,
+                        &work,
+                    )? {
+                        report.finding(refusal.file, 1, "hourly-timing", &command);
+                        report.findings.last_mut().unwrap().fix = Some(refusal.reason);
+                    }
+                    let previous = || previous(apple_trace::FILE);
+                    for reason in apple_trace::refusals(units, inputs, changed, previous, &work)? {
+                        report.finding(apple_trace::FILE, 1, "apple-trace", &command);
+                        report.findings.last_mut().unwrap().fix = Some(reason);
+                    }
+                    Ok::<_, String>(report)
                 };
-                for refusal in timings::refusals(units, &inputs, changed, previous_timings, &work)?
-                {
-                    report.finding(refusal.file, 1, "hourly-timing", &command);
-                    let finding = report.findings.last_mut().unwrap();
-                    finding.fix = Some(refusal.reason);
-                    finding.append = refusal.append;
+                let mut audited = audit(units, &inputs)?;
+                if admission && !audited.findings.is_empty() {
+                    // The units of main declare other inputs, so they are read from its tree.
+                    let load = |view: &Path| Units::load(view, deadline);
+                    if let Ok(units) = crate::queue::with_view(root, cache, change.0, load)? {
+                        let main = main_inputs()?;
+                        audited.hold_only_new(&inputs, &audit(&units, &main)?, &main);
+                    }
                 }
-                for reason in apple_trace::refusals(
-                    units,
-                    &inputs,
-                    changed,
-                    || previous(apple_trace::FILE),
-                    &work,
-                )? {
-                    report.finding(apple_trace::FILE, 1, "apple-trace", &command);
-                    report.findings.last_mut().unwrap().fix = Some(reason);
-                }
+                report.absorb(audited);
                 for (file, line, category, fix) in
                     format::refusals(root, change, units, &inputs, deadline, &work, &[])?
                 {
@@ -292,7 +355,6 @@ pub(crate) fn for_gate(
                     unit: format!("revision:{}", f.category),
                     command: f.command.clone(),
                     reason: format!("{}:{}{fix}", f.file, f.line),
-                    append: f.append.clone(),
                 }
             });
             let failures = failures.collect();
@@ -300,10 +362,7 @@ pub(crate) fn for_gate(
         }
         Err(reason) => {
             let command = "scripts/gate check".into();
-            (
-                None,
-                vec![Finding { unit: "revision:discovery".into(), command, reason, append: None }],
-            )
+            (None, vec![Finding { unit: "revision:discovery".into(), command, reason }])
         }
     }
 }

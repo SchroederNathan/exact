@@ -19,6 +19,18 @@ use crate::{
     Build, ColdEntries,
 };
 
+/// Stands for the folder of `index.js` in the address of a published file, until [`beside_module`].
+const BESIDE: &str = "/{beside}/";
+
+/// What the address of a published file starts with.
+pub(crate) fn root(plan: &Plan) -> &'static str {
+    if plan.facts.route_options.embedded {
+        BESIDE
+    } else {
+        "/"
+    }
+}
+
 /// Validates an HTML custom-element tag name per the HTML Living Standard.
 pub fn valid_custom_element_tag(tag: &str) -> bool {
     const RESERVED: &[&str] = &[
@@ -147,6 +159,7 @@ fn sanitize_embed_body(
     }
     match history {
         HistoryMode::Memory => rules.extend([
+            ("routeOnLeave(routeCapture);", ""),
             ("window.scrollTo(", "__noop("),
             ("scrollTo(", "__noop("),
             // Here the window is an argument or one of two receivers.
@@ -161,10 +174,11 @@ fn sanitize_embed_body(
             ("localStorage.setItem(routeAfKey,raw)", "void 0"),
             ("localStorage.getItem(routeAfKey)", "null"),
         ]),
-        HistoryMode::Hash => rules.push((
-            "addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});",
-            "",
-        )),
+        // The hash adapter reports arrival. Only the browser can notify the departing entry.
+        HistoryMode::Hash => rules.extend([
+            ("addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});", ""),
+            ("routeOnLeave(routeCapture);", "__on(routeHashNav,'navigate',e=>{if(e.navigationType==='traverse')routeCapture(e)});"),
+        ]),
         // The browser cannot target a shadow child or a prefixed light DOM id.
         HistoryMode::Document => rules.extend([
             ("current()!==fresh", "current()!==fresh||location.hash"),
@@ -182,21 +196,55 @@ fn sanitize_embed_body(
     rewrite_code(raw_js, &rules)
 }
 
+/// Put the folder of the module where a string has [`BESIDE`]. The page around the module can be in
+/// another folder or on another origin.
+fn beside_module(js: String) -> Result<String, String> {
+    use oxc_parser::Kind;
+
+    if !js.contains(BESIDE) {
+        return Ok(js);
+    }
+    let arena = oxc_allocator::Allocator::default();
+    // HTML attributes and an unquoted `url()` in CSS take the address as it is. A script without
+    // an address of its own, as in a bundle of another format, keeps the root of the page.
+    let mut out = String::from(
+        "const __BESIDE=(()=>{try{return new URL('.',import.meta.url).href.replace(/[&'()]/g,c=>'%'+c.charCodeAt().toString(16));}catch{return '/';}})();\n",
+    );
+    let mut copied = 0;
+    for token in &parse(&arena, &js)?.tokens {
+        let (start, end) = (token.start() as usize, token.end() as usize);
+        let text = &js[start..end];
+        if !text.contains(BESIDE) {
+            continue;
+        }
+        out.push_str(&js[copied..start]);
+        copied = end;
+        match token.kind() {
+            Kind::Str => {
+                let quote = &text[..1];
+                let parts = text.replace(BESIDE, &format!("{quote}+__BESIDE+{quote}"));
+                let empty = format!("{quote}{quote}");
+                let parts = parts.strip_prefix(&format!("{empty}+")).unwrap_or(&parts);
+                let parts = parts.strip_suffix(&format!("+{empty}")).unwrap_or(parts);
+                out.push_str(&format!("({parts})"));
+            }
+            Kind::NoSubstitutionTemplate
+            | Kind::TemplateHead
+            | Kind::TemplateMiddle
+            | Kind::TemplateTail => out.push_str(&text.replace(BESIDE, "${__BESIDE}")),
+            _ => return Err(format!("A file address is outside a string: {text}")),
+        }
+    }
+    out.push_str(&js[copied..]);
+    Ok(out)
+}
+
 /// Replace the first rule that starts at each code token. Strings and comments stay.
 fn rewrite_code(raw_js: &str, rules: &[(&str, &str)]) -> Result<String, String> {
-    use oxc_parser::{config::TokensParserConfig, Kind, ParseOptions, Parser};
+    use oxc_parser::Kind;
 
     let arena = oxc_allocator::Allocator::default();
-    let parsed = Parser::new(&arena, raw_js, oxc_span::SourceType::mjs())
-        .with_config(TokensParserConfig)
-        .with_options(ParseOptions {
-            allow_return_outside_function: true,
-            ..Default::default()
-        })
-        .parse();
-    if let Some(error) = parsed.diagnostics.first() {
-        return Err(format!("Cannot parse the embedded activation: {error:?}"));
-    }
+    let parsed = parse(&arena, raw_js)?;
 
     let mut js = String::with_capacity(raw_js.len());
     let mut copied = 0;
@@ -228,6 +276,25 @@ fn rewrite_code(raw_js: &str, rules: &[(&str, &str)]) -> Result<String, String> 
     Ok(js)
 }
 
+fn parse<'a>(
+    arena: &'a oxc_allocator::Allocator,
+    js: &'a str,
+) -> Result<oxc_parser::ParserReturn<'a>, String> {
+    use oxc_parser::{config::TokensParserConfig, ParseOptions, Parser};
+
+    let parsed = Parser::new(arena, js, oxc_span::SourceType::mjs())
+        .with_config(TokensParserConfig)
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        })
+        .parse();
+    match parsed.diagnostics.first() {
+        Some(error) => Err(format!("Cannot parse the embedded activation: {error:?}")),
+        None => Ok(parsed),
+    }
+}
+
 // A script running inside a shadow tree has no document.currentScript.
 pub(crate) fn fragment_root(id: &str) -> String {
     let host = crate::resource::quote(id);
@@ -240,6 +307,10 @@ pub(crate) fn script_root(fragment: Option<&str>) -> String {
         fragment_root,
     )
 }
+
+/// The element that holds a fragment, which is the host of a shadow root. It carries what the
+/// app's script writes for the whole view.
+pub(crate) const FRAGMENT_HOST: &str = "(r.host??r)";
 
 /// The document reports the shadow host while a field inside it has focus.
 /// Outside the fragment, keep the document's distinction between the body and another control.
@@ -267,13 +338,9 @@ pub(crate) fn fragment_focus(html: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-/// Format a `--fragment` HTML snippet with its scoped stylesheet.
-pub(crate) fn fragment_document(
-    root: &str,
-    scheme: Option<&str>,
-    layout_css: &str,
-    page_html: &str,
-) -> String {
+/// Format a `--fragment` HTML snippet with its scoped stylesheet. `@scope` without a root takes
+/// the parent of the sheet, or the host when that parent is a shadow root.
+pub(crate) fn fragment_document(scheme: Option<&str>, layout_css: &str, page_html: &str) -> String {
     // The page around a fixed scheme may have the other one, and its ink with it.
     let scheme = match scheme {
         Some(scheme @ ("light" | "dark")) => format!(";color-scheme:{scheme};color:CanvasText"),
@@ -281,7 +348,7 @@ pub(crate) fn fragment_document(
         None => String::new(),
     };
     let style_body = crate::sanitize::escape_inline_style(&format!(
-        "@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}"
+        "@scope{{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}"
     ));
     // Only a script that moves or removes the mount's rows looks for the mark.
     let mark = crate::control_emission::pick(
@@ -310,8 +377,10 @@ pub(crate) fn bundle_module(
     let app_hash_json = serde_json::to_string(&app_hash).unwrap_or_else(|_| "\"app\"".into());
 
     let mut raw_body = std::borrow::Cow::Borrowed(unwrap_script(&page.activation));
-    if page.retry_masks() {
-        raw_body.to_mut().push_str(include_str!("retry-masks.js"));
+    if let Some(retry) = page.retry_masks() {
+        let script = crate::projection::props::artwork::mask_retry(retry);
+        let script = script.replace("/assets/", &format!("{BESIDE}assets/"));
+        raw_body.to_mut().push_str(&script);
     }
     let [page_port, page_bar] = crate::page_scroll::embed_scripts(plan);
     raw_body.to_mut().push_str(&page_bar);
@@ -355,13 +424,18 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
     if !page.activation.is_empty() {
         adapter.extend(plan.facts.motion.layout_script(plan, "r", true));
     }
+    if crate::image_decoder::selected(plan) {
+        adapter.push_str(&crate::image_decoder::embedded(plan));
+    }
     for script in [
         crate::scroll_start::SCRIPT,
+        crate::animation_start::SCRIPT,
         crate::scroll_zoom::SCRIPT,
         crate::image_fade::SCRIPT,
         crate::orientation_lock::SCRIPT,
         crate::swipes::SCRIPT,
         crate::text_fit::SCRIPT,
+        crate::view_that_fits::SCRIPT,
     ] {
         if script.selected(plan) {
             adapter.push_str(&script.embedded());
@@ -557,5 +631,9 @@ export function mount(host,opts={{}}){{\n\
         ));
     }
 
-    Ok(out)
+    beside_module(out)
 }
+
+#[cfg(test)]
+#[path = "embed_build_tests.rs"]
+mod tests;

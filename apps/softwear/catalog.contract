@@ -1,0 +1,197 @@
+type Color = {
+  name: string,
+  hex: string,
+  photo: string,
+  thumbnail: string,
+}
+
+type Product = {
+  slug: string,
+  style: string,
+  name: string,
+  category: string,
+  gender: string,
+  fabric: string,
+  weight: string,
+  fit: string,
+  description: string,
+  details: string[16],
+  colors: Color[32],
+  sizes: string[16],
+  priceCents: number,
+  compareCents: number,
+  tags: string[16],
+  kind: string,
+  photo: string,
+  thumbnail: string,
+}
+
+type SizeStock = {
+  size: string,
+  count: number,
+}
+
+type Stock = {
+  slug: string,
+  ready: bool,
+  sizes: SizeStock[16],
+}
+
+type Joined = {
+  ok: bool,
+  error: string,
+  code: string,
+  returning: bool,
+}
+
+type Account = {
+  ok: bool,
+  error: string,
+  email: string,
+  name: string,
+  code: string,
+  memberSince: string,
+  subscribed: bool,
+}
+
+type Line = {
+  slug: string,
+  name: string,
+  color: string,
+  size: string,
+  qty: number,
+  priceCents: number,
+}
+
+type Order = {
+  found: bool,
+  id: string,
+  email: string,
+  name: string,
+  placedAt: string,
+  status: string,
+  shipping: string,
+  subtotalCents: number,
+  discountCents: number,
+  shippingCents: number,
+  totalCents: number,
+  lines: Line[50],
+}
+
+type Placed = {
+  ok: bool,
+  error: string,
+  id: string,
+}
+
+type Promo = {
+  code: string,
+  pct: number,
+}
+
+type LineStock = {
+  key: string,
+  count: number,
+}
+
+type Notified = {
+  ok: bool,
+  error: string,
+  slug: string,
+}
+
+type Viewport = {
+  width: number,
+  height: number,
+  devicePosture: string,
+  horizontalViewportSegments: number,
+  verticalViewportSegments: number,
+}
+
+type Host = {
+  platform: string,
+}
+
+type Category = {
+  key: string,
+  label: string,
+}
+
+fn money(cents: number) -> string = formatNumber(cents / 100, "currency", "USD")
+fn plural(n: number, one: string, many: string) -> string = `${n} ${n == 1 ? one : many}`
+
+type BagLine = {
+  slug: string,
+  color: string,
+  size: string,
+  qty: number,
+}
+
+// Storage and checkout use slug|colour|size|qty. Decode once before comparing lines.
+fn part(l: string, i: number) -> string = match l.slice(0, 128).split("|").at(i) { case some(s) => s, case none => "" }
+fn clampQty(n: number) -> number = max(1, min(10, round(n)))
+fn decodeLine(l: string) -> BagLine =
+  BagLine(
+    slug=part(l, 0), color=part(l, 1), size=part(l, 2),
+    qty=match parseNumber(part(l, 3)) { case some(n) => clampQty(n), case none => 1 },
+  )
+fn keyOf(l: BagLine) -> string = `${l.slug}|${l.color}|${l.size}`
+fn encodeLine(l: BagLine) -> string = `${keyOf(l)}|${l.qty}`
+fn withQty(l: BagLine, n: number) -> BagLine = BagLine(slug=l.slug, color=l.color, size=l.size, qty=n)
+fn merged(bag: BagLine[], line: BagLine) -> BagLine[] =
+  let key = keyOf(line)
+  match bag.find(l => keyOf(l) == key) {
+    case none => bag.concat([line]),
+    case some(old) => bag.map(l => keyOf(l) == key ? withQty(l, clampQty(old.qty + line.qty)) : l),
+  }
+fn qtyFor(bag: BagLine[], key: string) -> number = sum(bag.filter(l => keyOf(l) == key).map(l => l.qty))
+fn demandFor(bag: BagLine[], line: BagLine) -> number =
+  sum(bag.filter(l => l.slug == line.slug && l.size == line.size).map(l => l.qty))
+fn afterPurchase(bag: BagLine[], purchased: BagLine[]) -> BagLine[] =
+  bag.map(l => withQty(l, l.qty - qtyFor(purchased, keyOf(l)))).filter(l => l.qty > 0)
+
+fn productOf(ps: Product[], slug: string) -> Product[] = ps.filter(p => p.slug == slug)
+fn priceOf(ps: Product[], slug: string) -> number = match first(ps.filter(p => p.slug == slug)) { case some(p) => p.priceCents, case none => 0 }
+fn nameOf(ps: Product[], slug: string) -> string = match first(ps.filter(p => p.slug == slug)) { case some(p) => p.name, case none => "" }
+fn ownPhoto(p: Product, color: string) -> string = match first(p.colors.filter(c => c.name == color)) { case some(c) => c.photo, case none => "" }
+fn photoIn(p: Product, color: string) -> string = ownPhoto(p, color) == "" ? p.photo : ownPhoto(p, color)
+fn photoOf(ps: Product[], slug: string, color: string) -> string = match first(ps.filter(p => p.slug == slug)) { case some(p) => photoIn(p, color), case none => "" }
+fn thumbOf(ps: Product[], slug: string, color: string) -> string =
+  match ps.find(p => p.slug == slug) {
+    case some(p) => match p.colors.find(c => c.name == color && c.thumbnail != "") {
+      case some(c) => c.thumbnail,
+      case none => p.thumbnail,
+    },
+    case none => "",
+  }
+fn coverOf(ps: Product[], category: string) -> string = match first(ps.filter(p => p.category == category)) { case some(p) => p.thumbnail, case none => "" }
+fn firstColor(p: Product) -> string = match first(p.colors) { case some(c) => c.name, case none => "" }
+fn colorOr(p: Product, picked: string) -> string = p.colors.filter(c => c.name == picked).length > 0 ? picked : firstColor(p)
+fn colorOf(ps: Product[], slug: string, picked: string) -> string = match first(ps.filter(p => p.slug == slug)) { case some(p) => colorOr(p, picked), case none => "" }
+fn countOf(stock: Stock, size: string) -> number = match first(stock.sizes.filter(s => s.size == size)) { case some(s) => s.count, case none => 99 }
+fn hasStock(p: Product, stock: Stock) -> bool = stock.ready && stock.slug == p.slug
+// The size picked carries from one product to the next, but never one the product lacks or has sold out of.
+fn sizeOr(p: Product, picked: string, stock: Stock) -> string = p.sizes.includes(picked) && !(hasStock(p, stock) && countOf(stock, picked) <= 0) ? picked : ""
+fn soldOut(p: Product, stock: Stock) -> string[] = hasStock(p, stock) ? p.sizes.filter(s => countOf(stock, s) <= 0) : []
+fn leftOf(ls: LineStock[], key: string) -> number = match first(ls.filter(s => s.key == key)) { case some(s) => s.count, case none => 99 }
+// What a style is worn with: a hoodie with joggers and a beanie, a tee with shorts. Kids' styles go with kids'.
+fn pairsWith(category: string) -> string[] = category == "hoodies" || category == "sweatshirts" || category == "long-sleeves" ? ["pants", "accessories"] : category == "tees" || category == "tanks" ? ["shorts", "pants", "accessories"] : category == "pants" ? ["hoodies", "sweatshirts", "tees"] : category == "shorts" ? ["tees", "tanks"] : category == "accessories" ? ["hoodies", "sweatshirts"] : ["kids"]
+fn hasTag(p: Product, t: string) -> bool = p.tags.includes(t)
+fn lineTotal(ps: Product[], l: BagLine) -> number = priceOf(ps, l.slug) * l.qty
+fn subtotalOf(ps: Product[], bag: BagLine[]) -> number = sum(bag.map(l => lineTotal(ps, l)))
+fn countAll(bag: BagLine[]) -> number = sum(bag.map(l => l.qty))
+fn shippingFor(method: string, after: number) -> number = method == "express" ? 1400 : after >= 7500 ? 0 : 600
+// Search reads the name, category, fabric, fit, style number, the colours a style comes in and its tags.
+fn matches(p: Product, needle: string) -> bool = `${p.name} ${p.category} ${p.fabric} ${p.gender} ${p.tags.join(" ")} ${p.kind} ${p.fit} ${p.style} ${p.colors.map(c => c.name).join(" ")}`.toLowerCase().includes(needle)
+
+// The shop's location: `/shop?c=hoodies&g=women&s=price-asc&z=M`, only the parts that are set.
+fn q(name: string, v: string) -> string = v == "" ? "" : `&${name}=${encodeURIComponent(v)}`
+fn withQuery(p: string, qs: string) -> string = qs == "" ? p : `${p}?${qs.slice(1)}`
+fn shopUrlZ(c: string, g: string, s: string, z: string) -> string = withQuery("/shop", q("c", c) + q("g", g) + q("s", s) + q("z", z))
+fn shopUrl(c: string, g: string, s: string) -> string = shopUrlZ(c, g, s, "")
+fn ownTab(url: string) -> bool = url == "/bag" || url == "/account" || url.startsWith("/search")
+fn catLabel(c: string) -> string = c == "" ? "Everything" : c == "sale" ? "Sale" : c == "hoodies" ? "Hoodies" : c == "sweatshirts" ? "Sweatshirts" : c == "tees" ? "Tees" : c == "long-sleeves" ? "Long sleeves" : c == "tanks" ? "Tanks" : c == "pants" ? "Pants" : c == "shorts" ? "Shorts" : c == "kids" ? "Kids" : c == "accessories" ? "Accessories" : c
+fn categories() -> Category[] = [Category(key="hoodies", label="Hoodies"), Category(key="sweatshirts", label="Sweatshirts"), Category(key="tees", label="Tees"), Category(key="long-sleeves", label="Long sleeves"), Category(key="tanks", label="Tanks"), Category(key="pants", label="Pants"), Category(key="shorts", label="Shorts"), Category(key="kids", label="Kids"), Category(key="accessories", label="Accessories")]
+fn shipLabel(m: string) -> string = m == "express" ? "Express, 2 days" : "Standard, 4 to 6 days"
+
+data catalog: Product[46] from "./catalog.json"

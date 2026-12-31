@@ -2,8 +2,12 @@
 //!
 //! Curves and arcs become straight parts no farther than [`NEAR`] from them, by arithmetic and
 //! square roots alone, because sines differ between machines.
-use exact_uniform_text::{GlyphKey, Line, Mask, Point, Rule, fill};
-use exact_vector::record::{Cap, Geometry, Join, Seg, Shape};
+use crate::{
+    Shape as Box,
+    shade::{over_each, part_of_255},
+};
+use exact_uniform_text::{GlyphKey, Line, Mask, Point, Rule, bounds, crossing, fill};
+use exact_vector::record::{self, Cap, Geometry, Join, Seg, Shape};
 use std::{
     hash::{Hash, Hasher},
     sync::Arc,
@@ -11,6 +15,12 @@ use std::{
 
 /// How far a straight part may be from its curve, in device pixels.
 const NEAR: f64 = 1. / 256.;
+
+/// The widest and tallest mask, in device pixels: a texture of the atlas.
+const LONGEST: i32 = 4096;
+
+/// Where a curve that is a quarter of an ellipse has its handles, from the corner around it.
+const CURVE: f32 = 1. - 0.552_284_8;
 
 /// Maps x and y to `[a * x + c * y + e, b * x + d * y + f]`.
 pub(crate) type Matrix = [f64; 6];
@@ -24,34 +34,103 @@ pub struct Outline {
     drawn: Drawn,
     /// The most that shows of it: its left, top, right and bottom edges.
     within: [i32; 4],
+    clip: Option<Arc<Clip>>,
     /// All that its mask depends on.
     bits: Vec<u64>,
+}
+
+/// A clip path: what any of its outlines covers shows, inside the clip paths around it (CSS Masking 1 §7).
+#[derive(Debug)]
+pub(crate) struct Clip {
+    outlines: Vec<Outline>,
+    around: Option<Arc<Clip>>,
+}
+
+impl Clip {
+    /// `matrix` maps the units of the node that has the clip path to device pixels.
+    pub(crate) fn new(
+        outlines: &[record::Outline],
+        matrix: Matrix,
+        within: [i32; 4],
+        around: Option<Arc<Self>>,
+    ) -> Self {
+        let outline = |outline: &record::Outline| {
+            let matrix = then(outline.transform.map(f64::from), matrix);
+            let drawn = Drawn::Fill(rule(outline.even_odd));
+            Outline::new(&outline.geometry, matrix, within, drawn)
+        };
+        Self {
+            outlines: outlines.iter().map(outline).collect(),
+            around,
+        }
+    }
+
+    /// Takes from a mask what does not show.
+    fn cut(&self, mask: &mut Mask) {
+        let (width, corner) = (mask.width as usize, [mask.left, mask.top]);
+        let within = [0, 1, 2, 3].map(|i| match i {
+            0 | 1 => corner[i],
+            2 => corner[0] + mask.width as i32,
+            _ => corner[1] + mask.height as i32,
+        });
+        let both = |a: u8, b: u8| part_of_255(u32::from(a) * u32::from(b));
+        // The part of each pixel that no outline covers.
+        let mut bare = vec![255; mask.coverage.len()];
+        for outline in &self.outlines {
+            if let Some(part) = outline.between(within).rasterize() {
+                let from = [part.left - corner[0], part.top - corner[1]];
+                over_each(&mut bare, width, from, &part, |bare, part| {
+                    both(bare, 255 - part)
+                });
+            }
+        }
+        for (covered, bare) in mask.coverage.iter_mut().zip(bare) {
+            *covered = both(*covered, 255 - bare);
+        }
+        if let Some(around) = &self.around {
+            around.cut(mask);
+        }
+    }
+}
+
+/// First `inner` and then `outer`.
+pub(crate) fn then(inner: Matrix, outer: Matrix) -> Matrix {
+    let [a, b, c, d, e, f] = outer;
+    let turned = |x: f64, y: f64| [a * x + c * y, b * x + d * y];
+    let [x, y, moved] = [0, 2, 4].map(|i| turned(inner[i], inner[i + 1]));
+    [x[0], x[1], y[0], y[1], moved[0] + e, moved[1] + f]
+}
+
+fn rule(even_odd: bool) -> Rule {
+    match even_odd {
+        true => Rule::EvenOdd,
+        false => Rule::NonZero,
+    }
 }
 
 #[derive(Clone, Debug)]
 enum Drawn {
     Fill(Rule),
     Stroke(Pen),
+    /// A glyph of a bundled font, which has no segments here.
+    Glyph(GlyphKey),
 }
 
 /// A stroke's properties (SVG 2 §13.5), in the shape's units.
 #[derive(Clone, Debug)]
-struct Pen {
-    width: f32,
-    cap: Cap,
-    join: Join,
-    miter: f32,
-    dashes: Vec<f32>,
-    offset: f32,
+pub(crate) struct Pen {
+    pub width: f32,
+    pub cap: Cap,
+    pub join: Join,
+    pub miter: f32,
+    pub dashes: Vec<f32>,
+    pub offset: f32,
 }
 
 impl Outline {
     pub(crate) fn fill(shape: &Shape, matrix: Matrix, within: [i32; 4]) -> Self {
-        let rule = match shape.even_odd {
-            true => Rule::EvenOdd,
-            false => Rule::NonZero,
-        };
-        Self::new(&shape.geometry, matrix, within, Drawn::Fill(rule))
+        let drawn = Drawn::Fill(rule(shape.even_odd));
+        Self::new(&shape.geometry, matrix, within, drawn)
     }
 
     pub(crate) fn stroke(shape: &Shape, matrix: Matrix, within: [i32; 4]) -> Self {
@@ -77,8 +156,110 @@ impl Outline {
             matrix: [scale, 0., 0., scale, f64::from(key.quarter) / 4., 0.],
             drawn: Drawn::Fill(Rule::NonZero),
             within: [i32::MIN, i32::MIN, i32::MAX, i32::MAX],
+            clip: None,
             bits: vec![font, glyph, key.scale.into()],
         }
+    }
+
+    /// A glyph of a bundled font that is too large for [`Item::Glyph`](crate::Item).
+    pub(crate) fn glyph(key: &GlyphKey) -> Self {
+        Self {
+            drawn: Drawn::Glyph(*key),
+            ..Self::letter(Arc::new([]), key)
+        }
+    }
+
+    /// What shows of it inside a clip path.
+    pub(crate) fn inside(mut self, clip: Option<Arc<Clip>>) -> Self {
+        let mut next = clip.as_deref();
+        while let Some(Clip { outlines, around }) = next {
+            self.bits.push(outlines.len() as u64);
+            for outline in outlines {
+                self.bits.push(outline.bits.len() as u64);
+                self.bits.extend(&outline.bits);
+            }
+            next = around.as_deref();
+        }
+        self.clip = clip;
+        self
+    }
+
+    /// What it covers between these edges.
+    pub(crate) fn between(&self, within: [i32; 4]) -> Self {
+        let mut bits = self.bits.clone();
+        bits.extend(within.map(|edge| edge as u64));
+        Self {
+            within,
+            bits,
+            ..self.clone()
+        }
+    }
+
+    /// It, or parts that together cover the same, each no larger than a mask can be.
+    pub(crate) fn pieces(self) -> Vec<Self> {
+        let is_large = |[left, top, right, bottom]: [i32; 4]| {
+            right.saturating_sub(left).max(bottom.saturating_sub(top)) > LONGEST
+        };
+        if !is_large(self.within) {
+            return vec![self];
+        }
+        let Some([left, top, right, bottom]) = self.bounds().filter(|all| is_large(*all)) else {
+            return vec![self];
+        };
+        let from = |start: i32, end: i32| (start..end).step_by(LONGEST as usize);
+        let corners = from(top, bottom).flat_map(|y| from(left, right).map(move |x| [x, y]));
+        let piece = |[x, y]: [i32; 2]| {
+            self.between([x, y, (x + LONGEST).min(right), (y + LONGEST).min(bottom)])
+        };
+        corners.map(piece).collect()
+    }
+
+    /// What a box covers beside a hole in it, and the device pixel that its positions are from.
+    pub(crate) fn of_box(shape: &Box, hole: &Box) -> (Self, [i32; 2]) {
+        let from = [shape.edges[0], shape.edges[1]].map(f32::floor);
+        let mut path = vec![];
+        for Box { edges, corners } in [shape, hole].into_iter().filter(|it| !it.is_empty()) {
+            let [left, top, right, bottom] = std::array::from_fn(|i| edges[i] - from[i % 2]);
+            // From the end of one corner's curve to the start of the next, clockwise.
+            let ends = [
+                [[left, top], [0., 1.], [1., 0.]],
+                [[right, top], [-1., 0.], [0., 1.]],
+                [[right, bottom], [0., -1.], [-1., 0.]],
+                [[left, bottom], [1., 0.], [0., -1.]],
+            ];
+            for (i, [at, back, on]) in ends.into_iter().enumerate() {
+                let radii = [corners.x[i], corners.y[i]];
+                let point = |along: [f32; 2], part: f32| {
+                    let [x, y] = [0, 1].map(|axis| at[axis] + along[axis] * radii[axis] * part);
+                    (x, y)
+                };
+                let (start, end) = (point(back, 1.), point(on, 1.));
+                path.push(match i {
+                    0 => Seg::Move(start.0, start.1),
+                    _ => Seg::Line(start.0, start.1),
+                });
+                if start != end {
+                    let ((ax, ay), (bx, by)) = (point(back, CURVE), point(on, CURVE));
+                    path.push(Seg::Cubic(ax, ay, bx, by, end.0, end.1));
+                }
+            }
+            path.push(Seg::Close);
+        }
+        let size = [2, 3].map(|i| (shape.edges[i] - from[i - 2]).ceil() as i32);
+        let one = [1., 0., 0., 1., 0., 0.];
+        let drawn = Drawn::Fill(Rule::EvenOdd);
+        let outline = Self::new(&Geometry::Path(path), one, [0, 0, size[0], size[1]], drawn);
+        (outline, from.map(|at| at as i32))
+    }
+
+    /// The box that it is in, or none when it covers nothing.
+    pub(crate) fn bounds(&self) -> Option<[i32; 4]> {
+        let edges = bounds(&self.lines().0).map(|edge| edge as i32);
+        let all: [i32; 4] = std::array::from_fn(|i| match i {
+            0 | 1 => edges[i].max(self.within[i]),
+            _ => edges[i].min(self.within[i]),
+        });
+        (all[0] < all[2] && all[1] < all[3]).then_some(all)
     }
 
     fn new(geometry: &Geometry, matrix: Matrix, within: [i32; 4], drawn: Drawn) -> Self {
@@ -87,6 +268,7 @@ impl Outline {
             matrix,
             drawn,
             within,
+            clip: None,
             bits: vec![],
         };
         new.bits = new.bits();
@@ -101,7 +283,8 @@ impl Outline {
             out.extend(parts.iter().map(|part| u64::from(part.to_bits())));
         };
         match &self.drawn {
-            Drawn::Fill(rule) => push(*rule as u64, &[]),
+            Drawn::Glyph(_) => {}
+            Drawn::Fill(rule) => push(u64::from(*rule == Rule::EvenOdd), &[]),
             Drawn::Stroke(pen) => {
                 push(2 + pen.cap as u64 * 3 + pen.join as u64, &[pen.width]);
                 push(pen.dashes.len() as u64, &pen.dashes);
@@ -121,6 +304,21 @@ impl Outline {
 
     /// The outline's coverage, or `None` when it covers nothing.
     pub fn rasterize(&self) -> Option<Mask> {
+        let (lines, rule) = self.lines();
+        let mut mask = fill(&lines, rule, self.within.map(f64::from))?;
+        if let Some(clip) = &self.clip {
+            clip.cut(&mut mask);
+        }
+        Some(mask)
+    }
+
+    /// The leftmost and rightmost place that it reaches between two heights.
+    pub(crate) fn crossing(&self, heights: [f64; 2]) -> Option<[f64; 2]> {
+        crossing(&self.lines().0, heights)
+    }
+
+    /// Straight parts around what it covers, in device pixels, and the rule by which they do.
+    fn lines(&self) -> (Vec<Line>, Rule) {
         let [a, b, c, d, e, f] = self.matrix;
         let map = |[x, y]: Point| [a * x + c * y + e, b * x + d * y + f];
         // No part of the plane is stretched more than this.
@@ -138,6 +336,10 @@ impl Outline {
             );
         };
         let rule = match &self.drawn {
+            Drawn::Glyph(key) => {
+                lines = exact_uniform_text::lines(key).unwrap_or_default();
+                Rule::NonZero
+            }
             Drawn::Fill(rule) => {
                 for contour in &contours {
                     let points: Vec<Point> =
@@ -159,7 +361,7 @@ impl Outline {
                 Rule::NonZero
             }
         };
-        fill(&lines, rule, self.within.map(f64::from))
+        (lines, rule)
     }
 }
 
@@ -186,7 +388,7 @@ fn plus(a: Point, b: Point, times: f64) -> Point {
 }
 
 /// The direction from one point to another and how far it is, or `None` between equal ones.
-fn direction(from: Point, to: Point) -> Option<(Point, f64)> {
+pub(crate) fn direction(from: Point, to: Point) -> Option<(Point, f64)> {
     let by = plus(to, from, -1.);
     let length = (by[0] * by[0] + by[1] * by[1]).sqrt();
     (length > 0.).then(|| (by.map(|part| part / length), length))
@@ -195,13 +397,13 @@ fn direction(from: Point, to: Point) -> Option<(Point, f64)> {
 /// Straight parts end to end. Each point says whether it is a corner of the outline, and not a
 /// point of a curve.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Contour {
-    points: Vec<(Point, bool)>,
+pub(crate) struct Contour {
+    pub points: Vec<(Point, bool)>,
     /// Whether anything is drawn from its first point, if only to where that is.
-    drawn: bool,
-    closed: bool,
+    pub drawn: bool,
+    pub closed: bool,
     /// Which way a contour of no length runs.
-    along: Option<Point>,
+    pub along: Option<Point>,
 }
 
 impl Contour {
@@ -269,7 +471,7 @@ fn contours(segments: &[Seg], scale: f64) -> Vec<Contour> {
 }
 
 /// The parts of a contour that its dashes draw.
-fn dashes(contour: &Contour, lengths: &[f32], offset: f32) -> Vec<Contour> {
+pub(crate) fn dashes(contour: &Contour, lengths: &[f32], offset: f32) -> Vec<Contour> {
     let lengths: Vec<f64> = lengths.iter().map(|length| f64::from(*length)).collect();
     let period: f64 = lengths.iter().sum();
     if period <= 0. || !period.is_finite() {
@@ -344,7 +546,7 @@ fn dashes(contour: &Contour, lengths: &[f32], offset: f32) -> Vec<Contour> {
 ///
 /// The union is that of a rectangle for each straight part, and of what each join and cap adds.
 /// Edges that two of these share cancel, which leaves the two sides of the stroke.
-fn stroke(contour: &Contour, pen: &Pen, scale: f64, close: &mut impl FnMut(&[Point])) {
+pub(crate) fn stroke(contour: &Contour, pen: &Pen, scale: f64, close: &mut impl FnMut(&[Point])) {
     let radius = f64::from(pen.width) / 2.;
     let beside = |[x, y]: Point| [-y * radius, x * radius];
     let points = &contour.points;
@@ -458,7 +660,7 @@ fn join(
 /// Points on a circle about the origin, from the first of these to the last, near enough to
 /// each other that straight lines between them are near the circle. Each is less than half a
 /// circle from the next.
-fn arc(points: &[Point], radius: f64, scale: f64) -> Vec<Point> {
+pub(crate) fn arc(points: &[Point], radius: f64, scale: f64) -> Vec<Point> {
     let mut points = points.to_vec();
     loop {
         // The middles between neighbours, where a straight line would be too far.

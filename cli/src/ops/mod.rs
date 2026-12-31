@@ -31,6 +31,12 @@ use exact_op::Request;
 use crate::parse::CommandLine;
 
 pub(crate) fn test(request: &Request) -> exact_op::Outcome {
+    let mut out = run_tests(request);
+    check::shapes::explain_tests(request, &mut out.findings);
+    out
+}
+
+fn run_tests(request: &Request) -> exact_op::Outcome {
     #[cfg(any(unix, windows))]
     if request.host.is_none() {
         return exact_session::cli::test_with_builder(request, crate::APP_BUILDER);

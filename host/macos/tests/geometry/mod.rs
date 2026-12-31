@@ -134,3 +134,22 @@ fn vertical_forms_link_only_with_the_paragraph_mode() {
         );
     }
 }
+
+#[test]
+#[ignore = "checks hit testing, focus and accessibility in an AppKit window"]
+fn bound_visibility_keeps_space_and_passes_presses_through() {
+    let app = tempfile::tempdir().unwrap();
+    let root = workspace_root();
+    fs::copy(
+        root.join("apple/tool/tests/accessibility/visibility.contract"),
+        app.path().join("app.contract"),
+    )
+    .unwrap();
+    super::exercise_window(
+        app.path(),
+        &root.join("target/macos-visibility"),
+        "Visibility",
+        include_str!("VisibilityWindow.swift"),
+        false,
+    );
+}

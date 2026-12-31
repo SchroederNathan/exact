@@ -26,7 +26,7 @@ struct ReaderLinks {
       <p id="sentence">Example <a id="to-note" href="#note%C3%A9">[1]</a></p>
       <a id="local" href="other.html">Other</a> <a id="file" href="file:///etc/hosts">File</a>
       <a id="script" href="javascript:document.body.remove()">Script</a>
-      <a id="empty" href="about:blank">Empty</a>
+      <a id="data" href="data:text/html,Other">Data</a> <a id="empty" href="about:blank">Empty</a>
       <div style="height:2000px"></div>
       <p id="noteé">Usage note. <a id="back" href="#sentence">Back</a>
       <a id="top" href="#">Top</a> <a id="cite" href="https://example.com/cite#1">Source</a></p>
@@ -83,10 +83,10 @@ struct ReaderLinks {
       present(node, links: links)
       await expect("the document loads") { loads == 1 }
       let content = reader.content
-      for id in ["local", "file", "script", "empty"] { await follow(id) }
+      for id in ["local", "file", "script", "data", "empty"] { await follow(id) }
       try? await Task.sleep(nanoseconds: 200_000_000)
       let still = await run("return `${location} ${document.body.childElementCount}`") as? String
-      precondition(still == "about:blank 8", "a link left the document: \(still ?? "gone")")
+      precondition(still == "about:blank 9", "a link left the document: \(still ?? "gone")")
       _ = await run("document.body.dataset.kept = true")
       for _ in 0..<2 {
         await follow("to-note")

@@ -176,10 +176,7 @@ component Quote(points: number):
         style("Numeric"),
         "('font-size:'+((v)=>{if(!Number.isFinite(v)||v<0)throw Error('Invalid font-size');return v})($p[0])+'px;')"
     );
-    assert_eq!(
-        style("Unitless"),
-        r#"(($p[0]>=16)?"font-size:0px;":"font-size:0px;")"#
-    );
+    assert_eq!(style("Unitless"), r#"(($p[0]>=16),"font-size:0px;")"#);
     assert_eq!(style("Template"), "('width:'+((v)=>{if(!Number.isFinite(v)||v<0)throw Error('Invalid width');return v})($p[0])+'px;')");
     assert_eq!(style("Percentage"), "('width:'+((v)=>{if(!Number.isFinite(v)||v<0)throw Error('Invalid width');return v})($p[0])+'%;')");
     assert_eq!(
@@ -1456,6 +1453,47 @@ for (const [at, text] of [[2, 'b:b'], [3, 'only:b'], [0, 'a:a']]) {
   buttons(root)[at].onclick(ev());
   assert.equal(walk(root)[0], text);
 }
+"#,
+    );
+}
+
+#[test]
+fn ten_virtual_lists_share_one_factory() {
+    let calls: String = (0..10)
+        .map(|i| format!("      Feed(id=\"f{i}\")\n"))
+        .collect();
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+{calls}component Feed(id: string):
+  state selected = -1
+  action pick(item: number):
+    selected = item
+  view:
+    list id=id height=90 listStyle="none" virtualized=true estimated-item-height=30:
+      for item in range(100) key=item:
+        button press=pick(item) height=30 appearance="none" testId=`${{id}}-${{item}}`:
+          text `${{item}} ${{selected}}`
+"#
+    );
+    let shared = super::tests::component_page(CALLS, &source);
+    let copied = super::tests::component_page(CALLS, &apart(&source, "Feed"));
+    assert_eq!(shared.matches("..._c0(").count(), 10);
+    assert!(!copied.contains("function _c"));
+    assert!(shared.len() < copied.len());
+    super::component_dom::run(
+        &super::component_dom::extract_scripts(&shared),
+        r#"
+const assert = require('node:assert/strict');
+const feeds = root.children.at(-1).children;
+for (const feed of feeds) Object.assign(feed, {clientHeight: 90, scrollTop: 0});
+frame(1);
+buttons(feeds[0])[1].onclick(ev());
+frame(2);
+buttons(feeds[9])[2].onclick(ev());
+frame(3);
+assert.deepEqual(feeds.map(feed => walk(feed)[0]), ['0 1', ...Array(8).fill('0 -1'), '0 2']);
 "#,
     );
 }

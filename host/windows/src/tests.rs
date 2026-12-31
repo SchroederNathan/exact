@@ -1,5 +1,5 @@
 #[path = "../../linux/tests/photos/large.rs"]
-mod large;
+pub(crate) mod large;
 use super::{
     detail::{Cover, Detail, Held},
     picture::{still, Codec, Decode, Decodes, File},
@@ -119,6 +119,8 @@ fn seeded_a_photo_that_only_the_page_still_holds_asks_once_for_more() {
     let wake = Arc::new(move || send.send(()).unwrap());
     let (mut ask, _web) = web_pictures::open(
         Default::default(),
+        #[cfg(feature = "provider-images")]
+        None,
         detail.clone(),
         None,
         Arc::downgrade(&wake),
@@ -185,6 +187,8 @@ component App:
     };
     let (pictures, web) = web_pictures::open(
         Codec(Arc::new(Mutex::new(decode))),
+        #[cfg(feature = "provider-images")]
+        None,
         Detail::default(),
         display::Http::pictures(&http).cloned(),
         Arc::downgrade(&wake),

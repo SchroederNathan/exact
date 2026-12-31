@@ -307,7 +307,7 @@ struct Nest<'a> {
 impl Sole for Nest<'_> {
     fn keeps(&self, p: &Plan, region: u32, needs_parent: bool) -> bool {
         if let Some(split) = &self.split {
-            if split.contains(&region) || beside::in_row(p, region) {
+            if split.contains(&region) || beside::pages(p, region) || beside::in_row(p, region) {
                 return false;
             }
         }

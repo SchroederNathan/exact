@@ -1,0 +1,4 @@
+{
+  "app": { "id": "dev.exact.suite.websocket", "name": "SuiteWebSocket" },
+  "grants": ["net.websocket wss://chat.example.test"]
+}

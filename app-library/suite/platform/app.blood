@@ -1,0 +1,16 @@
+// Blood gap program for `platform` (LLP 1279 step 5c).
+namespace app
+
+pub const EXACT_SOURCES: str = "probePlatform"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn probePlatform(mut app: App, call: exact.Call) needs { exact.Host } {
+    exact_types.answer_probePlatform(call, "unsupported")
+}

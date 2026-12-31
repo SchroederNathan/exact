@@ -25,10 +25,12 @@ mod hyphen;
 use hyphen::SpacedHyphen;
 mod paint;
 mod pieces;
+mod plain;
 mod walk;
 pub use balance::{BalancePolicy, BalanceSearch, BalanceSelector, BalancedLines};
 pub use exact_layout::{fits, FIT_ALLOWANCE};
 pub use hyphen::{following, Following};
+pub use plain::{is_long, plain_script, plain_widths, PlainLine};
 pub use walk::{LineCursor, LineRange, TextBlockMetrics, TightWidthNeedsShaper, WalkOutcome};
 pub type Exclusions<'a> = dyn Fn(LayoutUnit, LayoutUnit) -> Vec<(LayoutUnit, LayoutUnit)> + 'a;
 pub(crate) fn unit(px: f64, r: Rounding) -> LayoutUnit {
@@ -56,7 +58,7 @@ fn safe_line_edge(cache: &CachedRun, byte: usize) -> bool {
     if shaping::joining_run(&cache.run) {
         byte == cache.run.bytes.start || byte == cache.run.bytes.end
     } else {
-        cache.safe_at(byte)
+        cache.cuts_at(byte)
     }
 }
 
@@ -337,26 +339,20 @@ impl Prepared {
         {
             return used_unit;
         }
-        let scale = f64::from(LayoutUnit::SCALE);
         let run_start = self.prefix[self.flow.index(run.run.bytes.start)];
-        let start = (self.prefix[first] - run_start) * scale;
-        let end = (self.prefix[end] - run_start) * scale;
-        // Rounding the two ends can save one unit. A reshaped segment
-        // or a line with another contribution keeps its measured width.
-        let measured = f64::from(used_unit.raw());
-        #[cfg(not(exact_core_no_std))]
-        let ceil = |v: f64| v.ceil();
-        #[cfg(exact_core_no_std)]
-        let ceil = libm::ceil;
-        if ceil(end - start) == measured && ceil(end) - ceil(start) < measured {
-            used_unit - LayoutUnit::from_raw(1)
-        } else {
-            used_unit
-        }
+        let [start, end] = [first, end].map(|at| self.prefix[at] - run_start);
+        // A reshaped segment or a line with another contribution keeps its measured width.
+        plain::segment_width(start, end, used_unit)
     }
 }
 
 impl PreparedRef<'_> {
+    /// What stands between a line and the next one.
+    fn line_room(self) -> LayoutUnit {
+        let properties = self.styles[0].properties.as_ref();
+        properties.map_or(LayoutUnit::ZERO, |it| it.line_room)
+    }
+
     fn preserved_newline(self, end: usize) -> bool {
         end > 0
             && self.flow.cells[end - 1].ch() == '\n'
@@ -1236,7 +1232,7 @@ impl LineJob {
                 continue;
             }
             self.probe_height = LayoutUnit::ZERO;
-            self.advance(p.flow.index(line.bytes.end), line.height);
+            self.advance(p.flow.index(line.bytes.end), line.height.add(p.line_room()));
             return Poll::Ready(Some(line));
         }
     }

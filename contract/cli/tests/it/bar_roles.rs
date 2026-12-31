@@ -17,6 +17,12 @@ fn rename_inline_title_is_an_ios_header_field() {
             "{host}: {errors:?}"
         );
     }
+    let conditional = source.replace(
+        "              input",
+        "              if saving != \"\":\n                h2 alpine\n              else:\n                input",
+    );
+    std::fs::write(&path, conditional).unwrap();
+    check("ios").unwrap();
     let tabs = source.replace(
         "              input",
         "              row role=\"tablist\":\n                button \"All\" role=\"tab\"\n              input",
@@ -31,7 +37,7 @@ fn rename_inline_title_is_an_ios_header_field() {
             "input type=\"text\"",
             "h2 \"Other\"\n              input type=\"text\"",
         ),
-        source.replace("header:", "column:"),
+        source.replace(r#"header toolbarPlacement="editor":"#, "column:"),
     ] {
         let tablist = invalid.contains(r#"role="tablist""#);
         std::fs::write(&path, invalid).unwrap();
@@ -41,6 +47,97 @@ fn rename_inline_title_is_an_ios_header_field() {
                 .iter()
                 .any(|e| e.message.contains(r#"toolbarPlacement="title""#)
                     && (!tablist || e.message.contains(r#"role="tablist""#))),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn title_menu_needs_an_ios_action_and_a_native_title() {
+    let source = r#"routes nav:
+  home "/"
+component App:
+  state count = 0
+  action duplicate:
+    count = count + 1
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Deck"
+            button "Duplicate" toolbarPlacement="title-menu" press=duplicate
+"#;
+    let path = app("", "", source);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    let (plan, map) = contract::compile_path_source_mapped(&path, source).unwrap();
+    check("ios").unwrap();
+    for &host in contract::MODULE_TARGETS.iter().filter(|&&h| h != "ios") {
+        let errors = check(host).err().expect("unsupported title menu");
+        let built = contract::check_plan_target(&plan, host, Some(&map), &path).unwrap_err();
+        let saved = contract::check_plan_target(&plan, host, None, &path).unwrap_err();
+        assert_eq!(built[0].span.line, 13);
+        assert_eq!(saved[0].message, built[0].message);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("title-menu") && e.message.contains("popovertarget")),
+            "{host}: {errors:?}"
+        );
+    }
+    std::fs::write(&path, source.replace("h2", "h1")).unwrap();
+    let errors = check("ios").err().expect("expanded titles have no menu");
+    assert!(errors
+        .iter()
+        .any(|e| e.message.contains("title-menu") && e.message.contains("h2")));
+    let choice =
+        "if count == 0:\n              h2 \"Deck\"\n            else:\n              h2 \"Copy\"";
+    for title in [
+        choice,
+        "let name = \"Deck\"\n            h2 name",
+        "with style(color=\"#6E6A63\"):\n              h2 \"Deck\"",
+        "match stack(nav).at(count):\n              case some(entry):\n                h2 entry.name\n              case none:\n                h2 \"Deck\"",
+    ] {
+        std::fs::write(&path, source.replace("h2 \"Deck\"", title)).unwrap();
+        check("ios").unwrap();
+    }
+    for style in ["editor", "browser"] {
+        let styled = source
+            .replace("header:", &format!(r#"header toolbarPlacement="{style}":"#))
+            .replace("h2", "h1")
+            .replace(
+                "button",
+                "button \"Bold\" toolbarPlacement=\"center\" press=duplicate\n            button",
+            );
+        std::fs::write(&path, styled).unwrap();
+        check("ios").unwrap();
+    }
+    for invalid in [
+        source.replace("h2 \"Deck\"", &choice.replace("h2 \"Copy\"", "h1 \"Copy\"")),
+        source.replace(
+            "h2 \"Deck\"",
+            "text \"Deck\" role=\"heading\" aria-level=(count + 1)",
+        ),
+        source.replace("header:", "column:"),
+        source.replace("header:", "text \"Before\"\n          header:"),
+        source.replace("h2 \"Deck\"", ""),
+        source.replace("h2 \"Deck\"", "h2 \"Deck\" display=\"none\""),
+        source.replace(
+            "h2 \"Deck\"",
+            "row role=\"tablist\"\n            h2 \"Deck\"",
+        ),
+        source.replace("h2 \"Deck\"", "h2 \"Deck\" text-align=\"start\""),
+        source.replace("press=duplicate", ""),
+        source.replace(
+            "button \"Duplicate\"",
+            "row:\n              button \"Duplicate\"",
+        ),
+        source.replace("\"title-menu\"", "(count == 0 ? \"title-menu\" : \"\")"),
+    ] {
+        std::fs::write(&path, &invalid).unwrap();
+        let errors = check("ios").err().unwrap_or_else(|| panic!("{invalid}"));
+        assert!(
+            errors.iter().any(|e| e.message.contains("title-menu")),
             "{errors:?}"
         );
     }
@@ -148,6 +245,26 @@ component App:
             assert!(check(host).is_err(), "{host}");
         }
     }
+    let centered = view.replace(
+        r#"-exact-visibility-priority="high""#,
+        r#"toolbarPlacement="center""#,
+    );
+    for role in ["editor", "browser"] {
+        let source = centered.replace("header:", &format!(r#"header toolbarPlacement="{role}":"#));
+        std::fs::write(&path, &source).unwrap();
+        check("ios").unwrap();
+        for &host in contract::MODULE_TARGETS.iter().filter(|&&h| h != "ios") {
+            let errors = check(host).err().expect("unsupported header style");
+            assert!(
+                errors.iter().any(|e| e.message.contains(role)),
+                "{host}: {errors:?}"
+            );
+        }
+        std::fs::write(&path, source.replace("header ", "column ")).unwrap();
+        assert!(check("ios").is_err());
+    }
+    std::fs::write(&path, centered).unwrap();
+    assert!(check("ios").is_err());
     for placement in ["pinned-trailing", "overflow"] {
         let source = view.replace(
             r#"-exact-visibility-priority="high""#,
@@ -534,6 +651,7 @@ fn window_commands_require_stable_ids_and_appkit() {
 component App:
   resource page = exactPage() as shape Page
   state selected = false
+  state mode = "icons"
   action archive:
     selected = true
   view:
@@ -554,10 +672,33 @@ component App:
             "{errors:?}"
         );
     }
+    for mode in ["both", "labels", "icons", "unknown"] {
+        let source = view.replace("id=\"mail\"", &format!(r#"id="mail" value="{mode}""#));
+        std::fs::write(&path, source).unwrap();
+        if mode == "unknown" {
+            let errors = check("macos").err().expect("unknown toolbar mode");
+            assert!(errors.iter().any(|e| e.message.contains("icons")));
+        } else {
+            check("macos").unwrap();
+        }
+    }
     let chosen = view.replace(
         r#"toolbarPlacement="window""#,
         r#"toolbarPlacement=(page.platform == "macos" ? "window" : "")"#,
     );
+    for source in [view, &chosen] {
+        let dynamic = source.replace(r#"id="mail""#, r#"id="mail" value=mode"#);
+        std::fs::write(&path, dynamic).unwrap();
+        if source == chosen {
+            // A host-neutral compile leaves the placement for platform selection.
+            contract::compile_path_ported(&path).unwrap();
+        }
+        let errors = check("macos").err().expect("dynamic toolbar mode");
+        assert!(
+            errors.iter().any(|e| e.message.contains("literal value")),
+            "{errors:?}"
+        );
+    }
     std::fs::write(&path, chosen).unwrap();
     for host in ["ios", "windows", "linux", "android", "web", "macos"] {
         let contract::PortCompiled::Ordinary(plan, _) = check(host).unwrap() else {
@@ -577,6 +718,7 @@ component App:
             r#"toolbarPlacement="window""#,
             r#"toolbarPlacement=(selected ? "window" : "")"#,
         ),
+        view.replace(r#"role="toolbar""#, ""),
         view.replace(" id=\"mail\"", ""),
         view.replace(" id=\"archive\"", ""),
         view.replace("id=\"share\"", "id=\"archive\""),
@@ -611,4 +753,89 @@ fn aside_custom_sidebar_compiles_for_all_hosts() {
             panic!("{host}: {errors:?}");
         }
     }
+}
+#[test]
+fn customizable_header_needs_a_native_bar_and_stable_ids() {
+    let source = r#"routes nav:
+  home "/"
+component App:
+  state locked = false
+  action toggle:
+    locked = !locked
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header id="editor" toolbarPlacement="customizable":
+            head title="Editor"
+            h2 "Document"
+            dialog id="options" aria-label="Options"
+            column id="tools" popover="auto"
+            button "Share" id="share" press=toggle
+            button "Annotate" id="mark" disabled=locked press=toggle
+            button "Print" id="print" press=toggle
+"#;
+    let path = app("", "", source);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    check("ios").unwrap();
+    let refused = |host| {
+        let errors = check(host).err().expect("invalid customizable header");
+        assert!(
+            errors.iter().any(|e| e.message.contains("customizable")),
+            "{host}: {errors:?}"
+        );
+    };
+    for &host in contract::MODULE_TARGETS.iter().filter(|&&h| h != "ios") {
+        refused(host);
+    }
+    for invalid in [
+        source.replace(r#"id="editor""#, ""),
+        source.replace(r#"id="share""#, r#"id="mark""#),
+        source.replace(r#"id="print""#, r#"id=(locked ? "print" : "other")"#),
+        source.replace(r#"id="mark""#, ""),
+        source.replace("header id", "text \"Before\"\n          header id"),
+        source.replace("header id", "header appearance=\"none\" id"),
+        source.replace("header id", "row id"),
+        source.replace("\"customizable\"", r#"(locked ? "customizable" : "")"#),
+        source.replace(
+            "button \"Print\"",
+            "if !locked:\n              button \"Print\"",
+        ),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        refused("ios");
+    }
+}
+
+#[test]
+fn customizable_header_counts_invokers_and_keeps_back_separate() {
+    let source = r#"routes nav:
+  home "/":
+    edit "/edit"
+component App:
+  action leave:
+    nav = back(nav)
+  view:
+    main navigationBack="cancel" navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header id="editor" toolbarPlacement="customizable":
+            button "Cancel" id="cancel" press=leave
+            h2 "Document"
+            BUTTON
+          dialog id="options" aria-label="Options"
+          column id="tools" popover="auto"
+"#;
+    let path = app("", "", source);
+    let check = |item| {
+        std::fs::write(&path, source.replace("BUTTON", item)).unwrap();
+        contract::compile_path_ported_for_target(&path, "ios")
+    };
+    check(r#"button "Tools" id="show" popovertarget="tools""#).unwrap();
+    check(r#"button "Options" id="open" commandfor="options" command="show-modal""#).unwrap();
+    let errors = check("").err().expect("only the system Back button");
+    assert!(
+        errors.iter().any(|e| e.message.contains("navigationBack")),
+        "{errors:?}"
+    );
 }

@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(exact_native)]
+#[cfg(any(exact_native, exact_engine_development))]
 use exact_core_plan::{CARRIED, PROPERTY_WORDS};
 
 pub(crate) struct Fields {
@@ -414,7 +414,7 @@ fn an_edit_for_a_field_that_became_read_only_is_dropped() {
     assert_eq!(fields.state("note"), "written");
 }
 
-#[cfg(exact_native)]
+#[cfg(any(exact_native, exact_engine_development))]
 fn found<const SELECT: u32>(field: &str) -> bool {
     let source = format!(
         r#"component App:
@@ -433,13 +433,13 @@ fn found<const SELECT: u32>(field: &str) -> bool {
 
 /// A release product selects the bits that its plan needs. One with a fixed
 /// password field needs no carried column.
-#[cfg(exact_native)]
+#[cfg(any(exact_native, exact_engine_development))]
 #[test]
 fn a_product_with_only_a_fixed_password_field_finds_it() {
     assert!(found::<PROPERTY_WORDS>(r#"input type="password""#));
 }
 
-#[cfg(exact_native)]
+#[cfg(any(exact_native, exact_engine_development))]
 #[test]
 fn fields_that_can_never_hide_their_text_are_no_password_fields() {
     for field in [

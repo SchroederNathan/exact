@@ -1,5 +1,51 @@
 use super::*;
 
+pub(in crate::desktop) struct Channels {
+    pub open_web: Box<dyn Fn(String) + Send>,
+    pub opening: Option<exact_core_plan::lists::program::Handoff>,
+    pub scale: i32,
+    /// The presenter draws every box, so the ground stays one colour.
+    pub whole: bool,
+    pub drain_on_close: bool,
+    #[cfg(feature = "event-streams")]
+    pub streams: String,
+    pub settings: Option<settings::Store>,
+    pub seen: appearance::Seen,
+    /// Where to ask how the display is turned. A window without GTK takes no app that reads it.
+    pub turns: Option<turn::Door>,
+    pub entry: LaunchUrl,
+    #[cfg(feature = "commands")]
+    pub commands: bool,
+    #[cfg(feature = "commands")]
+    pub port: Option<windows::Port>,
+    #[cfg(feature = "app-code")]
+    pub platform_main: Option<crate::app_code::DesktopPlatformMainHook>,
+    pub input: Sender<Action>,
+    pub events: Receiver<Action>,
+    pub frames: UnboundedSender<Result<Frame, String>>,
+}
+
+impl Channels {
+    /// Follow the turns of the display for an app whose plan reads them, and only then connect to
+    /// its server. Call this before the first page opens, so that its first requests know the turn.
+    pub fn follow_turns(&mut self, plan: &exact_plan::Plan) {
+        if exact_core_plan::plan_reads_orientation(plan) {
+            if let Some(door) = self.turns.take() {
+                self.seen.turn = door.follow();
+            }
+        }
+    }
+}
+
+pub(in crate::desktop) const PIXEL_LIMIT: i32 = 16_777_216;
+
+pub(in crate::desktop) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
+    match w.checked_mul(h) {
+        Some(1..=PIXEL_LIMIT) if w > 0 => Ok((w as u32, h as u32)),
+        _ => Err("Linux window exceeds the 16 megapixel limit".into()),
+    }
+}
+
 pub(in crate::desktop) fn work<const MOTION: bool, C: crate::Calls + 'static, H: Http + 'static>(
     plan: exact_plan::Plan,
     reorder: bool,
@@ -35,6 +81,10 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(feature = "facts")] installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
     #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
+    #[cfg(feature = "app-code")]
+    if let Some(hook) = channels.platform_main.take() {
+        calls.attach_platform_main(hook);
+    }
     #[cfg(feature = "commands")]
     let mut focused = (channels.commands && api::reads_page(&plan)).then_some(false);
     #[cfg(feature = "commands")]
@@ -91,6 +141,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
             engine.resize_preferences(next);
         }
         attach(engine);
+        // Its window opens from the status item.
+        #[cfg(feature = "tray")]
+        if channels.entry.at_login() && api::status_item(engine.plan()) {
+            let _ = engine.keep_window(false, false, true, 0);
+        }
     });
     #[cfg(feature = "wall-clock")]
     let wall = wall::Clock::new(&plan)?;
@@ -126,6 +181,10 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let links = api::providers::links(&plan);
     #[cfg(not(feature = "clipboard"))]
     let links = api::window_links(&plan);
+    #[cfg(all(feature = "providers", feature = "reads"))]
+    if let (Some(pictures), Some(files)) = (http.pictures(), &images.inputs.folder) {
+        pictures.ask_modules(files.decoder(api::SOURCE_PICTURE));
+    }
     let symbol_size = font.row;
     #[cfg(feature = "commands")]
     let Some(turn) = ticket.enter()?

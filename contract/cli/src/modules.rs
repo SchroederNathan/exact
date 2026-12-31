@@ -505,49 +505,31 @@ fn call(
     if takes_nothing(m) {
         return Ok(Vec::new());
     }
-    let take = |given: &mut Vec<(String, Expr)>, f: &Field, wrap: bool| -> Expr {
-        match given.iter().position(|(n, _)| *n == f.name) {
-            Some(i) => {
-                let value = given.remove(i).1;
-                // A written `none` leaves the option out.
-                if wrap && !matches!(value, Expr::None(_)) {
-                    let at = value.span();
-                    Expr::Some(Box::new(value), at)
-                } else {
-                    value
-                }
-            }
-            None => Expr::None(span),
+    let take = |given: &mut Vec<(String, Expr)>, f: &Field, optional: bool| {
+        let mut value = given
+            .iter()
+            .position(|(n, _)| *n == f.name)
+            .map(|i| given.remove(i).1)
+            .unwrap_or(Expr::None(span));
+        if optional && !matches!(value, Expr::None(_)) {
+            let at = value.span();
+            value = Expr::Call(contract_types::BUILTIN_SOME.into(), vec![value], at);
         }
+        Expr::NamedArg(f.name.clone(), Box::new(value), span)
     };
     let mut fields: Vec<Expr> = m
         .options
         .iter()
         .filter(|f| f.name != local::REMINDER_ACTIONS || !known.plain_reminders.contains(&m.name))
-        .map(|f| {
-            let optional = matches!(f.ty, TypeExpr::Option(..));
-            Expr::NamedArg(
-                f.name.clone(),
-                Box::new(take(&mut options, f, optional)),
-                span,
-            )
-        })
+        .map(|f| take(&mut options, f, matches!(f.ty, TypeExpr::Option(..))))
         .collect();
     for w in &m.words {
-        let given = words.iter_mut().find(|(p, _)| *p == w.platform);
-        let value = match given {
-            None => Expr::None(span),
-            Some((_, given)) => {
-                let record = w
-                    .words
-                    .iter()
-                    .map(|f| Expr::NamedArg(f.name.clone(), Box::new(take(given, f, true)), span))
-                    .collect();
-                Expr::Some(
-                    Box::new(Expr::Call(words_record(m, &w.platform), record, span)),
-                    span,
-                )
-            }
+        let value = if let Some((_, given)) = words.iter_mut().find(|(p, _)| *p == w.platform) {
+            let fields = w.words.iter().map(|f| take(given, f, true)).collect();
+            let record = Expr::Call(words_record(m, &w.platform), fields, span);
+            Expr::Some(Box::new(record), span)
+        } else {
+            Expr::None(span)
         };
         fields.push(Expr::NamedArg(w.platform.clone(), Box::new(value), span));
     }
@@ -810,7 +792,7 @@ pub(crate) const HOST_OPTIONS: &[HostOption] = &[
         refusal: |host, present| {
             (present && host != "ios").then(|| {
                 format!(
-                    "On `{host}`, `speak` uses the default audio session. Omit `audioSession` in Contract or pass `null` in TypeScript."
+                    "On `{host}`, `speak` uses the default audio session. Omit `audioSession` in Contract or TypeScript."
                 )
             })
         },
@@ -885,7 +867,10 @@ pub(crate) fn programs(
     let granted: Vec<_> = local::programs(manifest).collect();
     // The check of the package reports a missing grant and hosts that run no program.
     if granted.is_empty()
-        || !(hosts.is_empty() || hosts.contains(&"linux") || hosts.contains(&"macos"))
+        || !(hosts.is_empty()
+            || hosts
+                .iter()
+                .any(|host| matches!(*host, "linux" | "macos" | "windows")))
     {
         return Ok(());
     }
@@ -1046,10 +1031,11 @@ fn declare(file: &mut File, modules: &HashMap<String, ModuleDecl>, errors: &mut 
                 {
                     continue;
                 }
-                found
-                    .entry(m.name.clone())
-                    .or_default()
-                    .push((option.clone(), true.into(), *at));
+                let found = found.entry(m.name.clone()).or_default();
+                found.push((option.clone(), true.into(), *at));
+                if option == local::REMINDER_ACTIONS && crate::reminders::replies(value) {
+                    found.push((local::REMINDER_REPLIES.into(), true.into(), *at));
+                }
             } else if declares.is_some_and(|d| d.contains_key(option)) {
                 if let Some(v) = written_out(value) {
                     found

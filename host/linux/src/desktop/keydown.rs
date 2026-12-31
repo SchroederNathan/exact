@@ -2,18 +2,124 @@
 use super::*;
 use futures_channel::oneshot;
 use glib::Propagation::{Proceed, Stop};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
+#[derive(Clone)]
 pub(super) struct Stroke {
+    pub code: u32,
     pub name: String,
     pub held: crate::Held,
     pub repeat: bool,
     pub locks: u8,
 }
 
+enum Heard {
+    Press(gdk::Event, Owner, Stroke),
+    Release(gdk::Event, Stroke),
+}
+
+/// The visit, the node with the focus and a count of the moves of the focus.
+type Owner = (u64, Option<(u32, u32)>, u64);
+
+/// A key that is down, with the element that heard its press.
+pub(super) struct Down {
+    pub focus: Option<(u32, u32)>,
+    pub dialog: Option<(u32, u32)>,
+    pub stroke: Stroke,
+}
+
+/// The keys that the app heard and that are still down, in the order of their presses.
+#[derive(Default)]
+pub(super) struct Downs {
+    keys: VecDeque<Down>,
+}
+
+impl Downs {
+    /// A new page must not inherit releases from the previous visit.
+    pub fn clear(&mut self) {
+        self.keys.clear();
+    }
+
+    /// Only an admitted repeat can take the key from another element.
+    pub fn press(
+        &mut self,
+        focus: Option<(u32, u32)>,
+        dialog: Option<(u32, u32)>,
+        stroke: &Stroke,
+    ) -> Option<Action> {
+        if let Some(key) = self.keys.iter().find(|key| key.stroke.code == stroke.code) {
+            if key.focus != focus || key.dialog != dialog {
+                return self.release(stroke.clone());
+            }
+        } else {
+            self.keys.push_back(Down {
+                focus,
+                dialog,
+                stroke: stroke.clone(),
+            });
+        }
+        None
+    }
+
+    pub fn release(&mut self, mut stroke: Stroke) -> Option<Action> {
+        let at = self
+            .keys
+            .iter()
+            .position(|key| key.stroke.code == stroke.code)?;
+        let key = self.keys.remove(at)?;
+        if stroke.name.is_empty() {
+            stroke.name = key.stroke.name;
+        }
+        // The other key of a pair can still be down.
+        let still = self.keys.iter().any(|key| key.stroke.name == stroke.name);
+        stroke.turn(still);
+        Some(Action::Release(Down { stroke, ..key }))
+    }
+
+    pub fn leave(&mut self, locks: u8) -> Option<Action> {
+        let mut key = self.keys.pop_front()?;
+        key.stroke.held = crate::Held::default();
+        key.stroke.locks = locks;
+        Some(Action::Release(key))
+    }
+}
+
+impl Stroke {
+    /// A key that types nothing by itself has no name.
+    fn read(key: &gdk::KeyEvent) -> Self {
+        use gdk::Key as K;
+        let mut value = key.keyval();
+        // With Shift down, the Alt key gives Meta.
+        if matches!(value, K::Meta_L | K::Meta_R) {
+            let plain = gdk::ModifierType::empty();
+            let layout = key.layout() as i32;
+            let read = (key.display()).and_then(|d| d.translate_key(key.keycode(), plain, layout));
+            value = read.map_or(value, |(value, ..)| value);
+        }
+        Self {
+            code: key.keycode(),
+            name: name(value).unwrap_or_default(),
+            held: native::aim::held(key.modifier_state()),
+            repeat: false,
+            locks: native::aim::locks(key.seat()),
+        }
+    }
+
+    /// GDK gives the modifiers from before the event. Count the key itself when it is one.
+    fn turn(&mut self, down: bool) {
+        match self.name.as_str() {
+            "Shift" => self.held.shift = down,
+            "Control" => self.held.control = down,
+            "Alt" => self.held.alt = down,
+            "Meta" => self.held.meta = down,
+            _ => {}
+        }
+    }
+}
+
 pub(super) struct Watch {
     keys: gtk4::EventControllerLegacy,
-    signals: Option<[glib::SignalHandlerId; 2]>,
+    signals: Option<[glib::SignalHandlerId; 3]>,
     task: glib::JoinHandle<()>,
     visit: Rc<Cell<u64>>,
     groups: Rc<groups::Groups>,
@@ -84,17 +190,17 @@ fn attach(state: &WindowState, escape: Rc<screen::Escape>, initial: u64) -> Watc
     let target = move || {
         let window = owner
             .upgrade()
-            .filter(|w| w.is_active() && w.is_sensitive())?;
+            .filter(|w| w.is_active() && w.is_mapped() && w.is_sensitive())?;
         let visit = current.get();
         if menu() {
             return None;
         }
-        // A page or dialog without focus still takes keys. Leave title bar controls to GTK.
-        let node = match gtk4::prelude::GtkWindowExt::focus(&window) {
-            Some(_) => Some(native::focused_node(&window)?),
-            None => None,
-        };
-        Some((visit, node, focus.get()))
+        // A page or dialog without focus still takes keys. GTK gives the first focus of a window to
+        // the scroller around the page. Leave title bar controls to GTK.
+        let node = native::focused_node(&window);
+        let other = gtk4::prelude::GtkWindowExt::focus(&window)
+            .is_some_and(|w| node.is_none() && !w.is::<gtk4::ScrolledWindow>());
+        (!other).then(|| (visit, node, focus.get()))
     };
     let keys = gtk4::EventControllerLegacy::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -104,9 +210,19 @@ fn attach(state: &WindowState, escape: Rc<screen::Escape>, initial: u64) -> Watc
     let passing = Rc::new(Cell::new(false));
     let replay = passing.clone();
     let focused = target.clone();
-    let active = window.connect_is_active_notify(move |window| {
+    // The event task can be waiting for a press whose frame will never paint.
+    let left = input.clone();
+    let leave = move |window: &Window| {
         changed(window);
         held.borrow_mut().clear();
+        let locks = native::aim::locks(WidgetExt::display(window).default_seat());
+        let _ = left.send(Action::KeysLeft(locks));
+    };
+    let unmapped = window.connect_unmap(leave.clone());
+    let active = window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            leave(window);
+        }
     });
     let weak = window.downgrade();
     let hint = state.layers.hint_seen();
@@ -120,7 +236,7 @@ fn attach(state: &WindowState, escape: Rc<screen::Escape>, initial: u64) -> Watc
             return Proceed;
         };
         let code = key.keycode();
-        let press = if event.event_type() == gdk::EventType::KeyPress {
+        let heard = if event.event_type() == gdk::EventType::KeyPress {
             let Some(owner) = focused() else {
                 return Proceed;
             };
@@ -138,24 +254,19 @@ fn attach(state: &WindowState, escape: Rc<screen::Escape>, initial: u64) -> Watc
             {
                 return Proceed;
             }
-            let Some(name) = name(key.keyval()) else {
+            let mut stroke = Stroke::read(key);
+            if stroke.name.is_empty() {
                 return Proceed;
-            };
-            Some((
-                owner,
-                Stroke {
-                    name,
-                    held: native::aim::held(event.modifier_state()),
-                    repeat: !down.borrow_mut().insert(code),
-                    locks: native::aim::locks(event.seat()),
-                },
-            ))
+            }
+            stroke.turn(true);
+            stroke.repeat = !down.borrow_mut().insert(code);
+            Heard::Press(event.clone(), owner, stroke)
         } else if down.borrow_mut().remove(&code) {
-            None
+            Heard::Release(event.clone(), Stroke::read(key))
         } else {
             return Proceed;
         };
-        let _ = send.unbounded_send((code, event.clone(), press));
+        let _ = send.unbounded_send(heard);
         Stop
     });
     // Intercept before the window's other controllers so they see a permitted key once.
@@ -167,41 +278,57 @@ fn attach(state: &WindowState, escape: Rc<screen::Escape>, initial: u64) -> Watc
     let task = glib::spawn_future_local(async move {
         // Tab and activation can move focus. Only a press GTK saw needs its release.
         let mut replayed = HashSet::new();
-        while let Some((code, event, press)) = events.next().await {
-            if let Some((owner, stroke)) = press {
-                if !stroke.repeat {
-                    replayed.remove(&code);
-                }
-                // An action around a toolbar or a grid hears its keys after the focus has moved.
-                let moves = || {
-                    let key = event.downcast_ref::<gdk::KeyEvent>()?;
-                    let window = weak.upgrade()?;
-                    let same = target().is_some_and(|(visit, ..)| visit == owner.0);
-                    Some(same && inside.press(&window, key.keyval(), event.modifier_state()))
-                };
-                if moves() == Some(true) {
-                    if let Some((visit, node, _)) = target() {
-                        let (answer, _) = oneshot::channel();
-                        let _ = input.send(Action::Key(visit, node, stroke, answer));
+        while let Some(heard) = events.next().await {
+            let (code, event) = match heard {
+                Heard::Release(event, stroke) => {
+                    let code = stroke.code;
+                    let _ = input.send(Action::KeyUp(stroke));
+                    if !replayed.remove(&code) {
+                        continue;
                     }
-                    continue;
+                    (code, event)
                 }
-                if target() != Some(owner) {
-                    continue;
+                Heard::Press(event, owner, stroke) => {
+                    let code = stroke.code;
+                    if !stroke.repeat {
+                        replayed.remove(&code);
+                    }
+                    // An action around a toolbar or a grid hears its keys after the focus has moved.
+                    let moves = |allow_radio| {
+                        let key = event.downcast_ref::<gdk::KeyEvent>()?;
+                        let window = weak.upgrade()?;
+                        let same = target().is_some_and(|(visit, ..)| visit == owner.0);
+                        Some(
+                            same && inside.press(
+                                &window,
+                                key.keyval(),
+                                event.modifier_state(),
+                                allow_radio,
+                            ),
+                        )
+                    };
+                    let moved = moves(false) == Some(true);
+                    let Some((visit, node, _)) = target().filter(|at| moved || *at == owner) else {
+                        continue;
+                    };
+                    let (answer, prevented) = oneshot::channel();
+                    if input
+                        .send(Action::Key(visit, node, stroke, answer))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    // The worker drops a press that no element can hear any more.
+                    let Ok(prevented) = prevented.await else {
+                        continue;
+                    };
+                    // A radio move presses a button. Give the app a chance to cancel it.
+                    if moved || prevented || target() != Some(owner) || moves(true) == Some(true) {
+                        continue;
+                    }
+                    (code, event)
                 }
-                let (answer, prevented) = oneshot::channel();
-                if input
-                    .send(Action::Key(owner.0, owner.1, stroke, answer))
-                    .is_err()
-                {
-                    break;
-                }
-                if prevented.await != Ok(false) || target() != Some(owner) {
-                    continue;
-                }
-            } else if !replayed.remove(&code) {
-                continue;
-            }
+            };
             if let Some(surface) = event.surface() {
                 if event.event_type() == gdk::EventType::KeyPress {
                     replayed.insert(code);
@@ -216,7 +343,7 @@ fn attach(state: &WindowState, escape: Rc<screen::Escape>, initial: u64) -> Watc
     });
     Watch {
         keys,
-        signals: Some([moved, active]),
+        signals: Some([moved, active, unmapped]),
         task,
         visit,
         groups,
@@ -346,6 +473,33 @@ mod tests {
 
     #[test]
     #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_dialog_without_focus_gets_the_same_empty_target_on_release() {
+        let name = "keydown::tests::a_dialog_without_focus_gets_the_same_empty_target_on_release";
+        let source = r#"component App:
+  state log = "Keys"
+  action open:
+    showModal("ask")
+  action hear(at: string, k: string, e: KeyboardEvent):
+    log = `${log} ${at}[${e.target}]`
+  view:
+    column:
+      button "Open" press=open width=120 height=32
+      dialog id="ask" aria-label="Ask" keydown=hear("down") keyup=hear("up") width=260:
+        text log
+"#;
+        in_window(name, contract::compile(source).unwrap(), async {
+            let hand = Hand::opened("Open").await;
+            hand.click("1", "Open").await;
+            hand.shows("Keys").await;
+            gtk4::prelude::GtkWindowExt::set_focus(&hand.0, None::<&Widget>);
+            hand.key("j").await;
+            hand.shows("Keys down[] up[]").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
     fn a_dialog_and_a_menu_take_keys_from_the_page() {
         let name = "keydown::tests::a_dialog_and_a_menu_take_keys_from_the_page";
         in_window(name, contract::compile(PAGE).unwrap(), async {
@@ -367,6 +521,217 @@ mod tests {
             hand.key("Return").await;
             hand.shows("Log jdialogkdialogEscapeControls!!").await;
             hand.focused("More").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_release_stays_on_the_page_that_heard_the_press() {
+        let name = "keydown::tests::a_release_stays_on_the_page_that_heard_the_press";
+        let source = r#"routes nav:
+  home "/":
+    next "/next"
+component App:
+  state log = "Keys"
+  action press(k: string):
+    if k == "a":
+      nav = push(nav, "/next")
+  action release(k: string):
+    log = log + k
+  view:
+    main navigationBack="back" keydown=press keyup=release width="100%" height="100%":
+      for entry in stack(nav) key=entry.id:
+        column navigationKey=`${entry.id}` navigationBar="none" position="absolute" inset=0:
+          text entry.name
+          text log
+"#;
+        in_window(name, contract::compile(source).unwrap(), async {
+            let hand = Hand::opened("home").await;
+            gtk4::prelude::GtkWindowExt::set_focus(&hand.0, None::<&Widget>);
+            hand.run(&["keydown", "a"]).await;
+            hand.shows("next").await;
+            hand.run(&["keyup", "a"]).await;
+            hand.key("b").await;
+            hand.shows("Keysb").await;
+            hand.0.close();
+        });
+    }
+
+    const HOLDS: &str = r#"component App:
+  state log = "Log"
+  state repeats = ""
+  state caps = false
+  state draft = ""
+  action write(value: string):
+    draft = value
+  action hear(at: string, k: string, e: KeyboardEvent):
+    if k == "CapsLock":
+      caps = e.getModifierState("CapsLock")
+    else:
+      if e.repeat:
+        repeats = at
+      else:
+        log = `${log} ${at}:${k}${e.shiftKey ? "+shift" : ""}${e.altKey ? "+alt" : ""}${e.getModifierState("CapsLock") ? "+caps" : ""}`
+  action first(k: string, e: KeyboardEvent):
+    if !e.repeat && k != "CapsLock":
+      log = `${log} in:${k}`
+    if k == "x":
+      preventDefault()
+  action clear:
+    log = "Log"
+  view:
+    column keycapture=first keydown=hear("page") keyup=hear("PAGE"):
+      input aria-label="Draft" value=draft input=write keydown=hear("field") keyup=hear("FIELD") width=200 height=32
+      button "Other" keydown=hear("other") keyup=hear("OTHER") width=120 height=32
+      button "Clear" press=clear width=120 height=32
+      text log
+      text `Draft ${draft}`
+      text `Repeats ${repeats}`
+      text (caps ? "Locked" : "Unlocked")
+"#;
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn the_element_that_heard_a_press_hears_its_release_once() {
+        use layers::tests::xdotool;
+        let name = "keydown::tests::the_element_that_heard_a_press_hears_its_release_once";
+        in_window(name, contract::compile(HOLDS).unwrap(), async {
+            let hand = Hand::opened("Other").await;
+            let other = layers::tests::labelled(hand.0.upcast_ref(), "Other").unwrap();
+            let other = other.parent().unwrap();
+            fn field(widget: &Widget) -> Option<Widget> {
+                let mut inside = std::iter::successors(widget.first_child(), |w| w.next_sibling());
+                match widget.is::<gtk4::Text>() {
+                    true => Some(widget.clone()),
+                    false => inside.find_map(|w| field(&w)),
+                }
+            }
+            let field = field(hand.0.upcast_ref()).unwrap();
+            // Each step starts with an empty log and the focus in the field.
+            let start = async || {
+                hand.click("1", "Clear").await;
+                hand.shows("Log").await;
+                assert!(field.grab_focus());
+            };
+
+            start().await;
+            hand.key("a").await;
+            hand.shows("Log in:a field:a page:a FIELD:a PAGE:a").await;
+            hand.shows("Draft a").await;
+            hand.key("x").await;
+            hand.shows("Log in:a field:a page:a FIELD:a PAGE:a in:x field:x page:x FIELD:x PAGE:x")
+                .await;
+            hand.shows("Draft a").await;
+
+            // The focus moves while the key is down. A key sent to the window does not repeat.
+            start().await;
+            hand.run(&["keydown", "b"]).await;
+            hand.shows("Log in:b field:b page:b").await;
+            assert!(other.grab_focus());
+            hand.run(&["keyup", "b"]).await;
+            hand.shows("Log in:b field:b page:b FIELD:b PAGE:b").await;
+
+            // The X server repeats this key until it comes up.
+            start().await;
+            xdotool(&["keydown", "c"]).await;
+            hand.shows("Repeats page").await;
+            hand.shows("Log in:c field:c page:c").await;
+            // The field hears the release when a repeat goes to another element.
+            assert!(other.grab_focus());
+            hand.shows("Log in:c field:c page:c FIELD:c PAGE:c").await;
+            xdotool(&["keyup", "c"]).await;
+            hand.shows("Log in:c field:c page:c FIELD:c PAGE:c OTHER:c PAGE:c")
+                .await;
+
+            // A modifier counts itself while it is down, and Alt keeps its name with Shift.
+            start().await;
+            xdotool(&["keydown", "shift", "keydown", "alt"]).await;
+            xdotool(&["keyup", "alt", "keyup", "shift"]).await;
+            hand.shows(concat!(
+                "Log in:Shift field:Shift+shift page:Shift+shift",
+                " in:Alt field:Alt+shift+alt page:Alt+shift+alt",
+                " FIELD:Alt+shift PAGE:Alt+shift FIELD:Shift PAGE:Shift"
+            ))
+            .await;
+
+            start().await;
+            xdotool(&[
+                "keydown", "Shift_L", "keydown", "Shift_R", "keyup", "Shift_L", "keyup", "Shift_R",
+            ])
+            .await;
+            hand.shows(concat!(
+                "Log in:Shift field:Shift+shift page:Shift+shift",
+                " in:Shift field:Shift+shift page:Shift+shift",
+                " FIELD:Shift+shift PAGE:Shift+shift FIELD:Shift PAGE:Shift"
+            ))
+            .await;
+
+            // The window loses focus after Caps Lock changes while Alt is down.
+            start().await;
+            let elsewhere = Window::builder().title("Elsewhere").build();
+            elsewhere.present();
+            xdotool(&["search", "--sync", "--onlyvisible", "--name", "Elsewhere"]).await;
+            hand.run(&["windowfocus", "--sync", "%1"]).await;
+            hand.eventually(|window| window.is_active()).await;
+            assert!(field.grab_focus());
+            xdotool(&["keydown", "alt"]).await;
+            let held = "Log in:Alt field:Alt+alt page:Alt+alt";
+            hand.shows(held).await;
+            xdotool(&["key", "Caps_Lock"]).await;
+            hand.shows("Locked").await;
+            let away = [
+                "search",
+                "--name",
+                "Elsewhere",
+                "windowfocus",
+                "--sync",
+                "%1",
+            ];
+            xdotool(&away).await;
+            hand.shows(&format!("{held} FIELD:Alt+caps PAGE:Alt+caps"))
+                .await;
+            xdotool(&["key", "Caps_Lock"]).await;
+            hand.run(&["windowfocus", "--sync", "%1"]).await;
+            hand.eventually(|window| window.is_active()).await;
+            xdotool(&["keyup", "alt"]).await;
+            hand.key("d").await;
+            hand.shows(&format!(
+                "{held} FIELD:Alt+caps PAGE:Alt+caps in:d field:d page:d FIELD:d PAGE:d"
+            ))
+            .await;
+            elsewhere.destroy();
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_dialog_follows_a_modifier_that_is_held() {
+        use layers::tests::xdotool;
+        let source = r#"component Picker:
+  state copying = false
+  action open(e: MouseEvent):
+    copying = e.altKey
+    showModal("picker")
+  action hold(key: string, e: KeyboardEvent):
+    copying = e.altKey
+  view:
+    column gap=8:
+      button "Send to deck" press=open
+      dialog id="picker" aria-label="Choose a deck":
+        column keydown=hold keyup=hold:
+          button (copying ? "Copy to deck" : "Move to deck")
+"#;
+        let name = "keydown::tests::a_dialog_follows_a_modifier_that_is_held";
+        in_window(name, contract::compile(source).unwrap(), async {
+            let hand = Hand::opened("Send to deck").await;
+            hand.click("1", "Send to deck").await;
+            hand.shows("Move to deck").await;
+            xdotool(&["keydown", "alt"]).await;
+            hand.shows("Copy to deck").await;
+            xdotool(&["keyup", "alt"]).await;
+            hand.shows("Move to deck").await;
             hand.0.close();
         });
     }

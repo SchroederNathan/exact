@@ -1467,6 +1467,9 @@ fn first_turns_request_reads_and_absorbs_the_factory_open() {
     assert_eq!(crate::api::parse_checkpoint(&checkpoint).unwrap().0, 1);
 }
 
+#[path = "state_tests/motion_end_tests.rs"]
+mod motion_end;
+
 #[path = "state_tests/reader_tests.rs"]
 mod reader;
 

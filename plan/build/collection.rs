@@ -319,8 +319,17 @@ fn write_body_layout(out: &mut String, schema: &Schema) {
     let list = u8::try_from(list["id"].as_u64().unwrap()).expect("List node ordinal");
     writeln!(out, "const LIST_NODE: u8 = {list};").unwrap();
     for (name, kind, constant) in [
-        ("virtualized", "bool", "VIRTUALIZED_PROP"),
-        ("estimatedItemHeight", "float", "ESTIMATED_ITEM_HEIGHT_PROP"),
+        ("virtualized", "bool", "const VIRTUALIZED_PROP"),
+        (
+            "estimatedItemHeight",
+            "float",
+            "const ESTIMATED_ITEM_HEIGHT_PROP",
+        ),
+        (
+            "text",
+            "str",
+            "#[cfg(exact_functions)] pub(crate) const TEXT_PROP",
+        ),
     ] {
         let prop = kernel["props"]
             .as_array()
@@ -330,6 +339,6 @@ fn write_body_layout(out: &mut String, schema: &Schema) {
             .unwrap_or_else(|| panic!("missing kernel property {name}"));
         assert_eq!(prop["kind"], kind);
         let prop = u16::try_from(prop["id"].as_u64().unwrap()).expect("kernel property ordinal");
-        writeln!(out, "const {constant}: u16 = {prop};").unwrap();
+        writeln!(out, "{constant}: u16 = {prop};").unwrap();
     }
 }

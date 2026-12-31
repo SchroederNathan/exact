@@ -5,12 +5,14 @@ use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
 
 impl D3d11Device {
     /// Makes a surface of `size` in `Rgba8Unorm`, which is the content of a visual of the system's compositor.
+    /// What is behind it shows where its premultiplied pixels are `clear`.
     pub fn attach_surface(
         &mut self,
         surface: SurfaceId,
         size: Size,
+        clear: bool,
     ) -> Result<IDXGISwapChain1, String> {
-        let made = self.cx.swapchain([size.width, size.height]);
+        let made = self.cx.swapchain([size.width, size.height], clear);
         let made = made.map_err(|e| ffi::failure("surface", &e))?;
         let content = made.content();
         self.surfaces.insert(surface.0, made);

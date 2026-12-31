@@ -110,10 +110,11 @@ pub(super) fn check_derive(
     plan: &Plan,
     ty: exact_plan::TypesId,
     id: DerivesId,
+    held: &Value,
     v: &Value,
     pc: usize,
 ) -> Result<(), ActionError> {
-    if v.conforms(plan, ty) {
+    if reuses_check(plan, ty, held, v) || v.conforms(plan, ty) {
         return Ok(());
     }
     if v.typed(plan, ty) {

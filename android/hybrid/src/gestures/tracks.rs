@@ -57,6 +57,8 @@ impl HybridGestureSession {
             }
             return;
         };
+        #[cfg(any(test, exact_android_animation_start))]
+        let wire = wire.split_once(':').map_or(wire, |(_, list)| list);
         let Ok(motion) = crate::keyframes::wire::decode_base64_wire(wire) else {
             return;
         };

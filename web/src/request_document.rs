@@ -32,6 +32,7 @@ pub(super) struct Shell {
     pub parts: [String; 5],
     classes: Vec<crate::css_sheet::Class>,
     pattern: bool,
+    place_boxes: bool,
     /// The published script that hides a guarded page.
     guarded: Option<&'static str>,
 }
@@ -91,6 +92,7 @@ impl Recipe {
         census.mode_css.clone_from(&self.mode_css);
         census.pattern_cover = shell.pattern;
         census.markup_only = true;
+        census.request_placement = shell.place_boxes;
         census.answered = answered;
         census.css_sheet = crate::css_sheet::Sheet::of(&shell.classes);
         let page = projection::project_plan(
@@ -138,9 +140,12 @@ impl Shell {
         while body[start..].starts_with("<script") {
             start += body[start..].find("</script>").ok_or_else(whole)? + "</script>".len();
         }
-        let end = start + body[start..].find("<script").ok_or_else(whole)?;
+        let content = &body[start..];
+        let first_script = content.find("<script").ok_or_else(whole)?;
         let mut shell = Self {
             parts: Default::default(),
+            // Use only a script whose hash the published page already allows.
+            place_boxes: content[first_script..].starts_with(&projection::placement_script()),
             classes: census.css_sheet.classes_in(head),
             pattern: shared.shells.contains(file)
                 || !plan.query_params.is_empty() && !url.contains('?'),
@@ -157,15 +162,17 @@ impl Shell {
         let (head, sheets) = head.split_at(head.find("<style").ok_or_else(whole)?);
         let preloads = crate::output::image_preloads(&page);
         let head = head.strip_suffix(&preloads).ok_or_else(whole)?;
-        if page.html != body[start..end] || recipe.title(&page) != title {
-            return Err("A request cannot render the published view of this page".into());
-        }
+        // The placement scripts belong to the markup, even when its rows change on a request.
+        let scripts = content
+            .strip_prefix(&page.html)
+            .filter(|tail| tail.starts_with("<script") && recipe.title(&page) == title)
+            .ok_or("A request cannot render the published view of this page")?;
         shell.parts = [
             format!("{before}<title>"),
             format!("</title>{head}"),
             sheets.to_owned(),
             format!("{rest}</head><body{}", &body[..start]),
-            body[end..].to_owned(),
+            scripts.to_owned(),
         ];
         Ok(shell)
     }

@@ -88,12 +88,10 @@ component App:
   state on = false
   action edit(v: string, e: InputEvent):
     low = v
-  action setOn(b: bool):
-    on = b
   view:
     column:
       input(value=low, input=edit, inputmode="decimal", min=-40, aria-label="Low")
-      input(type="checkbox", switch, checked=on, change=setOn, aria-label="On")
+      input(type="checkbox", switch, bind=on, aria-label="On")
 ```
 - `select(value=v, change=set)` holds `option("A", value="a")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.
 - A negative `min` adds ± to `inputmode="decimal"`.

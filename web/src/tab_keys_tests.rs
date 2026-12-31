@@ -139,8 +139,21 @@ fn a_group_ships_only_the_keys_it_takes() {
         let compiled = group_beside_a_radio(&list);
         let script = select(&Plan::new(&compiled)).script.unwrap();
         assert_eq!(script.keys, Some(keys), "{list}");
+        let groups: serde_json::Value = serde_json::from_str(&rules(script)).unwrap();
+        for group in ["toolbar", "radiogroup", "menu", "tablist"] {
+            assert_eq!(
+                groups.get(group).is_some(),
+                group == role || group == "radiogroup",
+                "{list} {group}"
+            );
+        }
         for fragment in [false, true] {
             let script = install(script, fragment);
+            assert_eq!(
+                script.contains("p.role==='toolbar'"),
+                role == "toolbar",
+                "{list}"
+            );
             for token in ["Home", "End", "scrollIntoView"] {
                 assert_eq!(script.contains(token), ends, "{list} {token}");
             }
@@ -656,6 +669,7 @@ component Item:
     let script = select(&Plan::new(&compiled)).script;
     let expected = Script {
         keys: Some(Keys::Menus),
+        groups: std::array::from_fn(|i| ROLE_KEYS[i].role == "menu"),
         menu: true,
         fieldset: false,
         inert: Default::default(),
@@ -815,4 +829,39 @@ component Item:
     let script = select(&Plan::new(&raw)).script.expect("menu arrow keys");
     assert_eq!(script.keys, Some(Keys::Roving));
     assert!(script.fieldset);
+}
+
+#[test]
+fn groups_can_change_role_or_come_from_the_editor() {
+    let source = group_beside_a_radio(
+        r#"row role=(key == "a" ? "tablist" : "toolbar"):
+        button "Open" role="tab"
+        button "Save" role="tab""#,
+    );
+    let mut plan = Plan::new(&source);
+    let emitted = |plan: &Plan| rules(select(plan).script.unwrap());
+    let groups = emitted(&plan);
+    assert!(groups.contains("\"tablist\":") && groups.contains("\"toolbar\":"));
+    assert!(!groups.contains("\"menu\":"));
+    plan.facts.replies.handle_sites.insert(0);
+    assert!(emitted(&plan).contains("\"menu\":"));
+}
+
+#[test]
+fn an_unknown_role_keeps_the_rules_of_every_group() {
+    let group = |role: &str| {
+        let source = group_beside_a_radio(&format!(
+            "row role={role}:\n        button \"Open\" role=\"tab\""
+        ));
+        let script = select(&Plan::new(&source)).script.unwrap();
+        (script.groups, rules(script))
+    };
+    let (groups, emitted) = group("key");
+    assert_eq!(groups, [true; ROLE_KEYS.len()]);
+    for role in ["toolbar", "radiogroup", "menu", "tablist"] {
+        assert!(emitted.contains(&format!("\"{role}\":")), "{emitted}");
+    }
+    let (groups, emitted) = group("\"tablist\"");
+    assert_ne!(groups, [true; ROLE_KEYS.len()]);
+    assert!(!emitted.contains("\"menu\":"), "{emitted}");
 }

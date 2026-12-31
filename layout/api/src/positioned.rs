@@ -531,7 +531,11 @@ impl ConstraintSpace {
                 edges: actual,
                 fit,
             }),
-            content_min: block_size.is_some() && !fill && style.automatic_content_minimum(0),
+            // Both browsers keep the written width of a box that clips.
+            content_min: block_size.is_some()
+                && !fill
+                && style.automatic_content_minimum(0)
+                && (auto_inline || style.overflow[0] != Overflow::Clip),
         };
         if let Some(size) = fit.resolve(style, inline.room, None) {
             self.fix_positioned_inline(style, size, fit.block);

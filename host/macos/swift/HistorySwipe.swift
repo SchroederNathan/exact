@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor final class MacHistoryInput {
-  private var cancelTracking: (() -> Void)?
+  fileprivate var cancelTracking: (() -> Void)?
 
   func cancel() {
     cancelTracking?()

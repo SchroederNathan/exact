@@ -328,7 +328,7 @@ fn markdown_preserves_flat_publication() {
                         structure(&Html::default(), blocks, &pieces, false).is_some(),
                         "Headings and lists became plain lines in {source:?}"
                     );
-                    let published = parse(&plan, 0, source, "").unwrap().html(None, None);
+                    let published = parse(&plan, 0, source, "").unwrap().html(None, None).0;
                     let (expected, _) = read(&original);
                     let (actual, hidden) = read(&published);
                     assert_eq!(actual, expected, "Markdown {source:?}");
@@ -361,7 +361,7 @@ fn a_link_is_one_element() {
         ("[a **b**](javascript:c)", "<span>a </span><span style=\"font-weight:700;\">b</span>"),
         ("> [A\n> **B**](/a)", "<blockquote style=\"margin:0\"><span aria-hidden=\"true\" style=\"opacity:0.62;\">▎ </span><a href=\"/a\"><span>A</span><br><span aria-hidden=\"true\">▎ </span><span style=\"font-weight:700;\">B</span></a></blockquote>"),
     ] {
-        let html = parse(&plan, 0, source, "").unwrap().html(None, None);
+        let html = parse(&plan, 0, source, "").unwrap().html(None, None).0;
         assert_eq!(html, expected, "{source:?}");
     }
 }

@@ -5,8 +5,18 @@ use exact_plan::Plan;
 
 pub(crate) const LIB: &str = "lib/arm64-v8a/libexact_sound.so";
 pub(crate) const CLASS: &str = "SoundOutput";
-pub(crate) const METHODS: [&str; 8] = [
-    "busy", "close", "dropped", "failed", "open", "send", "start", "stop",
+pub(crate) const METHODS: [&str; 11] = [
+    "busy",
+    "close",
+    "disconnected",
+    "dropped",
+    "failed",
+    "latency",
+    "open",
+    "reopen",
+    "send",
+    "start",
+    "stop",
 ];
 
 pub(crate) fn check(

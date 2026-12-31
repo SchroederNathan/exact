@@ -245,3 +245,86 @@ component Badge
     }
     assert!(templates > 0);
 }
+
+#[test]
+fn checking_route_writes_reuses_the_parent_links() {
+    use super::*;
+    let mut counts = Vec::new();
+    for routes in [12, 96] {
+        let source = crate::many_routes_tests::site(routes, true).replace(
+            "  action add:",
+            "  state marks = [1]\n  action add:\n    marks = [pow(n, n)]",
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let plan = Plan::new(&compiled);
+        let visits = &plan.facts.publication_work.arm_visits;
+        visits.set(0);
+        assert_eq!(reached(&plan).unwrap().len(), 1);
+        counts.push(visits.get());
+    }
+    assert_eq!(counts, [0, 0]);
+}
+
+/// Children of a call read the rows around the call at every depth, also when that call is itself
+/// among the children of another.
+#[test]
+fn nested_children_read_the_rows_around_their_calls() {
+    use super::*;
+    let source = r#"component App:
+  state rows = [1, 2]
+  view:
+    column:
+      for a in rows key=a:
+        Outer():
+          for b in rows key=b:
+            Outer():
+              Outer():
+                for c in rows key=c:
+                  if c > a:
+                    Outer():
+                      text (a + b + c).toString()
+              text (a + b).toString()
+          Outer():
+            text a.toString()
+      Outer():
+        Outer():
+          text "Top"
+
+component Outer:
+  slot
+  view:
+    column:
+      for n in [1, 2] key=n:
+        Inner():
+          children
+      Inner():
+        children
+
+component Inner:
+  slot
+  view:
+    column:
+      if true:
+        children
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let mut graph = Graph::new(&plan).unwrap();
+    graph.follow_fills(&plan);
+    let (mut fills, mut deepest) = (0, 0);
+    for id in (0..plan.arms.len()).map(|id| exact_plan::ArmsId(id as u32)) {
+        let path = plan.lexical_arms(Some(id));
+        fills += usize::from(plan.fill_call(id).is_some());
+        deepest = deepest.max(path.len());
+        for depth in 0..path.len() + 2 {
+            let arm = path.get(depth);
+            let arm = arm.map_or(graph.clean, |(arm, _)| graph.arms + arm.0 as usize);
+            assert_eq!(
+                graph.frame_at(graph.scope(Some(id)), depth),
+                arm,
+                "{id:?} {depth}"
+            );
+        }
+    }
+    assert!(fills >= 8 && deepest >= 4);
+}

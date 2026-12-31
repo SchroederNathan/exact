@@ -70,12 +70,9 @@ impl CapturedInputs {
             *header += &super::surface_args_header(prefix);
             *swift += &format!("let exact_session_surface_args = {prefix}surface_args\n");
         }
-        *header += &super::world::motion_header(prefix);
+        *header += &super::world::world_session_header(prefix);
         *swift += &format!(
             "let exact_session_motion_target = {prefix}motion_target\nlet exact_session_answer_motion = {prefix}answer_motion\n"
-        );
-        *header += &format!(
-            "bool {prefix}set_surface_record(void *, const uint8_t *, size_t, const uint8_t *, size_t);\n             bool {prefix}take_surface_message(void *, const uint8_t **, size_t *, const uint8_t **, size_t *);\n"
         );
         *swift += &format!(
             "let exact_session_set_surface_record = {prefix}set_surface_record\n             let exact_session_take_surface_message = {prefix}take_surface_message\n"
@@ -88,8 +85,8 @@ impl CapturedInputs {
     }
 
     /// The call for a dragged divider, and for a list that the person hides or shows.
-    pub fn emit_split_width(self, header: &mut String, swift: &mut String) {
-        let symbol = format!("{}set_split_width", Self::session_prefix(Some(self), false));
+    pub fn emit_split_width(prefix: &str, header: &mut String, swift: &mut String) {
+        let symbol = format!("{prefix}set_split_width");
         *header += &format!("int32_t {symbol}(void *, uint32_t, uint32_t);\n");
         *swift += &format!("let exact_session_set_split_width = {symbol}\n");
     }
@@ -245,6 +242,8 @@ pub(super) struct DialogEntries {
     pub(super) prefix: &'static str,
     pub commands: bool,
     pub guards: bool,
+    /// A dialog changes which panes `exact.navigation` calls interactive.
+    panes: bool,
 }
 
 pub(super) fn dialog_header(header: &mut String, prefix: &str) {
@@ -268,6 +267,7 @@ impl DialogEntries {
             prefix: CapturedInputs::publisher(companion),
             commands,
             guards,
+            panes: shared || exact_core_plan::host_facts::reads_visible_visits(plan),
         })
     }
 
@@ -285,11 +285,16 @@ impl DialogEntries {
         }
         if self.commands {
             dialog_header(header, prefix);
+            let take = if self.panes {
+                "DispatchQueue.main.async { [weak host = self.host] in host?.take() }\n"
+            } else {
+                ""
+            };
             *swift += &format!(
                 "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
                  extension DialogHost {{\n\
                    func publishDialogStack(_ session: UnsafeMutableRawPointer, _ open: UnsafePointer<UInt32>?, _ count: Int) {{\n\
-                     {prefix}set_presented_dialogs(session, open, count, host?.snapshot?.raw)\n\
+                     {prefix}set_presented_dialogs(session, open, count, host?.snapshot?.raw)\n{take}\
                    }}\n}}\n"
             );
         }
@@ -399,6 +404,7 @@ impl super::swift_hooks::SwiftHooks {
         sources.swift(scopes, "controls/SearchSegments");
         if scopes && (self.owner.search_tokens || self.owner.reloadable) {
             sources.swift(true, "scene/SearchFilters");
+            sources.swift(self.field_suggestions, "scene/TokenSuggestions");
             sources.swift(true, "search/SearchTokens");
         }
         sources.swift(detail, "search/SearchResults");

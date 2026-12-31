@@ -56,13 +56,15 @@ extension SessionView {
   }
 }
 
-@MainActor private func baselines(_ view: AtomView, from x: CGFloat = 0, minimumInk: CGFloat = 0)
+@MainActor private func baselines(
+  _ view: AtomView, from x: CGFloat = 0, minimumInk: CGFloat = 0, scale: CGFloat = 2
+)
   -> [CGFloat]
 {
   #if canImport(UIKit)
     view.layoutIfNeeded()
     let format = UIGraphicsImageRendererFormat()
-    (format.scale, format.preferredRange) = (2, .standard)
+    (format.scale, format.preferredRange) = (scale, .standard)
     let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image {
       $0.cgContext.translateBy(x: -view.bounds.minX, y: -view.bounds.minY)
       view.layer.render(in: $0.cgContext)
@@ -76,8 +78,8 @@ extension SessionView {
     bitmap.size = view.bounds.size
     view.cacheDisplay(in: view.bounds, to: bitmap)
     let image = bitmap.cgImage!
+    let scale = CGFloat(image.height) / view.bounds.height
   #endif
-  let scale = CGFloat(image.height) / view.bounds.height
   let bytes = [UInt8](image.dataProvider!.data! as Data)
   var edges = [CGFloat]()
   var rows = 0

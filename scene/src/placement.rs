@@ -147,24 +147,116 @@ impl crate::Snapshot {
         offset.iter().all(|n| n.is_finite()).then_some(offset)
     }
 
+    /// Android clips children at the padding edge, including its rounded corners.
+    fn outside_clip(&self, node: &crate::Node, [x, y]: [f64; 2]) -> bool {
+        let Some((clip, _)) = self.row::<crate::ClipRect>(node.node) else {
+            return false;
+        };
+        let [left, top, w, h] = [clip.x, clip.y, clip.width, clip.height].map(f64::from);
+        let (u, v) = (x - left, y - top);
+        if u < 0. || v < 0. || u > w || v > h {
+            return true;
+        }
+        let Some((p, _)) = self.row::<crate::Paint>(node.node) else {
+            return false;
+        };
+        let [tlx, tly, trx, try_, brx, bry, blx, bly] = [
+            p.top_left_x,
+            p.top_left_y,
+            p.top_right_x,
+            p.top_right_y,
+            p.bottom_right_x,
+            p.bottom_right_y,
+            p.bottom_left_x,
+            p.bottom_left_y,
+        ]
+        .map(f64::from);
+        let scale = 1_f64
+            .min(f64::from(node.width) / (tlx + trx).max(blx + brx))
+            .min(f64::from(node.height) / (tly + bly).max(try_ + bry));
+        let corner = |x: f64, y: f64, rx: f64, ry: f64, bx: f32, by: f32| {
+            let (rx, ry) = (rx * scale - f64::from(bx), ry * scale - f64::from(by));
+            let square = |n: f64| n * n;
+            x < rx && y < ry && square(1. - x / rx) + square(1. - y / ry) > 1.
+        };
+        corner(u, v, tlx, tly, p.left, p.top)
+            || corner(w - u, v, trx, try_, p.right, p.top)
+            || corner(w - u, h - v, brx, bry, p.right, p.bottom)
+            || corner(u, h - v, blx, bly, p.left, p.bottom)
+    }
+
     /// The innermost element at a point of the border box of `node`. `hears` is whether an
     /// element takes the pointer.
     pub fn innermost(
         &self,
         node: u32,
+        point: [f64; 2],
+        travel: impl FnMut(u32) -> [f64; 2],
+        hears: impl Fn(u32) -> bool,
+    ) -> u32 {
+        self.hit_box::<false>(
+            node,
+            point,
+            travel,
+            hears,
+            #[cfg(not(any(exact_native, exact_core_product)))]
+            |_| None,
+        )
+    }
+
+    /// A canvas pointer can leave its listener before capture and follows visible content.
+    /// A host without transform rows supplies each child's pose.
+    pub fn hit_box<const CANVAS_POINTER: bool>(
+        &self,
+        node: u32,
         mut point: [f64; 2],
         mut travel: impl FnMut(u32) -> [f64; 2],
         hears: impl Fn(u32) -> bool,
+        #[cfg(not(any(exact_native, exact_core_product)))] pose: impl Fn(
+            &crate::Node,
+        ) -> Option<[f64; 6]>,
     ) -> u32 {
         let mut at = node;
+        // A mouse can enter a sibling while the original box still hears the drag.
+        if CANVAS_POINTER {
+            loop {
+                let Some(parent) = self.parent(at) else { break };
+                let Some(item) = self.item(at) else { break };
+                let n = &item.node;
+                if (0.0..n.width.into()).contains(&point[0])
+                    && (0.0..n.height.into()).contains(&point[1])
+                {
+                    break;
+                }
+                let Some(mut map) = self.sides.placement(Some(Placement::at(0., 0.)), n, [0.; 2])
+                else {
+                    break;
+                };
+                map.shift(point[0], point[1]);
+                point = map.origin;
+                at = parent;
+                if self.item(at).is_some_and(|p| p.node.flags & crate::flag::SCROLLS != 0) {
+                    let [dx, dy] = travel(at);
+                    point = [point[0] - dx, point[1] - dy];
+                }
+            }
+        }
         while let Some(item) = self.item(at) {
+            if CANVAS_POINTER && self.outside_clip(&item.node, point) {
+                break;
+            }
             if item.node.flags & crate::flag::SCROLLS != 0 {
                 let [dx, dy] = travel(at);
                 point = [point[0] + dx, point[1] + dy];
             }
             let under = item.children.iter().filter_map(|&child| {
                 let node = &self.item(child)?.node;
-                let map = self.sides.placement(Some(Placement::at(0., 0.)), node, [0.; 2])?;
+                #[allow(unused_mut)]
+                let mut map = self.sides.placement(Some(Placement::at(0., 0.)), node, [0.; 2])?;
+                #[cfg(not(any(exact_native, exact_core_product)))]
+                if let Some(pose) = pose(node) {
+                    map.pose(pose);
+                }
                 let local @ [x, y] = map.within(point);
                 let inside =
                     (0.0..node.width.into()).contains(&x) && (0.0..node.height.into()).contains(&y);

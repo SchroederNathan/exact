@@ -2,7 +2,22 @@
 
 use super::*;
 pub(crate) use contract_syntax::inline::routes::is_stack_list;
-use contract_types::routes::ANDROID_DETENTS;
+use contract_types::routes::{PathPart, Reservation, ANDROID_DETENTS};
+
+#[derive(Default)]
+pub(super) struct PathChoice<'a> {
+    prefixes: Vec<(&'a Expr, String)>,
+    last: Vec<PathPart<'a>>,
+    reservations: Vec<Reservation>,
+}
+
+impl PathChoice<'_> {
+    pub(super) fn starts_at(&self, test: &Expr) -> bool {
+        self.prefixes
+            .last()
+            .is_some_and(|(first, _)| std::ptr::eq(*first, test))
+    }
+}
 
 mod place;
 pub(crate) use place::{matches_id, split_placeholder, NavPlace};
@@ -330,6 +345,9 @@ impl Lowerer<'_> {
             let mut width_follows = None;
             let mut form = None;
             let mut width = None;
+            let mut min_pane = None;
+            let mut max_pane = 0;
+            let mut min_width = 0;
             for field in &row.fields {
                 match (field.name.as_str(), &field.value) {
                     ("-exact-sheet-placement", Expr::Str(word, _)) => {
@@ -340,6 +358,10 @@ impl Lowerer<'_> {
                     }
                     ("sizing", Expr::Str(size, _)) => form = Some(size == "form"),
                     ("width", Expr::Number(n, _)) => width = Some((*n, field.span)),
+                    ("minPane", Expr::Number(n, _)) => min_pane = Some((*n as u32, field.span)),
+                    ("maxPane", Expr::Number(n, _)) => max_pane = *n as u32,
+                    // Zero keeps an omitted threshold distinct from an authored 600.
+                    ("minWidth", Expr::Number(n, _)) => min_width = *n as u32,
                     ("undimmed", Expr::Str(stop, _)) => undimmed = stop,
                     ("edgeAttached", Expr::Bool(edge, _)) => edge_attached = *edge,
                     ("scrollExpands", Expr::Bool(expand, _)) => scroll_expands = Some(*expand),
@@ -357,38 +379,23 @@ impl Lowerer<'_> {
                 }
                 self.b.route_sheet_size(id, form, width.map(|(n, _)| n));
             }
+            let initial = width.map_or(320, |(n, _)| n as u32);
             if row.split {
-                let width = width.map_or(320, |(n, _)| n as u32);
-                let min_width = row
-                    .fields
-                    .iter()
-                    .find(|f| f.name == "minWidth")
-                    .and_then(|f| match f.value {
-                        Expr::Number(n, _) => Some(n as u32),
-                        _ => None,
-                    })
-                    // Zero keeps an omitted threshold distinct from an authored 600.
-                    .unwrap_or(0);
-                let min_pane = row
-                    .fields
-                    .iter()
-                    .find(|f| f.name == "minPane")
-                    .and_then(|f| match f.value {
-                        Expr::Number(n, _) => Some(n as u32),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                let max_pane = row
-                    .fields
-                    .iter()
-                    .find(|f| f.name == "maxPane")
-                    .and_then(|f| match f.value {
-                        Expr::Number(n, _) => Some(n as u32),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                self.b
-                    .route_split_bounds(id, width, min_width, min_pane, max_pane);
+                self.b.route_split_bounds(
+                    id,
+                    initial,
+                    min_width,
+                    min_pane.map_or(0, |p| p.0),
+                    max_pane,
+                );
+            } else if row.presentation.as_deref() == Some("inspector") {
+                if let Some(span) = width.map(|w| w.1).or_else(|| min_pane.map(|p| p.1)) {
+                    if let Some(sites) = &mut self.sites {
+                        sites.inspector_width.get_or_insert(span);
+                    }
+                    let (lo, hi) = min_pane.map_or((initial, initial), |(lo, _)| (lo, max_pane));
+                    self.b.route_inspector_width(id, initial, lo, hi);
+                }
             }
             if let Some(policy) = row
                 .fields
@@ -621,16 +628,12 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    pub(crate) fn compile_path(
-        &mut self,
-        asm: &mut exact_plan::asm::Asm,
-        args: &[Expr],
+    pub(super) fn path_parts<'a>(
+        &self,
+        args: &'a [Expr],
         span: Span,
         scope: &Scope,
-        locals: &mut u16,
-    ) -> Result<Ty, LowerError> {
-        use contract_types::routes::PathPart;
-        use exact_plan::{Opcode, Stdlib};
+    ) -> Result<PathChoice<'a>, LowerError> {
         let lower = |e: contract_types::TypeError| LowerError {
             id: e.id,
             message: e.message,
@@ -645,8 +648,98 @@ impl Lowerer<'_> {
             }
             None => Vec::new(),
         };
+        Ok(PathChoice {
+            last: parts,
+            reservations,
+            prefixes: Vec::new(),
+        })
+    }
+
+    fn unguarded_path<'a>(&self, path: &'a Expr, scope: &Scope) -> Option<PathChoice<'a>> {
+        let Expr::Call(name, args, span) = path else {
+            return None;
+        };
+        if name != "path"
+            || args.len() < 2
+            || !args[1..].iter().all(|e| matches!(e, Expr::Ident(..)))
+        {
+            return None;
+        }
+        let path = self.path_parts(args, *span, scope).ok()?;
+        path.reservations.is_empty().then_some(path)
+    }
+
+    // Only a suffix ending at the default can share. Stop at the first
+    // mismatch from the right and carry that boundary down the else arms.
+    pub(super) fn path_choice<'a>(&mut self, mut e: &'a Expr, scope: &Scope) -> PathChoice<'a> {
+        let mut arms = Vec::new();
+        loop {
+            #[cfg(test)]
+            {
+                self.sharing.meter.path_arms += 1;
+            }
+            let Expr::Ternary(test, yes, no, _) = e else {
+                break;
+            };
+            arms.push((test.as_ref(), yes));
+            e = no;
+        }
+        let Some(mut choice) = self.unguarded_path(e, scope) else {
+            return PathChoice::default();
+        };
+        let tail = &choice.last[1..];
+        for (test, path) in arms.into_iter().rev() {
+            let Some(mut parts) = self.unguarded_path(path, scope) else {
+                break;
+            };
+            let [PathPart::Text(prefix), rest @ ..] = &mut parts.last[..] else {
+                break;
+            };
+            if rest.len() != tail.len()
+                || !rest.iter().zip(tail).all(|pair| match pair {
+                    (PathPart::Text(a), PathPart::Text(b)) => a == b,
+                    (
+                        PathPart::Segment(Expr::Ident(a, _)),
+                        PathPart::Segment(Expr::Ident(b, _)),
+                    ) => a == b,
+                    _ => false,
+                })
+            {
+                break;
+            }
+            choice.prefixes.push((test, std::mem::take(prefix)));
+        }
+        choice
+    }
+
+    pub(super) fn emit_path(
+        &mut self,
+        asm: &mut Asm,
+        choice: &PathChoice<'_>,
+        scope: &Scope,
+        locals: &mut u16,
+        span: Span,
+    ) -> Result<Ty, LowerError> {
+        use exact_plan::{Opcode, Stdlib};
+        let [PathPart::Text(prefix), tail @ ..] = &choice.last[..] else {
+            unreachable!("an absolute path starts with a literal")
+        };
+        if choice.prefixes.is_empty() {
+            asm.str(self.b.str(prefix));
+        } else {
+            let end = asm.label();
+            for (test, text) in choice.prefixes.iter().rev() {
+                crate::expr::compile(self, asm, test, scope, locals)?;
+                let next = asm.label();
+                asm.jump_if_false(next)
+                    .str(self.b.str(text))
+                    .jump(end)
+                    .place(next);
+            }
+            asm.str(self.b.str(prefix)).place(end);
+        }
         let base = *locals;
-        for (i, part) in parts.iter().enumerate() {
+        for part in tail {
             match part {
                 PathPart::Text(s) => {
                     asm.str(self.b.str(s));
@@ -659,10 +752,10 @@ impl Lowerer<'_> {
                         asm.call(Stdlib::ToString);
                     }
                     if matches!(part, PathPart::Segment(_)) {
-                        if !reservations.is_empty() {
+                        if !choice.reservations.is_empty() {
                             let value = next_local(locals, span)?;
                             asm.bind_local();
-                            self.guard_segment(asm, base, value, &reservations);
+                            self.guard_segment(asm, base, value, &choice.reservations);
                         }
                         asm.call(Stdlib::EncodeRouteSegment);
                     } else {
@@ -670,9 +763,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            if i != 0 {
-                asm.simple(Opcode::Concat);
-            }
+            asm.simple(Opcode::Concat);
         }
         while *locals > base {
             asm.drop_local();
@@ -868,4 +959,68 @@ pub(super) fn receiver(
     ex.root.actions.iter().enumerate().position(|(i, a)| {
         ex.action_instances[i] == owner && contract_syntax::inline::calls::shown(&a.name) == name
     })
+}
+
+#[cfg(test)]
+pub(super) fn encoders(plan: &exact_plan::Plan) -> usize {
+    exact_plan::bytecode::instructions(plan.code(plan.actions[0].body))
+        .map(Result::unwrap)
+        .filter(|op| {
+            op.op == exact_plan::Opcode::Call
+                && op.args[0] == exact_plan::Stdlib::EncodeRouteSegment as u64
+        })
+        .count()
+}
+
+#[cfg(test)]
+const CHOICE: &str = r#"routes nav:
+  home "/"
+    red "/red/:id"
+    blue "/blue/:id"
+    gold "/gold/:id"
+  notfound render=build
+
+component App:
+  state tab = 0
+  state item = "a b"
+  state other = "c"
+  action visit:
+    nav = push(nav, tab == 0 ? path("red", item) : tab == 1 ? path("blue", item) : path("gold", item))
+  view:
+    column:
+      button "Visit" press=visit
+      text top(nav).url
+"#;
+
+#[cfg(test)]
+fn count(source: &str) -> usize {
+    let file = contract_syntax::parse(source).unwrap();
+    let checked = contract_types::check(&file, crate::tags::style).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    encoders(&crate::lower(&checked, &analysis, None).unwrap())
+}
+
+#[test]
+fn a_path_choice_encodes_each_shared_segment_once() {
+    assert_eq!(
+        count(&CHOICE.replace(r#""gold", item"#, r#""gold", other"#)),
+        3
+    );
+    assert_eq!(count(CHOICE), 1);
+}
+
+#[test]
+fn a_path_choice_checks_every_separator_and_argument() {
+    let two = CHOICE
+        .replace("/:id", "/:id/by/:user")
+        .replace(", item)", ", item, other)");
+    assert_eq!(count(&two), 2);
+    assert_eq!(count(&two.replace("gold/:id/by", "gold/:id/for")), 6);
+    let query = CHOICE
+        .replace(r#":id""#, r#":id" ?q: string = """#)
+        .replace(", item)", ", item, q=other)");
+    assert_eq!(count(&query), 3);
+    assert_eq!(count(&CHOICE.replace(", item)", ", item.trim())")), 3);
+    let shadow = format!("fn path(name: string, id: string) -> string = name + id\n{CHOICE}");
+    assert_eq!(count(&shadow), 0);
 }

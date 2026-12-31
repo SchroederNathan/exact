@@ -518,6 +518,7 @@ fn a_split_page_waits_for_its_first_link_to_load_the_router() {
         assert!(page.contains("node:document.activeElement"));
         assert!(chunks.contains("node:document.activeElement"));
         let all = page + &chunks;
+        assert!(!all.contains("traverseTo(){}"));
         // The browser goes to the part that a link names. The commit places the others, and
         // every page of an app with scroll boxes.
         assert_eq!(all.contains("focusReset:'manual',scroll:'manual'"), boxes);
@@ -664,7 +665,7 @@ fn a_split_page_that_keeps_its_panes_keeps_its_router() {
         .collect();
     let holds = |text: &str| files.iter().filter(|js| js.contains(text)).count();
     assert!(holds("routeScrollAdd(node)") > 0);
-    assert!(holds("node.matches('[data-route-pane]')") > 0);
+    assert!(holds("routeOwner=node=>node.closest('[data-route-pane]')") > 0);
     // A router in a file of its own would come after the boxes that register with it.
     assert_eq!(holds("async handleLink("), 0);
 }
@@ -1249,6 +1250,10 @@ component App:
         let compiled = contract::compile(&source).unwrap();
         let helper = super::apply_write(&crate::plan::Plan::new(&compiled), false);
         assert_eq!(
+            helper.contains("writes[i]"),
+            cancel.starts_with("saved") || on_failed.starts_with("saved")
+        );
+        assert_eq!(
             helper.contains("ended.add"),
             refreshes,
             "{sent}, {on_failed}, {cancel}"
@@ -1382,4 +1387,50 @@ fn routed_lists_keep_only_observed_positions() {
     assert!(!page.contains(".map((v,i)=>[v,i])"));
     assert_eq!(page.matches("(v,key,[parentKey,a],x)").count(), 2);
     assert!(page.contains("const items=[v,0,...a]"));
+}
+
+#[test]
+fn shared_mutation_handlers_read_their_own_result() {
+    let page = crate::expr_tests::build(
+        r#"source keep(id: number) -> string:
+  method "POST"
+  url "https://example.test/keep/{id}"
+component App:
+  state label = ""
+  mutation first as shape string then one
+  mutation last as shape string queue then two
+  mutation other as shape string then three
+  action one:
+    label = match first { case some(v) => v, case none => "The station did not report a reading. Check the sensor and try again." }
+  action two:
+    label = match last { case some(v) => v, case none => "The station did not report a reading. Check the sensor and try again." }
+  action three:
+    label = match other { case some(v) => v, case none => "closed" }
+  action send:
+    send first = keep(1)
+    send last = keep(2)
+    send other = keep(3)
+  view:
+    column:
+      button "Send" press=send
+      text label
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        page.matches("The station did not report a reading").count(),
+        1
+    );
+    let start = page.find("let s0=").unwrap();
+    let (tables, _) = page[start..].split_once("];const k=").unwrap();
+    crate::tests::run_js(&format!(
+        r#"let label;
+const write=(_,value)=>label=value;
+{tables}];
+for(const [i,v] of [[1,"B"],[0,"A"],[1,"C"],[2,null]]){{
+  mutations[i].value=v;
+  mutations[i].then();
+  if(label!==(v??"closed"))throw Error(label);
+}}"#
+    ));
 }

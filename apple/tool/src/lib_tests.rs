@@ -22,7 +22,11 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
             let plan = contract::compile(&source).unwrap();
             let per_app = selection::style_refusals(&plan);
             let stamped = exact_apple_stamp::classify::uikit_style_refusals(&plan);
-            assert_eq!(per_app.is_empty(), accepted || style == callout, "{source}");
+            assert_eq!(
+                per_app.is_empty(),
+                accepted || style == callout || style == r#"visibility="hidden""#,
+                "{source}"
+            );
             assert_eq!(stamped, per_app, "{source}");
         }
     }

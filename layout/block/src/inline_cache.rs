@@ -10,7 +10,9 @@ use crate::no_std_prelude::*;
 use alloc::{collections::BTreeSet, rc::Rc, vec::Vec};
 use core::hash::BuildHasherDefault;
 use exact_layout::no_std_collections::{DefaultHasher, HashMap};
-use exact_layout::{Direction, Epoch, InlineCacheTable, NodeKey};
+use exact_layout::{
+    Direction, Epoch, InlineCacheTable, NodeKey, ShapeInput, ShapedRun, StepContext,
+};
 use exact_text::lines::PreparedCore;
 
 /// Default session byte cap for cached `Rc<PreparedCore>` entries (8 MiB).
@@ -35,9 +37,56 @@ pub(crate) struct PreparedCacheKey {
     pub(crate) tab_size_bits: u64,
 }
 
+impl PreparedCacheKey {
+    pub(crate) fn new(
+        f: &crate::MeasuredBlockFrame,
+        ctx: &StepContext<'_>,
+        run_index: u32,
+        text_digest: u64,
+        source_len: usize,
+    ) -> Self {
+        Self {
+            block_node: ctx.node,
+            run_index,
+            block_epoch: ctx.tree.epoch(ctx.node),
+            text_digest,
+            source_len,
+            env_revision: f.space.env.0,
+            direction: ctx.tree.style(ctx.node).writing.direction,
+            tab_size_bits: 0x4020_0000_0000_0000, // default 8.0 tab-size; CSS tab-size is checked via `styles[0]`
+        }
+    }
+}
+
+/// The run of a text that fitted on one line, and the request it answers.
+pub(crate) struct PlainRun {
+    pub(crate) input: ShapeInput,
+    pub(crate) run: Rc<ShapedRun>,
+}
+
+/// What a paragraph leaves for its next layout.
+#[derive(Clone)]
+pub(crate) enum Kept {
+    Core(Rc<PreparedCore>),
+    Plain(Rc<PlainRun>),
+}
+impl Kept {
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Core(core) => core.estimated_bytes(),
+            Self::Plain(plain) => {
+                let glyph = core::mem::size_of::<exact_layout::Glyph>() + 2;
+                core::mem::size_of::<(PlainRun, ShapedRun)>()
+                    + plain.input.paragraph.len()
+                    + plain.run.glyphs.len() * glyph
+            }
+        }
+    }
+}
+
 struct LruSlot {
     key: PreparedCacheKey,
-    core: Rc<PreparedCore>,
+    core: Kept,
     bytes: usize,
     prev: u32,
     next: u32,
@@ -105,7 +154,7 @@ impl PreparedCoreCache {
         self.push_back(slot_u32);
     }
 
-    fn remove_slot(&mut self, slot: usize) -> Rc<PreparedCore> {
+    fn remove_slot(&mut self, slot: usize) -> Kept {
         let (prev, next) = (self.slots[slot].prev, self.slots[slot].next);
         self.link(prev, next);
         let removed = self.slots.swap_remove(slot);
@@ -131,7 +180,7 @@ impl PreparedCoreCache {
     }
 
     #[inline]
-    pub(crate) fn get(&mut self, key: PreparedCacheKey) -> Option<Rc<PreparedCore>> {
+    pub(crate) fn get(&mut self, key: PreparedCacheKey) -> Option<Kept> {
         let slot = *self.index.get(&(key.block_node, key.run_index))?;
         if self.slots[slot].key != key {
             return None;
@@ -143,11 +192,7 @@ impl PreparedCoreCache {
     /// Inserts `core` under `key`, returning any replaced or LRU-evicted cores
     /// so the caller can retire them via `FragmentArena::retire_values` outside
     /// the arena borrow.
-    pub(crate) fn insert(
-        &mut self,
-        key: PreparedCacheKey,
-        core: Rc<PreparedCore>,
-    ) -> Vec<Rc<PreparedCore>> {
+    pub(crate) fn insert(&mut self, key: PreparedCacheKey, core: Kept) -> Vec<Kept> {
         let mut evicted = Vec::new();
         let cost = core.estimated_bytes().max(64);
         if cost > self.max_bytes {

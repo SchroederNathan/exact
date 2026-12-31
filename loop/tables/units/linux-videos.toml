@@ -1,17 +1,30 @@
-check = "cargo test --locked -p exact-linux --lib --features commands,origin,videos -- video::"
+check = '''
+set -e
+features="account,activity-trial,commands,orientation,origin,reads,region-provider,signed-live,signed-network,videos"
+cargo test --locked -p exact-linux --lib --features "$features" -- video:: videos:: retry_only_opens
+cargo test --locked -p exact-linux --test desktop --features "$features" -- presenters::
+xvfb-run -a cargo test --locked -p exact-linux --lib --features "$features" -- --ignored --test-threads=1 video::feed_tests pair_tests::
+'''
 
+builds = "Builds the Linux window with the player once for the three runs of its tests."
+exclusive = ["build-directory"]
 gate = false
 platform = "linux"
 package = "exact-linux"
-paths = ["host/linux/src/desktop/video", "apple/tool/tests/video/1080.ts.gz", "apple/tool/tests/video/360.ts.gz", "web/tests/fixtures/video-part/assets/numbers.mp4"]
+paths = ["host/linux/src/desktop/native/ink", "host/linux/src/desktop/video", "host/linux/api/src/videos.rs", "host/linux/tests/desktop/live_videos.rs", "host/linux/tests/desktop/presenters.rs", "host/linux/trials/gtk/departure", "apps/sdui-demo/app.contract", "apple/tool/tests/video/1080.ts.gz", "apple/tool/tests/video/360.ts.gz", "web/tests/fixtures/video-part/assets/numbers.mp4"]
 requires = [
+    "command -v xvfb-run",
+    "command -v xauth",
+    "command -v xdotool",
     "pkg-config --atleast-version=4.14 gtk4",
+    "pkg-config --exists libsecret-1",
     "pkg-config --atleast-version=1.14 gstreamer-app-1.0",
     "gst-inspect-1.0 avdec_h264 || gst-inspect-1.0 openh264dec",
     "gst-inspect-1.0 vp8enc",
     "gst-inspect-1.0 hlsdemux2",
     "gst-inspect-1.0 tsdemux",
     "gst-inspect-1.0 souphttpsrc",
+    "gst-inspect-1.0 scaletempo",
 ]
 
-reason = "Plays a clip whose frames carry their numbers and reads them at both ends of a part, at a repeat, a jump, a pause and a move. Also plays HLS streams from a server on this computer and reads which rendition the player asks for first. The other Linux units link no player."
+reason = "Plays a clip whose frames carry their numbers and reads them at both ends of a part, at a repeat, a jump, a pause and a move. Also plays HLS streams from a server on this computer and reads which rendition the player asks for first. A window on a display of its own plays the addresses of a feed. Windows with signed updates, live activities and server regions each play a clip to its end. Those with signed updates and live activities also paint `decorations`, which move with typed text. The presenters of those apps tell the build that they link the player and paint ranges. A video of a replaced release cannot reach the next one. An account window with the player starts before its account opens. The other Linux units run no test with the player."

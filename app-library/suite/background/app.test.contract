@@ -1,0 +1,10 @@
+test "scheduled background task opens the library headless and runs its source":
+  tap "schedule"
+  expect text "sched" == "scheduled:system-relaunch"
+  tap "check"
+  expect text "status" == "pending"
+  clock +6000
+  tap "check"
+  expect text "status" == "bg-done"
+  tap "cancel-btn"
+  expect text "cancel" == "cancelled"

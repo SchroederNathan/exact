@@ -2,7 +2,7 @@ import { parseAst } from 'rolldown/parseAst';
 
 const globals = new Set(`
   Array Boolean Date Error Infinity JSON Map Math NaN Number Object Promise Proxy RangeError
-  RegExp Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet undefined
+  Reflect RegExp Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet undefined
   AbortController AbortSignal BigInt Blob BroadcastChannel CSS CustomEvent DOMException Element Event
   FormData Headers HTMLElement HTMLInputElement IntersectionObserver Intl MessageChannel
   MutationObserver Node Request ResizeObserver ShadowRoot TextDecoder TextEncoder Uint32Array
@@ -174,7 +174,10 @@ export function inspect(html, readRegion) {
         return;
       }
       case 'CallExpression':
-        if (node.callee.name === 'scopeUse' && !['b', 'r'].includes(node.arguments[0]?.value)) otherCacheTag = true;
+        if (node.callee.name === 'scopeUse') {
+          const key = node.arguments[0];
+          if (key?.operator !== '+' || !['b|', 'r|'].includes(key.left?.value)) otherCacheTag = true;
+        }
         if (node.callee.name === 'region') {
           const members = node.arguments[5];
           const hasMembers = node.arguments.some(arg => arg.type === 'SpreadElement') ||
@@ -306,6 +309,9 @@ export function inspect(html, readRegion) {
       if (globals.has(name)) continue;
       let owner = current;
       while (owner && !owner.names.has(name) && owner.guard !== name) {
+        // A reset reads saved rows only when the storage listener is present.
+        if (name === 'PERSIST_SLOTS' && owner.guard === 'persistChange' &&
+            !lookupBinding(owner, 'persistChange')) break;
         if (!otherCacheTag && name === 'deriveCache' && owner.guard === 'deriveCache:scopeUse') break;
         // A region cannot read members when all its uses are calls without a reader.
         if (name === 'scopeCovered' && owner.guard === 'scopeCovered:members' &&

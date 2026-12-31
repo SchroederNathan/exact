@@ -616,6 +616,8 @@ fn route_module(body: &str, _census: &Census) -> String {
     format!("export default function(r){{{body}}}")
 }
 
+pub(crate) const APP_IMPORT: &str = "regions/app";
+
 // The listener stays in each module and the capture and stamp functions can
 // move to the library. Match comments so a field's label can quote a hook.
 // The documents tell which parts for early media events they need (`crate::media::parts`).
@@ -623,6 +625,7 @@ fn select_parts<'a>(
     source: &'a str,
     moved: bool,
     media: &[(&str, bool)],
+    app: Option<&str>,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
     let rest = [
         ("split-blur", moved),
@@ -630,7 +633,8 @@ fn select_parts<'a>(
         ("split-start", false),
     ];
     let parts = || media.iter().copied().chain(rest);
-    if !parts().any(|(name, _)| source.contains(&format!("/*{name}{{*/"))) {
+    let app = app.filter(|path| source.contains(path));
+    if app.is_none() && !parts().any(|(name, _)| source.contains(&format!("/*{name}{{*/"))) {
         return Ok(source.into());
     }
     let allocator = oxc_allocator::Allocator::default();
@@ -661,7 +665,20 @@ fn select_parts<'a>(
             }
         }
     }
-    Ok(super::data_library::splice(source, 0..source.len(), &[], &cuts).into())
+    // Only the document names the version. Replace the specifier of a real import,
+    // leaving quoted examples and inline activations without an import map alone.
+    let mut points = Vec::new();
+    if let Some(path) = app {
+        let address = resource::quote(&format!("/{path}"));
+        for import in &parsed.module_record.dynamic_imports {
+            let span = import.module_request;
+            if span.source_text(source) == address {
+                points.push((span.start as usize, resource::quote(APP_IMPORT)));
+                cuts.push(span.start as usize..span.end as usize);
+            }
+        }
+    }
+    Ok(super::data_library::splice(source, 0..source.len(), &points, &cuts).into())
 }
 
 /// Splits every document whose activation was emitted in module form. A route whose
@@ -781,9 +798,18 @@ pub(crate) fn split(
     let reads = moved && texts.any(|text| text.contains(crate::routes::requests::EARLY_READ));
     let mut early = crate::media::parts(media, false, sources).to_vec();
     early.extend([("split-reads", reads), ("split-start", true)]);
+    let standalone = &plan.facts.app_module;
+    let providers = &plan.facts.modules;
+    let app = if providers.bundled_app_ts {
+        Some(providers.loaders["app"].as_str())
+    } else {
+        standalone
+            .typescript
+            .then_some(standalone.asset_path.as_str())
+    };
     let mut library = library
         .as_deref()
-        .map(|text| select_parts(text, moved, &early))
+        .map(|text| select_parts(text, moved, &early, app))
         .transpose()?;
     if let Some(library) = library.as_mut().filter(|_| guarded && !apart) {
         *library = ask_first(library)?.into();
@@ -794,7 +820,7 @@ pub(crate) fn split(
         if let Some(view) = views.get(*route) {
             module.push_str(view);
         }
-        let mut module = select_parts(module, moved, &early)?.into_owned();
+        let mut module = select_parts(module, moved, &early, app)?.into_owned();
         if guarded && route.starts_with(START) {
             module = ask_first(&module)?;
         }
@@ -808,7 +834,7 @@ pub(crate) fn split(
                 name,
                 chunk(
                     &mut region_files,
-                    select_parts(view, true, &early)?.into_owned(),
+                    select_parts(view, true, &early, app)?.into_owned(),
                 ),
             );
             for member in group.split('+') {
@@ -864,7 +890,7 @@ pub(crate) fn split(
         }
         integrity
     };
-    let map = cold::Map::new(integrity, None);
+    let map = cold::Map::new(integrity, app.map(|path| (APP_IMPORT, path)));
     let mut entries = serde_json::Map::new();
     for (file, index, range) in placed {
         let html = files.get_mut(&file).ok_or("Missing data split document")?;
@@ -881,7 +907,7 @@ pub(crate) fn split(
             let inline = format!(
                 "{}const r=document.currentScript.parentElement;document.currentScript.remove();{press}{}{}",
                 crate::expr::SCRIPT_START,
-                select_parts(body, false, &parts)?,
+                select_parts(body, false, &parts, None)?,
                 SCRIPT_END
             );
             html.splice(range, inline.bytes());

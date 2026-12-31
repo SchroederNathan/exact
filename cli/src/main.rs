@@ -10,6 +10,7 @@ mod tui;
 use std::process::{exit, ExitCode};
 
 fn main() {
+    choose_variant();
     contract::root::built_in(env!("CARGO_MANIFEST_DIR"), 1);
     if let Err(error) = parts() {
         exit(refused(error));
@@ -26,6 +27,29 @@ fn main() {
         _ => {}
     }
     exit(exact_cli::main(std::env::args_os().skip(1).collect()));
+}
+
+/// Every reader of `app.json`, here and in the tools that a build starts, takes the variant from the
+/// environment. No other thread runs yet.
+fn choose_variant() {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .filter_map(|word| word.into_string().ok())
+        .collect();
+    if contract::variant().is_none() && !args.iter().any(|word| word.starts_with("--variant")) {
+        return;
+    }
+    let parsed = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| exact_cli::parse::parse(&exact_cli::grammar(), &args, &cwd).ok());
+    // The word can also be the value of another argument of a verb without this one.
+    let Some((_, request)) = parsed else { return };
+    if let Some(Some(exact_op::Arg::String(name))) = request.args.get("variant") {
+        std::env::set_var(contract::VARIANT, name);
+    } else if request.verb == "check" && exact_cli::variant_manifest(&request).is_none() {
+        // A standalone Contract file has no build identity to inherit.
+        std::env::remove_var(contract::VARIANT);
+    }
 }
 
 /// Runs a program of the Android build script (`android/hybrid/build.sh`) from the code that

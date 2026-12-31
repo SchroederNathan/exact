@@ -38,6 +38,8 @@ pub use mac::{macos, macos_mapped, MacWidgets};
 
 #[derive(Debug, Default)]
 pub struct Packages {
+    preview_report: bool,
+    preview_rate: bool,
     providers: Vec<Provider>,
     preview_database: Option<String>,
     pub(crate) call_transport: Option<String>,
@@ -1110,7 +1112,15 @@ impl Packages {
         search.extend(plugins);
         let inputs = self.provider_inputs(ctx, mode, &search, &plugin_inputs)?;
         let compile = |(provider, files): &(&Provider, Vec<PathBuf>)| {
-            let options = provider.compiler_flags(ctx, flags)?;
+            let mut options = provider.compiler_flags(ctx, flags)?;
+            if provider.module == "ExactMedia" {
+                if self.preview_report {
+                    options.extend(strings(&["-D", "EXACT_PREVIEW_REPORT"]));
+                }
+                if self.preview_rate {
+                    options.extend(strings(&["-D", "EXACT_PREVIEW_RATE"]));
+                }
+            }
             ctx.compile(&provider.module, files, &search, product, &options)
                 .map_err(|error| readable(at_class(error, provider)))
         };

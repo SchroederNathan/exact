@@ -204,7 +204,8 @@ Both `core_product` test commands compile the Contract CLI, whose target checks
 need `AndroidHybrid`. Keep `exact_android_placement` local to those commands.
 
 ```sh
-RUSTFLAGS='--cfg exact_core_product --cfg exact_core_dynamic --cfg exact_android_placement' \
+RUSTFLAGS='--cfg exact_core_product --cfg exact_core_dynamic --cfg exact_android_placement
+  --cfg exact_key_routes --cfg exact_app_library' \
   cargo test --locked -p exact-apple-session --features ibex-carrier --test core_product
 ```
 
@@ -426,6 +427,29 @@ must fail the same fixture check.
 frames to zero. Every mutation must fail its corresponding comparison.
 
 ## Launch
+
+A shared Core window on iOS or macOS can pass its decoded plan to the
+TypeScript worker. Keep the app source and its call in the same release.
+For example, this resource calls the function in the adjacent `app.ts`.
+
+```contract
+component Notes
+  state body = "hi"
+  resource out = formatNote(body) as shape string else empty()
+  view
+    text out
+```
+
+```ts
+export function formatNote(body: string): string {
+  return body;
+}
+```
+
+The worker keeps its own runtime. A reload or a start without a shared
+app decodes the supplied plan. Run
+`cargo test -p exact-apple-session --features ibex-carrier --lib worker_uses_the_windows_decode`
+to check plan identity and refusal of truncated replacement bytes.
 
 `launchProxy` reads kernel process start to the target time of the first
 post-commit display-link callback. It estimates a display opportunity; an

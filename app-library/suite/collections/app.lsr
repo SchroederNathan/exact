@@ -1,0 +1,35 @@
+// Typed Laser S suite program for `collections` (LLP 1279 D2, D6).
+use exact_app
+use exact_types
+use text
+
+const EXACT_SOURCES = "normalize, summarize, tagNote"
+
+record App:
+	_unused: u32
+
+fn normalize(edit app: App, call: u64, draft: u8[]):
+	let p = trim(draft)
+	read clean = draft[p.from..<p.to]
+	if clean == "bad":
+		exact_fail(call, "E_REFUSED", "bad note")
+		return
+	var out: u8[+]
+	out.add_all("note:")
+	out.add_all(clean)
+	answer_normalize(call, out)
+
+fn summarize(edit app: App, call: u64, chosen: u8[]):
+	if chosen.len == 0:
+		answer_summarize(call, "none")
+		return
+	var out: u8[+]
+	out.add_all("picked:")
+	out.add_all(chosen)
+	answer_summarize(call, out)
+
+fn tagNote(edit app: App, call: u64, note: Note):
+	var title: u8[+]
+	title.add_all(note.title)
+	title.add_all("-ok")
+	answer_tagNote(call, Note(id: copy(note.id), title: take(edit title)))

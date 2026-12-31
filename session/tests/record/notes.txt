@@ -3,6 +3,7 @@ turn 0 at 1.28d22cfba3fbec81
   handler router
   write nav absent -> ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],1] at absent
   write draft absent -> ["Clean","",""] at absent
+  write saveId absent -> "" at absent
   write saved absent -> null at absent
   issued 1 GET https://notes.example/notes for list
   mounted site 0 []; site 1 [0]
@@ -11,7 +12,7 @@ turn 0 at 1.28d22cfba3fbec81
   revisions engine 0 applied absent presented 0
 turn 1 at 2.16dad2c3c79110a2
   input deliver 1 response 200
-  handler lands list at app.contract "resource list = allNotes() as shape Note[] else empty() keep"
+  handler lands list at app.contract "resource list = allNotes() as shape Note[10000] else empty() keep"
   completed 1
   mounted site 4 [0, 1]; site 4 [0, 2]; site 5 [0, 1]; site 5 [0, 2]
   commit accepted
@@ -81,6 +82,7 @@ turn 9 at 9.728ba30088b1fced
 turn 10 at 10.b80f4e54b0207367
   input press save
   handler save at app.contract "action save:"
+  write saveId "" -> "2" at app.contract "saveId = formatId(openId)"
   issued 4 PATCH https://notes.example/notes/2 for saved
   commit accepted
   url /notes/2

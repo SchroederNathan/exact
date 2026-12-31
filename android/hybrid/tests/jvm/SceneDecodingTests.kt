@@ -153,6 +153,15 @@ internal fun testRunColourDropsTheParagraphLayout() {
     requireHybridEquals(0xFF677823.toInt(), run.bgColor, "background")
 }
 
+internal fun testTextsAreStrictUtf8() {
+    fun read(bytes: ByteArray) = SceneState().decodeStrictUtf8(byteArrayOf(-1) + bytes + -1, 1, bytes.size)
+    // The last one has the character that stands for malformed bytes elsewhere.
+    for (text in listOf("", "Café", "日本語", "👩‍👩‍👧", "a\u0000b", "\uFFFD")) check(read(text.toByteArray()) == text) { text }
+    for (bytes in listOf(byteArrayOf(-1), byteArrayOf(97, -61), byteArrayOf(-64, -128), byteArrayOf(-19, -96, -128))) {
+        requireThrows("malformed ${bytes.toList()}") { read(bytes) }
+    }
+}
+
 internal fun testDrawPaintsStayBounded() {
     val measurer = TextMeasurer(1f)
     val node = SceneNode(1).apply { kind = KIND_TEXT }

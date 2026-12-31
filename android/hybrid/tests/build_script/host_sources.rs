@@ -44,6 +44,11 @@ echo "$f"
         ),
         ("SwipeRowsStub.kt", "has_swipe_rows", "scroll/SwipeRows.kt"),
         (
+            "PointerFactsStub.kt",
+            "has_pointer_facts",
+            "press/PointerFacts.kt",
+        ),
+        (
             "PointerInputStub.kt",
             "has_pointer_events",
             "press/PointerInput.kt",

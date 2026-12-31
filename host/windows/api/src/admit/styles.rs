@@ -1,4 +1,4 @@
-use super::{family::draws_family, Report, OVERFLOW};
+use super::{family::draws_family, literal, Report, OVERFLOW};
 use exact_core_plan::{
     binding_closed_values, literal_value, named_animations, node_bindings,
     presentation::transition_text, result_literals, AdmissionSite, BindingKey,
@@ -6,7 +6,7 @@ use exact_core_plan::{
 use exact_kernel_style::Color;
 use exact_motion::{Property, Transitions};
 use exact_plan::{BindingsRow, NodesRow, Plan, Value};
-use exact_schema::{NodeType, StyleId};
+use exact_schema::{NodeType, PropId, StyleId};
 
 /// Layout, which the shared engine computes, and boxes, on any element.
 pub(super) const ANY: &[StyleId] = {
@@ -64,6 +64,7 @@ pub(super) const ANY: &[StyleId] = {
         ScrollMarginBottom,
         ScrollMarginLeft,
         ScrollSnapAlign,
+        ScrollSnapStop,
         BackgroundColor,
         Opacity,
         Scale,
@@ -74,8 +75,10 @@ pub(super) const ANY: &[StyleId] = {
         RotateAxis,
         Transform,
         TransformOrigin,
+        Visibility,
         Transition,
         Animation,
+        ExitAnimation,
         BorderWidthTop,
         BorderWidthRight,
         BorderWidthBottom,
@@ -113,6 +116,7 @@ pub(super) const ANY: &[StyleId] = {
         AccentColor,
         PointerEvents,
         Cursor,
+        ViewThatFits,
         // A window has no insets to keep clear of.
         SafeArea,
     ]
@@ -163,10 +167,13 @@ pub(super) const ONLY: &[(&[NodeType], &[StyleId])] = {
     ]
 };
 
+const LINE: &[&str] = &["solid", "none"];
+/// The lines of a border that the uniform renderer draws.
+const PATTERNS: &[&str] = &["solid", "dashed", "dotted", "none"];
+
 /// Styles of which only these values are drawn.
 pub(super) const VALUES: &[(StyleId, &[&str])] = {
     use StyleId::*;
-    const LINE: &[&str] = &["solid", "none"];
     &[
         (BorderStyleTop, LINE),
         (BorderStyleRight, LINE),
@@ -198,6 +205,19 @@ pub(super) const UNFRAMED: &[StyleId] = {
 };
 
 impl Report<'_> {
+    /// Whether the host paints the box of this element itself in an app with the uniform renderer.
+    fn host_paints(&self, on: NodeType, site: AdmissionSite) -> bool {
+        let button = |id| {
+            let node = self.plan.node(id);
+            literal(self.plan, &node, PropId::Type) == Some("button")
+        };
+        match (on, site) {
+            (NodeType::TextInput, _) => true,
+            (NodeType::Control, AdmissionSite::NodeBinding(id, _)) => !button(id),
+            _ => false,
+        }
+    }
+
     /// Read each list of transitions or animations that a declaration can give.
     fn lists(
         &mut self,
@@ -232,7 +252,7 @@ impl Report<'_> {
         if style == StyleId::Cursor {
             let blocked = matches!(on, NodeType::TextInput | NodeType::WebView)
                 || matches!(site, AdmissionSite::NodeBinding(id, _) if self.unheard(on, &self.plan.node(id)).is_some());
-            if self.uniform || blocked {
+            if blocked {
                 return self.refuse("Windows needs a pointer target for `cursor`. Use a box in the standard window.".into(), Some(site));
             }
             let mut invalid = false;
@@ -263,9 +283,21 @@ impl Report<'_> {
                 let message = format!("Windows does not draw `{name}` on this element.");
                 return self.refuse(message, Some(site));
             }
-            // Each button of a uniform app has one (LLP 1172.023.007 D7). It is not drawn yet.
-            None if self.uniform && style == StyleId::PressBackgroundColor => (),
+            // A state and an effect that the uniform renderer draws (LLP 1172.023.007 D10, D20).
+            None if self.uniform && PRESSED.contains(&style) => (),
+            None if self.uniform && EFFECTS.contains(&style) => {
+                if self.host_paints(on, site) {
+                    let message = format!("Windows does not draw `{name}` on this control. Put it on a box around the control.");
+                    return self.refuse(message, Some(site));
+                }
+            }
             None if !ANY.contains(&style) => {
+                if matches!(
+                    style,
+                    StyleId::SymbolVariableValueMode | StyleId::SymbolColorRenderingMode
+                ) {
+                    return self.refuse(format!("Remove `-exact-{name}` from the Windows entry. Only iOS and macOS support this symbol mode."), Some(site));
+                }
                 if style == StyleId::SymbolScale {
                     return self.refuse(
                         "Remove `-exact-symbol-scale` from the Windows entry. Only iOS and macOS draw a symbol at another scale of its font.".into(),
@@ -283,6 +315,9 @@ impl Report<'_> {
                     message.push_str(" Remove it from the Windows entry. `text-decoration` draws the line in the text's own colour.");
                 } else if style == StyleId::TextUnderlineOffset {
                     message.push_str(" Remove it from the Windows entry. The underline is where the font puts it.");
+                } else if style == StyleId::AnimationStartTime {
+                    message
+                        .push_str(" Remove `-exact-animation-start-time` from the Windows entry.");
                 } else if style == StyleId::SymbolEffect {
                     message.push_str(" Remove `-exact-symbol-effect` from the Windows entry.");
                 }
@@ -342,24 +377,35 @@ impl Report<'_> {
             }
         }
         if style == StyleId::Transition {
-            let (plan, uniform) = (self.plan, self.uniform);
+            let plan = self.plan;
             let changes = |style| match site {
                 AdmissionSite::NodeBinding(id, _) => node_bindings(plan, &plan.node(id))
                     .any(|b| b.is_style(style) && literal_value(plan, &b).is_none()),
                 _ => true,
             };
-            return self.lists(b, site, |text| transition(text, on, uniform, changes));
+            return self.lists(b, site, |text| transition(text, on, changes));
         }
-        if style == StyleId::Animation {
+        if matches!(style, StyleId::Animation | StyleId::ExitAnimation) {
             if let AdmissionSite::NodeBinding(id, _) = site {
                 let node = self.plan.node(id);
                 let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
-                if self.moved.contains(&id) && self.run(on, &around) {
-                    return self.refuse("Windows cannot move inline text. Put `animation` on the box around the paragraph.".into(), Some(site));
+                let moves = self.moved.get(&id).is_some_and(|m| match style {
+                    StyleId::ExitAnimation => m.exit,
+                    _ => m.animation,
+                });
+                if moves
+                    && style == StyleId::ExitAnimation
+                    && node_bindings(self.plan, &node)
+                        .any(|b| b.is_prop(exact_schema::PropId::Popover))
+                {
+                    return self.refuse(format!("Windows lifts a popover out of its container. Remove `{name}` from the popover or put it on a box inside it."), Some(site));
+                }
+                if moves && self.run(on, &around) {
+                    return self.refuse(format!("Windows cannot move inline text. Put `{name}` on the box around the paragraph."), Some(site));
                 }
             }
-            let (plan, uniform) = (self.plan, self.uniform);
-            return self.lists(b, site, |text| animation(plan, text, on, uniform));
+            let plan = self.plan;
+            return self.lists(b, site, |text| animation(plan, text, on, style));
         }
         if style == StyleId::FontFamily {
             // A name the page computes can be any installed font.
@@ -381,9 +427,12 @@ impl Report<'_> {
             }
             return;
         }
-        let Some((_, allowed)) = VALUES.iter().find(|(id, _)| *id == style) else {
+        let Some((_, mut allowed)) = VALUES.iter().find(|(id, _)| *id == style) else {
             return;
         };
+        if allowed == LINE && self.uniform && !self.host_paints(on, site) {
+            allowed = PATTERNS;
+        }
         let values = exact_core_plan::literal_values(self.plan, b);
         // The compiler names a grouped list's look, and the theme draws it.
         let grouped = ["-exact-grouped-card-", "-exact-grouped-edge-"];
@@ -399,6 +448,9 @@ impl Report<'_> {
 }
 
 fn css(style: StyleId) -> String {
+    if style == StyleId::ExitAnimation {
+        return "-exact-exit-animation".into();
+    }
     let mut out = String::new();
     for ch in format!("{style:?}").chars() {
         if ch.is_ascii_uppercase() && !out.is_empty() {
@@ -411,6 +463,7 @@ fn css(style: StyleId) -> String {
 
 /// What a window shows between two values, beside a `transform` list.
 const PLAYED: &[Property] = &[
+    Property::Visibility,
     Property::Opacity,
     Property::Translate,
     Property::Scale,
@@ -418,53 +471,65 @@ const PLAYED: &[Property] = &[
     Property::BackgroundColor,
 ];
 
+/// What `:active` gives an element.
+const PRESSED: &[StyleId] = &[
+    StyleId::PressBackgroundColor,
+    StyleId::PressOpacity,
+    StyleId::PressOpacityTo,
+    StyleId::PressScale,
+];
+
+/// What the uniform renderer draws of a box and what is in it, beside its colours.
+const EFFECTS: &[StyleId] = &[
+    StyleId::BackgroundImage,
+    StyleId::BoxShadow,
+    StyleId::Filter,
+    StyleId::TextShadow,
+];
+
 /// Why a window would not play a transition.
-fn transition(
-    list: &str,
-    on: NodeType,
-    uniform: bool,
-    changes: impl Fn(StyleId) -> bool,
-) -> Option<String> {
+fn transition(list: &str, on: NodeType, changes: impl Fn(StyleId) -> bool) -> Option<String> {
     let Ok(list) = Transitions::parse(list) else {
         return Some(format!("Windows cannot read the `transition` `{list}`."));
     };
     if !list.0.iter().any(|t| t.starts()) {
         return None;
     }
-    if uniform || on == NodeType::TextInput {
-        return Some(unplayed("transition", uniform));
+    if on == NodeType::TextInput {
+        return Some(unplayed("transition"));
     }
     let name = exact_linux_api::unplayed(&list, PLAYED, changes)?;
-    Some(format!("Windows plays no transition of `{name}`. Name the properties to animate: `opacity`, `translate`, `scale`, `rotate`, `transform` or `background-color`."))
+    Some(format!("Windows plays no transition of `{name}`. Name the properties to animate: `visibility`, `opacity`, `translate`, `scale`, `rotate`, `transform` or `background-color`."))
 }
 
 /// Why a window would not play an animation.
-fn animation(plan: &Plan, list: &str, on: NodeType, uniform: bool) -> Option<String> {
+fn animation(plan: &Plan, list: &str, on: NodeType, style: StyleId) -> Option<String> {
     let Some(list) = named_animations(plan, list) else {
-        return Some(format!("Windows cannot read the `animation` `{list}`."));
+        return Some(format!(
+            "Windows cannot read `{}` set to `{list}`. Use a keyframes rule defined in the app.",
+            css(style)
+        ));
     };
     if list.0.is_empty() {
         return None;
     }
-    if uniform || on == NodeType::TextInput {
-        return Some(unplayed("animation", uniform));
+    // The check for native controls inside a departing box includes the box itself.
+    let live = style == StyleId::Animation;
+    if live && on == NodeType::TextInput {
+        return Some(unplayed("animation"));
     }
     list.0.iter().find_map(|animation| {
         let mut named = animation.keyframes.properties().into_iter();
-        if on == NodeType::WebView && named.clone().any(|p| p == Property::Opacity) {
+        if live && on == NodeType::WebView && named.clone().any(|p| p == Property::Opacity) {
             return Some("Windows plays no keyframes of `opacity` on an `iframe`, whose web view is a window over the page. Remove `animation` from it.".into());
         }
         let name = named.find(|p| !PLAYED.contains(p))?.name();
-        Some(format!("Windows plays no keyframes of `{name}`. Remove it from the keyframes `{}`. They can set `opacity`, `translate`, `scale`, `rotate`, `transform` and `background-color`.", animation.name))
+        Some(format!("Windows plays no keyframes of `{name}`. Remove it from the keyframes `{}`. They can set `visibility`, `opacity`, `translate`, `scale`, `rotate`, `transform` and `background-color`.", animation.name))
     })
 }
 
-fn unplayed(style: &str, uniform: bool) -> String {
-    if uniform {
-        format!("The uniform renderer plays no `{style}` on Windows. Write `{style}=\"none\"`, or remove `renderer` from app.json.")
-    } else {
-        format!("Windows plays no `{style}` on a text field. Put `{style}` and the styles that it changes on a box around the field.")
-    }
+fn unplayed(style: &str) -> String {
+    format!("Windows plays no `{style}` on a text field. Put `{style}` and the styles that it changes on a box around the field.")
 }
 
 /// Whether something plays on a dialog while its card can be the one that the window draws.
@@ -489,23 +554,106 @@ pub(super) fn fades_card(plan: &Plan, dialog: &NodesRow) -> bool {
     plays && !(!colors.is_empty() && colors.iter().all(shown))
 }
 
-/// Whether the keyframes of an element can move it, turn it or change its size.
-pub(super) fn moves(plan: &Plan, node: &NodesRow) -> bool {
+/// A state alone can require a picture. Each animation also needs its own diagnostic.
+#[derive(Default)]
+pub(super) struct Moves {
+    pub exit: bool,
+    animation: bool,
+}
+
+pub(super) fn moves(plan: &Plan, node: &NodesRow) -> Option<Moves> {
     use Property::{Rotate, Scale, Translate};
-    let mut found = false;
-    for b in node_bindings(plan, node).filter(|b| b.is_style(StyleId::Animation)) {
+    let mut found = Moves::default();
+    for b in node_bindings(plan, node)
+        .filter(|b| b.is_style(StyleId::Animation) || b.is_style(StyleId::ExitAnimation))
+    {
         binding_closed_values(plan, &b, |value| {
             let list = named_animations(plan, transition_text(&value)?)?;
-            found |= list.0.iter().any(|a| {
+            if b.is_style(StyleId::ExitAnimation) && !list.0.is_empty() {
+                found.exit = true;
+            } else if list.0.iter().any(|a| {
                 a.keyframes.transforms().next().is_some()
                     || (a.keyframes.properties().iter())
                         .any(|p| matches!(p, Rotate | Scale | Translate))
-            });
+            }) {
+                found.animation = true;
+            }
             Some(())
         });
     }
-    found
+    (found.animation
+        || found.exit
+        || node_bindings(plan, node).any(|b| b.is_style(StyleId::PressScale)))
+    .then_some(found)
 }
 
 const FONT: &str =
     "Windows draws the families that the app declares with `font`, and the generic font families, such as `sans-serif`, `serif` and `monospace`. Write one of them, or a list in `font-family` itself that starts with a declared family, `system-ui` or `sans-serif`.";
+
+impl Report<'_> {
+    /// A Windows editor or system menu has its own window. The page painter
+    /// cannot hide it by leaving its parent out of the frame.
+    pub(super) fn visibility(&mut self) {
+        use exact_core_plan::visibility::{declaration, independent_children};
+        use exact_plan::NodesId;
+        use exact_schema::PropId;
+        let p = self.plan;
+        let mut owners = std::collections::BTreeSet::new();
+        for (i, node) in p.nodes.iter().enumerate() {
+            let hides = |b: BindingsRow| {
+                if declaration(&b) {
+                    return true;
+                }
+                if !b.is_style(StyleId::Animation) {
+                    return false;
+                }
+                let other = |v| {
+                    let list = named_animations(p, transition_text(&v)?)?;
+                    (!list
+                        .0
+                        .iter()
+                        .any(|a| a.keyframes.properties().contains(&Property::Visibility)))
+                    .then_some(())
+                };
+                binding_closed_values(p, &b, other).is_none()
+            };
+            if node_bindings(p, &node).any(hides) {
+                owners.insert(NodesId(i as u32));
+            }
+        }
+        if owners.is_empty() {
+            return;
+        }
+        self.moves = true;
+        for id in independent_children(p) {
+            self.refuse("Windows hides a panel and its contents together. Write visibility=\"unset\" on the child and remove its delay, or move it beside the panel.".into(), Some(AdmissionSite::Node(id)));
+        }
+        let mut cache = Default::default();
+        let mounts: exact_core_plan::Mounts = exact_core_plan::Mounts::new(p, &mut cache);
+        for (i, node) in p.nodes.iter().enumerate() {
+            let id = NodesId(i as u32);
+            let kind = NodeType::from_wire(node.node_type);
+            let native = matches!(
+                kind,
+                Some(NodeType::WebView | NodeType::Video | NodeType::Canvas)
+            ) || kind == Some(NodeType::TextInput)
+                && !exact_core_plan::color_input(p, &node)
+                || super::literal(p, &node, PropId::SemanticTag) == Some("dialog")
+                || node_bindings(p, &node)
+                    .any(|b| b.is_prop(PropId::Popover) || b.is_prop(PropId::MenuPlacement));
+            if !native && !owners.contains(&id) {
+                continue;
+            }
+            let around = mounts.ancestors(&node);
+            let inside = around.iter().any(|a| owners.contains(a));
+            let special = around.iter().any(|&a| {
+                let parent = p.node(a);
+                parent.node_type == NodeType::Text as u8
+                    || node_bindings(p, &parent).any(|b| b.is_prop(PropId::Popover))
+            });
+            if native && (inside || owners.contains(&id)) || special && owners.contains(&id) {
+                self.refuse("Windows applies visibility to painted boxes and whole paragraphs. Keep fields, native views, dialogs, popovers and menus outside the box. To hide a text run, put it under an if.".into(), Some(AdmissionSite::Node(id)));
+            }
+        }
+    }
+}

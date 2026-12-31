@@ -225,9 +225,12 @@ g = '10';
 reply(before, 'Oak');
 shows('none', 'ann', 'an answer from before the reset was stored');
 // The number that the turn of a `reset` is about to publish.
+reply(ask('ann'), 'Oak');
 routeFenceNext = '11';
+shows('none', 'ann', 'the turn of a reset showed an answer that it deletes');
 const after = ask('bo');
 g = '11';
+routeFenceNext = null;
 reply(after, 'Fir');
 shows('Fir', 'bo', 'an answer from after the reset was not stored');
 // The headers that let a server hold an ask are no part of the request.

@@ -128,6 +128,9 @@ impl Resident {
     ) -> Result<InteractiveHost> {
         let uses_app_code = preview.is_none() || exact_core_plan::has_app_sources(plan);
         check_manifest(manifest)?;
+        let uniform = preview.is_none() && manifest.json["renderer"] == "uniform";
+        reject_if!(uniform && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() =>
+            Failure::check("The installed iOS host draws with UIKit’s views, and app.json sets `renderer` to `uniform`. Run exact dev ios from an Exact checkout on a Mac."));
         if uses_app_code {
             app_code::check_ios(app, plan, manifest, false, false).map_err(Failure::check)?;
         }
@@ -151,6 +154,8 @@ impl Resident {
             Err(error @ Failure::ResidentSwift { .. }) => {
                 reject_if!(preview.is_some() && map.preview_setup().is_none() =>
                     Failure::check("A Swift provider needs a preview with setup on the Simulator. Add setup=\"module/function\" or run exact dev ios without --preview to open the app."));
+                reject_if!(uniform =>
+                    Failure::check("The prebuilt host of an app with a Swift provider draws with UIKit’s views, and app.json sets `renderer` to `uniform`. Run exact dev ios from an Exact checkout on a Mac."));
                 let modules =
                     cfg!(target_os = "macos") && simulator_plan(app, preview)?.module_link;
                 reject_if!(!modules => error);
@@ -220,6 +225,8 @@ impl Resident {
         let mut admission = Admission::default();
         let canvas = crate::selection::resident_canvas(plan, app, None)?;
         let (canvas, _) = inspect(plan, map, app, canvas, &mut admission, live);
+        reject_if!(!canvas.drawers.is_empty() && manifest.json["renderer"] == "uniform" =>
+            Failure::check("The uniform renderer draws no iOS app with a canvas yet. Remove `renderer` from app.json."));
         Ok((!canvas.drawers.is_empty(), admission))
     }
     pub fn launch(session: &str, out: &Path, app: &Path) -> Result<Publication> {
@@ -579,7 +586,10 @@ fn reject_loose_swift(app: &Path, directory: &Path, unused: bool) -> Result<()> 
                 reject_loose_swift(app, &path, unused)?;
             }
         } else if path.extension().and_then(|s| s.to_str()) == Some("swift") {
-            if directory == app && name == app_code::Language::Swift.file_name() {
+            if directory == app
+                && (name == app_code::Language::Swift.file_name()
+                    || app.join(app_code::Language::Swift.file_name()).is_file())
+            {
                 continue;
             }
             return Err(format!("prebuilt iOS development host cannot load app-owned Swift `{}`; supply a native development extension or remove that input", path.strip_prefix(app).map_err(|e| e.to_string())?.display()).into());
@@ -687,6 +697,7 @@ fn inspect(
         classify::unlinked_video_policy(plan),
         classify::unlinked_video_seek(plan),
         classify::unlinked_video_events(plan),
+        classify::unlinked_video_cuts(plan),
         classify::unlinked_video_start(plan),
         classify::unlinked_video_poster(plan),
         classify::unlinked_video_part(plan),
@@ -694,9 +705,12 @@ fn inspect(
         classify::unlinked_orientationlock(plan),
         classify::unlinked_delivery(plan),
         classify::unlinked_split_reader(plan).filter(|_| !canvas.drawers.is_empty()),
+        classify::unlinked_visible_visits(plan).filter(|_| !canvas.drawers.is_empty()),
         classify::unlinked_pane_choice(plan),
+        classify::unlinked_inspector_width(plan),
         classify::unlinked_sidebar(plan),
         classify::unlinked_reader(plan),
+        classify::unlinked_editor_find(plan).filter(|_| canvas.drawers.is_empty()),
     ];
     for (_, message) in checks.into_iter().flatten() {
         admission.push(message.into(), message.into());

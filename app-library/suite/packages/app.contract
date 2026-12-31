@@ -1,0 +1,13 @@
+component App:
+  mutation summary as shape string
+  mutation refusal as shape string
+  action runOk:
+    send summary = probePackages()
+  action runErr:
+    send refusal = probeRefusal()
+  view:
+    column:
+      text match summary { case some(v) => v, case none => "none" } testId="summary"
+      text match refusal { case some(v) => v, case none => "none" } testId="refusal"
+      button "Run" press=runOk testId="run"
+      button "Refuse" press=runErr testId="refuse"

@@ -41,14 +41,26 @@ fn only_a_moved_view_needs_the_arrival_guard() {
     let label = format!("const label={hook:?};");
     let source = format!("{label}{hook}()=>0;");
     for moved in [false, true] {
-        let read = super::select_parts(&source, moved, &[]).unwrap();
+        let read = super::select_parts(&source, moved, &[], None).unwrap();
         let prefix = if moved { "turn.receive=" } else { "" };
         assert_eq!(read, format!("{label}{prefix}()=>0;"));
     }
     let broken = source.replace("/*}split-blur*/", "");
     assert_eq!(
-        super::select_parts(&broken, false, &[]).unwrap_err(),
+        super::select_parts(&broken, false, &[], None).unwrap_err(),
         "Missing end of split-blur"
+    );
+}
+
+#[test]
+fn only_the_app_import_in_a_split_script_uses_the_map() {
+    let text = r#"const label='import("/assets/app.123.mjs")';import("/other.mjs");"#;
+    let source = format!(r#"{text}import("/assets/app.123.mjs")"#);
+    let select = |entry| super::select_parts(&source, false, &[], entry).unwrap();
+    assert_eq!(select(None), source);
+    assert_eq!(
+        select(Some("assets/app.123.mjs")),
+        format!(r#"{text}import("regions/app")"#)
     );
 }
 
@@ -58,10 +70,10 @@ fn field_retries_survive_only_in_the_shared_runtime_of_a_moved_view() {
     let body = format!("function turn(){{{entry}}}");
     let plain = crate::routes::split_hooks(&body, false);
     let deferred = crate::routes::split_hooks(&body, true);
-    let inline = super::select_parts(&deferred, false, &[]).unwrap();
+    let inline = super::select_parts(&deferred, false, &[], None).unwrap();
     assert_eq!(inline, plain);
     assert!(!inline.contains("routeBlur.pending"));
-    let moved = super::select_parts(&deferred, true, &[]).unwrap();
+    let moved = super::select_parts(&deferred, true, &[], None).unwrap();
     assert!(moved.contains("routeBlur.pending"));
     assert!(moved.contains("routeBlur.steps.push"));
     for source in [inline, moved] {
@@ -700,13 +712,15 @@ fn shared_calls_keep_their_receiver_and_live_writes() {
 
 #[test]
 fn a_table_moves_after_the_constants_it_names() {
-    let start = "export default function(r){const read=v=>v;const rows=[{decode:read,at:[read]}];return rows}";
+    let start = "export default function(r){const read=v=>v;const key=Symbol(),rows=[{decode:read,at:[read]}];return rows}";
     let modules = BTreeMap::from([("home", start.into()), ("item", start.into())]);
     let (library, routes) = super::super::data_library::share(&modules, &[])
         .unwrap()
         .unwrap();
     assert!(
-        library.contains("const read=v=>v;const rows=[{decode:read,at:[read]}];return{rows}"),
+        library.contains(
+            "const read=v=>v;const key=Symbol(),rows=[{decode:read,at:[read]}];return{rows}"
+        ),
         "{library}"
     );
     assert!(routes["home"].ends_with("return $.rows}"));
@@ -717,6 +731,8 @@ fn a_table_moves_after_the_constants_it_names() {
         "let read=v=>v;read=r;const rows=[{decode:read}];",
         "const read=[r];const rows=[{decode:read}];",
         "const read=v=>v;const rows=[{decode:read()}];",
+        "const Symbol=()=>0;const rows=[Symbol()];",
+        "const rows=[Symbol(r)];",
         "const read=v=>v;const rows=[-read];",
         "const read=v=>v;const rows=read;",
     ] {

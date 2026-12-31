@@ -24,7 +24,10 @@ const UNTAKEN: Duration = Duration::from_secs(10);
 
 #[cfg(feature = "provider-images")]
 #[derive(Clone, Default)]
-pub struct Decoders(pub BTreeMap<String, exact_linux_api::providers::Decoder>);
+pub struct Decoders(
+    pub BTreeMap<String, exact_linux_api::providers::Decoder>,
+    pub(crate) crate::own_pictures::Picked,
+);
 
 #[cfg(feature = "provider-images")]
 impl std::fmt::Debug for Decoders {
@@ -86,10 +89,19 @@ impl Artwork {
         &self.vectors
     }
 
+    /// The drawing of each symbol by its name.
+    #[cfg(all(windows, feature = "uniform"))]
+    pub(crate) fn symbols(&self) -> impl Iterator<Item = (&str, Option<Drawing>)> {
+        let read = |symbol| Drawing::read(&exact_vector::record::try_encode(symbol).ok()?).ok();
+        let all = self.symbols.iter();
+        all.map(move |(name, symbol)| (name.as_str(), read(symbol)))
+    }
+
     /// Whether a plan shows a picture or a drawing.
     pub fn needed(plan: &Plan) -> bool {
         let shows = [NodeType::Image as u8, NodeType::Svg as u8];
         plan.nodes.iter().any(|n| shows.contains(&n.node_type))
+            || cfg!(feature = "video-feed") && exact_core_plan::native_tables::video_poster(plan)
     }
 
     fn owns(_source: &str) -> bool {
@@ -133,7 +145,12 @@ fn sources(plan: &Plan) -> Vec<Option<BTreeSet<String>>> {
     let mut found = Vec::new();
     for node in plan.nodes.iter() {
         for b in node.bindings.iter().map(|id| plan.binding(id)) {
-            if b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16 {
+            if b.kind == BindingKind::Prop
+                && matches!(
+                    PropId::from_wire(b.id),
+                    Some(PropId::ImageSource | PropId::Poster)
+                )
+            {
                 found.push(exact_linux_api::image_sources(plan, &node, &b));
             }
         }
@@ -168,10 +185,13 @@ pub(crate) fn pictures(
 ) -> (Pictures, Box<dyn Artist>) {
     let sizes = Sizes::default();
     #[cfg(feature = "own-pictures")]
-    let mut own = artwork
-        .folder
-        .as_ref()
-        .map(|_| crate::own_pictures::Files::new(artwork.clone(), detail.clone(), wake.clone()));
+    let mut own = {
+        let enabled = artwork.folder.is_some();
+        #[cfg(feature = "provider-images")]
+        let enabled = enabled || artwork.decoders.is_some();
+        enabled
+            .then(|| crate::own_pictures::Files::new(artwork.clone(), detail.clone(), wake.clone()))
+    };
     let painter = Painter {
         artwork: artwork.clone(),
         local: sizes.clone(),
@@ -202,8 +222,25 @@ pub(crate) fn pictures(
             // The uniform renderer decodes on threads of its own.
             let small = cfg!(feature = "uniform")
                 || !(exact_linux_api::large_jpeg(bytes) || detail.can_wait(source));
+            #[cfg(feature = "provider-images")]
+            let ask = artwork.decoders.is_some()
+                && (exact_linux_api::heif(bytes)
+                    || exact_linux_api::providers::Saved::accepts(source, bytes));
+            #[cfg(feature = "provider-images")]
+            let small = small && !ask;
             let (packed, detail_of) = (artwork.clone(), detail.clone());
             let decode = move |source: &str| {
+                #[cfg(feature = "provider-images")]
+                if ask {
+                    if let Some(answer) = crate::own_pictures::module(
+                        &packed,
+                        source,
+                        &packed.pictures[source],
+                        detail_of.target(source),
+                    ) {
+                        return answer;
+                    }
+                }
                 let codec = packed.codec.clone();
                 let bytes = Arc::new(Packed(packed, source.to_owned()));
                 crate::picture::shown(bytes, File::Named, &codec, &detail_of.cover(source, true))
@@ -229,6 +266,11 @@ pub(crate) fn pictures(
                 Ok(shown) => Ok(shown.natural),
                 Err(error) => {
                     eprintln!("Windows cannot show {source}: {error}");
+                    #[cfg(feature = "provider-images")]
+                    if ask && detail.has_thumbnail(source) {
+                        detail.holds(source, None);
+                        return None;
+                    }
                     Err(error.as_str().into())
                 }
             };
@@ -394,4 +436,40 @@ fn bounded((w, h): (u32, u32)) -> (u32, u32) {
         false => n.min(exact_windows_raster::LARGEST),
     };
     (side(w), side(h))
+}
+
+#[cfg(all(test, feature = "provider-images"))]
+#[test]
+fn failed_packaged_enlargement_keeps_the_thumbnail() {
+    let source = "assets/photo.jxl";
+    let mut art = Artwork::default();
+    art.pictures.insert(source.into(), b"custom".to_vec());
+    art.decoders.get_or_insert_with(Default::default).0.insert(
+        "photo".into(),
+        Arc::new(|_, target| {
+            if target != (40, 30) {
+                return Some(Err("cannot enlarge".into()));
+            }
+            let raster = exact_linux_api::Raster {
+                width: 1,
+                height: 1,
+                rgba: vec![255; 4],
+            };
+            Some(Ok((raster, (400, 300))))
+        }),
+    );
+    let (send, done) = std::sync::mpsc::channel();
+    let wake = Arc::new(move || send.send(()).unwrap());
+    let detail = Detail::default();
+    let (mut provide, mut painter) =
+        pictures(Arc::new(art), None, detail.clone(), Arc::downgrade(&wake));
+    for target in [(40, 30), (80, 60)] {
+        detail.request(source, target);
+        assert!(provide(source).is_none());
+        done.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(provide(source).is_some(), target == (40, 30));
+        assert_eq!(painter.outcome(source), Some(Ok((400., 300.))));
+        assert!(!painter.wants(source));
+    }
 }

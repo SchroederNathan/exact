@@ -23,6 +23,7 @@ fn verify_and_digest(app: &api::App) -> Result<([u8; 32], std::path::PathBuf), S
     Ok((code.digest_bytes()?, path))
 }
 
+#[cfg(feature = "desktop-app-code")]
 pub fn run<const HTTP: bool>() -> Result<(), String> {
     let provider = match HTTP {
         true => api::Provider::AppCodeHttp,
@@ -98,4 +99,213 @@ pub fn run_script<const HTTP: bool, S: Requests + Default>() -> Result<(), Strin
         ScriptWithAppCode::open(app_code, plan.clone(), module.clone(), files)
     };
     windows::run::<true, _>(app, plan, entry, dev, open)
+}
+
+#[cfg(all(feature = "queries", feature = "app-code"))]
+struct QueriesWithAppCode {
+    app_code: AppCode,
+    queries: crate::live::Queries,
+}
+
+#[cfg(all(feature = "queries", feature = "app-code"))]
+impl std::panic::UnwindSafe for QueriesWithAppCode {}
+
+#[cfg(all(feature = "queries", feature = "app-code"))]
+impl crate::Calls for QueriesWithAppCode {
+    fn cancellable() -> bool {
+        true
+    }
+
+    fn cancel(&mut self, key: u64) {
+        self.app_code.cancel(key);
+        self.queries.cancel(key);
+    }
+
+    fn call_bytes(
+        &mut self,
+        source: &str,
+        args: &[u8],
+        answer: crate::Answer,
+    ) -> Option<crate::Answer> {
+        self.app_code.call_bytes(source, args, answer)
+    }
+
+    fn poll(&mut self) {
+        self.app_code.poll();
+    }
+
+    fn dev_nav_dir(&self) -> Option<&std::path::Path> {
+        self.app_code.dev_nav_dir()
+    }
+
+    fn call(&mut self, source: &str, args: &[exact_plan::Value], answer: crate::Answer) {
+        self.queries.call(source, args, answer);
+    }
+}
+
+/// Runs a Linux Rust-queries host (`rust.module.package`) combined with compiled app code.
+#[cfg(all(feature = "queries", feature = "app-code"))]
+pub fn run_queries<const HTTP: bool>(provider: api::Provider) -> Result<(), String> {
+    let Some((bundle, dev, entry)) = entry::package_for::<false>(provider)? else {
+        return Ok(());
+    };
+    let file = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(api::live::FILE);
+    let (mut app, plan) = bundle.decode(|data| api::live::decode(data, &file, provider))?;
+    let (digest, lib_path) = verify_and_digest(&app)?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--verify")
+    {
+        return entry::check_surfaces(&app);
+    }
+    if dev && !app.dev {
+        return Err("wrong Linux query launch mode".into());
+    }
+    entry.admit(&plan)?;
+    let code_http = HTTP && app.app_code.as_ref().is_some_and(|c| c.http);
+    #[cfg(all(feature = "query-clock", feature = "commands"))]
+    if provider == api::Provider::QueryCommands {
+        let Some(entry) = entry.first(&plan, dev)? else {
+            return Ok(());
+        };
+        let supervisors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let started = supervisors.clone();
+        let images = std::mem::take(&mut app.images);
+        let asks = app.clone();
+        app.images = images;
+        let result = windows::run::<false, _>(app, plan, entry, dev, move |plan| {
+            let needs = start::query_needs(&asks)?;
+            let (queries, supervisor) = crate::live::Queries::start(file.clone(), needs)?;
+            let app_code = AppCode::open_file(&lib_path, Some(digest), plan, code_http)?;
+            let mut started = started.lock().unwrap();
+            started.retain(|s: &std::thread::JoinHandle<()>| !s.is_finished());
+            started.push(supervisor);
+            Ok(QueriesWithAppCode { app_code, queries })
+        });
+        for supervisor in supervisors.lock().unwrap().drain(..) {
+            supervisor
+                .join()
+                .map_err(|_| "Linux query supervisor failed")?;
+        }
+        return result;
+    }
+    let catalogue = vector::decode(&app)?;
+    let app_code = AppCode::open_file(&lib_path, Some(digest), &plan, code_http)?;
+    let (queries, supervisor) = crate::live::Queries::start(file, start::query_needs(&app)?)?;
+    let calls = QueriesWithAppCode { app_code, queries };
+    let result = facts::resource_window(app, plan, entry, dev, catalogue, calls);
+    supervisor
+        .join()
+        .map_err(|_| "Linux query supervisor failed")?;
+    result
+}
+
+/// Runs a Linux device-local collection with compiled app code (and optional `app.ts`).
+#[cfg(all(feature = "origin", feature = "app-code"))]
+pub fn run_origin<const MOTION: bool, const HTTP: bool>(commands: bool) -> Result<(), String> {
+    let provider = if cfg!(feature = "script") {
+        #[cfg(feature = "script")]
+        {
+            if HTTP {
+                api::Provider::OriginScriptHttp
+            } else {
+                api::Provider::OriginScript
+            }
+        }
+        #[cfg(not(feature = "script"))]
+        unreachable!()
+    } else if MOTION {
+        api::MotionWindow::Origin.presenter(true)
+    } else {
+        api::Provider::origin(commands && cfg!(feature = "commands"))
+    };
+    let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
+        return Ok(());
+    };
+    #[cfg_attr(not(feature = "app-code-direct"), allow(unused_mut))]
+    let (mut app, plan) =
+        bundle.decode(|bytes| api::origin::decode_app_code::<MOTION>(bytes, HTTP))?;
+    let (digest, path) = verify_and_digest(&app)?;
+    let code_http = app.app_code.as_ref().is_some_and(|c| c.http);
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--verify")
+    {
+        return entry::check_surfaces(&app);
+    }
+    entry.admit(plan.plan())?;
+    if dev && !app.dev {
+        return Err("wrong Linux host or launch mode".into());
+    }
+    let Some(entry) = entry.first(plan.plan(), dev)? else {
+        return Ok(());
+    };
+    let catalogue = vector::decode(&app)?;
+    let mut options = Options::collection(&app.id, commands, plan.plan(), dev);
+    options.entry = entry;
+    options.hint_delays = app.hint_delays;
+    if MOTION {
+        options.play(plan.plan());
+    }
+    #[cfg(feature = "surfaces")]
+    {
+        options.surfaces = surface::App::new(&app);
+    }
+    #[cfg(feature = "app-code-direct")]
+    let module = match &mut app.payload {
+        Some(api::Payload::DeviceScript(_, module)) => Some(std::mem::take(module)),
+        _ => None,
+    };
+    let folder = data_dir(&app);
+    let connect: script::Connect = Box::new(move |plan, input| {
+        let app_code = AppCode::open_file(&path, Some(digest), plan, HTTP && code_http)?;
+        #[cfg(feature = "app-code-direct")]
+        if let Some(module) = module {
+            #[cfg(feature = "app-http")]
+            let calls: Box<dyn crate::Calls + Send> = if HTTP {
+                let files = std::sync::Arc::<crate::app_files::AppFiles>::default();
+                crate::worker::Requests::keep(&files, folder);
+                Box::new(crate::app_code::ScriptWithAppCode::open(
+                    app_code,
+                    plan.clone(),
+                    module,
+                    files,
+                )?)
+            } else {
+                Box::new(crate::app_code::ScriptWithAppCode::open(
+                    app_code,
+                    plan.clone(),
+                    module,
+                    (),
+                )?)
+            };
+            #[cfg(not(feature = "app-http"))]
+            let calls: Box<dyn crate::Calls + Send> = {
+                let _ = folder;
+                Box::new(crate::app_code::ScriptWithAppCode::open(
+                    app_code,
+                    plan.clone(),
+                    module,
+                    (),
+                )?)
+            };
+            return Ok(script::CollectionCalls::app_code(calls, input));
+        }
+        let _ = folder;
+        Ok(script::CollectionCalls::app_code(Box::new(app_code), input))
+    });
+    window(app.name.clone(), options, move |font, channels| {
+        origin::run::<MOTION>(
+            data_dir(&app)?,
+            app,
+            plan,
+            catalogue,
+            font,
+            channels,
+            dev,
+            Some(connect),
+        )
+    })
 }

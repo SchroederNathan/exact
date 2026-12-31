@@ -1,5 +1,7 @@
 import {expect, test} from 'bun:test';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {press, publishedPages, text} from './support/published-pages.mjs';
 
 const {newPage, publish, published} = publishedPages();
@@ -604,3 +606,209 @@ component App:
   expect(result.path).toBe('/about');
   expect(await text(page, 'title')).toBe('first');
 });
+
+const shelf = readFileSync(new URL('./routes/split-widths.contract', import.meta.url), 'utf8');
+const positions = (page, ...values) => page.locator('[data-testid$="-scroll"]:visible').evaluateAll((nodes, offsets) =>
+  nodes.map((node, i) => {
+    if (offsets.length) node.scrollTop = offsets[i];
+    return node.scrollTop;
+  }), values);
+
+async function openBook(page, home, shelf) {
+  await page.setViewportSize({width: 1024, height: 760});
+  await frames(page);
+  expect(await positions(page, home, shelf)).toEqual([home, shelf]);
+  await press(page, 'Open');
+  await frames(page);
+}
+
+for (const engine of ['chromium', 'firefox', 'webkit']) {
+  published(`opening a third column keeps both lists in place in ${engine}`, 'split-push', shelf, '/shelf', async page => {
+    await openBook(page, 80, 160);
+    expect(await positions(page)).toEqual([80, 160, 0]);
+  }, [], {}, engine);
+}
+
+published('the first link records a visible inert box before the route script loads', 'cold-inert', `routes nav:
+  home "/" render=build
+  book "/book/:id" render=request
+component App:
+  state locked = true
+  action unlock:
+    locked = false
+  view:
+    column:
+      scroll height=160 inert=locked testId="list":
+        text "List" height=900 min-height=900
+      if top(nav).name == "home":
+        link "Open" href=path("book", "one")
+        button "Unlock" press=unlock
+      else:
+        text "Book" testId="book"
+`, '/', async page => {
+  const list = page.getByTestId('list');
+  await frames(page);
+  expect(await list.evaluate(node => (node.scrollTop = 220, node.scrollTop))).toBe(220);
+  await page.getByRole('link', {name: 'Open'}).click();
+  await page.getByTestId('book').waitFor();
+  await list.evaluate(node => { node.scrollTop = 0; });
+  await page.goBack();
+  const unlock = page.getByRole('button', {name: 'Unlock'});
+  await unlock.waitFor();
+  await frames(page);
+  expect(await list.evaluate(node => node.scrollTop)).toBe(0);
+  await unlock.evaluate(button => button.click());
+  await frames(page);
+  expect(await list.evaluate(node => node.scrollTop)).toBe(220);
+});
+
+const backShelf = shelf
+  .replace('component App:', 'component App:\n  action close:\n    nav = back(nav)')
+  .replace('    column:', '    column:\n      button "Back" press=close');
+
+function readingList(split) {
+  const panel = 'ListPanel(show=top(nav).name != "book")';
+  return `routes nav:
+  home "/" ${split ? 'split Home width=200 minWidth=350' : 'Home'} render=build:
+    shelf "/shelf" Shelf render=build:
+      book "/book" Book render=build
+component App:
+  view:
+    main position="relative" height=400:
+      ${split ? '' : panel}
+      outlet
+component Home:
+  view:
+    ${split ? panel : 'text "Home"'}
+component Shelf:
+  action open:
+    nav = push(nav, "/book")
+  view:
+    column:
+      button "Open" press=open
+      text "Shelf"
+component ListPanel(show: bool):
+  state locked = false
+  action toggle:
+    locked = !locked
+  view:
+    column:
+      button "Toggle" press=toggle
+      if show:
+        column inert=locked:
+          scroll height=180 overflow="auto" testId="list":
+            text "List" height=900 min-height=900
+component Book:
+  view:
+    text "Book" testId="book"
+`;
+}
+
+for (const engine of ['chromium', 'firefox', 'webkit']) {
+  for (const direct of [true, false]) {
+    const mode = direct ? 'direct link' : 'without Navigation API';
+    published(`app Back keeps the live lists in ${engine} (${mode})`, 'app-back', backShelf, direct ? '/book' : '/shelf', async page => {
+      if (!direct) {
+        await page.addInitScript(() => Object.defineProperty(window, 'navigation', {value: undefined}));
+        await page.reload();
+        expect(await page.evaluate(() => !!window.navigation)).toBe(false);
+        await openBook(page, 50, 100);
+      } else await frames(page);
+      expect(await positions(page, 120, 220, 320)).toEqual([120, 220, 320]);
+      await press(page, 'Back');
+      await frames(page);
+      expect(await positions(page)).toEqual([120, 220]);
+    }, [], {}, engine);
+  }
+
+  for (const split of [true, false]) {
+    published(`Back restores a visible inert list in ${engine} (split=${split})`, 'locked-' + split, readingList(split), '/shelf', async page => {
+      const list = page.getByTestId('list');
+      await frames(page);
+      expect(await list.evaluate(node => (node.scrollTop = 220, node.scrollTop))).toBe(220);
+      await press(page, 'Toggle');
+      expect(await list.evaluate(node => [node.checkVisibility(), node.parentElement.inert,
+        !!node.closest('[data-route-top=false]')])).toEqual([true, true, split]);
+      await press(page, 'Open');
+      await page.getByTestId('book').waitFor();
+      expect(await list.count()).toBe(0);
+      await page.goBack();
+      await list.waitFor();
+      await frames(page);
+      expect(await list.evaluate(node => [node.parentElement.inert, node.scrollTop])).toEqual([true, 0]);
+      // Release the panel without a pointer or key taking over the pending restore.
+      await page.getByRole('button', {name: 'Toggle'}).evaluate(button => button.click());
+      await frames(page);
+      expect(await list.evaluate(node => node.scrollTop)).toBe(220);
+    }, [], {}, engine);
+  }
+
+  test(`hash history restores the detail beside both live columns in ${engine}`, async () => {
+    const {site} = publish('split-hash', shelf, '--embed', '--history', 'hash');
+    const browser = await suiteBrowser(engine);
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    try {
+      const url = 'https://site.example/';
+      await page.route(url + '**', route => route.request().url().endsWith('index.js')
+        ? route.fulfill({path: join(site, 'index.js')})
+        : route.fulfill({contentType: 'text/html', body: '<!doctype html><a href="/shelf">Outside</a><div id="host"></div>'}));
+      await page.goto(url + '#/shelf');
+      await page.evaluate(async () => { (await import('/index.js')).mount(document.querySelector('#host')); });
+      await openBook(page, 50, 100);
+      expect(await positions(page, 120, 220, 320)).toEqual([120, 220, 320]);
+      await page.goBack();
+      await page.getByTestId('book-scroll').waitFor({state: 'hidden'});
+      await frames(page);
+      expect(await positions(page)).toEqual([120, 220]);
+      await positions(page, 140, 240);
+      await page.goForward();
+      await page.getByTestId('book-scroll').waitFor();
+      await frames(page);
+      expect(await positions(page)).toEqual([140, 240, 320]);
+      await page.getByRole('link', {name: 'Outside'}).click();
+      expect(page.url()).toBe(url + 'shelf');
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+}
+
+for (const action of ['history', 'waiting', 'replaced', 'hidden', 'fallback', 'fallback-hidden']) {
+  const engines = action === 'history' ? ['chromium', 'firefox', 'webkit'] : ['chromium'];
+  for (const engine of engines) published(`Back keeps live columns in ${engine} (${action})`, 'split-back', shelf, '/shelf', async page => {
+    if (action.startsWith('fallback')) {
+      await page.addInitScript(() => Object.defineProperty(window, 'navigation', {value: undefined}));
+      await page.reload();
+      expect(await page.evaluate(() => !!window.navigation)).toBe(false);
+    }
+    await openBook(page, 50, 100);
+    expect(await positions(page, 120, 220, 320)).toEqual([120, 220, 320]);
+    const list = page.getByTestId('shelf-scroll');
+    const hidden = action.endsWith('hidden');
+    if (hidden) await list.evaluate(node => { node.parentElement.style.visibility = 'hidden'; });
+    if (action === 'replaced') await list.evaluate(node => {
+      navigation.addEventListener('currententrychange', () => node.replaceWith(node.cloneNode(true)), {once: true});
+    });
+    await page.goBack();
+    await frames(page);
+    if (hidden) {
+      await list.evaluate(node => { node.parentElement.style.visibility = ''; });
+      await frames(page);
+    }
+    const restored = hidden || action === 'replaced';
+    expect(await positions(page)).toEqual([120, restored ? 100 : 220]);
+    if (restored || action === 'fallback') return;
+    await positions(page, 140, 240);
+    if (action === 'waiting') await page.addStyleTag({content: '[data-testid=book-scroll] > * { display: none !important }'});
+    await page.goForward();
+    await frames(page);
+    expect(await positions(page)).toEqual([140, 240, action === 'waiting' ? 0 : 320]);
+    if (action === 'waiting') {
+      expect(await positions(page, 160, 260, 0)).toEqual([160, 260, 0]);
+      await page.goBack();
+      await frames(page);
+      expect(await positions(page)).toEqual([160, 260]);
+    }
+  }, [], {}, engine);
+}

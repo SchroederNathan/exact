@@ -1,6 +1,7 @@
 //! W1 tests for LLP 1250.000 D3 (`scroll_quiet_interval`) and D4 (`revision.replaces` row pairing).
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_engine_api::*;
+use exact_kernel_style::style::metrics::Column;
 use exact_scene::Table;
 
 struct Fixed;
@@ -16,6 +17,11 @@ fn boot(source: &str) -> (CoreEngine, u32) {
 }
 
 fn boot_report(source: &str) -> (CoreEngine, exact_scene::Observation) {
+    let (engine, list, _) = boot_revision(source, Column::Web);
+    (engine, list)
+}
+
+fn boot_revision(source: &str, column: Column) -> (CoreEngine, exact_scene::Observation, Revision) {
     let plan = contract::compile(source).unwrap();
     let host = HostInputs {
         viewport: Viewport {
@@ -24,7 +30,7 @@ fn boot_report(source: &str) -> (CoreEngine, exact_scene::Observation) {
             font: 16.,
         },
         platform: Box::new(Fixed),
-        column: exact_kernel_style::style::metrics::Column::Web,
+        column,
     };
     let mut engine = CoreEngine::new(&plan, 1, host).unwrap();
     #[cfg(not(target_os = "android"))]
@@ -60,7 +66,7 @@ fn boot_report(source: &str) -> (CoreEngine, exact_scene::Observation) {
         kind: exact_scene::Observed::Scroll as u32,
         ..Default::default()
     };
-    (engine, record)
+    (engine, record, rev)
 }
 
 fn scroll_and_take(engine: &mut CoreEngine, node: u32, motion: ScrollMotion) -> Option<Revision> {
@@ -885,7 +891,7 @@ fn native_scroll_range_reports_the_key_preserved_by_reachstart() {
 }
 
 #[test]
-fn native_scroll_range_distinguishes_a_jump_to_the_end_from_a_reading_row() {
+fn native_scroll_range_keeps_a_jump_on_target_when_rows_grow() {
     use exact_scene::Phase::{Changed, Completed};
     let source = VIRTUAL_LIST.replace(
         "row width=\"100%\" height=40",
@@ -911,24 +917,28 @@ fn native_scroll_range_distinguishes_a_jump_to_the_end_from_a_reading_row() {
             assert_eq!(report(&mut engine, list, &value, phase), Verdict::Accepted);
             (engine, list)
         };
-        let (engine, _) = jump(&listening);
-        let writes = engine.turns(0).pop().unwrap().writes;
-        assert_eq!(writes.len(), 1, "{writes:?}");
-        let shown = writes[0].value.parse::<f64>().unwrap();
-        if cfg!(exact_host_appkit) && offset == 3000. {
-            assert_eq!(shown, offset);
-            // Without a listener the window can settle beyond the reported clip.
+        let reported = |source: &str| {
+            let (engine, _) = jump(source);
+            let writes = engine.turns(0).pop().unwrap().writes;
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            writes[0].value.parse::<f64>().unwrap()
+        };
+        assert_eq!(reported(&listening), offset);
+        if offset == 3000. {
+            // AppKit follows the measured end on release.
             let (engine, list) = jump(&source);
             let window = engine.probe_window_position(list.node).unwrap();
             assert!(window.maximum > offset);
-            let goal = if phase == Changed {
-                offset
-            } else {
+            let goal = if cfg!(exact_host_appkit) && phase == Completed {
                 window.maximum
+            } else {
+                offset
             };
+            assert_eq!(engine.display_list_offset(list.node), Some(goal));
             assert_eq!(window.offset, goal);
         } else {
-            assert!(shown > offset, "lost the row above {offset}");
+            let followed = listening.replace("list scroll=", "list scrollFollowEnd=true scroll=");
+            assert!(reported(&followed) > offset, "lost the row above {offset}");
         }
     }
 }
@@ -1485,3 +1495,6 @@ component App:
         }
     }
 }
+
+#[path = "scroll_landing.rs"]
+mod landing;

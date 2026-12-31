@@ -1,0 +1,22 @@
+[package]
+name = "exact-service-sockets"
+autotests = false
+description = "Grant, header, subprotocol, resolved-address, close-code, and RFC 6455 rules for WebSockets of app code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[dependencies]
+exact-grants = { path = "../../grants" }
+exact-service-authority = { path = "../authority" }
+url = "2.5"

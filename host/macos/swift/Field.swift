@@ -42,7 +42,7 @@ struct MacWritingSettings: Equatable {
     set(\.smartInsertDeleteEnabled, spacing, old?.spacing)
     set(\.isAutomaticSpellingCorrectionEnabled, correction, old?.correction)
     set(\.isContinuousSpellCheckingEnabled, spelling, old?.spelling)
-    if old?.suggestions != suggestions { suggestions.apply(to: view) }
+    suggestions.apply(to: view, replacing: old?.suggestions)
   }
 }
 
@@ -157,6 +157,12 @@ extension NSTextField {
     usesSingleLineMode = true
   }
 
+  func applyMacFont(_ face: NSFont) {
+    guard font != face else { return }
+    font = face
+    alignMacEditor()
+  }
+
   func applyPlaceholder(_ text: String, colour: NSColor?, dark: Bool = false) {
     let insetCell = cell as? MacInsetCell
     // AppKit draws plain placeholders at nearly full contrast in a bare field.
@@ -164,8 +170,11 @@ extension NSTextField {
     let resolved = colour ?? (bare ? (dark ? macBareDark : macBareLight) : nil)
     guard !text.isEmpty, let resolved else {
       insetCell?.placeholderCache = nil
+      guard placeholderAttributedString != nil || !macSameUTF8(placeholderString ?? "", text)
+      else { return }
       if placeholderAttributedString != nil { placeholderAttributedString = nil }
-      if !macSameUTF8(placeholderString ?? "", text) { placeholderString = text }
+      placeholderString = text
+      alignMacEditor()
       return
     }
     let resolvedFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
@@ -182,7 +191,10 @@ extension NSTextField {
       attrs[.paragraphStyle] = paragraph
     }
     let next = NSAttributedString(string: text, attributes: attrs)
-    if placeholderAttributedString != next { placeholderAttributedString = next }
+    if placeholderAttributedString != next {
+      placeholderAttributedString = next
+      alignMacEditor()
+    }
     insetCell?.placeholderCache = key
   }
 
@@ -196,6 +208,14 @@ extension NSTextField {
     }
   }
 
+  /// An edit can add or remove a glyph that reaches past the line.
+  fileprivate func fitTallGlyphs() {
+    guard let editor = currentEditor() as? NSTextView,
+      tallGlyphRoom(editor) != editor.textContainerInset.height
+    else { return }
+    alignMacEditor()
+  }
+
   func alignMacEditor(fieldNarrowed: Bool = false) {
     // AppKit retains the clip installed at selection time across padding
     // changes. Resize it in place so marked text and selection stay intact.
@@ -205,7 +225,7 @@ extension NSTextField {
     let rect = cell.drawingRect(forBounds: bounds)
     let narrowed = fieldNarrowed || rect.width < clip.frame.width
     clearMacEditorInset(clip)
-    if clip.frame != rect { clip.frame = rect }
+    if let editor = clip.documentView as? NSTextView { showTallGlyphs(editor, in: clip, rect) }
     guard !isBezeled, !isBordered, let editor = clip.documentView as? NSTextView,
       !editor.hasMarkedText(), editor.selectedRange().length == 0
     else { return }
@@ -215,6 +235,35 @@ extension NSTextField {
       editor.scrollRangeToVisible(editor.selectedRange())
     }
   }
+}
+
+/// AppKit clips the editor of a field to the line of the field's font. Extend the clip where a glyph
+/// of another font, such as a Thai or Arabic mark, reaches past that line. The line stays in place.
+@MainActor private func showTallGlyphs(_ editor: NSTextView, in clip: NSClipView, _ line: NSRect) {
+  let room = tallGlyphRoom(editor)
+  let rect = line.insetBy(dx: 0, dy: -room)
+  if editor.textContainerInset.height != room {
+    editor.textContainerInset.height = room
+    editor.frame.size.height = rect.height
+  }
+  if clip.frame != rect { clip.frame = rect }
+}
+
+/// How far the shown text or placeholder reaches past its line, on the side where it reaches farther.
+@MainActor private func tallGlyphRoom(_ editor: NSTextView) -> CGFloat {
+  guard let field = editor.delegate as? NSTextField, let font = field.font else { return 0 }
+  // The shared editor stores the password, but only its bullets are drawn.
+  if field.cell is NSSecureTextFieldCell && editor.textStorage?.length != 0 { return 0 }
+  var text = editor.textStorage as NSAttributedString?
+  if text?.length == 0 {
+    text =
+      field.placeholderAttributedString
+      ?? NSAttributedString(string: field.placeholderString ?? "", attributes: [.font: font])
+  }
+  guard let text, !text.string.utf8.allSatisfy({ $0 < 128 }) else { return 0 }
+  let ink = CTLineGetImageBounds(CTLineCreateWithAttributedString(text), nil)
+  return ink.isEmpty
+    ? 0 : max(0, ceil(ink.maxY - floor(font.ascender)), ceil(-ink.minY - floor(-font.descender)))
 }
 
 @MainActor protocol MacInsetCell: NSTextFieldCell {
@@ -258,6 +307,9 @@ extension MacInsetCell {
   }
 
   func restoreLinePadding(of editor: NSText) {
+    if let editor = editor as? NSTextView, editor.textContainerInset.height != 0 {
+      editor.textContainerInset.height = 0
+    }
     guard let linePadding else { return }
     (editor as? NSTextView)?.textContainer?.lineFragmentPadding = linePadding
     self.linePadding = nil
@@ -476,7 +528,7 @@ extension MacSingleLine {
     composition.focus(self, activeEditor)
     paintMacLine(self)
     selectionWatch.focus(host, nodeId, self, activeEditor)
-    watchMacChoices(self)
+    watchChoices()
     host?.deliverFieldFocus(nodeId: nodeId, focused: true)
   }
 
@@ -501,6 +553,7 @@ extension MacSingleLine {
       let (selection, old) = (editor.selectedRange(), NSString(string: editor.string))
       editor.string = value
       editor.restoreSelection(selection, in: old)
+      fitTallGlyphs()
     } else {
       stringValue = value
     }
@@ -509,7 +562,8 @@ extension MacSingleLine {
   }
 
   func lineChanged() {
-    watchMacChoices(self)
+    watchChoices()
+    fitTallGlyphs()
     guard !isComposing else { return }
     cutCommittedLine(self)
     guard !writingValue else { return }
@@ -517,6 +571,7 @@ extension MacSingleLine {
     publishDraftChange()
   }
 
+  func watchChoices() { watchMacChoices(self) }
   func stopChoices() { stopMacChoices(self) }
 
   func lineEnded() {
@@ -1030,8 +1085,8 @@ final class SceneTextAreaScroll: NSScrollView, MacBorderSurface {
     var size = clip.bounds.size
     size.height -= clip.contentInsets.top + clip.contentInsets.bottom
     if size.width > 0 {
-      let minimum = NSSize(width: 0, height: size.height)
-      if size.height > 0, textArea.minSize != minimum { textArea.minSize = minimum }
+      let minimum = NSSize(width: 0, height: max(0, size.height))
+      if textArea.minSize != minimum { textArea.minSize = minimum }
       let target = NSSize(width: size.width, height: max(size.height, textArea.frame.height))
       if textArea.frame.size != target { textArea.setFrameSize(target) }
     }

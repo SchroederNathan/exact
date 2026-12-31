@@ -31,8 +31,8 @@ const SHORTEST: i32 = 128;
 /// How far ahead of a scroll, in parts of the view, pictures are wanted once it has begun.
 const WANTED: f32 = 1.;
 /// How far from the screen, in parts of it, a picture that comes later is worth lowering the page
-/// for. That is before a tile there is drawn.
-const LATE: f32 = 2.;
+/// for. It is wanted no sooner. A host that decodes further ahead has others by then, which come with it.
+const LATE: f32 = WANTED;
 /// How many plans a tile on the screen shows what it did before while a picture is not there.
 const PATIENCE: u8 = 12;
 
@@ -396,9 +396,7 @@ impl Tiles {
         pictures: &Pictures,
         scrolled: impl Fn(u32) -> [i32; 2],
     ) -> bool {
-        let is_here = |lack: &&Lack| pictures.size(&lack.source).is_some();
-        let mut here = self.lacks.iter().filter(is_here).peekable();
-        if here.peek().is_none() {
+        if self.lacks.is_empty() {
             return false;
         }
         let page = Placed {
@@ -410,7 +408,9 @@ impl Tiles {
         };
         let placed = placed_in(&self.renderer.groups, page, scrolled);
         let screen = [size.width as f32, size.height as f32];
-        here.any(|lack| placed[lack.group].away(lack.edges, screen) <= LATE)
+        let is_near = |lack: &&Lack| placed[lack.group].away(lack.edges, screen) <= LATE;
+        let mut near = self.lacks.iter().filter(is_near);
+        near.any(|lack| pictures.size(&lack.source).is_some())
     }
 
     /// The pixels of a picture, as [`RasterKey::resample`] makes them.
@@ -445,9 +445,11 @@ impl Tiles {
         self.renderer.feed()
     }
 
-    /// Lets go of every tile until a page is shown again, and gives their textures.
+    /// Lets go of the page and of every tile until a page is shown again, and gives their textures.
     pub fn clear(&mut self) -> Vec<Handle<TextureView>> {
-        self.apart = vec![];
+        // Another part of a page can take the tiles, and have none to show yet.
+        let nothing = self.show(&Page::default());
+        nothing.expect("a page without anything in it");
         self.drop_tiles()
     }
 
@@ -485,6 +487,7 @@ impl Tiles {
                 memory.aside(*view);
             }
         }
+        self.renderer.forget_texts();
         self.rests = false;
     }
 
@@ -603,9 +606,9 @@ impl Tiles {
                     || !shows && !passes.is_empty()
             });
             if waits || missing {
-                for picture in pictures {
-                    if needs.insert(picture) && !self.renderer.has(&picture) {
-                        plan.wanted.push(picture);
+                for picture in &pictures {
+                    if needs.insert(*picture) && !self.renderer.has(picture) {
+                        plan.wanted.push(*picture);
                     }
                 }
             }
@@ -618,6 +621,9 @@ impl Tiles {
                 continue;
             }
             kept.waited = 0;
+            for picture in &pictures {
+                self.renderer.make_wash(picture);
+            }
             let (sides, within, pass) = self.compose(cell);
             let look = Look {
                 hash: wants,
@@ -859,7 +865,7 @@ impl Tiles {
         let new = self.placed.is_empty() || self.size != size || self.background != background;
         if new {
             (self.size, self.background) = (size, background);
-            self.planes = planes(&self.renderer, window);
+            self.planes = planes(&self.renderer, &self.apart, window);
             self.groups.clone_from(&self.renderer.groups);
             for group in self.planes.iter().filter_map(|plane| plane.scroller) {
                 self.groups[group].clip = UNCLIPPED;
@@ -953,6 +959,9 @@ impl Tiles {
         let [mut offset, mut from] = [[0; 2]; 2];
         let mut clip = self.screen();
         let mut round = None;
+        if M::TILES == 1 {
+            from = self.corner;
+        }
         if let Some(scroller) = plane.scroller {
             let Placed {
                 offset: by,
@@ -1028,7 +1037,7 @@ impl Tiles {
             .max(SHORTEST.min(long));
             // A view that the keyboard makes shorter or longer at each refresh keeps the length of its
             // tiles, so that they are not all drawn again.
-            let before = moved.sides[axis].filter(|_| divided);
+            let before = moved.sides[axis].filter(|_| divided && M::TILES > 1);
             let side = before
                 .filter(|&side| side <= 2 * fits && fits <= 2 * side)
                 .unwrap_or(fits);
@@ -1339,7 +1348,42 @@ fn scroller(groups: &[Group], window: &[Placed], mut group: usize) -> Option<usi
     out.filter(|group| cuts_alike(groups, window, *group))
 }
 
-fn planes(renderer: &Renderer, window: &[Placed]) -> Vec<Plane> {
+/// Planes that a scroller moves, as one where only views that it moves too are between them, and none of
+/// those views is under what the later one shows.
+fn joined(
+    planes: Vec<Plane>,
+    renderer: &Renderer,
+    apart: &[Apart],
+    window: &[Placed],
+) -> Vec<Plane> {
+    let mut out: Vec<Plane> = vec![];
+    for plane in planes {
+        let under = |part: &Apart| {
+            let mut chunks = renderer.chunks[plane.chunks.clone()].iter();
+            chunks.any(|chunk| {
+                let ([a, b, c, d], [left, top, right, bottom]) = (chunk.bounds, part.edges);
+                a < right && left < c && b < bottom && top < d
+            })
+        };
+        let moved = |part: &Apart| {
+            scroller(&renderer.groups, window, part.group) == plane.scroller && !under(part)
+        };
+        let last = out.last_mut().filter(|last| {
+            let same = plane.scroller.is_some() && last.scroller == plane.scroller;
+            same && apart[last.over..plane.over].iter().all(moved)
+        });
+        match last {
+            Some(last) => {
+                last.instances.end = plane.instances.end;
+                last.chunks.end = plane.chunks.end;
+            }
+            None => out.push(plane),
+        }
+    }
+    out
+}
+
+fn planes(renderer: &Renderer, apart: &[Apart], window: &[Placed]) -> Vec<Plane> {
     let mut out: Vec<Plane> = vec![];
     for (at, chunk) in renderer.chunks.iter().enumerate() {
         let scroller = scroller(&renderer.groups, window, chunk.mover);
@@ -1363,6 +1407,9 @@ fn planes(renderer: &Renderer, window: &[Placed]) -> Vec<Plane> {
                 });
             }
         }
+    }
+    if out.len() > LAYERS {
+        out = joined(out, renderer, apart, window);
     }
     if out.len() > LAYERS {
         let mut whole: Vec<Plane> = vec![];

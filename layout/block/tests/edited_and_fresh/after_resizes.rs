@@ -974,3 +974,118 @@ fn an_edit_after_a_resize_stops_in_an_item_that_two_runs_of_its_column_laid_out(
     let [work, _] = assert_fresh(page, &edits);
     assert!(work[3] * 4 < work[0], "{work:?}");
 }
+
+/// Two resizes in one turn. After them one box has a layout from the first of the two, and the
+/// other one from the resize before the turn. The next resize replaces only the latter, and the
+/// edit after it must not read the records of the layout that is gone.
+#[test]
+fn an_edit_after_two_resizes_in_one_turn_reads_no_record_of_a_layout_that_is_gone() {
+    let window = |width, height| sized(px(width), px(height));
+    let words = || vec![text(style(Display::Block), 3)];
+    // Its width is the same in each window that is wide enough for it.
+    let wide = BoxStyle {
+        min_size: [px(0.), LengthValue::Auto],
+        ..sized(px(110.), LengthValue::Auto)
+    };
+    let high = sized(px(50.), LengthValue::Percent(0.5));
+    let page = node(
+        window(80., 100.),
+        vec![
+            node(style(Display::Flex), vec![node(wide, words())]),
+            node(high, words()),
+        ],
+    );
+    let resize = |width, height| Edit::Style(0, window(width, height));
+    let edits = [
+        resize(90., 200.),
+        Edit::Together(vec![resize(110., 200.), resize(130., 200.)]),
+        resize(170., 300.),
+        Edit::Text(3, 1),
+    ];
+    assert_fresh_in(in_width(600), page, &edits);
+}
+
+/// An edit records part of a resize, and a turn that is undone records the rest: it lays a box out
+/// on the general solver at its width and edits a text. The records left then wait again. The next
+/// resize keeps the same layouts as the one that waits, and must find their records.
+#[test]
+fn a_resize_after_an_undone_turn_finds_the_records_that_wait_again() {
+    let window = |width| sized(px(width), px(300.));
+    // As wide in each window from 240 on.
+    let limited = BoxStyle {
+        max_size: [px(120.), LengthValue::Auto],
+        ..sized(LengthValue::Percent(0.5), LengthValue::Auto)
+    };
+    let words = || text(style(Display::Block), 3);
+    let reverse = BoxStyle {
+        flex_wrap: FlexWrap::WrapReverse,
+        ..flex(FlexDirection::Row)
+    };
+    let mut rows = vec![node(limited.clone(), vec![node(reverse, vec![words()])])];
+    // Enough records for an edit to leave most of them waiting.
+    rows.extend((0..12).map(|n| {
+        let inside = vec![block(vec![words(), words()]), words(), words()];
+        let limited = Some(limited.clone()).filter(|_| n % 2 == 0);
+        node(limited.unwrap_or_else(|| style(Display::Block)), inside)
+    }));
+    let resize = |width| Edit::Style(0, window(width));
+    let [middle, last] = [39, 75];
+    let edits = [
+        resize(250.),
+        resize(261.),
+        Edit::Text(middle, 1),
+        Edit::Undone(vec![resize(200.), Edit::Text(last, 2)]),
+        resize(270.),
+        resize(290.),
+        Edit::Text(last, 1),
+    ];
+    assert_fresh_in(in_width(600), node(window(100.), rows), &edits);
+}
+
+/// A resize forgets why the layout of the page at the width before was right. An edit below then
+/// takes that layout out, but not one that was dropped halfway and undone.
+#[test]
+fn an_older_layout_answers_again_after_an_edit_that_was_dropped_and_undone() {
+    let mut item = style(Display::Block);
+    item.margin[3] = px(-15.);
+    let text_in_grid = node(style(Display::Grid), vec![text(item, -1)]);
+    let page = block(vec![row(vec![row(vec![text_in_grid])])]);
+    let (mut job, all, ..) = job_after(&in_width(320), &page, &[], Lay::Edited);
+    let mut turn = |width, words: Option<i32>, polls: Option<usize>| {
+        job.begin_txn();
+        if let Some(words) = words {
+            job.txn_set_leaf(all[4], images::source(words));
+        }
+        let roots = [(all[0], in_width(width), Solver::Block)];
+        let slices = LayoutCheckpoints::default();
+        let mut task = job.txn_revalidate_roots(&roots, &slices);
+        if let Some(polls) = polls {
+            for _ in 0..polls {
+                assert!(slices.poll(task.as_mut(), &mut Budget::new(1)).is_pending());
+            }
+            drop(task);
+            while job.rollback_txn(&mut Budget::new(u32::MAX)).is_none() {}
+        } else {
+            let done = slices.run_to_completion(task.as_mut(), &mut Budget::new(u32::MAX));
+            drop(task);
+            done.unwrap();
+            while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+        }
+        let (mut now, accepted) = (vec![], job.accepted_fragment(all[0]).unwrap());
+        boxes(
+            &job,
+            accepted,
+            LayoutPoint::default(),
+            &mut now,
+            &mut vec![],
+        );
+        now.into_iter().map(|b| (b.1, b.2)).collect::<Vec<_>>()
+    };
+    turn(340, None, None);
+    turn(340, Some(9), Some(3));
+    turn(320, None, None);
+    let now = turn(320, Some(3), None);
+    let (fresh, _) = turns(&in_width(320), &page, &[Edit::Text(4, 3)], Lay::Fresh);
+    let fresh: Vec<_> = fresh[0].iter().map(|b| (b.1, b.2)).collect();
+    assert_eq!(now, fresh);
+}

@@ -116,6 +116,8 @@ fn window_flags_are_independent_and_opt_in() {
     use exact_macos::build::{emit_links, select_for_plan};
 
     let plan = contract::compile("component App:\n  view:\n    text \"Window\"\n").unwrap();
+    let viewer = contract::compile(include_str!("mail/screen.contract")).unwrap();
+    let hover = "willUseFullScreenPresentationOptions";
     let parse = |window: &Value| {
         let input = json!({"host":{"macos":{"window":window}}});
         MacosAppConfig::parse_json(&input.to_string(), "sample")
@@ -130,7 +132,9 @@ fn window_flags_are_independent_and_opt_in() {
         json!({"trafficLights":true}),
         json!({"background":{"light":"#ff0011","dark":"#02040a"}}),
         json!({"compactToolbar":true}),
-        json!({"keepRunning":true, "compactToolbar":true}),
+        json!({"autoHideToolbar":true}),
+        json!({"autoHideToolbar":false}),
+        json!({"keepRunning":true, "compactToolbar":true, "autoHideToolbar":true}),
     ] {
         let config = parse(&window).unwrap();
         let hidden = window["trafficLights"] == false;
@@ -139,7 +143,12 @@ fn window_flags_are_independent_and_opt_in() {
         assert_eq!(config.window.keep_running, keep);
         let xml = render_info_plist(&config).unwrap();
         assert_eq!(xml.contains("<key>trafficLights</key><false/>"), hidden);
-        for key in ["keepRunning", "compactToolbar", "hiddenTitle"] {
+        for key in [
+            "keepRunning",
+            "compactToolbar",
+            "autoHideToolbar",
+            "hiddenTitle",
+        ] {
             let tag = format!("<key>{key}</key>");
             assert_eq!(xml.contains(&tag), window[key] == true);
         }
@@ -164,9 +173,13 @@ fn window_flags_are_independent_and_opt_in() {
             );
         }
         assert!(!links.contains("unifiedCompact"));
+        assert!(!links.contains(hover));
+        let (_, links) = emit_links(&select_for_plan(&viewer, &config, true));
+        assert_eq!(links.contains(hover), window["autoHideToolbar"] == true);
     }
     let shared = exact_macos::select::dynamic_dev_selection(exact_macos::DEFAULT_MIN_OS);
     assert!(shared.hidden_title && shared.window_background);
+    assert!(emit_links(&shared).1.contains(hover));
     let colors = |dark: &str| parse(&json!({"background": {"light":"#ffffff", "dark":dark}}));
     let xml = render_info_plist(&colors("#00000A").unwrap()).unwrap();
     assert!(xml.contains("<array><integer>16777215</integer><integer>10</integer></array>"));
@@ -190,6 +203,7 @@ fn window_flags_are_independent_and_opt_in() {
     for key in [
         "keepRunning",
         "compactToolbar",
+        "autoHideToolbar",
         "hiddenTitle",
         "trafficLights",
     ] {
@@ -199,6 +213,59 @@ fn window_flags_are_independent_and_opt_in() {
                 .contains(&format!("window.{key}")));
         }
     }
+}
+
+#[test]
+fn ideal_window_size_is_optional_and_inherits_by_dimension() {
+    use exact_macos::build::{emit_links, select_for_plan};
+
+    let parse = |window: Value| {
+        let input = json!({"host":{"macos":{"window":window}}});
+        MacosAppConfig::parse_json(&input.to_string(), "sample")
+    };
+    for (window, key) in [
+        (json!({"width":"wide"}), "width"),
+        (json!({"idealWidth":900}), "idealHeight"),
+        (json!({"idealHeight":700}), "idealWidth"),
+        (json!({"idealWidth":"900","idealHeight":700}), "idealWidth"),
+        (json!({"idealWidth":900,"idealHeight":null}), "idealHeight"),
+        (json!({"idealWidth":319,"idealHeight":700}), "idealWidth"),
+        (
+            json!({"named":{"settings":{"idealWidth":640,"idealHeight":580}}}),
+            "named.settings",
+        ),
+        (json!({"idealWidth":900,"idealHeight":0}), "idealHeight"),
+        (
+            json!({"idealWidth":900,"idealHeight":500,"named":{"draft":{"minHeight":501}}}),
+            "named.draft",
+        ),
+    ] {
+        let error = parse(window).unwrap_err();
+        assert!(
+            error.contains("host.macos.window") && error.contains(key),
+            "{error}"
+        );
+    }
+
+    let plan = contract::compile("component App:\n  view:\n    text \"Document\"\n").unwrap();
+    let links = |config| emit_links(&select_for_plan(&plan, config, true)).1;
+    let plain = parse(json!({})).unwrap();
+    assert!(!render_info_plist(&plain).unwrap().contains("idealWidth"));
+    assert!(!links(&plain).contains("windowWillUseStandardFrame"));
+    let custom =
+        parse(json!({"idealWidth":900,"idealHeight":700,"named":{"draft":{"idealWidth":720}}}))
+            .unwrap();
+    let draft = &custom.named_windows["draft"];
+    assert_eq!(draft.ideal_width, Some(720.0));
+    assert_eq!(draft.ideal_height, Some(700.0));
+    assert!(links(&custom).contains("windowWillUseStandardFrame"));
+    let settings = parse(json!({
+        "idealWidth":600,"idealHeight":500,"named":{"settings":{"minHeight":520}}
+    }))
+    .unwrap();
+    assert_eq!(settings.named_windows["settings"].ideal_height, None);
+    let shared = exact_macos::select::dynamic_dev_selection(exact_macos::DEFAULT_MIN_OS);
+    assert!(emit_links(&shared).1.contains("windowWillUseStandardFrame"));
 }
 
 #[test]
@@ -458,6 +525,9 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
                 || line.contains("func pruneMacURLQueries(")
                 || line.contains("func hearMacReader(")
                 || line.contains("func macDrawsTextAlone(")
+                || line.contains("func macDrawsBoxAlone(")
+                || line.contains("func addMacParagraphs(")
+                || line.contains("func mountedMacView(")
                 || line.contains("func macAudioView(")
                 || line.contains("func retireMacAudio(")
                 || line.contains("func configureMacAudio(")
@@ -967,7 +1037,9 @@ fn only_a_sidebar_list_links_its_selection_and_keys() {
         std::fs::write(&path, source).unwrap();
         let plan = contract::compile_path(&path).unwrap();
         let config = MacosAppConfig::defaults_for("Library");
-        let (_, swift) = emit_links(&select_for_plan(&plan, &config, true));
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.archive_plan.mac_sidebar_list, linked, "{style}");
+        let (_, swift) = emit_links(&selected);
         for name in [
             "class MacSidebarLists",
             "var acceptsFirstResponder: Bool { selects || hearsPaste }",

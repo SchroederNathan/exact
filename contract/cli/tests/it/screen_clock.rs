@@ -1,6 +1,6 @@
 //! `exactTime()` is a device fact: any component reads the app's one clock.
 use crate::exact_runner::{DataError, DataSource, Event, Kernel, Runner, Value};
-use exact_engine_api::{Engine, Verdict};
+use exact_engine_api::Verdict;
 
 const APP: &str = r#"routes nav:
   home "/" Home:

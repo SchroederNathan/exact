@@ -26,18 +26,10 @@ fn android_app_rs_refuses_unsupported_combinations_and_admits_standalone() {
         assert_eq!(out.result["ok"], true, "{args:?}: {:?}", out.findings);
     }
 
-    // Signed updates (`delivery.json`) are refused in check and build.
+    // Signed updates (`delivery.json`) combine cleanly with app.rs on Android.
     write("delivery.json", r#"{"target":"android-arm64"}"#);
     let delivery = run(&["check", "android"]);
-    assert_eq!(delivery.result["ok"], false);
-    assert!(
-        delivery
-            .findings
-            .iter()
-            .any(|f| f.message.contains("delivery.json")),
-        "{:?}",
-        delivery.findings
-    );
+    assert_eq!(delivery.result["ok"], true, "{:?}", delivery.findings);
     std::fs::remove_file(app.path().join("delivery.json")).unwrap();
 
     // Host pack is refused in check and build.
@@ -61,51 +53,31 @@ fn android_app_rs_refuses_unsupported_combinations_and_admits_standalone() {
         build_pack.findings
     );
 
-    // Collections with app.rs are refused.
+    // Collections combine cleanly with app.rs on Android.
     write(
         "app.contract",
-        "type Note = { id: string, title: string }\ncollection notes: Note key id origin:\n  order (id asc)\n\ncomponent App:\n  resource g = greeting() as shape string\n  view:\n    text g\n",
+        "type Note = { id: string, title: string }\ncollection notes: Note key id origin:\n  order (id asc)\n\ncomponent App:\n  resource g = greeting() as shape string\n  view:\n    column:\n      text g\n      list virtualized=true height=240 estimated-item-height=40:\n        for n in notes:\n          row height=40:\n            text n.title\n",
     );
     let collection = run(&["check", "android"]);
-    assert_eq!(collection.result["ok"], false);
-    assert!(
-        collection
-            .findings
-            .iter()
-            .any(|f| f.message.contains("collection")),
-        "{:?}",
-        collection.findings
-    );
-
-    // Legacy `rust.module.package` alongside `app.rs` is refused.
+    assert_eq!(collection.result["ok"], true, "{:?}", collection.findings);
     write("app.contract", contract);
-    write(
-        "app.json",
-        r#"{"app":{"id":"dev.exact.notes","name":"Notes"},"rust":{"module":{"package":"notes-logic"}}}"#,
-    );
-    let legacy = run(&["check", "android"]);
-    assert_eq!(legacy.result["ok"], false);
-    assert!(
-        legacy
-            .findings
-            .iter()
-            .any(|f| f.message.contains("rust.module.package")),
-        "{:?}",
-        legacy.findings
-    );
 
-    // Standalone app.c passes check android; app.swift and duplicate compiled files are refused.
+    // Standalone app.c passes check android; app.swift and duplicate source ownership are refused.
     write("app.json", app_json);
     write(
         "app.c",
-        "EXACT_EXPORT(app_open, app_turn, app_release, app_close, \"greeting\");\n",
+        r#"#include "exact_types.h"
+typedef struct { int unused; } App;
+static void greeting(App *a, exact_call *call) { (void)a; exact_answer_greeting(call, exact_str_lit("ok")); }
+EXACT_EXPORT(App, greeting);
+"#,
     );
     let dup = run(&["check", "android"]);
     assert_eq!(dup.result["ok"], false);
     assert!(
-        dup.findings
-            .iter()
-            .any(|f| f.message.contains("only one compiled code file")),
+        dup.findings.iter().any(|f| f.message.contains("app.rs")
+            && f.message.contains("app.c")
+            && f.message.contains("greeting")),
         "{:?}",
         dup.findings
     );
@@ -234,20 +206,27 @@ impl CheckApp {
         coll.findings
     );
 
-    // Restore clean contract and verify duplicate compiled files and `app.swift` are refused on web.
+    // Restore clean contract and verify duplicate source ownership and `app.swift` are refused on web.
     std::fs::write(root.join("app.contract"), contract).unwrap();
     std::fs::write(
         root.join("app.c"),
-        "EXACT_EXPORT(app_open, app_turn, app_release, app_close, \"greeting\");\n",
+        r#"#include "exact_types.h"
+typedef struct { int unused; } App;
+static void greeting(App *a, exact_call *call) { (void)a; exact_answer_greeting(call, exact_str_lit("ok")); }
+EXACT_EXPORT(App, greeting);
+"#,
     )
     .unwrap();
     for verb in ["check", "build"] {
         let dup = crate::run(&[verb.into(), "web".into()], root);
-        assert_ne!(dup.exit_code, 0, "{verb} web with app.rs + app.c must fail");
+        assert_ne!(
+            dup.exit_code, 0,
+            "{verb} web with duplicate greeting in app.rs + app.c must fail"
+        );
         assert!(
-            dup.findings
-                .iter()
-                .any(|f| f.message.contains("only one compiled code file")),
+            dup.findings.iter().any(|f| f.message.contains("app.rs")
+                && f.message.contains("app.c")
+                && f.message.contains("greeting")),
             "{verb}: {:?}",
             dup.findings
         );
@@ -350,42 +329,59 @@ fn best(orders: Rows<'_, Order>, min_price: f64) -> f64 {
         );
     }
 
-    // Non-Rust compiled files beside app.ts importing exact:app or exact:table are refused naming the file.
+    // Direct-only app.c is also accepted by all four hosts.
     std::fs::remove_file(root.join("app.rs")).unwrap();
     write(
-        "app.json",
-        r#"{"app":{"id":"dev.exact.directcheck","name":"DirectCheck"},"host":{"macos":{"minimumOS":"15.0"},"ios":{"minimumOS":"18.0"}}}"#,
+        "app.c",
+        r#"#include "exact_types.h"
+static double best(OrderRows orders, double min_price) {
+    (void)orders; (void)min_price;
+    return 0.0;
+}
+EXACT_EXPORT_DIRECT(best);
+"#,
     );
-    let non_rust: &[(&str, &str, &[&str])] = &[
-        (
-            "app.c",
-            "EXACT_EXPORT(a, b, c, d, \"desktopOnly\");\n",
-            &["macos", "ios", "android", "web", "linux", "windows"],
-        ),
+    for target in ["macos", "ios", "android", "web"] {
+        let ok = crate::run(&["check".into(), target.into()], root);
+        assert_eq!(
+            ok.exit_code, 0,
+            "exact check {target} with app.c direct failed: {:?}",
+            ok.findings
+        );
+    }
+    std::fs::remove_file(root.join("app.c")).unwrap();
+
+    // Direct-only app.swift and app.kt are accepted by their hosts too.
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.directcheck","name":"DirectCheck"}}"#,
+    );
+    let direct_langs: &[(&str, &str, &[&str])] = &[
         (
             "app.swift",
-            "let exactApp = exactExport(Orders.self, \"desktopOnly\")\n",
+            "import ExactApp\nimport ExactTypes\nfunc best(_ orders: Rows<Order>, _ minPrice: Double) -> Double { 0.0 }\nlet exactApp = exactExport(direct: \"best\")\n",
             &["macos", "ios"],
         ),
         (
             "app.kt",
-            "val exactApp = exactExport(::Orders, \"desktopOnly\")\n",
+            "import exact.app.*\nimport exact.types.*\nfun best(orders: Rows<Order>, minPrice: Double): Double = 0.0\nval exactApp = exactExport(direct = listOf(\"best\"))\n",
             &["android", "web"],
         ),
     ];
-    for &(file, body, targets) in non_rust {
+    let kotlin = ["EXACT_JAVA_HOME", "EXACT_KOTLIN_HOME"]
+        .iter()
+        .all(|home| std::env::var_os(home).is_some_and(|path| !path.is_empty()));
+    for &(file, body, targets) in direct_langs {
+        if file == "app.kt" && !kotlin {
+            eprintln!("skipped app.kt: this computer names no JDK or Kotlin compiler");
+            continue;
+        }
         write(file, body);
         for &target in targets {
             let out = crate::run(&["check".into(), target.into()], root);
-            assert_ne!(
+            assert_eq!(
                 out.exit_code, 0,
-                "exact check {target} with {file} + exact:app must fail"
-            );
-            assert!(
-                out.findings
-                    .iter()
-                    .any(|f| f.message.contains(file) && f.message.contains("exact:app")),
-                "{target} {file}: {:?}",
+                "exact check {target} with {file} direct failed: {:?}",
                 out.findings
             );
         }
@@ -430,50 +426,39 @@ fn desktop_app_code_check_admits_standalone_and_refuses_unsupported_combinations
             );
         }
 
-        // Signed updates (`delivery.json`) refused naming app.rs.
+        // Signed updates (`delivery.json`) in the app directory do not block desktop `check`.
         write("delivery.json", r#"{"version":1}"#);
         let del = run(&["check", host]);
-        assert_eq!(del.result["ok"], false, "{host} delivery.json");
-        assert!(
-            del.findings
-                .iter()
-                .any(|f| f.message.contains("app.rs") && f.message.contains("delivery.json")),
-            "{host}: {:?}",
+        assert_eq!(
+            del.result["ok"], true,
+            "{host} delivery.json: {:?}",
             del.findings
         );
         std::fs::remove_file(root.join("delivery.json")).unwrap();
 
-        // Collections refused naming app.rs.
+        // Collections: allowed on Linux, refused on Windows.
         write(
             "app.contract",
-            "type Note = { id: string, title: string }\ncollection notes: Note key id origin:\n  order (id asc)\n\ncomponent App:\n  resource g = greeting() as shape string\n  view:\n    column:\n      text g\n      list virtualized=true height=240 estimated-item-height=40:\n        for n in notes:\n          text n.title\n",
+            "type Note = { id: string, title: string }\ncollection notes: Note key id origin:\n  order (id asc)\n\ncomponent App:\n  resource g = greeting() as shape string\n  view:\n    column:\n      text g\n      list virtualized=true height=240 estimated-item-height=40:\n        for n in notes:\n          row height=40:\n            text n.title\n",
         );
         let coll = run(&["check", host]);
-        assert_eq!(coll.result["ok"], false, "{host} collection");
-        assert!(
-            coll.findings
-                .iter()
-                .any(|f| f.message.contains("app.rs") && f.message.contains("collection")),
-            "{host}: {:?}",
-            coll.findings
-        );
+        if host == "linux" {
+            assert_eq!(
+                coll.result["ok"], true,
+                "linux collection: {:?}",
+                coll.findings
+            );
+        } else {
+            assert_eq!(coll.result["ok"], false, "{host} collection");
+            assert!(
+                coll.findings
+                    .iter()
+                    .any(|f| f.message.contains("collection")),
+                "{host}: {:?}",
+                coll.findings
+            );
+        }
         write("app.contract", contract);
-
-        // Legacy `rust.module.package` refused naming app.rs.
-        write(
-            "app.json",
-            r#"{"app":{"id":"dev.exact.notes","name":"Notes"},"rust":{"module":{"package":"notes-logic"}}}"#,
-        );
-        let legacy = run(&["check", host]);
-        assert_eq!(legacy.result["ok"], false, "{host} rust.module.package");
-        assert!(
-            legacy
-                .findings
-                .iter()
-                .any(|f| f.message.contains("app.rs") && f.message.contains("rust.module.package")),
-            "{host}: {:?}",
-            legacy.findings
-        );
 
         // `dataActor` refused naming app.rs.
         write(
@@ -537,24 +522,69 @@ fn desktop_app_code_check_admits_standalone_and_refuses_unsupported_combinations
         std::fs::remove_file(root.join("app.ts")).unwrap();
         write("app.contract", contract);
 
-        // Duplicate compiled files refused.
+        // Two compiled files claiming the same source are refused.
         write(
             "app.c",
-            "EXACT_EXPORT(app_open, app_turn, app_release, app_close, \"greeting\");\n",
+            "#include \"exact_types.h\"\ntypedef struct { int unused; } App;\nstatic void greeting(App *a, exact_call *c) { (void)a; exact_answer_greeting(c, exact_str_lit(\"c\")); }\nEXACT_EXPORT(App, greeting);\n",
         );
         let dup = run(&["check", host]);
         assert_eq!(dup.result["ok"], false, "{host} duplicate");
         assert!(
             dup.findings
                 .iter()
-                .any(|f| f.message.contains("only one compiled code file")),
+                .any(|f| f.message.contains("both answer") && f.message.contains("greeting")),
             "{host}: {:?}",
             dup.findings
         );
         std::fs::remove_file(root.join("app.c")).unwrap();
     }
 
-    // Linux signed updates (`host.linux.updates`) stay refused naming app.rs.
+    // Linux signed updates (`host.linux.updates`) admit `nextLaunch` and refuse `live` with
+    // compiled app code.
+    let delivery_json = {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        use sha2::{Digest, Sha256};
+        let pair = |seed: u8| Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let key_id = |k: &Ed25519KeyPair| hex(&Sha256::digest(k.public_key().as_ref()));
+        let key_line =
+            |k: &Ed25519KeyPair| format!("{} {}", key_id(k), hex(k.public_key().as_ref()));
+        let (root_k, targets_k, ts_k) = (pair(41), pair(42), pair(43));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let body = format!(
+            "exact-trust-v1:root\ndomain dev.exact.notes\nchannel stable\nversion 1\n\
+             issued_at {now}\nexpires_at {}\nfreshness automated:86400\n\
+             max_targets_validity 86400\nroot_threshold 1\nroot_keys 1\n{}\n\
+             targets_threshold 1\ntargets_keys 1\n{}\ntimestamp_threshold 1\n\
+             timestamp_keys 1\n{}",
+            now + 86_400 * 90,
+            key_line(&root_k),
+            key_line(&targets_k),
+            key_line(&ts_k),
+        );
+        let sig = root_k.sign(body.as_bytes());
+        let root_text = format!(
+            "{body}\n---\nsig {} {}\n",
+            key_id(&root_k),
+            hex(sig.as_ref())
+        );
+        serde_json::json!({
+            "domain": "dev.exact.notes",
+            "channel": "stable",
+            "origin": "https://updates.example.com",
+            "root_version": 1,
+            "root_text": root_text,
+            "target": "linux",
+            "runtime_abi": 1,
+            "plan_format": exact_plan::FORMAT_VERSION,
+            "schema_version": 1
+        })
+        .to_string()
+    };
+    write("delivery.json", &delivery_json);
     write(
         "app.json",
         r#"{"app":{"id":"dev.exact.notes","name":"Notes"},"host":{"linux":{"updates":{"mode":"live","slots":{}}}}}"#,
@@ -565,10 +595,21 @@ fn desktop_app_code_check_admits_standalone_and_refuses_unsupported_combinations
         updates
             .findings
             .iter()
-            .any(|f| f.message.contains("app.rs") && f.message.contains("host.linux.updates")),
+            .any(|f| f.message.contains("nextLaunch") && f.message.contains("host.linux.updates")),
         "{:?}",
         updates.findings
     );
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.notes","name":"Notes"},"host":{"linux":{"updates":{"mode":"nextLaunch"}}}}"#,
+    );
+    let updates_ok = run(&["check", "linux"]);
+    assert_eq!(
+        updates_ok.result["ok"], true,
+        "linux nextLaunch updates: {:?}",
+        updates_ok.findings
+    );
+    std::fs::remove_file(root.join("delivery.json")).unwrap();
     write("app.json", app_json);
 
     // Lifted Exact-owned refusals (LLP 1279): copyText, native modules, reminders, uniform
@@ -851,7 +892,7 @@ impl FieldbookApp {
     std::fs::remove_file(root.join("app.rs")).unwrap();
     write(
         "app.c",
-        "EXACT_EXPORT(app_open, app_turn, app_release, app_close, \"greeting\");\n",
+        "#include \"exact_types.h\"\ntypedef struct { int unused; } App;\nstatic void greeting(App *a, exact_call *c) { (void)a; exact_answer_greeting(c, exact_str_lit(\"c\")); }\nEXACT_EXPORT(App, greeting);\n",
     );
 
     for host in ["linux", "windows"] {
@@ -1130,4 +1171,26 @@ impl App {
         build_out.to_str().unwrap(),
     ]);
     assert_eq!(built.exit_code, 0, "{}", all_messages(&built));
+}
+
+/// An app without a mutation or a request also runs its code on the phone.
+#[cfg(target_os = "macos")]
+#[test]
+fn ios_checks_an_app_c_whose_answers_never_change() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.trips","name":"Trips"}}"#,
+    );
+    write(
+        "app.contract",
+        "component App:\n  resource n = trips() as shape number\n  view:\n    text `${n} trips`\n",
+    );
+    write(
+        "app.c",
+        "#include \"exact_types.h\"\ntypedef struct { int unused; } App;\nstatic void trips(App *app, exact_call *call) { (void)app; exact_answer_trips(call, 2.0); }\nEXACT_EXPORT(App, trips);\n",
+    );
+    let out = crate::run(&["check".into(), "ios".into()], app.path());
+    assert_eq!(out.result["ok"], true, "{:?}", out.findings);
 }

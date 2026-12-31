@@ -10,6 +10,6 @@ linux_budget_ms = 5900
 
 package = "exact-loop"
 
-paths = ["loop", "owners.toml"]
+paths = ["loop", "owners.toml", "scripts/queue"]
 
 reason = "A submission from the wrong owner or with a refused message is refused before discovery and runs no unit, and the queue refuses to land a verified tree that differs from the merge tree, a second writer while the lease is held, and a landing whose lease expired."

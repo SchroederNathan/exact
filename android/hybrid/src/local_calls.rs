@@ -33,6 +33,67 @@ pub(crate) struct LocalCalls {
     scripts: BTreeMap<u64, (Capability, LocalCall)>,
     #[cfg(feature = "ibex-carrier")]
     continuations: BTreeMap<u64, (u64, u64)>,
+    #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+    compiled_calls: BTreeMap<
+        u64,
+        (
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            crate::library_services::CompiledCallReply,
+        ),
+    >,
+    #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+    compiled_subs: BTreeMap<
+        u64,
+        (
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            crate::library_services::CompiledSubEvent,
+        ),
+    >,
+}
+
+#[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+fn frame_sidecars(views: &[exact_library_session::Table], value: &[u8]) -> Vec<u8> {
+    // Always emit the 0xfe sidecar header for compiled calls so Kotlin's `Arguments.answer()`
+    // enables beside-mode even when input has 0 byte views (avoiding base64 on byte returns).
+    let mut out =
+        Vec::with_capacity(5 + views.iter().map(|v| 4 + v.len()).sum::<usize>() + value.len());
+    out.push(0xfe);
+    out.extend_from_slice(&(views.len() as u32).to_le_bytes());
+    for v in views {
+        let slice = v.bytes();
+        out.extend_from_slice(&(slice.len() as u32).to_le_bytes());
+        out.extend_from_slice(slice);
+    }
+    out.extend_from_slice(value);
+    out
+}
+
+#[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+fn split_sidecars(bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
+    if bytes.first().copied() != Some(0xfe) || bytes.len() < 5 {
+        return (Vec::new(), bytes.to_vec());
+    }
+    let count = u32::from_le_bytes(bytes[1..5].try_into().unwrap()) as usize;
+    let mut at = 5usize;
+    let mut views = Vec::with_capacity(count);
+    for _ in 0..count {
+        let Some(len_bytes) = bytes.get(at..at + 4) else {
+            return (Vec::new(), bytes.to_vec());
+        };
+        at += 4;
+        let len = u32::from_le_bytes(len_bytes.try_into().unwrap()) as usize;
+        let Some(slice) = bytes.get(at..at + len) else {
+            return (Vec::new(), bytes.to_vec());
+        };
+        at += len;
+        views.push(slice.to_vec());
+    }
+    (views, bytes[at..].to_vec())
+}
+
+#[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+fn matches_pkg(plan_pkg: &str, req_pkg: &str) -> bool {
+    plan_pkg == req_pkg || plan_pkg.strip_prefix("local/") == Some(req_pkg)
 }
 
 #[derive(Default)]
@@ -173,8 +234,14 @@ impl Session {
     // A single drain owns both carriers. Giving either carrier the whole queue would
     // consume the other carrier's replies in apps using both Kotlin and TypeScript.
     pub(crate) fn pump_with_local_calls(&mut self, now_ms: u64) {
-        for _ in 0..16 {
+        for _round in 0..16 {
             let fenced = self.engine.sync_auth_fence();
+            #[cfg(feature = "data-actor")]
+            if _round == 0 {
+                if let Some(actor) = &mut self.data_actor {
+                    actor.drain(&mut self.engine);
+                }
+            }
             #[cfg(exact_app_library)]
             self.sync_app_libraries_account(fenced);
             #[cfg(not(exact_app_library))]
@@ -185,7 +252,7 @@ impl Session {
             let mut progressed = false;
             #[cfg(exact_app_library)]
             {
-                progressed |= self.drain_app_libraries();
+                progressed |= self.drain_app_libraries(false);
             }
             let _ = self.loader.pump(
                 crate::core_engine::core(&mut self.engine),
@@ -264,18 +331,30 @@ impl Session {
                 }
                 progressed = true;
             }
+            #[cfg(feature = "data-actor")]
+            if let Some(actor) = &mut self.data_actor {
+                progressed |= actor.reconcile(&mut self.engine);
+            }
             if !progressed {
                 break;
             }
         }
     }
 
-    /// Whether the call has its answer now. Otherwise a worker or a module gives one later.
+    /// Whether a synchronous answer or reset needs another pump round.
     pub(crate) fn answer_by_script(
         &mut self,
         call: exact_engine_api::Call<Capability>,
         activated: u64,
     ) -> bool {
+        #[cfg(feature = "data-actor")]
+        if let Some(actor) = self.data_actor.as_mut().filter(|a| a.owns(&call.source)) {
+            if let Some(app) = &self.ibex {
+                return actor.issue(&mut self.engine, app, call);
+            }
+            let _ = self.engine.deliver(&call.capability, unavailable());
+            return true;
+        }
         #[cfg(all(exact_app_http, feature = "ibex-carrier"))]
         let Some(call) = self.send_app_http(call, activated) else {
             return false;
@@ -358,8 +437,111 @@ impl Session {
     /// Pending local work, omitting calls whose owner retired before dispatch.
     pub fn take_local_calls(&mut self) -> Vec<u8> {
         self.engine.sync_auth_fence();
+        #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+        let compiled_reqs = self.take_compiled_package_requests();
+        let plan = self.engine.plan();
         let calls = &mut self.local_calls;
         let mut bytes = Vec::new();
+        #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+        {
+            for req in compiled_reqs {
+                match req {
+                    crate::library_services::CompiledPackageRequest::Call {
+                        package,
+                        operation,
+                        args_bytes,
+                        views,
+                        alive,
+                        reply,
+                    } => {
+                        if !alive.load(std::sync::atomic::Ordering::Acquire) {
+                            continue;
+                        }
+                        let Some(row) = plan.modules.iter().find(|m| {
+                            matches_pkg(plan.str(m.package), &package)
+                                && plan.str(m.declared) == operation
+                        }) else {
+                            reply(Err((
+                                "E_UNAVAILABLE".into(),
+                                format!("package {package}.{operation} is not linked in this app"),
+                            )));
+                            continue;
+                        };
+                        let id = calls.next();
+                        let activation = calls.next();
+                        let framed = frame_sidecars(&views, &args_bytes);
+                        let mut frame = id.to_le_bytes().to_vec();
+                        frame.extend_from_slice(&activation.to_le_bytes());
+                        let pkg = plan.str(row.package);
+                        let op = plan.str(row.declared);
+                        for s in [pkg, op] {
+                            frame.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                            frame.extend_from_slice(s.as_bytes());
+                        }
+                        frame.extend_from_slice(&framed);
+                        calls.compiled_calls.insert(id, (alive, reply));
+                        bytes.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+                        bytes.extend_from_slice(&frame);
+                    }
+                    crate::library_services::CompiledPackageRequest::Subscribe {
+                        package,
+                        event,
+                        args_bytes,
+                        views,
+                        alive,
+                        on_event,
+                    } => {
+                        if !alive.load(std::sync::atomic::Ordering::Acquire) {
+                            continue;
+                        }
+                        let Some(row) = plan.modules.iter().find(|m| {
+                            matches_pkg(plan.str(m.package), &package)
+                                && plan.str(m.declared) == event
+                        }) else {
+                            on_event(Err(Some((
+                                "E_UNAVAILABLE".into(),
+                                format!(
+                                    "package event {package}.{event} is not linked in this app"
+                                ),
+                            ))));
+                            continue;
+                        };
+                        let id = calls.next();
+                        let activation = calls.next();
+                        let framed = frame_sidecars(&views, &args_bytes);
+                        let mut frame = id.to_le_bytes().to_vec();
+                        frame.extend_from_slice(&activation.to_le_bytes());
+                        let pkg = plan.str(row.package);
+                        let op = plan.str(row.declared);
+                        for s in [pkg, op] {
+                            frame.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                            frame.extend_from_slice(s.as_bytes());
+                        }
+                        frame.extend_from_slice(&framed);
+                        calls.compiled_subs.insert(id, (alive, on_event));
+                        bytes.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+                        bytes.extend_from_slice(&frame);
+                    }
+                }
+            }
+            calls.compiled_calls.retain(|&id, (alive, _)| {
+                if alive.load(std::sync::atomic::Ordering::Acquire) {
+                    return true;
+                }
+                bytes.extend_from_slice(&8u32.to_le_bytes());
+                bytes.extend_from_slice(&(-(id as i64)).to_le_bytes());
+                false
+            });
+            calls.compiled_subs.retain(|&id, (alive, _)| {
+                if alive.load(std::sync::atomic::Ordering::Acquire) {
+                    return true;
+                }
+                bytes.extend_from_slice(&8u32.to_le_bytes());
+                bytes.extend_from_slice(&(-(id as i64)).to_le_bytes());
+                false
+            });
+        }
+        let _ = plan;
         calls.active.retain(|&id, (cap, _)| {
             if self.engine.check_reply_admitted(cap).is_ok() {
                 return true;
@@ -412,6 +594,15 @@ impl Session {
         now_ms: u64,
     ) -> Option<Verdict> {
         self.engine.sync_auth_fence();
+        #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+        if let Some((alive, on_event)) = self.local_calls.compiled_subs.get(&id) {
+            if !alive.load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            let (views, payload) = split_sidecars(bytes);
+            on_event(Ok((payload, views)));
+            return Some(Verdict::Accepted);
+        }
         let (cap, _) = self.local_calls.active.get(&id)?;
         let previous = self.local_calls.sequences.get_mut(&id)?;
         if previous.checked_add(1)? != sequence {
@@ -442,6 +633,37 @@ impl Session {
         bytes: Result<Vec<u8>, Option<&str>>,
         now_ms: u64,
     ) -> bool {
+        #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+        if let Some((alive, reply)) = self.local_calls.compiled_calls.remove(&id) {
+            if !alive.load(std::sync::atomic::Ordering::Acquire) {
+                return false;
+            }
+            match bytes {
+                Ok(raw) => {
+                    let (views, payload) = split_sidecars(&raw);
+                    reply(Ok((payload, views)));
+                }
+                Err(err) => {
+                    let cf = failed(err);
+                    reply(Err((cf.failure_code().to_owned(), cf.message)));
+                }
+            }
+            return true;
+        }
+        #[cfg(all(exact_app_library, any(test, exact_app_packages)))]
+        if let Some((alive, on_event)) = self.local_calls.compiled_subs.remove(&id) {
+            if !alive.load(std::sync::atomic::Ordering::Acquire) {
+                return false;
+            }
+            match bytes {
+                Ok(_) => on_event(Err(None)),
+                Err(err) => {
+                    let cf = failed(err);
+                    on_event(Err(Some((cf.failure_code().to_owned(), cf.message))));
+                }
+            }
+            return true;
+        }
         let Some((cap, kind)) = self.local_calls.active.remove(&id) else {
             return false;
         };
@@ -497,4 +719,95 @@ impl Session {
         self.pump_loader(now_ms);
         matches!(verdict, Verdict::Queued | Verdict::Accepted)
     }
+}
+
+#[cfg(all(test, exact_app_library, exact_app_packages))]
+#[test]
+fn android_frame_sidecars_always_enables_beside_mode_and_round_trips() {
+    let empty_framed = frame_sidecars(&[], b"payload");
+    assert_eq!(
+        empty_framed.first().copied(),
+        Some(0xfe),
+        "compiled package calls with 0 input views must still pass 0xfe so Kotlin answers with raw sidecars"
+    );
+    let (views, body) = split_sidecars(&empty_framed);
+    assert!(views.is_empty());
+    assert_eq!(body, b"payload");
+
+    let with_bytes = frame_sidecars(
+        &[exact_library_session::Table::from_vec(vec![1, 2, 3])],
+        b"body",
+    );
+    let (views, body) = split_sidecars(&with_bytes);
+    assert_eq!(views, vec![vec![1, 2, 3]]);
+    assert_eq!(body, b"body");
+}
+
+#[cfg(all(test, exact_app_library, exact_app_packages))]
+#[test]
+fn android_compiled_package_call_sets_monotonic_activation_serial() {
+    use exact_plan::builder::PlanBuilder;
+    use exact_plan::TypeKind;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    let mut b = PlanBuilder::from_plan(
+        contract::compile("component App:\n  view:\n    text \"ok\"\n").unwrap(),
+    );
+    let unit_ty = b.primitive(TypeKind::Unit);
+    let src = b.source("readText", &[], unit_ty);
+    b.module(
+        src,
+        ("clipboard", "@exact/clipboard"),
+        "readText",
+        false,
+        false,
+        "",
+        "",
+        "",
+    );
+    let plan = b.finish().unwrap().encode();
+    let mut session = Session::boot_with_kept_and_ibc(
+        &plan,
+        1,
+        exact_engine_api::Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        },
+        exact_engine_api::SafeAreaInsets::default(),
+        crate::FixedMeasure,
+        None,
+        None,
+    )
+    .unwrap();
+    let push = |s: &mut Session| {
+        s.app_libraries.packages_mailbox.lock().unwrap().push(
+            crate::library_services::CompiledPackageRequest::Call {
+                package: "@exact/clipboard".into(),
+                operation: "readText".into(),
+                args_bytes: exact_plan::Value::list(vec![]).to_bytes(),
+                views: Vec::new(),
+                alive: Arc::new(AtomicBool::new(true)),
+                reply: Box::new(|_| {}),
+            },
+        );
+    };
+    push(&mut session);
+    push(&mut session);
+    let bytes = session.take_local_calls();
+    let mut at = 0usize;
+    let mut activations = Vec::new();
+    while at < bytes.len() {
+        let size = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        let _id = i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let act = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+        activations.push(act);
+        at += size;
+    }
+    assert_eq!(activations.len(), 2);
+    assert!(
+        activations[0] > 0 && activations[1] > activations[0],
+        "compiled native Android package calls must emit strictly increasing positive activation serials (got {activations:?})"
+    );
 }

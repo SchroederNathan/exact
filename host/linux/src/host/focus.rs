@@ -2,9 +2,44 @@
 //! control answers to.
 use super::*;
 use exact_scene::{state, Authored};
+use std::hash::BuildHasherDefault;
+
+pub(super) type NodeSet =
+    std::collections::HashSet<u32, BuildHasherDefault<exact_schema::IdHasher>>;
+
+/// A node and its generation.
+#[cfg(any(feature = "dialogs", feature = "focus-groups"))]
+pub(super) type Mount = (u32, u32);
 
 pub(crate) fn displayed(scene: &exact_scene::Snapshot, node: u32) -> bool {
     !std::iter::successors(Some(node), |&id| scene.parent(id)).any(|id| scene.display_none(id))
+}
+
+/// Whether `showPicker` can open a control that nothing covers or makes inert. The engine has
+/// refused a disabled one. `gtk` is false for the window that paints its own controls.
+#[cfg(all(
+    feature = "status-item",
+    feature = "kept-window",
+    any(feature = "commands", feature = "toggles")
+))]
+pub(crate) fn opens_picker<const D: bool, const E: bool, const R: bool, const S: u32>(
+    scene: &exact_scene::Snapshot,
+    companion: &TerminalCompanion,
+    engine: &exact_core_engine::CoreEngine<D, E, R, S>,
+    node: u32,
+    gtk: bool,
+) -> bool {
+    let kind = scene.item(node).map(|item| item.node.kind);
+    let [file, list] = [Kind::File, Kind::Select].map(|k| kind == Some(k as u32));
+    // GTK opens no picker behind a dialog, and a list has no place there. The companion can still
+    // hold the dialogs from before the action.
+    let open = engine.open_modals();
+    let top = open.last().and_then(|id| companion.dialog(id));
+    let within = |top| std::iter::successors(Some(node), |&n| scene.parent(n)).any(|n| n == top);
+    let covered = (gtk || list) && top.is_some_and(|top| !within(top));
+    // Only a file input opens while the page does not show it.
+    let shown = file || displayed(scene, node) && !companion.unseen(scene, node);
+    shown && !covered && !engine.picker(node).is_some_and(|p| p.read_only)
 }
 
 impl<
@@ -16,10 +51,18 @@ impl<
         const SELECT: u32,
     > Host<C, H, DATA, EDITS, ROUTES, SELECT>
 {
+    #[cfg(any(feature = "dialogs", feature = "focus-groups"))]
+    pub(super) fn mount(&self, node: u32) -> Option<Mount> {
+        Some((node, self.snapshot.item(node)?.node.generation))
+    }
+
     pub(super) fn focused_control(&self) -> Option<&Control> {
-        let focus = self.focus?;
+        self.control(self.focus?)
+    }
+
+    fn control(&self, node: u32) -> Option<&Control> {
         let shown = self.presented.as_ref()?;
-        shown.controls.iter().find(|c| c.node == focus)
+        shown.controls.iter().find(|c| c.node == node)
     }
 
     /// The focus, if the presented frame shows it and it is enabled: the control a key
@@ -114,6 +157,16 @@ impl<
         super::displayed(&self.snapshot, node)
     }
 
+    /// Whether the page can put the focus on `node` now.
+    #[cfg(feature = "native-fields")]
+    pub fn takes_focus(&self, node: u32) -> bool {
+        let flags = self.snapshot.item(node).map_or(0, |item| item.node.flags);
+        (flags & (flag::FOCUSABLE | flag::EDITABLE) != 0 || self.text_action(node))
+            && self.enabled(node)
+            && !self.inert(node)
+            && self.displayed(node)
+    }
+
     /// A section that closes over the focus gives it to its summary, or to nothing while the
     /// summary is disabled.
     pub fn leave_closed(&mut self) {
@@ -175,26 +228,43 @@ impl<
                         && (keyed || !self.keyed(meta.aria_keyshortcuts.as_deref()))
                 })
         };
-        let all: Vec<(u32, Rect)> = shown
+        let mut stops: Vec<_> = shown
             .controls
             .iter()
             .filter(|control| reachable(control.node))
             .map(|control| (control.node, control.rect))
             .collect();
         #[cfg(feature = "pages")]
-        let all = self.with_pages(all);
-        let holds = |node: u32| all.iter().any(|&(other, _)| self.inside(other, node));
-        let own = |node: u32| keyed && self.tab_index(node).is_some();
-        let stop = |&(node, _): &(u32, Rect)| own(node) || !(self.container(node) && holds(node));
-        all.iter().copied().filter(stop).collect()
+        {
+            stops = self.with_pages(stops);
+        }
+        let container = |node| !(keyed && self.tab_index(node).is_some()) && self.container(node);
+        if stops.iter().any(|&(node, _)| container(node)) {
+            // Mark each ancestor once, independent of paint order.
+            let mut parents = NodeSet::default();
+            for &(node, _) in &stops {
+                let mut at = self.snapshot.parent(node);
+                while let Some(id) = at {
+                    if !parents.insert(id) {
+                        break;
+                    }
+                    at = self.snapshot.parent(id);
+                }
+            }
+            stops.retain(|&(node, _)| !parents.contains(&node) || !container(node));
+        }
+        stops
     }
 
     /// An arrow: the focus moves to the nearest stop that way, which is scrolled into
-    /// view. From no focus it takes the first stop; from a container, the first stop in
-    /// it. With no stop that way the focus stays, and up or down scrolls the page a line.
+    /// view. From no focus it goes on from where the last one was, with `dialogs`, or takes
+    /// the first stop; from a container, the first stop in it. With no stop that way the focus stays, and up or down scrolls the page a line.
     pub(super) fn step(&mut self, direction: Direction) {
         let mut stops = self.stops(false);
-        let next = if let Some(control) = self.focused_control() {
+        let from = self.focus;
+        #[cfg(feature = "dialogs")]
+        let from = from.or_else(|| Some(self.tab_start()?.0));
+        let next = if let Some(control) = from.and_then(|node| self.control(node)) {
             let focus = control.node;
             if self.container(focus) {
                 if let Some(&(child, _)) = stops.iter().find(|&&(id, _)| self.inside(id, focus)) {

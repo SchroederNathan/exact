@@ -85,6 +85,7 @@ extension TextAreaProbeMain {
         field.selectedTextRange = field.textRange(from: a, to: b)
       }
       scene.hints[1]!.editor_events = 3
+      let mode = field is SceneTextArea ? "downstream" : "none"
       enum Commit { case echo, replace, blur }
       for route in [Commit.echo, .replace, .blur] {
         if route == .replace && field is SceneTextArea { continue }
@@ -92,7 +93,8 @@ extension TextAreaProbeMain {
         host.fieldFace(1)
         select(3, 3)
         settleSelection()
-        check(host.selections.last?.2 == "3 3 none change\na😀b", "\(name) missed the initial caret")
+        check(
+          host.selections.last?.2 == "3 3 \(mode) change\na😀b", "\(name) missed the initial caret")
         host.selections.removeAll()
         field.setMarkedText("a中c", selectedRange: NSRange(location: 1, length: 1))
         edit()
@@ -108,17 +110,27 @@ extension TextAreaProbeMain {
         switch route {
         case .echo:
           check(
-            host.selections.map(\.2) == ["4 4 none change\na😀a中cb"],
+            host.selections.map(\.2) == ["4 4 \(mode) change\na😀a中cb"],
             "\(name) must report the committed caret once")
         case .replace:
           check(
-            host.selections.map(\.2) == ["1 1 none change\nq"],
+            host.selections.map(\.2) == ["1 1 \(mode) change\nq"],
             "\(name) must report only the deferred replacement")
         case .blur:
           check(host.selections.isEmpty, "\(name) published a selection after blur")
         }
       }
       field.active = true
+      if let area = field as? UITextView {
+        _ = area.layoutManager
+        check(area.textLayoutManager == nil, "expected TextKit 1")
+        select(1, 1)
+        host.textAreaSelections.observe(field)
+        settleSelection()
+        check(
+          host.selections.last?.2.hasPrefix("1 1 none change") == true,
+          "TextKit 1 reported a caret side")
+      }
       if field === bar.editor {
         // A composition listener would settle the text itself.
         scene.hints[1]!.editor_events = 0
@@ -281,7 +293,7 @@ extension TextAreaProbeMain {
         settleSelection()
         check(
           field.textInputSelection == NSRange(location: 1, length: 0)
-            && host.selections.map(\.2) == ["1 1 none change\nq"],
+            && host.selections.map(\.2) == ["1 1 \(mode) change\nq"],
           "\(name) must report the replacement caret once with edits=\(edits)")
       }
       scene.hints[1]!.editor_events = 0

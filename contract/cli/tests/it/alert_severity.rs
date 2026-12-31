@@ -58,3 +58,42 @@ fn a_severity_is_one_literal_word_on_an_alert() {
         assert!(error.contains(reason), "{to}: {error}");
     }
 }
+
+#[test]
+fn only_mac_alerts_can_override_quit() {
+    let path = std::path::Path::new("app.contract");
+    let source = QUIT.replace(
+        r#"-exact-severity="critical""#,
+        "-exact-prevents-app-termination=false",
+    );
+    for value in ["true", "false"] {
+        let app = source.replace("termination=false", &format!("termination={value}"));
+        let (plan, map) = contract::compile_path_source_mapped(path, &app).unwrap();
+        for &host in contract::MODULE_TARGETS {
+            for sites in [Some(&map), None] {
+                let result = contract::check_plan_target(&plan, host, sites, path);
+                if host == "macos" {
+                    result.unwrap();
+                } else {
+                    let error = &result.unwrap_err()[0];
+                    assert!(error
+                        .message
+                        .contains("Remove `-exact-prevents-app-termination`"));
+                    if sites.is_some() {
+                        assert_eq!(error.span.line, 8);
+                    }
+                }
+            }
+        }
+    }
+    for app in [
+        source.replace(r#"role="alertdialog""#, ""),
+        source.replace("termination=false", "termination=open"),
+        source.replace("termination=false", r#"termination="false""#),
+    ] {
+        assert!(contract::compile(&app)
+            .unwrap_err()
+            .to_string()
+            .contains("-exact-prevents-app-termination"));
+    }
+}

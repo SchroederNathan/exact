@@ -337,7 +337,14 @@ component App:
 }
 
 fn check_search_between_bottom_actions(device: &mut Simulator) -> Result<()> {
-    let source = fixture("toolbar-search", include_str!("toolbar_search.contract"));
+    let source = include_str!("toolbar_search.contract");
+    check_toolbar_placement(device, source, false)?;
+    let button = source.replace("value=query", r#"searchBarPlacement="button" value=query"#);
+    check_toolbar_placement(device, &button, true)
+}
+
+fn check_toolbar_placement(device: &mut Simulator, source: &str, button: bool) -> Result<()> {
+    let source = fixture("toolbar-search", source);
     let product = build::build_app_from(
         Options {
             simulator: true,
@@ -348,7 +355,7 @@ fn check_search_between_bottom_actions(device: &mut Simulator) -> Result<()> {
         &source,
     )?;
     let step = |change: &str| json!({"toolbar-search":change, "check-search":"yes", "check-toolbar":"yes", "wait-for-clock":"settle"});
-    let steps = [
+    let mut steps = vec![
         step("にほ"),
         json!({"press-bar":"Filter", "check-search":"yes", "wait-for-clock":"settle"}),
         step("landscape"),
@@ -356,13 +363,23 @@ fn check_search_between_bottom_actions(device: &mut Simulator) -> Result<()> {
         json!({"unmark":"yes", "editor":"Search", "check-search":"yes", "wait-for-clock":"settle"}),
         step("cancel"),
     ];
+    if button {
+        steps.insert(0, step("open"));
+    }
     let record = walk(device, &product, "/", &steps, "")?;
     let states = record["walk"].as_array().unwrap();
     let frame = |v: &Value, i: usize| v[i].as_f64().unwrap();
     for state in [&states[0], last(&record)] {
         assert_eq!(state["toolbarHidden"], false);
-        let field = &state["searchField"];
+        assert_eq!(state["searchButton"], button, "{state}");
+        assert_eq!(state["searchAutomatic"], !button, "{state}");
+        assert_eq!(state["searchToolIndex"], 1, "{state}");
+        assert_eq!(state["searchActive"], false, "{state}");
         let [filter, add] = [0, 2].map(|i| &state["toolFrames"][i]);
+        assert_eq!(state["refusal"], "");
+        // UIKit gives the placement item a zero frame. The mounted search field
+        // supplies the bounds even when it shows only the magnifying glass.
+        let field = &state["searchField"];
         assert!(
             frame(filter, 0) + frame(filter, 2) <= frame(field, 0),
             "{state}"
@@ -371,11 +388,7 @@ fn check_search_between_bottom_actions(device: &mut Simulator) -> Result<()> {
             frame(field, 0) + frame(field, 2) <= frame(add, 0),
             "{state}"
         );
-        assert!(
-            frame(field, 1) > 600.,
-            "the field left the bottom toolbar: {state}"
-        );
-        for action in [filter, add] {
+        for action in [filter, field, add] {
             assert!(
                 frame(action, 1) > 600. && frame(action, 2) > 0.,
                 "an action is missing from the bottom toolbar: {state}"
@@ -383,6 +396,7 @@ fn check_search_between_bottom_actions(device: &mut Simulator) -> Result<()> {
         }
         assert_eq!(state["searchText"], "");
     }
+    let states = &states[usize::from(button)..];
     for (index, state) in states.iter().enumerate() {
         assert_eq!(state["refusal"], "");
         let wide = frame(&state["windowSize"], 0) > frame(&state["windowSize"], 1);
@@ -392,8 +406,10 @@ fn check_search_between_bottom_actions(device: &mut Simulator) -> Result<()> {
             index < 2,
             "Filter did not change Add: {state}"
         );
-        assert_eq!(state["searchEditors"], 1, "{state}");
-        assert_eq!(state["searchEditor"], states[0]["searchEditor"]);
+        if !button || index + 1 < states.len() {
+            assert_eq!(state["searchEditors"], 1, "{state}");
+            assert_eq!(state["searchEditor"], states[0]["searchEditor"]);
+        }
         assert_eq!(state["searchController"], states[0]["searchController"]);
     }
     for (index, state) in states[1..=5].iter().enumerate() {

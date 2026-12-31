@@ -31,8 +31,13 @@ exact-js-api = { path = "../js/api" }
 exact-js-ibex = { path = "../js/ibex", features = ["test-zone", "direct"] }
 exact-js-ibex-compile = { path = "../js/ibex-compile" }
 exact-library-build = { path = "../app-library/build" }
-exact-library-session = { path = "../app-library/session", features = ["http", "host-load"] }
+exact-library-session = { path = "../app-library/session", features = ["http", "sockets", "host-load", "timers", "secrets", "files", "background", "packages", "platform", "streams", "refresh"] }
 exact-service-http = { path = "../services/http" }
+exact-service-sockets = { path = "../services/sockets" }
+exact-service-secrets = { path = "../services/secrets", features = ["memory-keys"] }
+exact-service-timers = { path = "../services/timers" }
+exact-service-files = { path = "../services/files" }
+exact-pkg-background = { path = "../modules/packages/background" }
 exact-kernel-style = { path = "../kernel/style" }
 exact-location = { path = "../location" }
 exact-plan = { path = "../plan" }
@@ -65,6 +70,9 @@ exact-store-file-host = { path = "../store/file-host" }
 exact-store-sqlite = { path = "../store/sqlite" }
 
 [dev-dependencies]
+# A build that contains a painted desktop has this feature too.
+exact-core-engine = { path = "../engine/core-engine", features = ["motion-results"] }
+exact-core-link = { path = "../engine/core-link" }
 rustix = { version = "1", features = ["process"] }
 exact-auth-door = { path = "../auth/door" }
 caltrain-data = { path = "../apps/caltrain/data" }

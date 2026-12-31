@@ -62,6 +62,24 @@ struct MacWindowPage {
 }
 
 pub(crate) fn emit_window_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    hooks! { swift, selected.archive_plan.mac_before_unload;
+        @MainActor "retireMacUnload(_ host: SessionView)" =>
+            "MacUnloadReview.retire(host)";
+    }
+    if selected.archive_plan.mac_before_unload {
+        hooks! { swift, selected.clock;
+            @MainActor "advanceMacQuitClock(_ host: SessionView)" =>
+                "(host.wakeStorage as? MacWakeHost)?.advanceDuringQuit(host)";
+        }
+        swift.push_str(include_str!("../swift/BeforeUnload.swift"));
+    } else {
+        swift.push_str("@inline(__always) func allowsMacClose(_ window: ExactWindow) -> Bool { true }\n@inline(__always) func answerMacClose(_ host: SessionView, _ approve: Bool) -> Bool { false }\n");
+        hooks! { swift, selected.workspace;
+            @MainActor "reviewMacQuit(_ completion: @escaping @MainActor (Bool) -> Void) -> NSApplication.TerminateReply" => [r#"{
+  MacWorkspace.review(windows: NSApp.windows.compactMap { $0 as? ExactWindow }, quitting: true, completion: completion)
+}"#], ".terminateNow";
+        }
+    }
     swift_sources!(swift; selected.archive_plan.show_picker && selected.archive_plan.file_picker => [
         include_str!("../swift/PickerCommand.swift")
     ] else r#"struct MacPickerCommand {
@@ -138,6 +156,7 @@ struct MacPickerFocus {
         swift.push_str(include_str!("../swift/NoWorkerRecord.swift"));
     }
     let retains_window = selected.account.is_some()
+        || selected.archive_plan.mac_before_unload
         || selected.keep_running
         || selected.status_items
         || selected.accessory;
@@ -154,6 +173,7 @@ struct MacPickerFocus {
 "#);
     swift_sources!(swift; retains_window => [include_str!("../swift/KeptWindow.swift")]
         else r#"struct MacKeptWindow {
+  var window: ExactWindow? { nil }
   var active: Bool { false }
   var restores: UInt16 { 0 }
 }
@@ -161,6 +181,7 @@ struct MacPickerFocus {
 @inline(__always) func hideMacWindowIfKept(_ window: ExactWindow) -> Bool { false }
 @inline(__always) func clearMacReopen(_ window: ExactWindow) {}
 "#);
+    swift_sources!(swift; selected.ideal_window_size => [include_str!("../swift/WindowZoom.swift")]);
     let has_registry = selected.has_window_registry();
     swift_sources!(swift; has_registry && selected.named_windows => [r#"extension ExactWindow {
   override func close() {
@@ -251,7 +272,7 @@ struct MacPickerFocus {
         );
     }
     let account_windows = selected.account.as_ref().is_some_and(|a| a.windows);
-    hooks! { swift, windows || account_windows;
+    hooks! { swift, selected.multi_window;
         "closeAuxiliarySessions(_ app: ExactMacAppDelegate)" =>
             "(app.windowRegistryStorage as? MacWindowRegistry)?.teardownAuxiliarySessions()";
     }
@@ -259,14 +280,19 @@ struct MacPickerFocus {
         "createMacExactApp(_ planData: Data) -> UnsafeMutableRawPointer?" =>
             "withDecodedPlanBytes(planData) { exact_app_create($0.baseAddress, $0.count) }", "nil";
         "destroyMacExactApp(_ app: UnsafeMutableRawPointer)" => "exact_app_destroy(app)";
-        "findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64" => [r#"{
+    }
+    let local = selected.multi_window && selected.origin && selected.account.is_none();
+    if !local {
+        hooks! { swift, windows;
+            "findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64" => [r#"{
   guard let app else { return 0 }
   return Array(targetId.utf8).withUnsafeBufferPointer {
     exact_app_find_window_by_target(app, $0.baseAddress, $0.count)
   }
 }"#], "0";
+        }
     }
-    if windows {
+    let intent = if windows {
         swift_sources!(header; selected.window_name => ["void *exact_app_for_window(void *, const uint8_t *, size_t);\n"]);
         swift_sources! { swift;
             !selected.worker_engine => [r#"private final class MacWindowWakeBox {
@@ -296,7 +322,7 @@ struct MacPickerFocus {
   let app = launch ?? owner
 "#] else "  let app = owner\n";
         }
-        let intent = if selected.worker_engine {
+        if selected.worker_engine {
             header.push_str("void *exact_worker_create_mac_window(void *, uint64_t, bool, bool, float, float, float, void *, ExactWorkerCtxCreate, ExactWorkerCtxDrop, ExactWorkerStyledMeasure);\n");
             header.push_str("uint32_t exact_worker_take_window_intent(void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *);\n");
             let fonts = if selected.worker_needs_faces() {
@@ -329,15 +355,39 @@ struct MacPickerFocus {
 "#,
             );
             "exact_session_take_window_intent"
+        }
+    } else {
+        swift.push_str(
+            r#"@inline(__always) func createAppSessionInApp(_ host: SessionView, _ app: UnsafeMutableRawPointer, _ id: UInt64, _ primary: Bool, _ rooted: Bool, _ w: Float, _ h: Float, _ font: Float, _ url: String) -> UnsafeMutableRawPointer? { nil }
+"#,
+        );
+        if local {
+            header.push_str(
+                "void *exact_origin_view_join(void *, uint64_t, float, float, float, ExactStyledMeasure);\n\
+                 const uint8_t *exact_origin_view_url(void *, size_t *);\n\
+                 uint64_t exact_origin_view_epoch(void *);\n\
+                 bool exact_origin_view_matches_target(void *, const uint8_t *, size_t);\n\
+                 uint32_t exact_origin_view_take_window_intent(void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *);\n",
+            );
+            swift.push_str("let exact_session_url = exact_origin_view_url\n");
+            swift.push_str(include_str!("../swift/OriginWindows.swift"));
+        }
+        "exact_origin_view_take_window_intent"
+    };
+    if windows || local {
+        let epoch = if local {
+            "exact_origin_view_epoch(session)"
+        } else {
+            "exact_app_auth_epoch(host.appHandle)"
         };
         swift.extend([
             "@MainActor func drainAppWindowIntents(_ host: SessionView) {\n",
             if selected.embedded_routes { "  guard checkEmbeddedRoutes(host, epoch: exact_app_auth_epoch(host.appHandle)) else { return }\n" } else { "" },
             r#"  guard let session = host.session, let app = NSApp.delegate as? ExactMacAppDelegate,
     let registry = app.windowRegistryStorage as? MacWindowRegistry,
-    registry.checkOpening(host, epoch: exact_app_auth_epoch(host.appHandle))
+    registry.checkOpening(host, epoch: "#, epoch, r#")
   else { return }
-  while true {
+  while !host.retired {
     var urlPtr, tgtPtr: UnsafePointer<UInt8>?
     var urlLen = 0, tgtLen = 0
     var flag = false
@@ -347,7 +397,7 @@ struct MacPickerFocus {
             r#"(
       session, &urlPtr, &urlLen, &tgtPtr, &tgtLen, &flag, &epoch)
     if kind == 0 { break }
-    guard epoch == exact_app_auth_epoch(host.appHandle) else { continue }
+    guard epoch == "#, epoch, r#" else { continue }
     if kind == 1 || kind == 3 || kind == 4 {
       let url = urlPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: urlLen), as: UTF8.self) } ?? "/"
       let target = tgtPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: tgtLen), as: UTF8.self) }
@@ -365,16 +415,8 @@ struct MacPickerFocus {
 }
 "#,
         ]);
-    } else {
-        swift.push_str(
-            r#"@inline(__always) func createAppSessionInApp(_ host: SessionView, _ app: UnsafeMutableRawPointer, _ id: UInt64, _ primary: Bool, _ rooted: Bool, _ w: Float, _ h: Float, _ font: Float, _ url: String) -> UnsafeMutableRawPointer? { nil }
-"#,
-        );
-        // The windows of a signed-in app come with its account's own links.
-        if !account_windows {
-            swift
-                .push_str("@inline(__always) func drainAppWindowIntents(_ host: SessionView) {}\n");
-        }
+    } else if !account_windows {
+        swift.push_str("@inline(__always) func drainAppWindowIntents(_ host: SessionView) {}\n");
     }
 
     swift_sources!(swift; selected.replace_text => [
@@ -939,7 +981,10 @@ struct MacPointerInput {
     }
 
     if selected.worker_engine
-        && (selected.host_commands || selected.dialogs || selected.ordered_keys)
+        && (selected.host_commands
+            || selected.dialogs
+            || selected.ordered_keys
+            || selected.archive_plan.toolbar_changes)
     {
         header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t, const double *));\n");
         let replacements = selected.archive_plan.mac_replacements;
@@ -954,6 +999,12 @@ struct MacPointerInput {
             selected.archive_plan.restart_session => [include_str!("../swift/WorkerRestart.swift")];
             !selected.dialogs => ["@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n"];
             true => ["@MainActor func applyWorkerHostCommand(_ host: SessionView, _ update: AppWindowUpdates.Update, _ reveal: inout MacReveal) {\n"];
+            selected.archive_plan.toolbar_changes => [r#"  if update.kind == 134 {
+    let owner = host.toolbarHostStorage as? MacToolbarHost
+    (owner?.savedToolbar as? MacSavedToolbar)?.finishReport(update.request, update.arg != 0)
+    return
+  }
+"#];
             selected.ordered_keys => ["  if update.kind == 9 { return host.shortcutInput.finish(host, update.request, prevented: update.arg != 0) }\n"];
             selected.context_menus && selected.dialogs => [r#"  if update.kind == 4 {
     (host.menuHostStorage as? MacMenuHost)?.resolveMenu(update.request)

@@ -71,6 +71,14 @@ pub(crate) fn fixed_role_pair(plan: &Plan, role: &str) -> Option<[u32; 2]> {
         .and_then(|r| literal_role(plan, plan.str(r.name)))
 }
 
+/// The fallback of a token that is a platform colour. The kernel's table has it too, except
+/// that of `AccentColor`.
+pub(crate) fn platform_token<'p>(plan: &'p Plan, name: &str) -> Option<&'p str> {
+    let mut rows = plan.theme.iter().filter(|r| r.slices.len == 0);
+    let row = rows.find(|r| plan.str(r.name) == name)?;
+    exact_core_plan::platform_fallback(plan.str(row.value))
+}
+
 fn literal_role(plan: &Plan, name: &str) -> Option<[u32; 2]> {
     colour_pair(plan, theme_colour_value(plan, name)?)
 }
@@ -116,7 +124,7 @@ pub(crate) fn own_colour(css: &str) -> bool {
     exact_kernel_style::Color::parse(css).is_some()
         || matches!(
             ColorValue::parse_light_dark(css),
-            Some(ColorValue::LightDark(..) | ColorValue::Wide(_))
+            Some(ColorValue::LightDark(..) | ColorValue::Wide(_) | ColorValue::Platform(_))
         )
         || roles::role(css).is_some_and(|role| !roles::tint(role))
 }
@@ -129,7 +137,9 @@ pub(super) fn fixed_or_pair<T>(
     match colour {
         ColorValue::Fixed(c) => Some(fixed(c.0)),
         ColorValue::LightDark(l, d) => Some(pair([l.0, d.0])),
-        ColorValue::Wide(_) => fixed_or_pair(colour.fallback(), fixed, pair),
+        ColorValue::Wide(_) | ColorValue::Platform(_) => {
+            fixed_or_pair(colour.fallback(), fixed, pair)
+        }
         _ => None,
     }
 }

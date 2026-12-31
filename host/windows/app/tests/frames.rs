@@ -58,9 +58,7 @@ fn hear(display: &mut Display<Standard>, heard: Heard) {
 const fn held(shift: bool) -> Held {
     Held {
         shift,
-        control: false,
-        alt: false,
-        meta: false,
+        ..Held::NONE
     }
 }
 
@@ -494,7 +492,12 @@ fn seeded_the_app_takes_the_links_of_a_document() {
     tell(&mut app, "https://pages.test/two");
     assert!(says(
         &mut app,
-        "Link 1 https://pages.test/two from about:blank"
+        "Link 1 push https://pages.test/two from about:blank"
+    ));
+    tell(&mut app, "form\nhttps://pages.test/two?list=1");
+    assert!(says(
+        &mut app,
+        "Link 2 form https://pages.test/two?list=1 from about:blank"
     ));
     // The document stays where it is, and the action chooses which links to open. No link of the
     // document has this one, so the test of the real window opens no browser.
@@ -519,7 +522,7 @@ fn seeded_the_app_takes_the_links_of_a_document() {
     tell(&mut app, "https://pages.test/late");
     assert!(says(
         &mut app,
-        "Link 3 https://pages.test/open from about:blank"
+        "Link 4 push https://pages.test/open from about:blank"
     ));
 }
 
@@ -542,7 +545,7 @@ fn seeded_the_app_takes_the_links_and_the_messages_of_a_document_with_scripts() 
     app.deliver(message.unwrap(), |frame, _| Ok(frame)).unwrap();
     assert!(says(
         &mut app,
-        "Link 1 https://pages.test/open from about:blank"
+        "Link 1 push https://pages.test/open from about:blank"
     ));
     assert_eq!(
         opened.take(),
@@ -560,7 +563,7 @@ fn seeded_the_app_takes_the_links_and_the_messages_of_a_document_with_scripts() 
     app.deliver(message.unwrap(), |frame, _| Ok(frame)).unwrap();
     assert!(says(
         &mut app,
-        "Link 2 https://pages.test/two?notes from about:blank"
+        "Link 2 push https://pages.test/two?notes from about:blank"
     ));
 }
 

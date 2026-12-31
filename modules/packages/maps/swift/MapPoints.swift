@@ -23,7 +23,7 @@ struct Place: Sendable {
       guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
       return n.doubleValue
     }
-    var ids = Set<String>()
+    var ids = Set<Data>()
     return try features.enumerated().map { index, element in
       let at = "Feature \(index + 1)"
       guard let feature = element as? Object, feature["type"] as? String == "Feature",
@@ -40,7 +40,7 @@ struct Place: Sendable {
         id = String(integer)
       }
       guard let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        ids.insert(id).inserted
+        ids.insert(Data(id.utf8)).inserted
       else {
         throw Invalid("\(at) needs an id of its own beside its geometry, a text or a whole number")
       }
@@ -232,7 +232,7 @@ private final class DotView: MKAnnotationView {
   var color: Paint?
   var places: [Place]?
   var previous: PointFile?
-  fileprivate var dots = [String: Dot]()
+  fileprivate var dots = [Data: Dot]()
   var load: Task<Void, Never>?
   var draw: Task<Void, Never>?
 
@@ -302,19 +302,19 @@ private final class DotView: MKAnnotationView {
         places, rect: rect, scale: scale, cluster: cluster, property: property, values: values)
       await MainActor.run { [weak self, weak map] in
         guard let self, let map, !Task.isCancelled else { return }
-        var next = [String: Dot]()
+        var next = [Data: Dot]()
         var add = [Dot]()
         for group in groups {
-          if let old = self.dots[group.id], old.color === self.color, old.group.count == group.count
-          {
+          let key = Data(group.id.utf8)
+          if let old = self.dots[key], old.color === self.color, old.group.count == group.count {
             if old.group.x != group.x || old.group.y != group.y {
               old.coordinate = group.coordinate
             }
             old.group = group
-            next[group.id] = self.dots.removeValue(forKey: group.id)
+            next[key] = self.dots.removeValue(forKey: key)
           } else {
             let dot = Dot(group, color: self.color)
-            next[group.id] = dot
+            next[key] = dot
             add.append(dot)
           }
         }

@@ -783,3 +783,31 @@ fn a_failed_trust_commit_reports_the_verified_sequence() {
     let error = store.stage_update(signed.input(), SCHEMA).unwrap_err();
     assert_eq!(store.refusal(&error, &metadata).sequence, 0);
 }
+
+#[test]
+fn refusing_a_download_quarantines_only_that_stage_and_keeps_the_running_release() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let good = f.install(&mut store, 1, &[("plan", b"first")]);
+    healthy(&mut store, good);
+    let before = store.selection().unwrap();
+    let stage = |store: &mut Delivery, sequence, bytes: &[u8]| {
+        let manifest = f.manifest(&[("plan", bytes)]);
+        let id = store
+            .stage_update(f.signed(sequence, &manifest).input(), SCHEMA)
+            .unwrap();
+        store.stage_blob(id, blob(bytes).sha256, bytes).unwrap();
+        id
+    };
+    let bad = stage(&mut store, 2, b"unlinked");
+    store.reject_staged(bad).unwrap();
+    assert!(matches!(
+        store.activate_at(bad, SCHEMA, || Some(NOW)),
+        Err(Error::Envelope(reason)) if reason.contains("quarantined")
+    ));
+    assert_eq!(f.open().selection().unwrap(), before);
+    let next = stage(&mut store, 3, b"next");
+    assert!(matches!(store.reject_staged(bad), Err(Error::StaleRelease)));
+    store.activate_at(next, SCHEMA, || Some(NOW)).unwrap();
+    assert_eq!(store.select_launch().unwrap(), ActiveRelease::Staged(next));
+}

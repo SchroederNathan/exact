@@ -201,7 +201,7 @@ export function scoreViaTs(): number {
             let n = p.file_name().unwrap().to_string_lossy();
             n.starts_with("app.")
                 && n.ends_with(".mjs")
-                && fs::read_to_string(p).unwrap().contains("./app-rs.")
+                && fs::read_to_string(p).unwrap().contains("./app-rust.")
         })
         .unwrap();
     let wasm = fs::read_dir(&assets)

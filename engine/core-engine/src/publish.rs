@@ -118,6 +118,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let work = session.core().table_work();
             work.count(|c| c.acknowledgement_visits += released);
         }
+        #[cfg(exact_visible_visits)]
+        if present && DATA && ROUTES {
+            self.publish_route_allocations();
+        }
         Verdict::Accepted
     }
 
@@ -658,6 +662,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // the size of this revision.
         if EDITS && next.is_some() {
             session.release_records();
+        }
+        #[cfg(exact_visible_visits)]
+        if let Some(revision) = next.filter(|_| DATA && ROUTES) {
+            self.observe_route_allocations(revision);
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {

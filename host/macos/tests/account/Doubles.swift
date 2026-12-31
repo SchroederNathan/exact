@@ -10,6 +10,7 @@ final class ExactWindow: NSWindow {
 }
 
 final class SessionView: NSView {
+  var toolbarHostStorage: AnyObject?
   var originStartupStorage: AnyObject?
   var session: UnsafeMutableRawPointer?
   var retired = false

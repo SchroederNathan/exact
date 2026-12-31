@@ -5,6 +5,8 @@ use windows::{core::Result, Win32::Graphics::DirectWrite::*};
 
 /// The lines that are laid out for one frame.
 pub struct Part {
+    #[cfg(feature = "field-decorations")]
+    pub start: usize,
     /// The top row's position in them.
     top: Top,
     /// Whether they reach the end of the text.
@@ -19,18 +21,23 @@ pub fn part(text: &str, top: Top, rows: f32) -> (&str, Part) {
     let at = text
         .char_indices()
         .find(|&(_, c)| {
-            let here = units >= top.at;
+            if units >= top.at {
+                return true;
+            }
             units += c.len_utf16();
-            here
+            false
         })
         .map_or(text.len(), |(i, _)| i);
     let breaks = text[..at].rmatch_indices('\n');
     let from = breaks.map(|(i, _)| i + 1).nth(rows).unwrap_or(0);
     let end = text[at..].match_indices('\n').nth(rows);
     let to = end.map_or(text.len(), |(i, _)| at + i);
+    let relative = text[from..at].encode_utf16().count();
     let part = Part {
+        #[cfg(feature = "field-decorations")]
+        start: units - relative,
         top: Top {
-            at: text[from..at].encode_utf16().count(),
+            at: relative,
             ..top
         },
         last: to == text.len(),

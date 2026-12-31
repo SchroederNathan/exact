@@ -31,11 +31,25 @@ func symbolForeground(_ style: ExactSceneImageStyle?) -> SymbolInk? {
   return nativeSymbolInk(role)
 }
 
-func symbolPaint(_ style: ExactSceneImageStyle?, _ tint: SymbolInk?) -> SymbolConfig? {
+func symbolPaint(
+  _ style: ExactSceneImageStyle?, _ tint: SymbolInk?, _ name: String, _ owner: AnyObject?
+) -> SymbolConfig? {
   guard let s = style, let mode = SceneKernelSymbolRendering(rawValue: s.symbol_rendering & 3)
   else {
     return nil
   }
+  return symbolModes(s, tint, layerPaint(s, tint, mode), name, owner)
+}
+
+@inline(__always) private func symbolModes<T>(
+  _ style: T, _ tint: SymbolInk?, _ paint: SymbolConfig?, _: String, _: AnyObject?
+) -> SymbolConfig? {
+  paint
+}
+
+private func layerPaint(
+  _ s: ExactSceneImageStyle, _ tint: SymbolInk?, _ mode: SceneKernelSymbolRendering
+) -> SymbolConfig? {
   switch mode {
   case .monochrome: return nil
   case .multicolor: return .preferringMulticolor()

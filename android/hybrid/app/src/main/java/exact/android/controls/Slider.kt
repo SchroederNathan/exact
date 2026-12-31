@@ -113,6 +113,9 @@ open class SliderOwner : ToggleOwner() {
     internal var keyed: SceneNode? = null
 }
 
+/** The slider that a finger is on. */
+internal val SceneState.slides get() = slide?.node
+
 private val SceneNode.isMirrored get() = flags and FLAG_LAYOUT_RTL != 0
 
 internal fun SceneState.sliderOf(node: SceneNode) = sliders[node]?.takeIf {

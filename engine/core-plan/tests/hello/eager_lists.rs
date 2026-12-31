@@ -318,9 +318,8 @@ fn eager_percentage_height_checks_implied_and_themed_limits() {
 }
 
 #[test]
-fn eager_percentage_height_needs_a_known_layout_parent_in_a_slot() {
-    let plan = contract::compile_at_tier(
-        r#"component App:
+fn eager_percentage_height_reads_the_same_list_in_a_slot_and_in_a_copy() {
+    let source = r#"component App:
   view:
     view:
       Wrapper():
@@ -333,17 +332,26 @@ component Wrapper:
   view:
     column height=32:
       children
-"#,
+"#;
+    for tier in [
         contract::ComponentTier::Frames,
-    )
-    .unwrap();
-    let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
-    assert!(wire
-        .component_use_frames
-        .iter()
-        .any(|f| f.slot_arm.is_some()));
-    let gaps = admit(&wire).unwrap().missing;
-    assert_eq!(gaps.get("list.row-percentage-height"), Some(&1), "{gaps:?}");
+        contract::ComponentTier::Inline,
+    ] {
+        let plan = contract::compile_at_tier(source, tier).unwrap();
+        let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        let fills = wire.component_use_frames.iter();
+        let filled = fills.filter(|f| f.slot_arm.is_some()).count();
+        assert_eq!(
+            filled,
+            if tier == contract::ComponentTier::Frames {
+                2
+            } else {
+                0
+            }
+        );
+        let gaps = admit(&wire).unwrap().missing;
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
 }
 
 #[test]

@@ -43,7 +43,17 @@ fn seeded_a_paused_clip_shows_the_frame_it_sought_as_sharp_as_its_box() {
         let _ = tx.send(());
     };
     thread::scope(|scope| {
-        let playback = Playback::start(scope, 0, files, true, true, wake, |_| ());
+        let playback = Playback::start(
+            scope,
+            0,
+            files,
+            true,
+            true,
+            #[cfg(feature = "video-feed")]
+            Default::default(),
+            wake,
+            |_| (),
+        );
         let (mut pictures, seek) = (playback.pictures(), playback.seeker());
         let mut duration = false;
         // Take each picture as the window does, until one of them is `right`.
@@ -58,6 +68,10 @@ fn seeded_a_paused_clip_shows_the_frame_it_sought_as_sharp_as_its_box() {
                         room,
                         target: Target::Painter,
                         part: None,
+                        #[cfg(feature = "video-feed")]
+                        fit: 0,
+                        #[cfg(feature = "video-feed")]
+                        best: false,
                     }),
                     false,
                     None,

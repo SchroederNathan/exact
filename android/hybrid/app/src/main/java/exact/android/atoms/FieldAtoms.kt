@@ -88,6 +88,16 @@ private class PillSpan(val style: PillStyle, paint: TextPaint, density: Float, a
 private fun Spanned.pillAround(at: Int): IntRange? =
     pills(at, at).map(::rangeOf).firstOrNull { at > it.first && at <= it.last }
 
+/** Resolve the same source offsets for the toolbar history and the editable. */
+internal fun Spanned.pillEditRange(start: Int, end: Int): Pair<Int, Int>? {
+    val last = pillAround(end)
+    val first = if (start == end) last else pillAround(start)
+    if (first == null && last == null) return null
+    val right = last?.let { it.last + 1 } ?: end
+    val from = if (start == end) right else first?.first ?: start
+    return from to right
+}
+
 private fun Spanned.pills(start: Int, end: Int): Array<PillSpan> = getSpans(start, end, PillSpan::class.java)
 
 private fun Spanned.rangeOf(pill: PillSpan): IntRange = getSpanStart(pill) until getSpanEnd(pill)
@@ -176,10 +186,8 @@ internal open class PillEditText(context: Context) : EditText(context) {
         override fun replace(start: Int, end: Int, tb: CharSequence, tbstart: Int, tbend: Int): SpannableStringBuilder {
             // The pills go with the text, also when the same text comes back.
             if (start == 0 && end == length) pillsFor = null
-            val last = if (restoring) null else pillAround(end)
-            val first = if (restoring || start == end) last else pillAround(start)
-            val from = if (start == end) last?.let { it.last + 1 } else first?.first
-            return super.replace(from ?: start, last?.let { it.last + 1 } ?: end, tb, tbstart, tbend)
+            val range = if (restoring) null else pillEditRange(start, end)
+            return super.replace(range?.first ?: start, range?.second ?: end, tb, tbstart, tbend)
         }
     }
 

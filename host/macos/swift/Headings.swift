@@ -34,14 +34,4 @@ extension SceneBoxView {
     guard isMacHeading(axRole) else { return super.accessibilityTitle() }
     return enclosingSessionView()?.snapshot?.name(nodeId)
   }
-
-  /// The title has said the plain texts. A link or a button stays a stop of its own.
-  override func accessibilityChildren() -> [Any]? {
-    let children = super.accessibilityChildren()
-    guard isMacHeading(axRole) else { return children }
-    return children?.filter {
-      let role = ($0 as? any NSAccessibilityProtocol)?.accessibilityRole()
-      return role != .staticText && role != .textArea
-    }
-  }
 }

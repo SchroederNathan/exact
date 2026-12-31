@@ -27,6 +27,8 @@ bool exact_watch_time(void *, double unix_ms, double utc_offset);
 bool exact_watch_wake(void *);
 double exact_watch_wait(void *);
 uint32_t exact_widget_time(void *, uint32_t node, double *unix_ms);
+bool exact_widget_interval(void *, uint32_t node, double *start_ms, double *end_ms, bool *countdown);
+bool exact_widget_accent(void *, uint32_t node, uint32_t *light, uint32_t *dark);
 void exact_session_take_haptics(void *, void *, void (*)(void *, uint8_t));
 bool exact_session_resize(void *, float, float, float);
 float exact_session_measure(void *, float width);

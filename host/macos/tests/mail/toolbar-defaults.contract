@@ -1,0 +1,36 @@
+routes nav:
+  inbox "/"
+  message "/message"
+
+component App:
+  state query = ""
+  state tab = "text"
+  state last = ""
+  action open:
+    nav = push(nav, "/message")
+  action act(name: string):
+    last = name
+  action pick(name: string):
+    tab = name
+  view:
+    main navigationBack="back" navigationKey=`${top(nav).id}` width="100%" height="100%":
+      row role="toolbar" toolbarPlacement="window" id="defaults":
+        button "Archive" id="archive" press=act("archive")
+        button "Share" id="share" press=act("share")
+      for e in stack(nav) key=e.id:
+        if e.name == "inbox":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            header:
+              h2 "Mail"
+            button "Open" press=open testId="open"
+        else:
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            header:
+              h2 "Message"
+              row role="tablist":
+                button "Text" role="tab" aria-selected=(tab == "text") press=pick("text")
+                button role="tab" aria-label="Source" aria-selected=(tab == "source") press=pick("source") disabled=true:
+                  image "symbol:sf/list.bullet"
+              button "Reply" press=act("reply")
+              input type="search" bind=query aria-label="Find in message"
+            text query testId="query"

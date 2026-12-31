@@ -39,6 +39,7 @@ impl Hooks {
                 ("queue", self.stage()),
                 ("drain", self.local_queue().1),
                 ("discrete", discrete),
+                ("opening", &self.skip_opening_edit()),
                 ("capture", &capture),
                 (
                     "disabled",

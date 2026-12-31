@@ -1,9 +1,9 @@
-check = "cargo test -p exact-linux --features query-needs,web-writes,socket-streams --lib -- live reads:: event_streams::"
+check = "cargo test -p exact-linux --features query-needs,web-writes,data-actor --lib -- live reads:: event_streams:: data_actor::"
 
 gate = false
 
 package = "exact-linux"
 
-paths = ["host/linux/src"]
+paths = ["host/linux/src", "services/http/src", "js/ts-build/src/exact-actor.mjs", "js/ts-build/src/exact-fetch.mjs"]
 
-reason = "The request carrier that the Linux and Windows hosts share waits as long as a source's `timeout` allows, and their stream reader delivers, stops and reconnects. A Rust data source keeps its secrets through the presenter. No other unit builds its tests."
+reason = "The request carrier that the Linux and Windows hosts share waits as long as a source's `timeout` allows, and their stream reader delivers, stops and reconnects. A Rust data source keeps its secrets through the presenter. The client that `dataActor` keeps ends with its window or a reset. No other unit builds its tests."

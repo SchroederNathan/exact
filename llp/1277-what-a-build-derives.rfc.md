@@ -1,11 +1,11 @@
 # LLP 1277: What a build derives, and what it learns by running
 
 **Type:** RFC
-**Status:** Implemented, 2026-12-26
+**Status:** Implemented, 2026-12-26; D7, 2026-12-30
 **Systems:** Contract lowering, virtualized lists, the native release recipe
 **Related:** LLP 1010 §6, LLP 1172 (P9, P13, P18), LLP 1172.006 (E10, §5, §6), LLP 1190 (C8, C9), LLP 1242
-**Scope:** Values that change how fast an app is and not what it means. Implementer: the toolchain lane. Consumers: `apps/files`, `apps/player` and `apps/notes` for D2; the iOS, Mac and Android releases of `apps/notes` for D3; every app that links the engine for D5 and D6.
-**Governs:** `contract/lower/src/collection.rs`, `kernel/sort/`, `toolchain/device/release.toml`, `toolchain/device/remap-rustc`, `engine/core-cost/tests/deciding.rs`, `loop/tables/units/core-cost-deciding-hourly.toml`
+**Scope:** Values that change how fast an app is and not what it means. Implementer: the toolchain lane. Consumers: `apps/files`, `apps/player` and `apps/notes` for D2; the iOS, Mac and Android releases of `apps/notes` for D3; every app that links the engine for D5 and D6; the iPhone and Mac releases of every app for D7, and per-app iOS releases for D8.
+**Governs:** `apple/tool/src/build/core_archive.rs`, `apple/tool/src/build/core_product.rs`, `contract/lower/src/collection.rs`, `kernel/sort/`, `toolchain/device/release.toml`, `toolchain/device/remap-rustc`, `engine/core-cost/tests/deciding.rs`, `loop/tables/units/core-cost-deciding-hourly.toml`
 
 ## Properties
 
@@ -119,12 +119,9 @@ Use the standard sort where a measured path needs it. `route/src/project.rs` and
 
 ## D6. Copy fewer functions into their callers
 
-Two settings in `toolchain/device/release.toml` make the shipped code smaller:
+`toolchain/device/release.toml` sets `-inlinehint-threshold=100`. LLVM copies a function marked `#[inline]` into its caller while its estimated cost is under a threshold, 325 by default. Thresholds of 50 and 25 give the same size as 100.
 
-- `-inlinehint-threshold=100`. LLVM copies a function marked `#[inline]` into its caller while its estimated cost is under a threshold, 325 by default. Thresholds of 50 and 25 give the same size as 100.
-- `exact-layout-flex` compiles at level "s". The Mac release outlines the crates that are not built for speed, and `toolchain/device/remap-rustc` exempts this level as it does level 3.
-
-Together they take 60,450 B from `apps/notes` for an iPhone. The instructions of D4 rise by 0.03 % on average and by 2.7 % at most, on a repeated list reply. The recipe also builds the Mac and Android releases. If a later LLVM drops the option, the build stops with an unknown argument.
+With `exact-layout-flex` at level "s", which D7 replaces, the setting takes 60,450 B from `apps/notes` for an iPhone. The instructions of D4 rise by 0.03 % on average and by 2.7 % at most, on a repeated list reply. The recipe also builds the Mac releases and, on Android, the fixed-text release and the library that draws surfaces. If a later LLVM drops the option, the build stops with an unknown argument.
 
 These settings are not taken:
 
@@ -133,6 +130,27 @@ These settings are not taken:
 - `exact-core-regions` and `exact-core-eval` at "s" pass 29 more bounds, for 32,879 B.
 
 The readings of D4 lay out few paragraphs. A change to a layout crate's level is also measured by `bounded_runs` in `exact-layout-block`, run with this recipe.
+
+## D7. Compile layout for speed
+
+`exact-layout-flex` and `exact-layout-grid` compile at level 3, as `exact-layout` and `exact-layout-block` do. Layout runs on each first frame, resize and edit, and its speed was chosen over the size of the shipped code (2026-12-30).
+
+Retired instructions of a layout by this recipe, with both crates at level 3 against flex at "s" and grid at "z", on the benchmark trees (x86-64, with the engine's own text leaf and stored text widths). No tree needs more:
+
+| | Median | Mean |
+|---|---:|---:|
+| First layout | −9.4 % | −11.1 % |
+| Resize | −10.4 % | −10.8 % |
+| Text edit | −6.9 % | −7.1 % |
+| Text edit and resize in turn | −7.0 % | −8.0 % |
+
+In the iPhone archives of `apple/ledger.toml`, flex grows by 41,604 to 44,416 B and grid by 85,636 B. `exact-layout` shrinks by 5,136 to 7,736 B. The code of a product grows by about 35 KB, and that of Notebook, the only one with grid, by 123 KB. The fixed-text Android release links neither crate and keeps its size.
+
+## D8. Build the plan reader for speed on large iOS binding tables
+
+An iOS release with generated Core links and at least 65,536 binding rows builds `exact-plan` at level 3. This uses the row threshold for reusing validation on large flat tables as a proxy for launch work. Padding the code pool alone cannot select it. Smaller plans keep `z`. Compiling every reader at level 3 grows the Hello device executable from 682,024 to 698,408 bytes, above its 688,128-byte limit.
+
+A release probe opened a mapped 53,095,142-byte plan with 666,197 flat bindings, booted Core and checked the first text. Each of 20 pairs started fresh processes in alternating order after warmup. On the iPhone 17 Pro simulator with iOS 27.0, the median time from process start to the first display target for a label fell from 511.5 to 491.3 ms. Level 3 won 16 pairs. The executable shrank by 72,160 bytes. On an M5 Ultra the same Core call retired 4.18 and 3.75 billion instructions respectively. The probe uses dynamic iOS links and omits the worker and full window layout. The Notes, Shop and Apple Tabs plans showed no consistent launch gain across the two hosts.
 
 ## Not proposed
 

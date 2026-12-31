@@ -108,6 +108,21 @@ pub(crate) fn validate_list(
         &estimate.value,
     ) {
         (Some(n), _) => n.is_finite() && n > 0.0,
+        (None, Expr::Str(value, _)) if estimate.name == "estimated-item-width" => {
+            if value
+                .strip_prefix("fit(")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|s| s.parse::<core::num::NonZeroU16>().ok())
+                .is_none()
+            {
+                return crate::err(
+                    "lower-list-height",
+                    r#"Use a positive number for `estimated-item-width` or write `estimated-item-width="fit(3)"` with a whole count from 1 to 65535"#,
+                    estimate.span,
+                );
+            }
+            true
+        }
         (None, Expr::Str(..) | Expr::Bool(..)) => false,
         _ => true,
     };

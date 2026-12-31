@@ -179,6 +179,7 @@ object AndroidHybridRegressionTest {
         testTurnedGroup()
         testFieldBackgroundAndAutofocus()
         testRunColourDropsTheParagraphLayout()
+        testTextsAreStrictUtf8()
         testDrawPaintsStayBounded()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testReadingRowAfterResize()

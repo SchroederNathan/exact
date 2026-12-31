@@ -92,6 +92,11 @@ pub(crate) fn android(plan: &Plan, binding: &BindingsRow, value: &Value) -> Opti
             return Some(Declaration::Paint(PaintOp::caret_color(Some(pair))));
         }
     }
+    if binding.is_style(StyleId::Transition)
+        && exact_core_plan::presentation::transition_text(value)? != "none"
+    {
+        return exact_core_plan::presentation::canvas_transition(value);
+    }
     let declaration = parse_in_column(plan, binding, value, Column::Web)?;
     // The canvas blurs a picture. It draws no shadow of what a picture covers.
     let shadow = binding.is_style(StyleId::Filter)

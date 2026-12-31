@@ -1,10 +1,10 @@
-// A Contract app loads converted uploads into a running world (LLP 1183.007 L6): the page, the game
-// and the converter are the ones that ship.
+// A Contract app loads uploads into a running world, converted before or by the page (LLP 1183.007 L6):
+// the page, the game and both converters are the ones that ship.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { decodePng } from '../../../tools/browser/png.mjs';
@@ -68,11 +68,18 @@ const APP = `component App:
     mounted = false
   action name(value: string):
     file = value
+  action chosen(files: Picked[]):
+    match first(files)
+      case some(picked):
+        send shown = loadModel("world", "stage", picked.path)
+      case none:
+        file = ""
   view:
     column:
       if mounted:
         canvas surface=world(allowFallback=true) width=240 height=240
 ${['red', 'blue', 'green', 'large', 'missing', 'slow'].map(name => `      button "${name}" press=load("/models/${name}.model") testId="${name}"\n`).join('')}      input value=file input=name testId="file" aria-label="File"
+      input type="file" accept=".glb" change=chosen testId="choose" aria-label="Model"
       button "Picked" press=load(file) testId="picked"
       button "Other" press=other testId="other"
       button "Elsewhere" press=elsewhere testId="elsewhere"
@@ -82,9 +89,13 @@ ${['red', 'blue', 'green', 'large', 'missing', 'slow'].map(name => `      button
       text match failure(shown) { case some(why) => why.message, case none => "" } testId="why"
       text match failure(aside) { case some(why) => why.message, case none => "" } testId="aside"
 `;
+const PICKER = `export const implementation = () => ({
+  pickFiles: files => files.map(file => ({ path: URL.createObjectURL(file), name: file.name, type: file.type, size: file.size })),
+});
+`;
 
 /** A `.glb` with one flat grid of `cells` by `cells`, two units wide, that faces the camera. */
-function grid(cells, { colour = [1, 1, 1, 1], picture } = {}) {
+function grid(cells, { colour = [1, 1, 1, 1], picture, moves } = {}) {
   const side = cells + 1, positions = [], normals = [], uvs = [], indices = [];
   for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
     positions.push(x / cells * 2 - 1, y / cells * 2 - 1, 0);
@@ -122,6 +133,11 @@ function grid(cells, { colour = [1, 1, 1, 1], picture } = {}) {
     json.textures = [{ source: 0 }];
     pbrMetallicRoughness.baseColorTexture = { index: 0 };
   }
+  if (moves) {
+    const input = accessors.push({ bufferView: floats([0, 1]), componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] }) - 1;
+    const output = accessors.push({ bufferView: floats([0, 0, 0, 1, 0, 0]), componentType: 5126, count: 2, type: 'VEC3' }) - 1;
+    json.animations = [{ name: moves, samplers: [{ input, output }], channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }] }];
+  }
   json.buffers = [{ byteLength: length }];
   const text = Buffer.from(JSON.stringify(json)), padded = Buffer.concat([text, Buffer.alloc(-text.length & 3, ' ')]);
   const words = (...values) => Buffer.from(new Uint32Array(values).buffer);
@@ -154,8 +170,10 @@ const convert = files => run(['cargo', 'run', '-q', '--manifest-path', 'game/Car
 function publish(name, manifest = {}) {
   const home = join(dir, 'app'), site = join(dir, name);
   writeFileSync(join(home, 'app.contract'), APP);
+  mkdirSync(join(home, 'modules/web'), { recursive: true });
+  writeFileSync(join(home, 'modules/web/index.mjs'), PICKER);
   writeFileSync(join(home, 'app.json'), JSON.stringify({
-    name: 'Previewer', app: { id: 'dev.exact.previewer', name: 'Previewer' }, web_worlds: { world: { dir: 'preview' } }, ...manifest,
+    name: 'Previewer', modules: ['app-sources'], app: { id: 'dev.exact.previewer', name: 'Previewer' }, web_worlds: { world: { dir: 'preview' } }, ...manifest,
   }));
   const built = Bun.spawnSync([webPublisher(process.env.EXACT_WEB_PUBLISHER), '--static-web', 'build', home, '--out', site, '--json'], { stdout: 'pipe', stderr: 'pipe' });
   writeFileSync(`${site}.json`, built.stdout);
@@ -183,8 +201,9 @@ afterAll(async () => {
 
 /** Opens a published app whose server also has the converted uploads. */
 async function opened({ site }, check) {
-  const publication = staticPublication(site), slow = [];
+  const publication = staticPublication(site), slow = [], requests = [];
   const server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url.split('/').at(-1)}`);
     const name = /^\/models\/(\w+\.model)$/.exec(request.url)?.[1];
     if (name === 'missing.model') return void response.writeHead(404).end();
     if (name === 'slow.model') {
@@ -208,6 +227,8 @@ async function opened({ site }, check) {
     await check({
       page,
       slow,
+      requests,
+      choose: (name, buffer) => page.getByTestId('choose').setInputFiles({ name, mimeType: 'model/gltf-binary', buffer }),
       press: id => page.getByTestId(id).click(),
       async answers(answer, why = '') {
         await page.waitForFunction(answer => document.querySelector('[data-testid=answer]').textContent === answer, answer);
@@ -304,6 +325,151 @@ test('a load that a later one overtakes says so in a browser that hides why its 
   });
 });
 
+const CONVERTER = ['GET convert.mjs', 'GET convert-worker.mjs', 'GET convert.wasm'];
+
+test('a chosen .glb shows without a server, and only then does the page fetch the converter', async () => {
+  await opened(app, async ({ requests, press, choose, answers, draws }) => {
+    await press('red');
+    await answers('shown');
+    expect(requests.filter(request => request.includes('convert'))).toEqual([]);
+    const before = requests.length;
+    // The page's limits make this picture smaller, to the side the game has a layer for.
+    await choose('green.glb', grid(1, { picture: png(2048, [0, 255, 0]) }));
+    await answers('shown');
+    await draws('green');
+    expect(requests.slice(before)).toEqual(CONVERTER);
+    await press('clear');
+    await answers('empty');
+    await draws('empty');
+  });
+});
+
+test('a file that is no model is refused in words, and the page goes on', async () => {
+  await opened(app, async ({ page, choose, press, answers, draws }) => {
+    const blue = grid(1, { colour: [0, 0, 1, 1] }), heard = {};
+    for (const [name, bytes] of Object.entries({
+      cut: blue.subarray(0, blue.length - 40), empty: Buffer.alloc(0), notes: Buffer.from('not a model'), large: grid(64), moving: grid(1, { moves: 'Spin' }),
+    })) {
+      await press('red');
+      await answers('shown');
+      await choose(`${name}.glb`, bytes);
+      await page.waitForFunction(() => document.querySelector('[data-testid=why]').textContent);
+      heard[name] = await page.getByTestId('why').textContent();
+      await draws('red');
+    }
+    const fix = '; fix: export glTF triangles with embedded geometry, then embed PNG, JPEG or KTX2 images or use relative PNG files';
+    expect(heard).toEqual({
+      cut: `GLB declared length differs from its bytes${fix}`,
+      empty: `GLB length outside 20 bytes to 128 MiB${fix}`,
+      notes: `GLB length outside 20 bytes to 128 MiB${fix}`,
+      large: 'the model needs 4225 vertices, and its place has 4096; fix: load a smaller model, or reserve more in `LateModels`',
+      moving: 'the model has joints, animations or morph targets, and its place draws still models; fix: load a still model, or reserve the place with `Solids::animated_models`',
+    });
+  });
+});
+
+test('a file that starts like a converted model keeps to the page limits', async () => {
+  // The first file of its page, so nothing has fetched the converter.
+  await opened(app, async ({ page, choose, answers }) => {
+    await choose('essay.glb', Buffer.from('Every model has its own story.'));
+    await answers('refused', 'expected binary glTF version 2; fix: export glTF triangles with embedded geometry, then embed PNG, JPEG or KTX2 images or use relative PNG files');
+  });
+  await opened(app, async ({ page, press, answers, draws }) => {
+    const big = join(dir, 'big.glb');
+    writeFileSync(big, 'E');
+    truncateSync(big, 64 * 1024 * 1024 + 1);
+    await page.getByTestId('choose').setInputFiles(big);
+    await answers('refused', 'the file has 67108865 bytes, and this page takes 67108864; fix: choose a smaller file, or raise `file_bytes` under `glb` in page.mjs');
+    await press('red');
+    await answers('shown');
+    await draws('red');
+  });
+});
+
+test('a conversion ends when it takes too long, or when a later request takes its place', async () => {
+  await opened(app, async ({ page, choose, press, answers, draws }) => {
+    const model = grid(1, { colour: [0, 0, 1, 1] });
+    let runs = 0;
+    await page.route('**/convert-worker.mjs', route => {
+      runs++;
+      return route.fulfill({ contentType: 'text/javascript', body: 'postMessage({ ready: true }); for (;;);' });
+    });
+    const converts = async count => { for (const end = Date.now() + 10_000; Date.now() < end && runs < count;) await Bun.sleep(20); };
+    await choose('blue.glb', model);
+    await converts(1);
+    await answers('loading');
+    const converting = () => page.workers().filter(worker => worker.url().endsWith('/convert-worker.mjs')).length;
+    expect(converting()).toBe(1);
+    await press('red');
+    await answers('shown');
+    await draws('red');
+    // The browser takes a moment to end a worker that never yields.
+    for (const end = Date.now() + 10_000; Date.now() < end && converting();) await Bun.sleep(20);
+    expect(converting()).toBe(0);
+    await choose('blue.glb', model);
+    await converts(2);
+    await answers('loading');
+    await press('clear');
+    await answers('empty');
+    for (const end = Date.now() + 10_000; Date.now() < end && converting();) await Bun.sleep(20);
+    expect(converting()).toBe(0);
+    await press('red');
+    await answers('shown');
+    await page.evaluate(() => {
+      const wait = window.setTimeout;
+      window.setTimeout = (run, ms, ...given) => wait(run, ms === 30_000 ? 200 : ms, ...given);
+    });
+    await choose('blue.glb', model);
+    await answers('refused', 'the model took more than 30 s to convert; fix: export a smaller model, or raise `seconds` under `glb` in page.mjs');
+    await page.unroute('**/convert-worker.mjs');
+    // The time that the converter takes to arrive does not count.
+    await page.route('**/convert-worker.mjs', route => route.fulfill({ contentType: 'text/javascript', body: "setTimeout(postMessage, 1000, { error: 'arrived late' });" }));
+    await choose('blue.glb', model);
+    await answers('refused', 'arrived late');
+    await page.unroute('**/convert-worker.mjs');
+    await page.route('**/convert.wasm', route => route.fulfill({ status: 404 }));
+    await choose('blue.glb', model);
+    await answers('refused', 'the model converter answered 404; fix: serve convert.wasm beside host.mjs');
+    await page.unroute('**/convert.wasm');
+    await draws('red');
+    await choose('blue.glb', model);
+    await answers('shown');
+    await draws('blue');
+  });
+});
+
+test('a conversion ends with the session of its canvas', async () => {
+  await opened(app, async ({ page, choose, press, answers }) => {
+    await page.route('**/convert-worker.mjs', route => route.fulfill({ contentType: 'text/javascript', body: 'postMessage({ ready: true }); for (;;);' }));
+    // Well before the 30 s that a conversion may take.
+    const converts = async count => {
+      const converting = () => page.workers().filter(worker => worker.url().endsWith('/convert-worker.mjs')).length;
+      for (const end = Date.now() + 10_000; Date.now() < end && converting() !== count;) await Bun.sleep(20);
+      expect(converting()).toBe(count);
+    };
+    await choose('blue.glb', grid(1));
+    await converts(1);
+    await press('leave');
+    await answers('refused', 'the canvas left the page');
+    await converts(0);
+  });
+});
+
+test('the build refuses a limit that no conversion has, and a game with no place for a model', () => {
+  for (const [name, set, glb, why] of [
+    ['fixtures/model-preview', "large_pictures: 'shrink'", 'triangle: 5', '`triangle` is no limit of a conversion; fix: name a field'],
+    ['web/fixture', '\n  keys:', '\n  glb: true, keys:', 'takes GLB files and reserves no place for a model; fix: add exact_game_web::export_models!(places);'],
+  ]) {
+    const home = join(dir, `refused-${basename(name)}`), fixture = join(root, 'game', name), page = readFileSync(join(fixture, 'page.mjs'), 'utf8');
+    expect(page).toContain(set);
+    cpSync(fixture, home, { recursive: true, filter: file => !['dist', 'target'].includes(basename(file)) });
+    writeFileSync(join(home, 'page.mjs'), page.replace(set, glb));
+    const built = Bun.spawnSync([process.execPath, 'game/web/build.mjs', '--game', home], { cwd: root, env: { ...process.env, GAME_WEB_DIST: join(home, 'dist') }, stdout: 'pipe', stderr: 'pipe' });
+    expect(built.exitCode).not.toBe(0);
+    expect(`${built.stdout}${built.stderr}`).toContain(why);
+  }
+}, 600_000);
+
 test('a lost device has its model again without the app', async () => {
   await opened(app, async ({ page, press, answers, draws }) => {
     await press('blue');
@@ -322,13 +488,16 @@ test('a lost device has its model again without the app', async () => {
 test('a picked file loads by its blob: URL under a content policy', async () => {
   const built = publish('strict', { host: { web: { csp: { 'connect-src': ['https://api.example.com'] } } } });
   expect(built.passed, built.text).toBe(true);
-  await opened(built, async ({ page, press, answers, draws }) => {
+  await opened(built, async ({ page, press, choose, answers, draws }) => {
     const bytes = readFileSync(join(dir, 'models/red.model')).toString('base64');
     const url = await page.evaluate(bytes => URL.createObjectURL(new Blob([Uint8Array.fromBase64?.(bytes) ?? Uint8Array.from(atob(bytes), c => c.charCodeAt(0))])), bytes);
     await page.getByTestId('file').fill(url);
     await press('picked');
     await answers('shown');
     await draws('red');
+    await choose('blue.glb', grid(1, { colour: [0, 0, 1, 1] }));
+    await answers('shown');
+    await draws('blue');
   });
 });
 
@@ -359,12 +528,42 @@ const ends = (page, name, ...args) => page.evaluate(async ([name, args]) => {
   return Promise.race([call.then(() => '', String), new Promise(done => setTimeout(done, 15_000, 'no answer'))]);
 }, [name, args]);
 
+test('a page that takes no .glb ships nothing of the converter', async () => {
+  const home = join(dir, 'converted-only'), fixture = join(root, 'game/fixtures/model-preview'), dist = join(home, 'dist');
+  cpSync(fixture, home, { recursive: true, filter: file => !['dist', 'target'].includes(basename(file)) });
+  const page = readFileSync(join(fixture, 'page.mjs'), 'utf8'), without = page.replace(/^  glb: .*\n/m, '');
+  expect(without).not.toBe(page);
+  writeFileSync(join(home, 'page.mjs'), without);
+  run([process.execPath, 'game/web/build.mjs', '--game', home], { GAME_WEB_DIST: dist });
+  const naming = folder => readdirSync(folder).filter(name => /^convert/.test(name) || (/\.(mjs|html)$/.test(name) && /convert\.mjs|EXASBND1|AbortController\(\)[^]*took this place/.test(readFileSync(join(folder, name), 'utf8'))));
+  expect(naming(join(dir, 'app/preview'))).toContain('convert.wasm');
+  expect(naming(join(dir, 'app/preview')).length).toBeGreaterThan(3);
+  expect(naming(dist)).toEqual([]);
+}, 600_000);
+
 test("a page's own script loads into a held world", async () => {
   const messages = JSON.parse(readFileSync(join(root, 'game/web/messages.json')));
   await held(async (page, model) => {
     const ran = await ownedCases({ page, model }, messages, 'models');
     const owned = Object.fromEntries(Object.entries(messages).filter(([, message]) => message['@capability'] === 'models'));
     assertMessagesRun(owned, { models: Object.keys(ran) });
+  });
+});
+
+test('requests for a place run in the order of their calls once a .glb was loaded', async () => {
+  await held(async (page, green) => {
+    const glb = [...grid(1)], overtaken = 'another load or an unload took this place before the model was on the device';
+    expect(await ends(page, 'loadModel', 'stage', glb)).toBe('');
+    const ran = await page.evaluate(async ([glb, model]) => {
+      const game = await window.game, end = call => call.then(() => '', why => why.message.replace(/^Error: /, ''));
+      const load = file => end(game.loadModel('stage', Uint8Array.from(file))), unload = () => end(game.unloadModel('stage'));
+      return [
+        await Promise.all([load(model), unload()]),
+        await Promise.all([load(glb), unload()]),
+        await Promise.all([load(glb), load(model)]),
+      ];
+    }, [glb, [...green]]);
+    expect(ran).toEqual(Array(3).fill([overtaken, '']));
   });
 });
 

@@ -121,6 +121,8 @@ every shader canvas.
 
 Standalone iOS and macOS apps without signed updates can draw up to four
 shader canvases. The build compiles the WGSL to Metal. The clock pauses when
-the app becomes inactive or the user turns on Reduce Motion.
+the app becomes inactive or the user turns on Reduce Motion. On iOS, the app
+can still use `copyText` and the other features of its window, but no compiled
+app code such as `app.c`.
 
 Linux and Windows apps refuse `@exact/shader` when you check the app.

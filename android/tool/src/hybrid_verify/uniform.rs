@@ -6,11 +6,14 @@ use contract::Manifest;
 
 pub(crate) const LIB: &str = "lib/arm64-v8a/libexact_uniform.so";
 pub(crate) const CLASS: &str = "UniformNative";
-pub(crate) const METHODS: [&str; 28] = [
-    "apply", "close", "drawings", "drop", "end", "face", "field", "fields", "font", "forget",
-    "gone", "lacks", "letGo", "letter", "missing", "open", "picture", "place", "prepare",
-    "refresh", "rest", "scroll", "shown", "still", "tile", "wanted", "whole", "window",
+pub(crate) const METHODS: [&str; 33] = [
+    "apply", "close", "colours", "controls", "course", "drawings", "drop", "edges", "end", "face",
+    "field", "fields", "font", "forget", "gone", "lacks", "letGo", "letter", "looks", "missing",
+    "open", "picture", "place", "prepare", "refresh", "rest", "scroll", "shown", "still", "tile",
+    "wanted", "whole", "window",
 ];
+
+pub(crate) const DECODER: (&str, &[&str]) = ("DecoderNative", &["decode", "open", "sampled"]);
 
 /// Whether app.json names the renderer.
 pub(crate) fn draws(manifest: &Manifest) -> bool {
@@ -32,7 +35,10 @@ pub(crate) fn check(
             "{LIB} disagrees with the renderer in app.json. Rebuild the APK.");
     }
     match library {
-        Some(library) => check_host_library(LIB, &[(CLASS, &METHODS)], library, tools),
+        Some(library) => {
+            let classes: [(&str, &[&str]); 2] = [DECODER, (CLASS, &METHODS)];
+            check_host_library(LIB, &classes, library, tools)
+        }
         None => Ok(()),
     }
 }

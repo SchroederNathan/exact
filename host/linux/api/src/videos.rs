@@ -5,13 +5,16 @@ use exact_plan::{BindingsRow, EventKind, NodesId, NodesRow};
 use exact_schema::NodeType;
 use std::{collections::BTreeSet, path::Path};
 
+pub mod rendition;
+
 /// Ends the protocol of a presenter that links the video player.
 pub const PART: &str = "+video";
 pub const REPAIR: &str =
     "This presenter was built without the video player. Install it again with the `videos` Cargo feature.";
 
-const WINDOW: &str = "This Linux window plays no video. An app plays none with live activities, signed updates, server regions or a game. Leave the video out of the Linux entry.";
+const WINDOW: &str = "This Linux window plays no video. An app plays none with a drawing of its own Rust or a game. Leave the video out of the Linux entry.";
 const SOURCE: &str = "Linux plays a video from the app's own files or from an https address. Give it a literal `src`, or a choice of literals, such as \"assets/clip.mp4\" or \"https://example.com/clip.m3u8\". A file of the app is an .mp4, .m4v, .mov or .webm.";
+const DATA: &str = "Linux plays an address from data only if it is on a server that the app reads with a `fetch` or a `source`, and this app reads none. Read the list that has the address with a `resource`, or give the video a literal `src`.";
 const START: &str = "Remove `-exact-video-start` from the video. On Linux it chooses the start of an https .m3u8 stream, which this `src` does not name.";
 /// What the admission calls a video that asks for the system's controls.
 pub const CONTROLS: &str = "value.prop.controls";
@@ -28,22 +31,61 @@ pub fn used(plan: &Plan) -> bool {
 
 /// The files that the videos of the app name, which the build puts beside the app.
 pub fn files(plan: &Plan) -> BTreeSet<String> {
-    let videos = plan.nodes.iter().filter(|n| node(plan, n));
-    let sources = videos.filter_map(|n| sources(plan, &n)).flatten();
-    sources.filter(|source| !read_url(source)).collect()
+    let named = Sources::read(plan).named;
+    named.into_iter().filter(|name| !read_url(name)).collect()
 }
 
-/// Whether a video comes from a web address.
+/// Whether a video can come from a web address.
 pub fn remote(plan: &Plan) -> bool {
-    let mut videos = plan.nodes.iter().filter(|n| node(plan, n));
-    videos.any(|n| sources(plan, &n).is_some_and(|all| all.iter().any(|s| read_url(s))))
+    let sources = Sources::read(plan);
+    !sources.origins.is_empty() || sources.named.iter().any(|name| read_url(name))
 }
 
-/// The files and addresses that a video can play, or none if it names anything else.
-fn sources(plan: &Plan, node: &NodesRow) -> Option<BTreeSet<String>> {
+/// Whether a command moves a video.
+#[cfg(any(feature = "activities", feature = "signed-live"))]
+pub(super) fn moves(name: &str, args: u64) -> bool {
+    (name, args) == ("fastSeek", 2)
+}
+
+/// What the videos of an app can play.
+#[derive(Default)]
+pub struct Sources {
+    /// The files and addresses in the plan.
+    named: BTreeSet<String>,
+    /// The servers that an address from data can be on.
+    origins: BTreeSet<String>,
+}
+
+impl Sources {
+    pub fn read(plan: &Plan) -> Self {
+        let mut all = Self::default();
+        for row in plan.nodes.iter().filter(|row| node(plan, row)) {
+            match sources(plan, &row) {
+                Ok(Some(named)) => all.named.extend(named),
+                Ok(None) if all.origins.is_empty() => all.origins = images::origins(plan),
+                _ => {}
+            }
+        }
+        all
+    }
+
+    pub fn permit(&self, source: &str) -> bool {
+        self.named.contains(source)
+            || read_url(source)
+                && images::origin(source).is_some_and(|origin| self.origins.contains(origin))
+    }
+}
+
+/// The files and addresses that a video can play, or `None` if data names them.
+fn sources(plan: &Plan, node: &NodesRow) -> Result<Option<BTreeSet<String>>, &'static str> {
     let mut bindings = node.bindings.iter().map(|id| plan.binding(id));
-    let source = bindings.find(|b| b.is_prop(PropId::Src))?;
-    let files = images::sources(plan, node, &source)?;
+    let source = bindings.find(|b| b.is_prop(PropId::Src)).ok_or(SOURCE)?;
+    let Some(files) = images::sources(plan, node, &source) else {
+        return match images::origins(plan).is_empty() {
+            true => Err(DATA),
+            false => Ok(None),
+        };
+    };
     let plays = |file: &String| {
         if read_url(file) {
             return true;
@@ -57,7 +99,10 @@ fn sources(plan: &Plan, node: &NodesRow) -> Option<BTreeSet<String>> {
             && matches!(kind.as_deref(), Some("mp4" | "m4v" | "mov" | "webm"))
     };
     // A picked file has no name before the app runs.
-    (!files.is_empty() && files.iter().all(plays)).then_some(files)
+    match !files.is_empty() && files.iter().all(plays) {
+        true => Ok(Some(files)),
+        false => Err(SOURCE),
+    }
 }
 
 pub(super) fn admit(app: &App, plan: &Plan) -> Result<(), Refusals> {
@@ -70,11 +115,11 @@ pub(super) fn admit(app: &App, plan: &Plan) -> Result<(), Refusals> {
 }
 
 /// Refuses each video whose file is not in the app's folder.
-pub(super) fn held(root: &Path, plan: &Plan) -> Result<(), Refusals> {
+pub fn held(root: &Path, plan: &Plan) -> Result<(), Refusals> {
     let mut refusals = Refusals::default();
     for (index, row) in plan.nodes.iter().enumerate() {
-        let named = node(plan, &row).then(|| sources(plan, &row)).flatten();
-        for file in named.unwrap_or_default() {
+        let named = node(plan, &row).then(|| sources(plan, &row).ok().flatten());
+        for file in named.flatten().unwrap_or_default() {
             if !read_url(&file) && !root.join(&file).is_file() {
                 let why = format!(
                     "The app has no file `{file}`. Add the file to the app or correct its path."
@@ -97,10 +142,11 @@ fn check(plan: &Plan, window: Result<(), &str>) -> Result<(), Refusals> {
         let id = NodesId(index as u32);
         if node(plan, &row) {
             let plays = window.and_then(|()| {
-                let sources = sources(plan, &row).ok_or(SOURCE)?;
+                let sources = sources(plan, &row)?;
                 let mut bindings = row.bindings.iter().map(|id| plan.binding(id));
                 let best = bindings.any(|b| b.is_prop(PropId::VideoStart));
-                match best && !sources.iter().any(|source| stream(source)) {
+                let streams = sources.is_none_or(|all| all.iter().any(|source| stream(source)));
+                match best && !streams {
                     true => Err(START),
                     false => Ok(()),
                 }
@@ -124,7 +170,7 @@ fn check(plan: &Plan, window: Result<(), &str>) -> Result<(), Refusals> {
 }
 
 /// Whether `source` is the address of an HLS playlist.
-fn stream(source: &str) -> bool {
+pub fn stream(source: &str) -> bool {
     let path = source.split('?').next().unwrap_or_default();
     read_url(source) && path.to_ascii_lowercase().ends_with(".m3u8")
 }
@@ -145,6 +191,8 @@ pub(super) fn takes(plan: &Plan, row: &NodesRow, binding: &BindingsRow) -> bool 
         Playsinline,
         VideoStart,
         Controls,
+        Poster,
+        PlaybackRate,
     ];
     node(plan, row) && read.iter().any(|&prop| binding.is_prop(prop))
 }
@@ -153,8 +201,16 @@ fn window(app: &App) -> bool {
     use super::Payload;
     let own = match &app.payload {
         None | Some(Payload::Device(_)) => true,
+        #[cfg(feature = "drawing-activities")]
+        Some(Payload::ActivityQueries(_, receipt)) if receipt.drawing.is_some() => false,
         #[cfg(feature = "facts")]
         Some(Payload::Facts(_)) => true,
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(_)) => true,
+        #[cfg(feature = "activities")]
+        Some(Payload::Activities(_)) => true,
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(..)) => true,
         #[cfg(feature = "script")]
         Some(Payload::Script(_) | Payload::Documents(..) | Payload::DeviceScript(..)) => true,
         #[cfg(feature = "queries")]
@@ -166,5 +222,5 @@ fn window(app: &App) -> bool {
         #[allow(unreachable_patterns, reason = "a build can link none of the others")]
         Some(_) => false,
     };
-    own && app.world.is_none() && app.regions.is_none()
+    own && app.world.is_none()
 }

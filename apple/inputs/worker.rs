@@ -381,7 +381,7 @@ impl WorkerCore {
                 Some(WorkerSignal::Buttons(snapshot)) => snapshot.install(&mut self.loaded.engine),
                 #[cfg(exact_wall_clock)]
                 Some(WorkerSignal::WallClock) => match self.loaded.engine.refresh_wall_clock() {
-                    Ok(()) => Verdict::Accepted,
+                    Ok(_) => Verdict::Accepted,
                     Err(_) => Verdict::CommitRefused,
                 },
                 #[cfg(any(exact_page, test))]

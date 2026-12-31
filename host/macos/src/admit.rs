@@ -82,22 +82,24 @@ pub(crate) fn collection_product(
     compiled: &contract::CompiledCollection,
 ) -> Result<Option<account_origin::Account>, String> {
     let dir = compiled.map.compiled_app_root();
-    if let Some((lang, _)) = exact_apple_tool::build::app_code::detect_for(
+    let langs = exact_apple_tool::build::app_code::detect_all_for(
         dir,
         exact_apple_tool::build::app_code::Host::Macos,
-    )? {
-        return Err(format!(
-            "Use {} in a standalone app without collections.",
-            lang.file_name()
-        ));
-    }
+    )?;
     let collection = &compiled.plan;
     let plan = collection.plan();
+    reject_if!(exact_core_plan::native_tables::root_before_unload(plan) != Ok(false)
+        || exact_core_plan::calls_command(plan, "cancelClose") =>
+        "Remove beforeunload and cancelClose() from the macOS collection. They require one standalone window.");
     let Some(account) = account_origin::select(dir, collection)? else {
-        reject_if!(exact_core_plan::native_tables::plan_uses_window_links(plan)
+        let name = &collection.declaration().name;
+        let windows = exact_core_plan::native_tables::plan_uses_window_links(plan)
             || exact_core_link::plan_uses_open_window(plan)
-            || !plan.route_windows.is_empty() =>
-            r#"A local macOS collection supports one window. Remove `target="_blank"`, named window targets and `openWindow`. Use a link in the current window."#);
+            || !plan.route_windows.is_empty();
+        reject_if!(windows && collection.declaration().authority == exact_plan::collection::SERVED =>
+            "A source serves the macOS collection `{name}` in one window. Remove window targets and openWindow or use a local origin collection.");
+        reject_if!(exact_core_plan::native_tables::plan_uses_named_windows(plan) =>
+            r#"The local macOS collection `{name}` supports unnamed windows. Use target="_blank" or openWindow without a name."#);
         return exact_origin_start::check_installation_directory(collection, &compiled.directory)
             .map(|_| None)
             .map_err(|failure| format!("On macOS, {}", failure.message()));
@@ -117,11 +119,15 @@ pub(crate) fn collection_product(
     reject_if!(selected.multi_window && selected.window_name =>
         "The windows of the macOS account collection `{name}` have no name to read. Remove `exactPage().name`.");
     let actor = !manifest.data_actor().is_empty();
-    reject_if!(actor && selected.multi_window =>
-        "An account dataActor requires a single window. Remove dataActor or the links and actions that open other windows.");
-    reject_if!(!actor && (dir.join("app.ts").exists() || selected.archive_plan.ibex_carrier) =>
-        "Declare dataActor in app.json for a single-window macOS account development build or remove app.ts and its calls.");
-    reject_if!(dir.join("delivery.json").exists()
+    let has_non_code_source = if !langs.is_empty() {
+        let own = exact_apple_tool::build::app_code::sources(dir)?;
+        exact_core_plan::app_source_names(plan).any(|source| !own.iter().any(|name| name == source))
+    } else {
+        selected.archive_plan.ibex_carrier
+    };
+    reject_if!(!actor && (dir.join("app.ts").exists() || has_non_code_source) =>
+        "Declare dataActor in app.json for a macOS account build or remove app.ts and its calls.");
+    reject_if!(contract::delivery_file(dir).exists()
         || config.store
         || draws_with_gpu(&manifest, plan) =>
         "Remove delivery.json, worlds, surfaces, shader canvases and host.macos.store from the macOS account collection `{name}`.");
@@ -142,18 +148,44 @@ pub(crate) fn collection_product(
     }
     reject_if!(selected.hrefs =>
         "In the macOS account collection `{name}`, use an internal link with target=\"_blank\" and no press handler, or a button with openWindow.");
-    reject_if!(selected.native_events
-        || selected.non_scroll_commands(plan)
-        || selected.custom_fonts
-        // `selected.nav_chrome` is also true for header buttons alone, which this app can show.
-        || selection::navigation_chrome(plan)
-        || selected.webview
-        || selected.video
-        || selected.audio
-        || selected.menus
-        || selected.needs_window_geometry(plan)
-        || selected.reads_window_preferences() =>
-        "The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands other than scrolling, navigation bars, embedded pages, audio, video, menus and viewport reads other than size, orientation and Liquid Glass availability.");
+    for (used, feature) in [
+        (
+            selected.non_scroll_commands(plan),
+            "host commands other than scrolling",
+        ),
+        (selected.custom_fonts, "custom fonts"),
+        (selection::navigation_controls(plan), "navigation bars"),
+        (selected.webview, "embedded pages"),
+        (selected.video, "video"),
+        (selected.audio, "audio"),
+        (selected.menus, "menus and keyboard shortcuts"),
+        (
+            selected.reads_window_geometry(plan) || selected.reads_window_preferences(),
+            "viewport reads other than size, orientation and Liquid Glass availability",
+        ),
+    ] {
+        reject_if!(used => "Remove {feature} from the macOS account collection `{name}`.");
+    }
+    if selected.native_events {
+        use exact_schema::ControlKind::*;
+        for node in plan.nodes.iter() {
+            match selection::control_kind(plan, &node) {
+                None
+                | Some(Button | Progress | ProgressBar | Switch | Checkbox | Select | Range) => {}
+                Some(kind) => {
+                    return Err(format!(
+                        "Remove the {kind:?} control from the macOS account collection `{name}`."
+                    ))
+                }
+            }
+        }
+        if let Some(event) = selected.unsupported_account_event() {
+            let feature = event.replace('_', " ");
+            return Err(format!(
+                "Remove {feature} from the macOS account collection `{name}`."
+            ));
+        }
+    }
     exact_core_link::admit_ios_account(plan)?;
     Ok(Some(account))
 }
@@ -190,59 +222,6 @@ fn audio_level_refusal(plan: &Plan, is_origin: bool) -> Option<MacosAdmissionRef
         )),
         _ => None,
     }
-}
-
-// A computed id can resolve only at presentation. It admits a literal that names no other
-// element, because the file input could have that id.
-fn file_picker_targets(plan: &Plan) -> bool {
-    use exact_apple_tool::admit::{inactive_site, last_prop};
-    use exact_core_plan::BindingKey;
-    use exact_plan::{NodesId, Opcode, StrId};
-    let files: BTreeSet<_> = exact_core_plan::file_inputs(plan).map(|id| id.0).collect();
-    let (mut ids, mut others, mut computed) = (BTreeSet::new(), BTreeSet::new(), false);
-    for (i, node) in plan.nodes.iter().enumerate() {
-        let id = NodesId(i as u32);
-        let Some(binding) = last_prop(plan, &node, exact_schema::PropId::Id) else {
-            continue;
-        };
-        if inactive_site(plan, id) {
-            continue;
-        }
-        match (files.contains(&id.0), binding.direct_text(plan)) {
-            (true, Some(name)) => _ = ids.insert(name),
-            (true, None) => computed = true,
-            (false, Some(name)) => _ = others.insert(name),
-            (false, None) => {}
-        }
-    }
-    if ids.is_empty() && !computed {
-        return false;
-    }
-    let mut supported = true;
-    plan.each_code(&mut |code| {
-        let mut joins = BTreeSet::new();
-        let mut literal = None;
-        for ins in exact_plan::bytecode::instructions(&plan.code_at(code)) {
-            let ins = ins.expect("validated instruction");
-            if matches!(
-                ins.op,
-                Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone
-            ) {
-                joins.insert(ins.args[0] as usize);
-            }
-            if ins.op == Opcode::Command
-                && !joins.contains(&ins.pc)
-                && plan.str(StrId(ins.args[0] as u32)) == "showPicker"
-                && literal.is_some_and(|name: &str| {
-                    !ids.contains(name) && (!computed || others.contains(name))
-                })
-            {
-                supported = false;
-            }
-            literal = (ins.op == Opcode::Str).then(|| plan.str(StrId(ins.args[0] as u32)));
-        }
-    });
-    supported
 }
 
 pub(super) fn plan_refusals(
@@ -345,23 +324,34 @@ pub(super) fn plan_refusals(
                 r.sites.insert(AdmissionSite::Node(id));
             }
         };
-        if node.bindings.iter().any(|b| {
-            plan.binding(b)
-                .is_style(exact_schema::StyleId::ContentTransition)
-        }) && (node.node_type != NodeType::Text as u8
-            || !leaf(id)
-            || !exact_apple_stamp::classify::numeric_label(&mounts, &node)
-            || exact_core_plan::selectable_text::<{ u32::MAX }>(
-                plan,
-                id,
-                exact_core_plan::AdmissionHost::AppKit,
-            ))
-        {
-            refuse(
-                "style.content_transition".into(),
-                "AppKit rolls digits on a single text element.".into(),
-                exact_apple_stamp::classify::NUMERIC_HINT,
-            );
+        let active_style = |style| {
+            node.bindings.iter().any(|id| {
+                let binding = plan.binding(id);
+                binding.is_style(style) && binding.direct_text(plan) != Some("none")
+            })
+        };
+        if active_style(exact_schema::StyleId::ContentTransition) {
+            if active_style(exact_schema::StyleId::TextShadow) {
+                refuse(
+                    "style.content_transition".into(),
+                    "AppKit cannot cast a text shadow from rolling digits.".into(),
+                    "Remove `-exact-content-transition` to keep the shadow or remove `text-shadow` to roll the digits.",
+                );
+            } else if node.node_type != NodeType::Text as u8
+                || !leaf(id)
+                || !exact_apple_stamp::classify::numeric_label(&mounts, &node)
+                || exact_core_plan::selectable_text::<{ u32::MAX }>(
+                    plan,
+                    id,
+                    exact_core_plan::AdmissionHost::AppKit,
+                )
+            {
+                refuse(
+                    "style.content_transition".into(),
+                    "AppKit rolls digits on a single text element.".into(),
+                    exact_apple_stamp::classify::NUMERIC_HINT,
+                );
+            }
         }
         if is_origin
             && exact_core_plan::literal_text(plan, &node, PropId::NativeViewModuleName).is_some_and(
@@ -551,13 +541,37 @@ pub(super) fn plan_refusals(
             });
         }
     }
-    if exact_core_plan::uses_show_picker(plan) && (is_origin || !file_picker_targets(plan)) {
+    if exact_core_plan::uses_show_picker(plan)
+        && (is_origin
+            || !exact_core_plan::picker_targets(plan, exact_core_plan::file_input, inactive_site))
+    {
         out.push(keyed(
             "command.showPicker",
             "On macOS, use showPicker with the id of a file input in a standalone app. For other controls, show the control itself.",
         ));
     }
+    if exact_core_plan::opens_find(plan) {
+        if is_origin {
+            out.push(keyed(
+                "command.openFind",
+                "Build a standalone Mac app for `openFind`, or use ⌘F in the focused editor.",
+            ));
+        } else if !crate::reader::selected(plan)
+            && !exact_core_plan::native_tables::editor_find(plan)
+        {
+            out.push(keyed(
+                "command.openFind",
+                "Give the requested id to an `iframe` or a `textarea -exact-find=true`, or remove `openFind`.",
+            ));
+        }
+    }
     if is_origin {
+        if exact_apple_stamp::classify::unlinked_inspector_width(plan).is_some() {
+            out.push(keyed(
+                "table.route_inspector_widths",
+                "Build a standalone Mac app for inspector widths or omit `width`, `minPane` and `maxPane` on the inspector.",
+            ));
+        }
         for (used, key) in [
             (
                 exact_core_plan::calls_command(plan, "canOpenURL"),
@@ -569,6 +583,12 @@ pub(super) fn plan_refusals(
                 out.push(keyed(key, format_refusal_guidance(key).1.unwrap()));
             }
         }
+    }
+    if is_origin && exact_core_plan::host_facts::reads_visible_visits(plan) {
+        out.push(keyed(
+            "resource.exactSurface",
+            "To measure panes with `exact.navigation`, build a standalone Mac app without a collection.",
+        ));
     }
     if is_origin && exact_core_plan::confirms_leave(plan) {
         out.push(keyed(
@@ -630,6 +650,12 @@ pub(super) fn plan_refusals(
         ));
     }
     if is_origin {
+        if exact_core_plan::native_tables::video_cuts(plan) {
+            out.push(keyed(
+                "video.-exact-video-cuts",
+                "Remove `-exact-video-cuts` or build a standalone Mac app.",
+            ));
+        }
         if exact_core_plan::native_tables::video_start(plan) {
             out.push(keyed(
                 "video.-exact-video-start",
@@ -657,15 +683,10 @@ pub(super) fn plan_refusals(
     out.extend(picture.map(|(key, message)| keyed(key, message)));
     let manifest = crate::build::mapped_manifest(app_dir, map);
     let gpu = manifest.as_ref().map(|m| draws_with_gpu(m, plan));
-    if (is_origin
-        || manifest
-            .as_ref()
-            .is_ok_and(|m| MacosAppConfig::uses_uniform(&m.json)))
-        && exact_apple_stamp::classify::unlinked_template(plan).is_some()
-    {
+    if is_origin && exact_apple_stamp::classify::unlinked_template(plan).is_some() {
         out.push(keyed(
             "node.template",
-            "For a share `template`, build a standalone Mac app with the default AppKit renderer. Remove `renderer` from app.json and build without a collection.",
+            "For a share `template`, build a standalone Mac app without a collection.",
         ));
     }
     if exact_core_plan::show_file_required(plan) {
@@ -926,6 +947,25 @@ fn macos_checker<'a>(
                 r#"With host.macos.window.trafficLights set to false, add app-region="drag" to a box in every window view so the window can move."#.into(),
             ));
         }
+        let guarded =
+            exact_core_plan::native_tables::root_before_unload(plan).map_err(|reason| {
+                vec![keyed(
+                    "handlers.event.beforeunload",
+                    format!("macOS {reason}. Put beforeunload on the outer column, row or box."),
+                )]
+            })?;
+        if guarded
+            && (is_origin
+                || account
+                || config.workspace.is_some()
+                || select_for_plan(plan, config, release).multi_window
+                || exact_core_link::plan_restarts_session(plan))
+        {
+            return Err(vec![keyed("handlers.event.beforeunload", "macOS needs one standalone window for beforeunload. Remove the handler from a workspace, collection, account or app that opens windows or restarts its session.")]);
+        }
+        if !guarded && exact_core_plan::calls_command(plan, "cancelClose") {
+            return Err(vec![keyed("command.cancelClose", "macOS needs beforeunload on a permanent root view to use cancelClose(). Add the listener or remove cancelClose().")]);
+        }
         config.workspace_columns(plan).map_err(|r| vec![r])?;
         config
             .admit_document(plan, !is_origin)
@@ -1006,6 +1046,11 @@ pub fn refusal_guidance<'a>(
     key: &str,
     sites: impl IntoIterator<Item = &'a AdmissionSite>,
 ) -> Option<String> {
+    if matches!(key, "value.style.text_shadow" | "value.style.shadow_clip") {
+        return Some(
+            "Apply `text-shadow` to a standalone text label with visible overflow.".into(),
+        );
+    }
     if key == "value.style.animation_timeline" {
         return Some("On macOS, use `view()` or `view(x)` to follow the element. For insets, name a `view-timeline`. To follow a scroller or horizontal swipe, use the name from `scroll-timeline` or `-exact-drag-timeline`.".into());
     }

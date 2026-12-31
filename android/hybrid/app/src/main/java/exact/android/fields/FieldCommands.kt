@@ -73,6 +73,7 @@ internal fun ByteBuffer.commandsField(row: Int) = getInt(row + 4) in 3 until REV
 internal inline fun ByteBuffer.applyFieldCommands(
     reveal: (ByteBuffer, Boolean) -> Unit, select: (id: Int, anchor: Int, edge: Int) -> Unit, field: (id: Int, blur: Boolean) -> Unit,
     format: (id: Int, words: String) -> Unit,
+    replace: (Int, String, Int, Int, Int) -> Unit,
 ) {
     val end = limit()
     var start = position()
@@ -83,7 +84,12 @@ internal inline fun ByteBuffer.applyFieldCommands(
         if (commandsField(start)) {
             val kind = getInt(start + 4)
             if (MARKDOWN_FIELD && kind == 7) {
-                format(getInt(start), formatWords(start))
+                format(getInt(start), toolbarText(start))
+                start += 24
+                continue
+            }
+            if (FIELD_TOOLBAR && kind in 8..11) {
+                replace(getInt(start), toolbarText(start), getInt(start + 16), getInt(start + 20), kind - 8)
                 start += 24
                 continue
             }

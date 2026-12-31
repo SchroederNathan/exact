@@ -133,7 +133,7 @@ impl Configuration {
         let hover_look = resident || exact_core_plan::hover_looks(plan);
         let hover = hover_look || crate::selection::listens(plan, Hover);
         let image_load = super::images::plan_uses_image_load(plan);
-        let press_detail = resident || plan.reads_mouse_record();
+        let press_detail = resident || plan.needs_press_detail();
         let box_transforms = resident || exact_core_link::plan_uses_box_lists(plan);
         let access_focus = crate::selection::accessibility_focus(plan);
         let pointer_events = resident || exact_core_plan::pointer_events(plan);
@@ -238,8 +238,6 @@ impl Configuration {
                 ..
             }
         );
-        // The resident session sets its clock itself.
-        config.wall_clock &= matches!(host, Host::Standalone { .. });
         config
     }
 
@@ -319,7 +317,7 @@ pub(super) fn prepare(
     configuration.widget_values = widget_values;
     configuration.live_queries = queries.is_some();
     if let Host::Standalone { ibex_carrier, .. } = host {
-        configuration.delivery_check = app.join("delivery.json").is_file();
+        configuration.delivery_check = contract::delivery_file(app).is_file();
         configuration.update_script = ibex_carrier && configuration.delivery_check;
     }
     let shim = Shim::write(app, out, host, selected.has_undrawn, queries)?;

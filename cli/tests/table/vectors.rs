@@ -357,6 +357,31 @@ fn a_refused_svg_transition_is_named_once_with_its_element() {
     }
 }
 
+#[test]
+fn a_turned_svg_is_refused_with_the_box_that_turns_it() {
+    let turn = r#"transform=(open ? "rotate(180deg)" : "rotate(0deg)")"#;
+    let app = |around: &str, svg: &str| {
+        format!("component App:\n  state open = false\n  view:\n    box {around}:\n      svg viewBox=\"0 0 24 24\" width=24 height=24 {svg}:\n        path d=\"M4 8l8 8 8-8\" fill=\"none\" stroke=\"#000\"\n")
+    };
+    for host in ["ios", "macos", "android"] {
+        let check = |source: String| {
+            run(
+                &format!("exact check {host}"),
+                &[("app.contract", source.as_bytes())],
+            )
+            .0
+        };
+        let refused = check(app("", turn));
+        let refusal = finding(&refused, "value.style.transform").unwrap();
+        assert!(
+            refusal.message.contains("on a `box` around it"),
+            "{refusal:?}"
+        );
+        let passed = check(app(turn, ""));
+        assert!(passed.findings.is_empty(), "{host}: {:?}", passed.findings);
+    }
+}
+
 /// The refusal names the author's value, points at the shapes and gives a drawing that passes.
 #[test]
 fn a_changing_child_of_an_svg_is_refused_with_a_drawing_that_the_host_accepts() {

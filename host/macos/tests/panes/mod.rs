@@ -1,12 +1,18 @@
 use super::*;
 
 fn exercise(app: impl AsRef<Path>, name: &str, checks: &str) -> tempfile::TempDir {
-    exercise_window(
+    let home = build_pane_window(app, name, checks);
+    run_window(&home, name, []);
+    home
+}
+
+fn build_pane_window(app: impl AsRef<Path>, name: &str, checks: &str) -> tempfile::TempDir {
+    build_window_fixture(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join(app),
         &workspace_root().join(format!("target/macos-{}", name.to_lowercase())),
         name,
         &[include_str!("PaneChecks.swift"), checks].concat(),
-        true,
+        WindowMode::Visible,
     )
 }
 
@@ -126,11 +132,18 @@ fn default_toolbar() {
 #[test]
 #[ignore = "compares a split route with a system sidebar in two Mac windows"]
 fn sidebar_window() {
-    exercise(
+    let home = build_pane_window(
         "tests/panes/sidebar",
         "Study",
         include_str!("Sidebar.swift"),
     );
+    for size in ["1", "2", "3"] {
+        let mut args = vec!["-NSTableViewDefaultSizeMode", size];
+        if size == "2" {
+            args.extend(["-AppleAccentColor", "4"]);
+        }
+        run_window(&home, "Study", args);
+    }
 }
 
 #[test]

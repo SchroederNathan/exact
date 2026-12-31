@@ -1,0 +1,147 @@
+// Typed Blood 0.0.28 suite program for `concurrent` (LLP 1279 D2, D6).
+namespace app
+
+pub const EXACT_SOURCES: str = "fastCall, slowCall, fanOut, startBg, bgState"
+
+const TAG_SLOW: u64 = 1
+const TAG_FAN: u64 = 2
+const TAG_BG: u64 = 3
+const TAG_FAN_DROP: u64 = 4
+
+pub struct FanState {
+    pub total: u32
+    pub done: u32
+    pub failed: bool
+    pub bodies: Vec<str>
+}
+
+pub struct App {
+    pub bg: str
+    pub fans: Vec<FanState>
+}
+
+pub fn app_init() -> App {
+    App { bg: "", fans: [] }
+}
+
+pub fn fastCall(mut app: App, call: exact.Call, n: f64) needs { exact.Host } {
+    let whole: i64 = n.to_i64()
+    exact_types.answer_fastCall(call, "fast:${whole}")
+}
+
+pub fn slowCall(mut app: App, call: exact.Call, kind: str) needs { exact.Host } {
+    if kind == "bad" {
+        exact.fail(call, "E_REFUSED", "bad call")
+        return
+    }
+    exact.http_send(exact.http_get("https://api.example.test/slow"), call, TAG_SLOW, 0)
+}
+
+pub fn fanOut(mut app: App, call: exact.Call, count: f64) needs { exact.Host } {
+    let total: u32 = if count > 0.0 { count.to_u32() } else { 0 }
+    if total == 0 {
+        exact_types.answer_fanOut(call, "0")
+        return
+    }
+    let bodies: Vec<str> = []
+    let i: u32 = 0
+    while i < total {
+        bodies.push("")
+        i = i + 1
+    }
+    let fan_idx: u64 = app.fans.len()
+    app.fans.push(FanState { total: total, done: 0, failed: false, bodies: move bodies })
+    exact.on_drop(call, TAG_FAN_DROP, fan_idx)
+    let j: u32 = 0
+    while j < total {
+        let group: u32 = if j < 17 { 0 } else if j < 34 { 1 } else { 2 }
+        let url = "https://api.example.test/fan/${group}/${j}"
+        let ctx = (fan_idx << 32) | j.to_u64()
+        exact.http_send(exact.http_get(url), call, TAG_FAN, ctx)
+        j = j + 1
+    }
+}
+
+pub fn startBg(mut app: App, call: exact.Call) needs { exact.Host } {
+    let req = exact.http_json_bytes(exact.http_post("https://api.example.test/bg"), "\"audit\"")
+    exact.http_spawn(req, call, TAG_BG, 0)
+    exact_types.answer_startBg(call, "started")
+}
+
+pub fn bgState(mut app: App, call: exact.Call, n: f64) needs { exact.Host } {
+    let _ = n
+    if app.bg.len() > 0 {
+        exact_types.answer_bgState(call, app.bg.clone())
+    } else {
+        exact_types.answer_bgState(call, "idle")
+    }
+}
+
+pub fn on_http(mut app: App, call: exact.Call, tag: u64, ctx: u64, reply: exact.HttpReply) needs { exact.Host } {
+    if tag == TAG_SLOW {
+        if !reply.ok {
+            exact.fail(call, "E_HTTP", exact.reply_error(reply))
+            return
+        }
+        exact_types.answer_slowCall(call, exact.reply_body(reply))
+        return
+    }
+    if tag == TAG_BG {
+        if reply.ok {
+            app.bg = exact.reply_body(reply)
+        }
+        return
+    }
+    if tag == TAG_FAN {
+        let fan_idx: u64 = ctx >> 32
+        let slot: u64 = ctx & 0xffffffff
+        if fan_idx >= app.fans.len() { return }
+        if app.fans[fan_idx].failed { return }
+        if !reply.ok {
+            app.fans[fan_idx].failed = true
+            app.fans[fan_idx].bodies = []
+            exact.fail(call, "E_HTTP", exact.reply_error(reply))
+            return
+        }
+        if slot < app.fans[fan_idx].bodies.len() {
+            app.fans[fan_idx].bodies[slot] = exact.reply_body(reply)
+        }
+        app.fans[fan_idx].done = app.fans[fan_idx].done + 1
+        if app.fans[fan_idx].done < app.fans[fan_idx].total { return }
+        let total = app.fans[fan_idx].total
+        let out = if total < 35 {
+            "${total}"
+        } else {
+            let a = app.fans[fan_idx].bodies[0].clone()
+            let b = app.fans[fan_idx].bodies[17].clone()
+            let c = app.fans[fan_idx].bodies[34].clone()
+            let all_ok = true
+            let k: u64 = 0
+            while k < 17 {
+                if app.fans[fan_idx].bodies[k] != a { all_ok = false }
+                k = k + 1
+            }
+            while k < 34 {
+                if app.fans[fan_idx].bodies[k] != b { all_ok = false }
+                k = k + 1
+            }
+            let total64 = total.to_u64()
+            while k < total64 {
+                if app.fans[fan_idx].bodies[k] != c { all_ok = false }
+                k = k + 1
+            }
+            if !all_ok { "mismatch" } else { "${total}:${a}:${b}:${c}" }
+        }
+        app.fans[fan_idx].bodies = []
+        exact_types.answer_fanOut(call, out)
+    }
+}
+
+pub fn on_drop(mut app: App, tag: u64, ctx: u64) needs { exact.Host } {
+    if tag == TAG_FAN_DROP {
+        if ctx < app.fans.len() {
+            app.fans[ctx].failed = true
+            app.fans[ctx].bodies = []
+        }
+    }
+}

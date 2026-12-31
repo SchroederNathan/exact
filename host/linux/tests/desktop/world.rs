@@ -153,8 +153,64 @@ fn a_game_cannot_silently_drop_keys_on_the_hud() {
             "  view:",
             "  state key = \"\"\n  action hear(k: string):\n    key = k\n  view:",
         )
-        .replacen("row position", "row keydown=hear position", 1);
-    let plan = contract::compile(&keys).unwrap();
+        .replacen("row position", "row KEY=hear position", 1);
+    for event in ["keydown", "keyup", "keycapture"] {
+        let plan = contract::compile(&keys.replace("KEY", event)).unwrap();
+        let why = describe(&root, &plan, false).unwrap_err();
+        assert!(why.contains(&format!("`{event}`")), "{why}");
+    }
+}
+
+fn asking(send: &str) -> (std::path::PathBuf, Plan) {
+    asking_then(send, "")
+}
+
+/// ChronoBounce with a button that runs `send` and shows its answer. `clause` belongs to
+/// the mutation.
+fn asking_then(send: &str, clause: &str) -> (std::path::PathBuf, Plan) {
+    let (root, _) = app("chronobounce");
+    let page = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let ask =
+        format!("  mutation answer as shape string\n{clause}  action ask:\n    {send}\n  view:\n");
+    let row = "      row position=\"absolute\" bottom=12";
+    assert!(page.contains(row));
+    let button = r#"      button press=ask testId="ask":
+        text (failed(answer) ? "failed" : answer ?? "waiting") testId="answer"
+"#;
+    let page = page.replacen("  view:\n", &ask, 1);
+    let page = page.replacen(row, &format!("{button}{row}"), 1);
+    (root, contract::compile(&page).unwrap())
+}
+
+#[test]
+fn a_game_that_asks_for_a_motion_sensor_hears_that_there_is_none() {
+    let (root, plan) = asking(r#"send answer = requestPermission("accelerometer", "world")"#);
+    let game = describe(&root, &plan, false).unwrap();
+    let (_, plan) = decode(&encode(&game, &plan).unwrap()).unwrap();
+    let mut host: exact_linux::Host =
+        exact_linux::Host::boot_product(plan, "/", (), (), (540, 840), desktop_links()).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.text("answer").as_deref(), Some("waiting"));
+    host.press(host.find("ask").unwrap()).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.text("answer").as_deref(), Some("unavailable"));
+}
+
+#[test]
+fn a_game_cannot_send_another_mutation() {
+    let (root, plan) = asking(r#"send answer = exactSurface("world")"#);
     let why = describe(&root, &plan, false).unwrap_err();
-    assert!(why.contains("`keydown`"), "{why}");
+    assert!(why.contains("can send only requestPermission"), "{why}");
+}
+
+#[test]
+fn a_game_cannot_be_sent_the_answer_about_the_sensor() {
+    let ask = r#"send answer = requestPermission("accelerometer", "world")
+  action told(answered: string):
+    postMessage(PAYLOAD, "world")"#;
+    for (payload, admitted) in [("answered", false), ("\"fire\"", true)] {
+        let (root, plan) = asking_then(&ask.replace("PAYLOAD", payload), "    then told\n");
+        let told = describe(&root, &plan, false);
+        assert_eq!(told.is_ok(), admitted, "{payload}: {:?}", told.err());
+    }
 }

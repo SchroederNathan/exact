@@ -40,6 +40,8 @@ pub enum PlaceRefused {
         needs: u32,
         holds: u32,
     },
+    /// The model has joints, animations or morph targets, and the place draws still models.
+    Moving,
     /// The catalogue or a record is refused, by its reader's code and remedy.
     Record {
         code: &'static str,

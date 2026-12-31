@@ -391,3 +391,12 @@ fn checkpoint_buf(body_len: usize) -> Vec<u8> {
     bytes.push(b'[');
     bytes
 }
+
+pub(crate) fn write_boot(root: &Path, boot: &BootRecord) -> Result<()> {
+    let mut bytes = serde_json::to_vec(boot)?;
+    if bytes.len() > BOOT_BYTES {
+        return Err(Error::LaunchRecord);
+    }
+    bytes.resize(BOOT_BYTES, b' ');
+    write_bytes(&root.join("record.json"), &bytes)
+}

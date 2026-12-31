@@ -1,0 +1,9 @@
+{
+  "app": {
+    "id": "dev.exact.suite.background",
+    "name": "Background"
+  },
+  "grants": [
+    "background.sync"
+  ]
+}

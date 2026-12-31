@@ -26,8 +26,6 @@ use exact_scene::{
     Kind, Metrics, TextStyle,
 };
 use exact_schema::Language;
-#[cfg(feature = "forms")]
-use exact_windows_editor::Top;
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -302,6 +300,8 @@ type Shape = (Style, i32, i32, bool, u32, bool, Language);
 struct Laid {
     text: Box<str>,
     shape: Shape,
+    #[cfg(feature = "field-decorations")]
+    decorations: Option<Box<[exact_windows_editor::Decoration]>>,
     layout: IDWriteTextLayout,
     frame: u64,
 }
@@ -353,9 +353,8 @@ pub struct Labels {
     pub(super) uniform: Option<crate::uniform::Uniform>,
     /// The CPU draws this frame, so the walk can record throughout.
     pub(super) records: bool,
-    /// Where the text of each scrolled field starts.
     #[cfg(feature = "forms")]
-    pub(super) tops: HashMap<u32, Top>,
+    pub(super) fields: HashMap<u32, crate::forms::FieldPaint>,
     _apartment: Apartment,
 }
 
@@ -382,7 +381,7 @@ impl Labels {
                 uniform: None,
                 records: false,
                 #[cfg(feature = "forms")]
-                tops: HashMap::new(),
+                fields: HashMap::new(),
                 _apartment: apartment,
             })
         }
@@ -420,6 +419,7 @@ impl Labels {
     /// `nested` holds the runs of a joined paragraph or a title.
     fn prepare(
         &mut self,
+        _opacity: u32,
         view: &View<'_>,
         frame: &mut Frame,
         label: Label<'_>,
@@ -427,7 +427,18 @@ impl Labels {
         batch: &mut Option<&mut Vec<Quad>>,
     ) -> Result<Option<Ink>> {
         let clip = self.grid.clip(label.clip).within(frame.bounds());
-        let blank = label.text.is_empty() || (label.runs.is_empty() && label.ink & 255 == 0);
+        #[cfg(feature = "field-decorations")]
+        let decorated = self.fields.get(&label.id).is_some_and(|paint| {
+            #[cfg(feature = "field-markdown")]
+            if paint.markdown.is_some() {
+                return true;
+            }
+            paint.runs.as_ref().is_some_and(|runs| !runs.is_empty())
+        });
+        #[cfg(not(feature = "field-decorations"))]
+        let decorated = false;
+        let blank =
+            label.text.is_empty() || (!decorated && label.runs.is_empty() && label.ink & 255 == 0);
         // Tab needs the line positions even when a scrollport hides the paragraph.
         let hidden = clip.rect.is_empty();
         if blank || hidden && !label.runs.iter().any(|run| run.tracks_hits()) {
@@ -451,13 +462,23 @@ impl Labels {
         let height = lead
             .and_then(|p| p.line_height)
             .filter(|&h| h > 0. || body && h < 0.);
+        #[cfg(all(feature = "forms", feature = "field-markdown"))]
+        let height = if label.field(view) && meta.is_some_and(|m| m.markup_markdown) {
+            crate::forms::line_height(height, face.size, true)
+        } else {
+            height
+        };
         // Only a field of several lines keeps its spaces and still wraps.
         #[cfg(feature = "forms")]
         let (label, scrolled) = match label.field(view) && label.white_space == WhiteSpace::PreWrap
         {
             true => {
                 let pitch = height.unwrap_or(face.size);
-                let top = self.tops.get(&label.id).copied().unwrap_or_default();
+                let top = self
+                    .fields
+                    .get(&label.id)
+                    .map(|p| p.top)
+                    .unwrap_or_default();
                 let (text, part) = scrolled::part(label.text, top, label.rect.h as f32 / pitch);
                 (Label { text, ..label }, Some(part))
             }
@@ -505,10 +526,26 @@ impl Labels {
         // The same layout may still be in a displayed text layer. Set its
         // alignments only on a miss. Every paint recomputes origin and clip.
         let plain = nested.as_ref().is_none_or(Runs::plain);
-        // Typing changes a long text at every key, so each such field keeps one layout.
-        let place = match several {
-            true => label.id.into(),
-            false => hash(label.text, &key),
+        #[cfg(feature = "field-decorations")]
+        let decorations = self.fields.get_mut(&label.id).and_then(|paint| {
+            let start = scrolled.as_ref().map_or(0, |part| part.start);
+            #[cfg(feature = "field-markdown")]
+            paint.prepare_markdown(start, label.text);
+            let runs = paint.runs.as_deref()?;
+            let disabled = snapshot
+                .item(id)
+                .is_some_and(|item| item.node.flags & flag::DISABLED != 0);
+            crate::forms::decorations::visible(runs, start, label.text, _opacity, disabled)
+        });
+        // Keep a separate slot for each decorated input, even for equal strings.
+        #[cfg(feature = "field-decorations")]
+        let per_field = several || decorations.is_some();
+        #[cfg(not(feature = "field-decorations"))]
+        let per_field = several;
+        let place = if per_field {
+            label.id.into()
+        } else {
+            hash(label.text, &key)
         };
         let now = self.frame;
         let cached = self
@@ -517,7 +554,18 @@ impl Labels {
             .filter(|laid| plain && laid.shape == key && laid.text.as_ref() == label.text);
         #[cfg(exact_markdown_labels)]
         let cached = cached.filter(|_| wire.is_none());
+        #[cfg(feature = "field-decorations")]
+        let cached = cached.filter(|laid| {
+            crate::forms::decorations::reusable(
+                laid.decorations.as_deref().unwrap_or_default(),
+                decorations.as_deref().unwrap_or_default(),
+            )
+        });
         let mut inks = Vec::new();
+        #[cfg(feature = "field-decorations")]
+        for run in decorations.iter().flatten().filter(|r| r.rgba as u8 != 0) {
+            inks.push((run.text_range(), run.rgba));
+        }
         let (layout, lasting) = if let Some(laid) = cached {
             laid.frame = now;
             (laid.layout.clone(), true)
@@ -566,10 +614,18 @@ impl Labels {
             inks.extend(runs.spans.iter().filter_map(|s| Some((s.range, s.ink?))));
             #[cfg(exact_markdown_labels)]
             let cacheable = cacheable && wire.is_none();
+            #[cfg(feature = "field-decorations")]
+            for run in decorations.iter().flatten() {
+                run.apply_style(&self.measure.factory, &layout)?;
+            }
+            // Drawing effects hold brushes owned by a single render target.
+            let cacheable = cacheable && inks.is_empty();
             if cacheable {
                 let laid = Laid {
                     text: label.text.into(),
                     shape: key,
+                    #[cfg(feature = "field-decorations")]
+                    decorations: decorations.clone(),
                     layout: layout.clone(),
                     frame: now,
                 };
@@ -598,6 +654,25 @@ impl Labels {
         #[cfg(not(feature = "forms"))]
         let above = 0.;
         let rect = self.grid.rect(rect);
+        #[cfg(feature = "field-decorations")]
+        if let Some(runs) = &decorations {
+            let mut hits = vec![DWRITE_HIT_TEST_METRICS::default(); 4];
+            for run in runs {
+                let Some(style) = &run.source else { continue };
+                if style.background as u8 == 0 {
+                    continue;
+                }
+                for hit in boxes(&layout, run.text_range(), &mut hits)? {
+                    let area = Rect::snap(
+                        rect.x as f32 + hit.left * sx,
+                        rect.y as f32 + hit.top * sy - above,
+                        hit.width * sx,
+                        hit.height * sy,
+                    );
+                    fill_inline::<true>(frame, batch, self, area, clip, style.background);
+                }
+            }
+        }
         if let Some(runs) = &nested {
             fragments(&layout, label, runs, |hit, run| {
                 if run.tracks_hits() {
@@ -628,7 +703,27 @@ impl Labels {
             return Ok(None);
         }
         unsafe {
-            let edges = layout.GetOverhangMetrics()?;
+            let mut edges = layout.GetOverhangMetrics()?;
+            // DirectWrite excludes decorations from glyph ink. Include the text
+            // bounds before scaling so the raster margin stays in device pixels.
+            let decorated =
+                face.decoration != 0 || label.runs.iter().any(|run| run.decoration != 0);
+            #[cfg(feature = "field-decorations")]
+            let decorated = decorated
+                || decorations
+                    .iter()
+                    .flatten()
+                    .any(|run| run.needs_text_bounds());
+            if decorated {
+                let mut text = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut text)?;
+                edges.top = edges.top.max(-text.top);
+                edges.left = edges.left.max(-text.left);
+                edges.bottom = edges.bottom.max(text.top + text.height - text.layoutHeight);
+                edges.right = edges
+                    .right
+                    .max(text.left + text.widthIncludingTrailingWhitespace - text.layoutWidth);
+            }
             let edge = |v: f32| -(v.ceil() as i32) - 2;
             let ink = rect.inset([
                 edge(edges.top * sy + above),
@@ -713,7 +808,19 @@ impl Labels {
         nested: Option<Runs>,
         batch: &mut Option<&mut Vec<Quad>>,
     ) -> Result<()> {
-        let Some(mut ink) = self.prepare(view, frame, label, nested, batch)? else {
+        self.draw_with_opacity(255, view, frame, label, nested, batch)
+    }
+
+    fn draw_with_opacity(
+        &mut self,
+        opacity: u32,
+        view: &View<'_>,
+        frame: &mut Frame,
+        label: Label<'_>,
+        nested: Option<Runs>,
+        batch: &mut Option<&mut Vec<Quad>>,
+    ) -> Result<()> {
+        let Some(mut ink) = self.prepare(opacity, view, frame, label, nested, batch)? else {
             return Ok(());
         };
         let plain = self.records || (ink.clip.round.is_none() && ink.opacity == 255);
@@ -743,24 +850,32 @@ fn fragments(
         .of(label)
         .filter(|(run, _)| !run.backgrounds.is_empty() || run.tracks_hits());
     for (run, Span { range, .. }) in marked {
-        let mut count = 0;
-        let query = |out: &mut [DWRITE_HIT_TEST_METRICS], n: &mut u32| unsafe {
-            layout.HitTestTextRange(range.startPosition, range.length, 0., 0., Some(out), n)
-        };
-        if let Err(e) = query(&mut hits, &mut count) {
-            if e.code() != HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) {
-                return Err(e);
-            }
-            hits.resize(count as usize, Default::default());
-            query(&mut hits, &mut count)?;
-        }
-        for hit in &hits[..count as usize] {
-            if !hit.isTrimmed.as_bool() {
-                visit(hit, run);
-            }
+        for hit in boxes(layout, *range, &mut hits)? {
+            visit(hit, run);
         }
     }
     Ok(())
+}
+
+fn boxes<'a>(
+    layout: &IDWriteTextLayout,
+    range: DWRITE_TEXT_RANGE,
+    hits: &'a mut Vec<DWRITE_HIT_TEST_METRICS>,
+) -> Result<impl Iterator<Item = &'a DWRITE_HIT_TEST_METRICS>> {
+    let mut count = 0;
+    let query = |out: &mut [DWRITE_HIT_TEST_METRICS], n: &mut u32| unsafe {
+        layout.HitTestTextRange(range.startPosition, range.length, 0., 0., Some(out), n)
+    };
+    if let Err(e) = query(hits, &mut count) {
+        if e.code() != HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) {
+            return Err(e);
+        }
+        hits.resize(count as usize, Default::default());
+        query(hits, &mut count)?;
+    }
+    Ok(hits[..count as usize]
+        .iter()
+        .filter(|hit| !hit.isTrimmed.as_bool()))
 }
 
 pub(super) struct Ink {
@@ -1009,9 +1124,14 @@ fn heading(view: &View<'_>, id: u32, text: &str) -> (Runs, Style) {
 impl Native for Labels {
     #[cfg(feature = "dialog-blur")]
     fn blur_backdrop(&mut self, frame: &mut Frame, radius: f32) {
-        if !self.composes() {
-            crate::backdrop::blur(frame, radius, self.grid, self.blur);
+        #[cfg(all(windows, feature = "uniform"))]
+        if let Some(uniform) = &mut self.uniform {
+            if self.blur {
+                uniform.blur(frame, radius * self.grid.scale().1);
+            }
+            return;
         }
+        crate::backdrop::blur(frame, radius, self.grid, self.blur);
     }
 
     #[cfg(feature = "titlebar")]
@@ -1044,15 +1164,48 @@ impl Native for Labels {
     }
 
     #[cfg(all(windows, feature = "uniform"))]
-    fn delegate_scoped(&mut self, id: u32, kind: Kind, _: Rect, palette: Palette) -> bool {
+    fn delegate_scoped(&mut self, _: u32, kind: Kind, _: Rect, palette: Palette) -> bool {
         let uniform = self.uniform.as_mut();
-        uniform.is_some_and(|uniform| uniform.draws(id, kind, palette))
+        uniform.is_some_and(|uniform| uniform.draws(kind, palette))
     }
 
     #[cfg(all(windows, feature = "uniform"))]
     fn lift(&mut self, frame: &mut Frame, boxes: &[(u32, (f32, f32))]) {
         if let Some(uniform) = &mut self.uniform {
             uniform.lift(frame, boxes);
+        }
+    }
+
+    #[cfg(all(windows, feature = "uniform"))]
+    fn shows(&mut self, id: u32, kind: Kind, seen: Rect, hides: bool) -> bool {
+        let uniform = self.uniform.as_mut();
+        uniform.is_some_and(|uniform| uniform.shows(id, kind, seen, hides))
+    }
+
+    #[cfg(all(windows, feature = "uniform"))]
+    fn shows_posed(&mut self, id: u32, seen: Rect, paints: bool) -> bool {
+        let uniform = self.uniform.as_mut();
+        uniform.is_some_and(|uniform| uniform.shows_posed(id, seen, paints))
+    }
+
+    #[cfg(all(windows, feature = "uniform"))]
+    fn turn(&mut self, frame: &mut Frame) {
+        if let Some(uniform) = &mut self.uniform {
+            uniform.turn(frame);
+        }
+    }
+
+    #[cfg(all(windows, feature = "uniform"))]
+    fn sticks(&mut self, id: u32, from: f32, to: f32) {
+        if let Some(uniform) = &mut self.uniform {
+            uniform.sticks(id, from, to);
+        }
+    }
+
+    #[cfg(all(windows, feature = "uniform"))]
+    fn leaves(&mut self, left: Option<&display::host::motion::exits::Leaving>) {
+        if let Some(uniform) = &mut self.uniform {
+            uniform.leaves(left);
         }
     }
 
@@ -1089,6 +1242,21 @@ impl Native for Labels {
         }
         let nested = (!label.runs.is_empty()).then(|| Runs::joined(view, label));
         if let Err(e) = self.draw(view, frame, label, nested, batch) {
+            self.measure.failure.set(Some(e.code()));
+        }
+        true
+    }
+
+    #[cfg(feature = "field-decorations")]
+    fn field_label(
+        &mut self,
+        view: &View<'_>,
+        frame: &mut Frame,
+        label: Label<'_>,
+        opacity: u32,
+        batch: &mut Option<&mut Vec<Quad>>,
+    ) -> bool {
+        if let Err(e) = self.draw_with_opacity(opacity, view, frame, label, None, batch) {
             self.measure.failure.set(Some(e.code()));
         }
         true

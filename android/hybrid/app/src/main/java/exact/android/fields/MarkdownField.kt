@@ -1,11 +1,8 @@
 package exact.android
 
-import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.os.Handler
-import android.os.Looper
 import android.text.Editable
 import android.text.InputFilter
 import android.text.NoCopySpan
@@ -15,7 +12,6 @@ import android.text.style.MetricAffectingSpan
 import android.text.style.ReplacementSpan
 import android.util.Log
 import android.view.inputmethod.BaseInputConnection
-import java.nio.ByteBuffer
 
 internal const val MARKDOWN_FIELD = true
 
@@ -46,94 +42,15 @@ internal open class MarkdownEngine {
         MarkdownNative.format(source, start, end, words)
 }
 
-internal open class MarkdownHost : DisclosureHost() {
+internal open class MarkdownHost : ToolbarHost() {
     var markdown = MarkdownEngine()
-
-    /** A `format` that waits for the keyboard's batch of edits to end, and the field commands after it. */
-    val waiting = ArrayDeque<() -> Unit>()
-
-    /** Whether the first of [waiting] still waits for a batch. */
-    var isPaused = false
 }
 
-// Android remembers a single cursor per edit. Keep both ends of a toolbar selection
-// and restore them only when the platform actually reverses that replacement.
-internal data class FormatStep(
-    val start: Int, val length: Int, val removed: String, val inserted: String,
-    val before: Pair<Int, Int>, val after: Pair<Int, Int>,
-)
-
-internal open class MarkdownEditText(context: Context) : ExactFieldHost.ExactEditText(context) {
-    private var history: ArrayDeque<FormatStep>? = null
-    private var applied = 0
-
-    fun resetMarkdownHistory() {
-        history = null
-        applied = 0
-    }
-
-    // Only a toolbar replacement or a matching Undo or Redo can carry history across an edit.
-    override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
-        resetMarkdownHistory()
-        super.onTextChanged(text, start, before, count)
-    }
-
-    fun replaceMarkdown(step: FormatStep) {
-        val steps = history ?: ArrayDeque<FormatStep>()
-        while (steps.size > applied) steps.removeLast()
-        text!!.replace(step.start, step.start + step.removed.length, step.inserted)
-        steps.addLast(step)
-        // Match the platform editor's history limit.
-        if (steps.size > 100) steps.removeFirst()
-        history = steps
-        applied = steps.size
-    }
-
-    override fun onTextContextMenuItem(id: Int): Boolean {
-        val steps = history ?: return super.onTextContextMenuItem(id)
-        val index = applied
-        val undo = id == android.R.id.undo
-        val step = when (id) {
-            android.R.id.undo -> steps.getOrNull(index - 1)
-            android.R.id.redo -> steps.getOrNull(index)
-            else -> null
-        } ?: return super.onTextContextMenuItem(id)
-        val old = if (undo) step.inserted else step.removed
-        val new = if (undo) step.removed else step.inserted
-        val size = step.length - step.removed.length
-        fun matches(part: String) = length() == size + part.length &&
-            text!!.regionMatches(step.start, part, 0, part.length)
-        val field = binding
-        if (field == null || !field.showsMarkdown || !matches(old)) return super.onTextContextMenuItem(id)
-        // Undo deletes the replacement before inserting the original. Report only the finished edit.
-        val suppressed = field.suppressWatch
-        field.suppressWatch = true
-        try {
-            val handled = super.onTextContextMenuItem(id)
-            if (handled && matches(new)) {
-                history = steps
-                applied = if (undo) index - 1 else index + 1
-                val (anchor, edge) = if (undo) step.before else step.after
-                restoreSelection(anchor, edge)
-            }
-            return handled
-        } finally {
-            field.suppressWatch = suppressed
-            if (FIELD_COMPOSITION) field.sampleComposition()
-            if (field.changeOnlyMode) field.changeDraftDirty = text.toString() != field.changeDraftOriginal
-            onCompositionChanged?.invoke()
-        }
-    }
-}
-
-internal open class MarkdownBinding {
+internal open class MarkdownBinding : ToolbarBinding() {
     /** The editor's buffer and the source that its spans were made for. */
     var styledText: Editable? = null
     var styledSource: Any? = null
     var revealedLines: IntRange? = null
-
-    /** Runs once when the keyboard's batch of edits ends or the field goes away. */
-    var afterBatch: (() -> Unit)? = null
 }
 
 internal data class MarkdownRow(val start: Int, val end: Int, val look: Int) {
@@ -292,51 +209,6 @@ internal fun ExactFieldHost.syncMarkdown(binding: ExactFieldHost.FieldBinding) {
     binding.styledSource = key.takeIf { composing == null }
 }
 
-/** Read past the texts of the `format` rows, which stand after the last row in the same order. */
-internal fun ByteBuffer.skipFormats(rows: ByteBuffer) {
-    var text = rows.limit()
-    for (row in 0 until rows.limit() step 24) {
-        if (rows.getInt(row + 4) != 7) continue
-        check(rows.getInt(row + 8) == text && rows.getInt(row + 12) in 1..rows.capacity() - text) { "invalid EXRV text" }
-        text += rows.getInt(row + 12)
-    }
-    position(position() + text - rows.limit())
-}
-
-/** The command of a `format` row and its argument, with a line feed between them. */
-internal fun ByteBuffer.formatWords(row: Int): String {
-    val words = ByteArray(getInt(row + 12))
-    val all = duplicate()
-    all.limit(all.capacity())
-    all.position(getInt(row + 8))
-    all.get(words)
-    return String(words, Charsets.UTF_8)
-}
-
-/** Run a command for the element [id], after a `format` that still waits for the keyboard. */
-internal fun ExactFieldHost?.inOrder(id: Int, command: () -> Unit) {
-    if (this == null || waiting.isEmpty()) command() else waiting += whileLive(id, command)
-}
-
-/** [command], unless the element [id] goes away or is replaced before it runs. */
-private fun ExactFieldHost.whileLive(id: Int, command: () -> Unit): () -> Unit {
-    val generation = scene.nodes[id]?.generation
-    return { if (scene.nodes[id]?.generation == generation) command() }
-}
-
-internal fun ExactFieldHost.FieldBinding.batchEnded() {
-    val run = afterBatch ?: return
-    afterBatch = null
-    run()
-}
-
-internal fun ExactFieldHost.dropCommands() = waiting.clear()
-
-private fun ExactFieldHost.runWaiting() {
-    isPaused = false
-    while (!isPaused && waiting.isNotEmpty()) waiting.removeFirst()()
-}
-
 /** Edit the Markdown source around the selection in one step of Undo, as a toolbar does. */
 internal fun ExactFieldHost.formatField(id: Int, words: String) {
     val why = format(id, words) ?: return
@@ -350,13 +222,7 @@ private fun ExactFieldHost.format(id: Int, words: String): String? {
         node.isDisabled || node.isReadonlyField
     ) return "No Markdown field with this id is open for editing."
     val edit = binding.view
-    if (edit.inImeBatchEdit) {
-        isPaused = true
-        waiting.addFirst(whileLive(id) { formatField(id, words) })
-        // A batch can end inside a change of focus, where a command must not move the focus again.
-        binding.afterBatch = { Handler(Looper.getMainLooper()).post { runWaiting() } }
-        return null
-    }
+    if (waitForBatch(binding) { formatField(id, words) }) return null
     // A block moves only in the editor that already has the focus.
     if (!edit.isFocused && !words.startsWith("moveBlock")) applyFieldCommand(id, blur = false)
     if (!edit.isFocused) return "The field does not have the focus."
@@ -372,7 +238,7 @@ private fun ExactFieldHost.format(id: Int, words: String): String? {
     if (text.length - (end - start) + value.length > limit) return "The result is longer than the field's `maxlength`."
     // One replacement outside a batch is one step for the platform's Undo.
     val after = if (from > to) last to first else first to last
-    edit.replaceMarkdown(FormatStep(start, text.length, text.substring(start, end), value, Pair(from, to), after))
+    edit.replaceFromToolbar(ToolbarStep(start, text.length, text.substring(start, end), value, Pair(from, to), after))
     edit.restoreSelection(after.first, after.second)
     if (said.isNotEmpty()) edit.announceForAccessibility(said)
     return null

@@ -1,7 +1,7 @@
-//! The system's fonts, for what the renderer's own do not have (LLP 1172.023.007 D4). DirectWrite chooses
-//! them and gives their files, and the renderer's shaper reads those as it does its own. A safety comment
-//! names what a block relies on: interface pointers are the `windows` crate's reference-counted wrappers,
-//! so an object lives while a Rust value holds it.
+//! The app's own fonts and the system's, for what the renderer's own do not have (LLP 1172.023.007 D4).
+//! DirectWrite chooses them and gives their files, and the renderer's shaper reads those as it does its own.
+//! A safety comment names what a block relies on: interface pointers are the `windows` crate's
+//! reference-counted wrappers, so an object lives while a Rust value holds it.
 #![allow(unsafe_code)]
 use exact_layout::{
     FeatureSetId, FontId, FontMetrics, FontStyle, Glyph, Lang, Segmentation, ShapeRequest,
@@ -20,7 +20,7 @@ use skrifa::{
     outline::{DrawSettings, OutlinePen},
     raw::{TableProvider, types::BoundingBox},
 };
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use windows::{
     Win32::Graphics::DirectWrite::*,
     core::{BOOL, HSTRING, Interface, PCWSTR, Result, implement},
@@ -38,34 +38,59 @@ thread_local! {
     static FONTS: Rc<RefCell<Fonts>> = Rc::new(RefCell::new(Fonts::new()));
 }
 
-/// Shapes in the renderer's fonts, and in the system's what those do not have.
-pub fn shaper() -> BundledShaper {
-    BundledShaper::with_platform(FONTS.with(Clone::clone))
+/// What a list of `font-family` asks for: its number in the app's plan, the weight, whether it is italic, and
+/// the size.
+pub type Asked = (u16, u16, bool, f32);
+/// The font of a part of a text, which is given in bytes. None if no font of the list has it.
+pub type Part = (Range<usize>, Option<IDWriteFont>);
+
+/// The fonts that an app brings.
+pub trait Packed {
+    /// The first font of a list, which gives a line its height.
+    fn lead(&self, asked: Asked) -> Result<IDWriteFont>;
+    fn parts(&self, asked: Asked, text: &str) -> Result<Vec<Part>>;
 }
 
-/// Draws a letter of one of the system's fonts.
+/// Shapes in the renderer's fonts, and in the app's and the system's what those do not have. An app's fonts
+/// are those of the last call.
+pub fn shaper(packed: Option<Arc<dyn Packed>>) -> BundledShaper {
+    FONTS.with(|fonts| {
+        let mut all = fonts.borrow_mut();
+        (all.packed, all.found) = (packed, HashMap::new());
+        BundledShaper::with_platform(fonts.clone())
+    })
+}
+
+/// Draws a letter of one of the app's or the system's fonts.
 pub fn letter(key: LetterKey) -> Option<Drawn> {
     FONTS.with(|fonts| fonts.borrow().draw(key))
 }
 
-/// The name of a font's file, which font in it, and what the system does to the letters.
-type Key = (Vec<u8>, u32, i32, Vec<(u32, u32)>);
+/// What reads a font's file, the file's name there, which font in it, what the system does to the letters, and
+/// its axes.
+type Key = (usize, Vec<u8>, u32, i32, Vec<(u32, u32)>);
 
-/// A font of the system, whose file stays mapped until the program ends.
+/// A font whose file stays mapped until the program ends.
 struct Face {
     font: FontRef<'static>,
     data: ShaperData,
     axes: Vec<(Tag, f32)>,
     units: f32,
     leans: bool,
+    /// The file has no bold, and the letters are drawn heavier.
+    widens: bool,
 }
 
 struct Fonts {
     /// None where the system has no DirectWrite of its own, which no Windows since 8.1 lacks.
     system: Option<(IDWriteFontCollection, IDWriteFontFallback)>,
     faces: Vec<Face>,
-    numbers: HashMap<Key, Option<u32>>,
+    /// The number of each font whose file can be read, with the file, which keeps its reader's address.
+    numbers: HashMap<Key, (IDWriteFontFile, Option<u32>)>,
     languages: Vec<String>,
+    packed: Option<Arc<dyn Packed>>,
+    /// The number of each font that `packed` gave, by its address, which it keeps.
+    found: HashMap<usize, (IDWriteFont, Option<u32>)>,
 }
 
 /// The family, weight and slant that a style asks for.
@@ -107,6 +132,8 @@ impl Fonts {
             faces: vec![],
             numbers: HashMap::new(),
             languages: vec![],
+            packed: None,
+            found: HashMap::new(),
         }
     }
 
@@ -115,32 +142,59 @@ impl Fonts {
         // SAFETY: Calls on live objects.
         let face = unsafe { font.CreateFontFace() }.ok()?;
         let (key, file) = described(&face).ok()?;
-        if let Some(known) = self.numbers.get(&key) {
+        if let Some((_, known)) = self.numbers.get(&key) {
             return *known;
         }
+        let (.., index, simulated, axes) = &key;
         let read = || {
             let data = mapped(&file).ok()?;
-            let font = FontRef::from_index(data, key.1).ok()?;
+            let font = FontRef::from_index(data, *index).ok()?;
             let units = font.head().ok()?.units_per_em();
             Some(Face {
                 data: ShaperData::new(&font),
                 font,
-                axes: (key.3.iter())
+                axes: (axes.iter())
                     .map(|&(tag, value)| (Tag::from_u32(tag), f32::from_bits(value)))
                     .collect(),
                 units: units.into(),
-                leans: key.2 & DWRITE_FONT_SIMULATIONS_OBLIQUE.0 != 0,
+                leans: simulated & DWRITE_FONT_SIMULATIONS_OBLIQUE.0 != 0,
+                widens: simulated & DWRITE_FONT_SIMULATIONS_BOLD.0 != 0,
             })
         };
         let number = read().map(|face| {
             self.faces.push(face);
             self.faces.len() as u32 - 1
         });
-        self.numbers.insert(key, number);
+        self.numbers.insert(key, (file, number));
         number
     }
 
+    /// The number of a font that the app brings.
+    fn given(&mut self, font: IDWriteFont) -> Option<u32> {
+        let at = font.as_raw() as usize;
+        if let Some((_, known)) = self.found.get(&at) {
+            return *known;
+        }
+        let number = self.number(&font);
+        // Each size of a font with optical sizes is a font.
+        if self.found.len() == 1024 {
+            self.found.clear();
+        }
+        self.found.insert(at, (font, number));
+        number
+    }
+
+    /// The app's fonts, if the style asks for some.
+    fn packed(&self, style: &FontStyle) -> Option<(Arc<dyn Packed>, Asked)> {
+        let (stack, italic) = style.font.custom_stack_spec()?;
+        let packed = self.packed.clone()?;
+        Some((packed, (stack, style.weight, italic, style.size)))
+    }
+
     fn named(&mut self, style: &FontStyle) -> Option<u32> {
+        if let Some((packed, asked)) = self.packed(style) {
+            return packed.lead(asked).ok().and_then(|font| self.given(font));
+        }
         let (family, weight, italic) = asked(style);
         let (fonts, _) = self.system.as_ref()?;
         let find = || -> Result<Option<IDWriteFont>> {
@@ -321,20 +375,43 @@ impl Face {
         self.font.axes().location(self.axes.iter().copied())
     }
 
+    /// The outline of a letter, or nothing for a space.
     fn form(&self, glyph: GlyphId, size: f32) -> Option<Vec<Seg>> {
         let mut form = Form {
             out: vec![],
             at: [0.; 2],
             lean: if self.leans { LEAN.tan() } else { 0. },
         };
-        // A space has no outline.
         if let Some(outline) = self.font.outline_glyphs().get(glyph) {
             let place = self.place();
             let settings = DrawSettings::unhinted(Size::new(size), &place);
             outline.draw(settings, &mut form).ok()?;
         }
+        if self.widens {
+            return Some(widened(&form.out, size));
+        }
         Some(form.out)
     }
+}
+
+/// A letter that is as much heavier on each side as Chrome draws one whose font has no bold. The parts of it in
+/// eight directions, drawn together, cover that.
+fn widened(form: &[Seg], size: f32) -> Vec<Seg> {
+    let part = ((size - 9.) / 27.).clamp(0., 1.);
+    let by = size * (1. / 24. + (1. / 32. - 1. / 24.) * part) / 2.;
+    let parts = (0..8).flat_map(|turn| {
+        let (down, right) = (turn as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let [x, y] = [right * by, down * by];
+        form.iter().map(move |part| match *part {
+            Seg::Move(ax, ay) => Seg::Move(ax + x, ay + y),
+            Seg::Line(ax, ay) => Seg::Line(ax + x, ay + y),
+            Seg::Cubic(ax, ay, bx, by, cx, cy) => {
+                Seg::Cubic(ax + x, ay + y, bx + x, by + y, cx + x, cy + y)
+            }
+            Seg::Close => Seg::Close,
+        })
+    });
+    parts.collect()
 }
 
 /// What tells a font from others, and its file.
@@ -349,6 +426,7 @@ fn described(face: &IDWriteFontFace) -> Result<(Key, IDWriteFontFile)> {
         let (mut name, mut length) = (std::ptr::null_mut(), 0);
         file.GetReferenceKey(&mut name, &mut length)?;
         let name = std::slice::from_raw_parts(name.cast::<u8>(), length as usize).to_vec();
+        let reader = file.GetLoader()?.as_raw() as usize;
         let mut axes = vec![];
         if let Ok(face) = face.cast::<IDWriteFontFace5>()
             && face.HasVariations().as_bool()
@@ -361,6 +439,7 @@ fn described(face: &IDWriteFontFace) -> Result<(Key, IDWriteFontFile)> {
             .iter()
             .map(|axis| (axis.axisTag.0.swap_bytes(), axis.value.to_bits()));
         let key = (
+            reader,
             name,
             face.GetIndex(),
             face.GetSimulations().0,
@@ -504,13 +583,15 @@ impl Shaper for Fonts {
         let metrics = face.map(|it| it.font.metrics(Size::new(font.size()), &it.place()));
         // As the renderer's own fonts, in whole pixels.
         let whole = |extent: f32| (extent + 0.5).floor();
-        let (ascent, descent) = metrics.map_or((font.size().round(), 0.), |metrics| {
-            (whole(metrics.ascent), whole(-metrics.descent))
-        });
+        let (ascent, descent, line_gap) =
+            metrics.map_or((font.size().round(), 0., 0.), |metrics| {
+                let [descent, gap] = [-metrics.descent, metrics.leading].map(whole);
+                (whole(metrics.ascent), descent, gap)
+            });
         FontMetrics {
             ascent,
             descent,
-            line_gap: 0.,
+            line_gap,
             x_height: ascent / 2.,
             alphabetic_baseline: 0.,
             ideographic_baseline: -descent,
@@ -523,6 +604,57 @@ impl Shaper for Fonts {
     }
 
     fn fallback(
+        &mut self,
+        text: &str,
+        style: &FontStyle,
+        lang: Lang,
+    ) -> Vec<(Range<usize>, FontId)> {
+        let Some((packed, asked)) = self.packed(style) else {
+            return self.system_fonts(text, style, lang);
+        };
+        let Ok(parts) = packed.parts(asked, text) else {
+            return self.system_fonts(text, style, lang);
+        };
+        let mut out: Vec<(Range<usize>, FontId)> = vec![];
+        for (part, font) in parts {
+            match font.and_then(|font| self.given(font)) {
+                Some(number) => out.push((part, FontId(number).at_size(style.size))),
+                None => {
+                    let theirs = self.system_fonts(&text[part.clone()], style, lang);
+                    out.extend(theirs.into_iter().map(|(range, font)| {
+                        (range.start + part.start..range.end + part.start, font)
+                    }));
+                }
+            }
+        }
+        out
+    }
+
+    fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
+        None
+    }
+
+    fn language(&mut self, tag: &str) -> Lang {
+        let known = self.languages.iter().position(|it| it == tag);
+        let at = known.unwrap_or_else(|| {
+            self.languages.push(tag.into());
+            self.languages.len() - 1
+        });
+        Lang(at as u32 + 1)
+    }
+
+    fn capabilities(&self) -> ShaperCapabilities {
+        ShaperCapabilities {
+            range_in_context: false,
+            unsafe_to_break: false,
+            unsafe_to_concat: false,
+        }
+    }
+}
+
+impl Fonts {
+    /// The parts of a text, each with the font of the system that has it.
+    fn system_fonts(
         &mut self,
         text: &str,
         style: &FontStyle,
@@ -583,27 +715,6 @@ impl Shaper for Fonts {
             (at, start) = (at + length, end);
         }
         parts
-    }
-
-    fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
-        None
-    }
-
-    fn language(&mut self, tag: &str) -> Lang {
-        let known = self.languages.iter().position(|it| it == tag);
-        let at = known.unwrap_or_else(|| {
-            self.languages.push(tag.into());
-            self.languages.len() - 1
-        });
-        Lang(at as u32 + 1)
-    }
-
-    fn capabilities(&self) -> ShaperCapabilities {
-        ShaperCapabilities {
-            range_in_context: false,
-            unsafe_to_break: false,
-            unsafe_to_concat: false,
-        }
     }
 }
 

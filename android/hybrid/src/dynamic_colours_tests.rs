@@ -553,3 +553,50 @@ fn unpainted_inner_accent_scope_preserves_outer_platform_on_primary_and_transpar
         "dark Glass fallback over transparent non-zero RGB AccentColor must resolve white ink"
     );
 }
+
+/// The uniform renderer's library asks for a colour by its number, and gets the one that the host draws.
+#[cfg(all(exact_dynamic_colours, exact_native, exact_scene_admission))]
+#[test]
+fn a_colour_by_its_number_is_the_one_of_the_hosts_own_drawing() {
+    use crate::dynamic_colours::{apart, argb_to_rgba, resolve_ink, DynamicPalette};
+    use exact_scene::{ColourRole, ColourScope, Kind, Node, Revision, ScopeAccent, Snapshot};
+
+    let words: [i32; 24] = std::array::from_fn(|i| 0xff10_2030_u32.wrapping_add(i as u32) as i32);
+    let palette = DynamicPalette::from_words(&words);
+    for accent in [None, Some([0x1122_33ff, 0x4455_66ff])] {
+        let mut whole = Revision::default();
+        whole.header.schema = exact_scene::SCHEMA;
+        whole.header.session = 1;
+        whole.header.revision = 1;
+        whole.header.whole = 1;
+        whole.header.roots = 1;
+        whole.children = vec![1];
+        whole.nodes = vec![Node {
+            node: 1,
+            generation: 1,
+            kind: Kind::Box as u32,
+            ..Default::default()
+        }];
+        let scope = |[light, dark]: [u32; 2]| ColourScope {
+            node: 1,
+            accent: ScopeAccent::Rgba as u32,
+            light,
+            dark,
+            ..Default::default()
+        };
+        whole.scopes = accent.map(scope).into_iter().collect();
+        let mut scene = Snapshot::default();
+        scene.apply(&whole).unwrap();
+        for (role, dark) in (1..)
+            .map_while(ColourRole::of)
+            .flat_map(|role| [(role, false), (role, true)])
+        {
+            let own = resolve_ink(&scene, 1, role, dark, dark, palette.as_ref());
+            let accent = accent.map(|both| both[usize::from(dark)]);
+            let seen = apart(&words, role as u32, dark, accent);
+            assert_eq!(seen, own.map(argb_to_rgba), "{role:?} {dark} {accent:?}");
+            assert!(seen.is_some(), "{role:?}");
+        }
+    }
+    assert_eq!(apart(&words, 0, false, None), None);
+}

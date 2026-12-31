@@ -52,6 +52,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> crate::scripts::Door for 
         verdict == Verdict::Accepted
     }
 
+    fn reads(&mut self, ticket: Ticket, source: String, args: Vec<u8>) {
+        self.reads.push((ticket, source, args));
+    }
+
     fn epoch(&self) -> u64 {
         self.engine.read_engine().navigation_epoch()
     }
@@ -381,6 +385,21 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let work = self.books.outstanding().into_iter();
         let asking = self.asking.iter().map(|asking| asking.work.clone());
         work.chain(calls).chain(asking).collect()
+    }
+
+    /// Whether the person's input released this call. A reply, a timer and the launch do not.
+    pub fn pressed(&self, ticket: Ticket) -> bool {
+        let turns = self.engine.read_engine().turns(0);
+        let released = turns.iter().rfind(|turn| turn.released.contains(&ticket));
+        released.is_some_and(|turn| {
+            matches!(&turn.cause, exact_engine_api::Cause::Event(event) if !matches!(
+                event,
+                Event::Clock { .. }
+                    | Event::Scroll { .. }
+                    | Event::Observed { .. }
+                    | Event::KeyboardHeight { .. }
+            ))
+        })
     }
 
     /// Why the session cannot answer `source`, if a package answers it.

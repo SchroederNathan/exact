@@ -34,8 +34,7 @@ pub(super) fn groups(reader: &ReaderProjection, list: SlotId) -> String {
         } else if is("dd") {
             groups[last].descriptions.push(row.number.to_string());
         } else {
-            let order = reader.child_order(slot);
-            pending.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
+            reader.append_children(slot, &mut pending).reverse();
         }
     }
     groups

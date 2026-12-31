@@ -43,9 +43,12 @@ ring = { version = "0.17", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 rustls-platform-verifier = { version = "0.7", optional = true }
 exact-fs = { path = "../../fs", optional = true }
+exact-js-api = { path = "../../js/api", optional = true }
 exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-library-session = { path = "../../app-library/session", optional = true }
 exact-service-http = { path = "../../services/http", optional = true }
+exact-service-sockets = { path = "../../services/sockets", optional = true }
+exact-service-secrets = { path = "../../services/secrets", optional = true }
 sha2 = { version = "0.10", optional = true }
 exact-js-value = { path = "../../js/value", optional = true }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
@@ -127,7 +130,7 @@ exact-js-value = { path = "../../js/value" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 exact-pkg-local-network = { path = "../../modules/packages/local-network" }
 exact-pkg-notifications = { path = "../../modules/packages/notifications" }
-bitmap-tests = { package = "exact-linux", path = ".", features = ["bitmap-wrap", "custom-sidebar"] }
+bitmap-tests = { package = "exact-linux", path = ".", features = ["bitmap-wrap", "custom-sidebar", "motion-answer"] }
 exact-trust = { path = "../../trust" }
 ring = "0.17"
 exact-module-door = { path = "../../modules/door" }
@@ -145,7 +148,7 @@ exact-data-actor-api = { path = "../../data/actor-api" }
 exact-vector = { path = "../../vector" }
 sha2 = "0.10"
 tempfile = "3"
-exact-linux-api = { path = "api", features = ["local-photos","account","script","query-clock","transfers","tray","context-menus","collections","reader"] }
+exact-linux-api = { path = "api", features = ["local-photos","account","script","query-motion","transfers","tray","context-menus","collections","reader"] }
 contract = { path = "../../contract/cli" }
 png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
@@ -156,10 +159,11 @@ serde_json = "1"
 app-surfaces = []
 # Say when a canvas has nothing left to draw, for a test driver that reads the window.
 surface-rest = []
+test-receipts = []
 surface-snapshots = ["app-surfaces","exact-core-engine/desktop-capture"]
 # The uniform renderer draws the page (LLP 1172.023.007 D18). The build sets `--cfg exact_tier2_text` and
 # the switches of the scene that it reads.
-uniform = ["desktop", "dep:exact-layout", "dep:exact-uniform-linux", "dep:exact-uniform-text"]
+uniform = ["desktop", "exact-linux-api/uniform", "dep:exact-layout", "dep:exact-uniform-linux", "dep:exact-uniform-text"]
 # A window that paints its controls itself has its page's boxes, texts and pictures drawn elsewhere
 # (LLP 1172.023.007 D19).
 drawn-elsewhere = ["artwork", "drawn-tiles", "pointing", "text-links"]
@@ -186,6 +190,8 @@ web-links = ["exact-core-engine/web-links", "exact-linux-api?/web-links"]
 kept-window = ["exact-core-engine/kept-window"]
 # `requestFullscreen()` and `exitFullscreen()` for a window that can fill its display.
 full-screen = ["exact-core-engine/full-screen"]
+# `truncationchange` in a window that paints itself.
+text-cuts = ["exact-core-engine/text-cuts"]
 # `pointerdown`, `pointermove` and `pointerup` in a window that paints itself (LLP 1271.005 D12).
 windows-cursor = ["pointer-events", "exact-core-engine/windows-cursor"]
 pointer-events = ["pointing", "slider", "exact-core-engine/pointer-events"]
@@ -211,12 +217,13 @@ tray = ["desktop", "status-item", "kept-window", "exact-linux-api/tray"]
 orientation = ["desktop", "dep:x11rb"]
 desktop-audio = ["exact-core-engine/desktop-audio"]
 desktop-video = ["desktop-audio"]
+video-feed = ["desktop-video", "artwork", "exact-core-engine/gtk-video"]
 slider = ["exact-core-engine/painted-range"]
 # One Tab stop, arrow keys and focus recovery in toolbars and grids, for a window that paints itself
 # (LLP 1271.002 D9).
 focus-groups = ["pointing"]
-# Checkboxes, switches and colour inputs for a window that paints itself (LLP 1271.002).
-toggles = ["exact-core-engine/painted-range", "exact-core-engine/color-wells"]
+# Checkboxes, switches, file inputs and colour inputs for a window that paints itself (LLP 1271.002).
+toggles = ["exact-core-engine/painted-range", "exact-core-engine/color-wells", "exact-core-engine/show-picker"]
 # The system's colours in place of the app's (LLP 1271.005 D4).
 contrast = []
 # What the page does not paint stays clear, for a window over the desktop (LLP 1271.005 D9).
@@ -261,8 +268,14 @@ clipboard-rich = ["clipboard-read", "dep:exact-pkg-clipboard"]
 clipboard-image = ["clipboard-rich", "exact-linux-api/photos"]
 # `readImage`, whose pictures the window shows.
 clipboard-paste = ["clipboard-read", "dep:exact-pkg-clipboard", "exact-linux-api/pasted", "exact-linux-api/photos"]
-notifications = ["providers"]
+notifications = ["providers", "reminders"]
+# Check local reminders and send the last one of each id in a turn, for a window on any system.
+reminders = ["services", "dep:exact-linux-api"]
+# A click on a reminder brings back the window at the reminder's page.
+reminder-clicks = ["reminders", "kept-window"]
 nearby = ["providers"]
+# Open the app at login, and follow that setting.
+login-item = ["providers"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "provider-images", "dep:exact-fs", "dep:qrcodegen"]
 provider-images = ["services", "exact-linux-api/providers"]
@@ -276,10 +289,16 @@ query-needs = ["queries", "dep:exact-secrets"]
 # The same over the desktop keyring.
 query-secrets = ["query-needs", "exact-secrets/linux-service"]
 # The files of the app for the live queries.
-query-files = ["queries", "exact-engine-carrier/files"]
+query-files = ["queries", "exact-engine-carrier/files", "exact-linux-api/saved-pictures", "dep:exact-fs"]
 wall-clock = ["desktop", "facts", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/wall-clock"]
 query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
-commands = ["context-menus", "exact-core-engine/field-decorations", "exact-core-link/field-decorations", "dep:exact-stdlib", "exact-linux-api/commands", "exact-linux-api/local-photos", "dep:tempfile", "dep:exact-markdown", "exact-core-engine/contact-input", "exact-core-engine/color-wells", "exact-core-engine/show-picker"]
+# Transitions, animations, transforms and gestures in the window with commands of an app with live
+# queries. With `reads` or `sends`, that window also makes requests.
+query-motion = ["query-clock", "exact-linux-api/query-motion"]
+commands = ["context-menus", "field-decorations", "dep:exact-stdlib", "exact-linux-api/commands", "exact-linux-api/local-photos", "dep:tempfile", "dep:exact-markdown", "exact-core-engine/contact-input", "exact-core-engine/color-wells", "exact-core-engine/show-picker"]
+# Draw the `decorations` of a field. A window without `commands`, such as one with signed updates
+# or live activities, links it as a part of its own.
+field-decorations = ["desktop", "exact-core-engine/field-decorations", "exact-core-link/field-decorations", "exact-linux-api/field-decorations"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
 drag-source = ["exact-core-engine/typed-drag"]
@@ -295,22 +314,49 @@ surfaces = ["desktop", "exact-linux-api/surfaces"]
 videos = ["desktop", "exact-core-engine/gtk-video", "exact-engine-origin?/gtk-video", "exact-linux-api/videos", "dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
 guest-trial = ["reader", "dep:getrandom", "exact-linux-api/bundled-page"]
 page-activities = ["vulkan-canvas", "guest-trial", "exact-linux-api/page-activities"]
-world-trial = ["desktop"]
+world-trial = ["desktop", "motion-answer"]
+# Tells a game that asks for a motion sensor that there is none. Other apps cannot ask.
+motion-answer = []
 canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]
 swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
 script-worker = ["dep:base64", "dep:exact-js-ibex", "dep:exact-service-http"]
 # Compiled app code (`app.rs`, `app.c`) loaded as a shared library (LLP 1279).
-app-code = ["dep:exact-library-session", "dep:sha2", "exact-linux-api?/app-code"]
-# Outbound HTTP for compiled app code under `net.fetch` grants, without a JavaScript engine.
-app-code-http = ["app-code", "exact-library-session/http", "dep:exact-service-http"]
+app-code = [
+    "dep:base64",
+    "dep:exact-library-session",
+    "exact-library-session/packages",
+    "exact-library-session/platform",
+    "exact-library-session/streams",
+    "exact-library-session/refresh",
+    "exact-core-engine/app-modules",
+    "exact-engine-origin?/app-modules",
+    "dep:sha2",
+    "exact-linux-api?/app-code",
+]
+# Outbound HTTP, background transfers, and WebSockets for compiled app code (zero JS engine).
+app-code-http = [
+    "app-code",
+    "exact-library-session/http",
+    "exact-library-session/sockets",
+    "dep:exact-service-http",
+    "dep:exact-service-sockets",
+    "dep:ring",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:url",
+]
 # Direct functions (`exact:app` and `exact:table`) called from `app.ts` into `app.rs`.
 app-code-direct = ["app-code", "script-worker", "exact-js-ibex/direct", "exact-linux-api?/script-app-code"]
 # Send what app.ts asks of `exact:http` (LLP 1209.001 D1).
 app-http = ["script-worker", "http-tls", "dep:exact-fs", "exact-service-http/reply-files"]
+# Keep one realm of app.ts for each window, with its requests, WebSockets and secrets (LLP 1192 D1).
+data-actor = ["app-http", "socket-streams", "dep:exact-js-api", "dep:exact-secrets", "dep:exact-service-secrets", "exact-service-secrets/leased-backend", "dep:sha2"]
 script = ["commands", "exact-linux-api/script", "script-worker"]
 script-http = ["script", "app-http"]
+# The window of an app with `dataActor`, whose secrets are in the desktop keyring.
+script-actor = ["script-http", "data-actor", "exact-linux-api/data-actor", "exact-secrets/linux-service"]
 desktop-app-code = ["commands", "app-code", "exact-linux-api/app-code"]
 desktop-app-code-http = ["desktop-app-code", "app-code-http"]
 desktop-script-app-code = ["desktop-app-code", "script", "app-code-direct", "exact-linux-api/script-app-code"]
@@ -395,6 +441,12 @@ test = false
 name = "exact-linux-script-transfer"
 path = "src/script_transfer_main.rs"
 required-features = ["script", "transfers"]
+test = false
+
+[[bin]]
+name = "exact-linux-script-actor"
+path = "src/script_actor_main.rs"
+required-features = ["script-actor"]
 test = false
 
 [[bin]]

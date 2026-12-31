@@ -446,6 +446,25 @@ fn seeded_horizontal_steps_stop_before_a_new_owner_or_intervening_message() {
         app.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
         app
     };
+    // Plain arrows still share a frame with Caps Lock on. Both key records keep it.
+    let locked = source
+        .replace("move(key: string)", "move(key: string, e: KeyboardEvent)")
+        .replace(
+            r#"if key == "ArrowRight":"#,
+            r#"if key == "ArrowRight" && e.getModifierState("CapsLock"):"#,
+        );
+    let mut app = open(&locked);
+    let caps = Held {
+        locks: exact_core_plan::CAPS_LOCK,
+        ..Held::NONE
+    };
+    let targets = app.targets();
+    let arrow = || targets.capture(Input::Stroke("ArrowRight", caps, false));
+    let mut second = Some(arrow());
+    let event = app.sample(arrow(), &mut None, || second.take()).unwrap();
+    app.deliver(event, |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("count").as_deref(), Some("2"));
+
     let shortcut = format!("{source}      if count == 2:\n        button \"New\" press=activate aria-keyshortcuts=\"ArrowRight\"\n");
     let remount = source.replace(
         "button \"First\"",
@@ -570,6 +589,7 @@ fn seeded_video_frames_belong_to_the_active_clip() {
         std::fs::write(path, [0; 8]).unwrap();
     }
     let queue = Playlist::open(&paths).unwrap();
+    let files = queue.media().unwrap();
     let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
     let show = |frame, _| Ok(frame);
     let track = |app: &Display<Playlist>| {
@@ -625,15 +645,22 @@ fn seeded_video_frames_belong_to_the_active_clip() {
     assert_eq!(*seeks.borrow(), [(clip.node, 0.), (clip.node, 10.)]);
     landed(&mut app, 9.);
     assert_eq!(app.host.text("time").as_deref(), Some("0:09 / 1:03"));
+    #[cfg(feature = "video-feed")]
+    let source = display::paint::video_key(&clip);
+    #[cfg(not(feature = "video-feed"))]
     let source = clip.source.clone();
-    app.host.pictures_with(Box::new(move |key| {
-        assert_eq!(key, source);
-        Some(Picture {
-            width: 2,
-            height: 1,
-            pixels: vec![0xb825caff; 2],
-        })
-    }));
+    app.host.pictures_with(Box::new(|_| None));
+    app.host.video_pictures_with(
+        move |key| files.movie(key),
+        Box::new(move |key| {
+            assert_eq!(key, source);
+            Some(Picture {
+                width: 2,
+                height: 1,
+                pixels: vec![0xb825caff; 2],
+            })
+        }),
+    );
     let painted = |app: &Display<Playlist>| {
         app.host
             .presented()
@@ -923,7 +950,7 @@ fn seeded_review_binds_the_order_to_the_shown_list_and_bytes_to_selected_files()
         .unwrap();
     let files = match queue.media().unwrap() {
         MediaFiles::Snapshots(files) => files,
-        #[cfg(windows)]
+        #[cfg(any(windows, feature = "video-feed"))]
         _ => panic!("expected small snapshots"),
     };
     for (row, expected) in queue.rows.iter().zip([7, 8]) {
@@ -988,7 +1015,7 @@ fn seeded_snapshots_refuse_unbounded_or_unselected_tracks() {
     std::fs::write(&file, b"changed").unwrap();
     let files = match queue.media().unwrap() {
         MediaFiles::Snapshots(files) => files,
-        #[cfg(windows)]
+        #[cfg(any(windows, feature = "video-feed"))]
         _ => panic!("a small file must remain a snapshot"),
     };
     assert!(files.get("test.wav").is_none());
@@ -1004,9 +1031,11 @@ fn seeded_snapshots_refuse_unbounded_or_unselected_tracks() {
 }
 
 mod commands;
+#[cfg(feature = "video-feed")]
+mod feed;
 mod turn;
 
-fn center(app: &Display<Playlist>, name: &str) -> (i32, i32) {
+fn center<C: Sources>(app: &Display<C>, name: &str) -> (i32, i32) {
     let node = app.host.find(name).expect(name);
     let rect = app
         .host
@@ -1020,11 +1049,11 @@ fn center(app: &Display<Playlist>, name: &str) -> (i32, i32) {
     (rect.x + rect.w / 2, rect.y + rect.h / 2)
 }
 
-fn click(app: &mut Display<Playlist>, name: &str) {
+fn click<C: Sources>(app: &mut Display<C>, name: &str) {
     click_at_scale(app, name, 1);
 }
 
-fn click_at_scale(app: &mut Display<Playlist>, name: &str, scale: i32) {
+fn click_at_scale<C: Sources>(app: &mut Display<C>, name: &str, scale: i32) {
     let (x, y) = center(app, name);
     let (x, y) = (x * scale, y * scale);
     for event in [Input::Down(x, y), Input::Up(x, y)] {

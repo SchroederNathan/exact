@@ -4,7 +4,21 @@ use super::*;
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    #[inline]
     pub(crate) fn take_revision_observing_edits(
+        &mut self,
+        mut observe: impl FnMut(&Self),
+    ) -> Result<Option<Revision>, String> {
+        let next = self.take_scene_edits(&mut observe)?;
+        #[cfg(exact_visible_visits)]
+        if DATA && ROUTES && next.is_none() && self.resize_presented_panes() {
+            // Include any labels the new sample changed in this same host call.
+            return self.take_scene_edits(&mut observe);
+        }
+        Ok(next)
+    }
+
+    fn take_scene_edits(
         &mut self,
         observe: impl FnOnce(&Self),
     ) -> Result<Option<Revision>, String> {
@@ -187,6 +201,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let sends = self.issued_activity_sends();
             self.window.activity_sends.extend(sends);
         }
+        #[cfg(exact_world_models)]
+        self.collect_models();
         #[cfg(exact_world_motion)]
         self.collect_motion();
         let calls = self

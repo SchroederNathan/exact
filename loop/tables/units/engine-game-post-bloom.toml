@@ -3,6 +3,9 @@ measured_ms = 6360
 budget_ms = 12800
 readings_ms = [5949, 6159, 6066, 6016, 6360]
 
+builds = "Compile a small release program with the post crate in its own target folder."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/post", "game/render-core"]

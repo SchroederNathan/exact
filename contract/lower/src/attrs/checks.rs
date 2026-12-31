@@ -3,6 +3,15 @@
 use crate::{err, values, LowerError};
 use contract_syntax::{Attr, Expr};
 
+/// The bottom bar names a sibling scroll target in every branch of its value.
+pub(super) fn names_scroll_target(value: &Expr) -> bool {
+    match value {
+        Expr::Str(word, _) => exact_kernel_style::safe_area::bottom_bar(word).is_some(),
+        Expr::Ternary(_, yes, no, _) => names_scroll_target(yes) && names_scroll_target(no),
+        _ => false,
+    }
+}
+
 pub(crate) fn check_owner_clearance(expanded: &[Attr]) -> Result<(), LowerError> {
     if let Some(a) = expanded
         .iter()

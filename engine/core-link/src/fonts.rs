@@ -25,7 +25,7 @@ pub fn plan_uses_family_headings(p: &Plan) -> bool {
                 matches!(v, Value::Number(n) if n < 3.) || crate::style::unsets(b.id, &v)
             })
     };
-    p.bindings.iter().any(heading) && p.bindings.iter().any(family)
+    p.bindings.unique_iter().any(heading) && p.bindings.unique_iter().any(family)
 }
 
 /// Whether `p` binds `font-family` (including built-in generic families like `monospace`/`serif`)
@@ -143,7 +143,7 @@ pub fn plan_uses_select(p: &Plan) -> bool {
 pub fn material_sp(plan: &Plan) -> Option<String> {
     let links = crate::dynamic(exact_core_plan::StyleColumn::Web);
     let named = |binding| exact_core_plan::names_text_style(plan, &binding, links);
-    plan.bindings.iter().any(named).then(|| {
+    plan.bindings.unique_iter().any(named).then(|| {
         exact_core::style_ir::named::MATERIAL_SP
             .map(|n| n.to_string())
             .join(",")

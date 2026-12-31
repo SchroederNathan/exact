@@ -1,7 +1,6 @@
 //! Opens the artifact sheet of each mobile host on a simulator or an emulator. A document in it must
 //! not reach a server on the same device (`LLP 1020` §2), and the app hears only the document's own
-//! events that follow a tap, within their limits (`LLP 1020` §3). On iOS a document also shows its
-//! PNG but no SVG.
+//! events that follow a tap, within their limits (`LLP 1020` §3). The document shows both its PNG and its SVG.
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +13,7 @@ sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 target=arm64-apple-ios16.0-simulator
 swift() { xcrun swiftc -sdk "$sdk" -target $target -parse-as-library -swift-version 5 "$@"; }
 header=$root/sdui/include/exact_sdui.h
-rust=$root/target/sdui-demo-ios/rust-target
+rust=${CARGO_TARGET_DIR:-$root/target}/sdui-demo-ios/rust-target
 (cd "$root" && cargo rustc --locked --release -p exact-sdui-host --lib --crate-type staticlib \
   --target aarch64-apple-ios-sim --target-dir "$rust")
 swift -module-name ExactVectors -emit-library -static -emit-module \
@@ -115,7 +114,7 @@ start="am instrument -w dev.exact.artifactsheet/dev.exact.sdui.SheetInstrumentat
 android_rust() { (cd "$root" && "$@" --target aarch64-linux-android); }
 [ -d "$(android_rust rustc --print target-libdir)" ] \
   || unavailable "it needs the Rust target aarch64-linux-android"
-rust=$root/target/sdui-demo-android/rust-target
+rust=${CARGO_TARGET_DIR:-$root/target}/sdui-demo-android/rust-target
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$clang
 android_rust cargo build --locked --release -p exact-sdui-host --example sdui_android \
   --target-dir "$rust"
@@ -264,7 +263,6 @@ fn seeded_a_document_in_the_ios_sheet_reaches_no_network() {
             ),
             ("exact:document", "about:blank", "secure context: true"),
             ("img-src data:; ", "", "png 0,svg 0"),
-            ("^data:image/png[;,]", "^data:", "png 1,svg 7"),
             // Without a tap, a document speaks when it opens.
             ("now - tappedAt < 5", "true", "\\\"early\\\""),
             ("tappedAt < 5", "tappedAt < 50", "\\\"old\\\""),
@@ -338,6 +336,7 @@ fn seeded_a_document_in_the_android_sheet_reaches_no_network() {
         &[
             (first, "", "the document's call"),
             (older, "", "a call by the older name"),
+            ("img-src data:; ", "", "picture widths 0,0"),
             (sandbox, "", "a child's call"),
             // `submit` does not fire in a sandbox without forms.
             (" allow-forms", "", "did not run"),

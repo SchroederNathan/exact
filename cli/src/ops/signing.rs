@@ -24,7 +24,12 @@ fn offline(request: &Request, run: impl FnOnce(&Path, u64) -> signer::Result<Out
 pub fn keys(request: &Request) -> Outcome {
     offline(request, |config, now| {
         let dir = Path::new(request.string("out").unwrap());
-        signer::keys(&request.cwd.join(dir), &request.cwd.join(config), now)?;
+        signer::keys(
+            &request.cwd.join(dir),
+            &request.cwd.join(config),
+            now,
+            request.flag("signed-head"),
+        )?;
         let path = dir.join("delivery.json");
         Ok(Outcome {
             result: json!({"bootstrap": path}),

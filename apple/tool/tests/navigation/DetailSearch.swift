@@ -64,15 +64,20 @@ final class Snapshot {
   func inert(_ id: UInt32) -> Bool { true }
   func parent(_ id: UInt32) -> Int64 {
     if id == 14 || id == 15 { return 13 }
+    if (18...20).contains(id) { return 17 }
     return wrapped ? 16 : 11
   }
   func children(_ id: UInt32) -> [UInt32] {
-    if id == 13 { return filters == nil ? [14, 15] : [14, 15, 16] }
+    if id == 13 { return [14, 15] }
+    if id == 17 { return [18, 19, 20] }
     if id == 11 && wrapped { return [16] }
-    return scope == nil ? [12] : [12, 13]
+    var controls: [UInt32] = [12]
+    if scope != nil { controls.append(13) }
+    if filters != nil { controls.append(17) }
+    return controls
   }
   func text(_ id: UInt32) -> String {
-    if filters != nil { return id == 16 ? "Tag" : "Study" }
+    if id >= 18 { return id == 20 ? "Tag" : "Study" }
     return id == 13 ? selected : id == 14 ? first : "All Collections"
   }
   func node(_ id: UInt32) -> ExactContentOwnerId? {
@@ -84,7 +89,10 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: Table) -> T? {
     if let filters {
-      if table == .formcontrol, id == 13 { return ExactSceneFormControl(flags: 288) as? T }
+      if table == .chromeitem, id == 17 {
+        return ExactSceneChromeItem(node: id, flags: 2048 | 1024, results: 0) as? T
+      }
+      if table == .formcontrol, id == 17 { return ExactSceneFormControl(flags: 288) as? T }
       if table == .authored {
         return ExactSceneAuthored(state: filters.contains(name(id)) ? 1 : 0) as? T
       }
@@ -155,10 +163,10 @@ final class SessionView: UIView {
   @discardableResult func deliverSelectValue(
     _ id: UInt32, _ value: String, completion: ((Bool) -> Void)? = nil
   ) -> Bool {
-    precondition(id == 13)
+    precondition(id == 13 || id == 17)
     choices.append(value)
     if !decline, let scene = snapshot {
-      if scene.filters != nil {
+      if id == 17 {
         scene.filters = Set(
           value.split(separator: "\0", omittingEmptySubsequences: false).dropLast().map(String.init)
         )
@@ -246,12 +254,12 @@ extension Snapshot {
   var raw: Snapshot { self }
   func option(_ id: UInt32) -> (value: String, name: String?) { (name(id), nil) }
   func name(_ id: UInt32) -> String {
-    [13: "Search in", 14: "current", 15: "all", 16: "tag"][id] ?? "Search"
+    [13: "Search in", 14: "current", 15: "all", 18: "current", 19: "all", 20: "tag"][id] ?? "Search"
   }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
   func subtree(_ ids: [UInt32]) -> [UInt32] { scope == nil ? fields : fields + [13, 14, 15] }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
-    (id != 13 || allowed) && presenterLive && generation == node(id)?.generation
+    ((id != 13 && id != 17) || allowed) && presenterLive && generation == node(id)?.generation
       && searchFlags & 2 == 0
   }
 }
@@ -346,25 +354,28 @@ func checkSearchPlacement() {
   window.rootViewController = host.navigation[1]
   window.isHidden = false
   let item = source.navigationItem
-  func request(stacked: Bool, keepBar: Bool = false) {
-    scene.searchFlags = 4 | (stacked ? 1 << 16 : 0) | (keepBar ? 1 << 27 : 0)
+  func request(stacked: Bool, button: Bool = false, keepBar: Bool = false) {
+    scene.searchFlags =
+      4 | (stacked ? 1 << 16 : 0) | (button ? 1 << 28 : 0) | (keepBar ? 1 << 27 : 0)
     var touched = Set<UInt32>()
     var gates = Set<UInt32>()
     var geometry = [UInt32]()
     prepareHeaderSearch(host, scene, Revision(), true, &touched, &gates, &geometry)
   }
-  func settle(stacked: Bool, _ failure: String) {
-    let bar = item.searchController!.searchBar
+  func waitForPlacement(_ failure: String, _ placed: () -> Bool) {
     let limit = Date(timeIntervalSinceNow: 5)
-    let placed = {
-      bar.searchTextField.window != nil && (item.searchBarPlacement == .stacked) == stacked
-    }
     // No app lays the window out in this process.
     while !placed(), Date() < limit {
       window.layoutIfNeeded()
       RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     }
     precondition(placed(), failure)
+  }
+  func settle(stacked: Bool, _ failure: String) {
+    let bar = item.searchController!.searchBar
+    waitForPlacement(failure) {
+      bar.searchTextField.window != nil && (item.searchBarPlacement == .stacked) == stacked
+    }
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
     let editor = bar.searchTextField
     precondition(host.views[12] === editor, "the search lost its editor on the way")
@@ -387,6 +398,19 @@ func checkSearchPlacement() {
   search.delegate?.didDismissSearchController?(search)
   settle(stacked: true, "a closed search kept its old place")
   precondition(!search.hidesNavigationBarDuringPresentation, "dismissal lost the bar request")
+  for button in [true, false] {
+    search.isActive = true
+    let previous = item.preferredSearchBarPlacement
+    request(stacked: false, button: button)
+    precondition(item.preferredSearchBarPlacement == previous, "an open button search moved")
+    search.isActive = false
+    search.delegate?.didDismissSearchController?(search)
+    let expected: UINavigationItem.SearchBarPlacement = button ? .integratedButton : .automatic
+    waitForPlacement("dismissal lost the button request") {
+      item.preferredSearchBarPlacement == expected
+        && (item.searchBarPlacement == .integratedButton) == button
+    }
+  }
   precondition(item.searchController === search)
 }
 
@@ -395,7 +419,6 @@ func checkSearchTokens() {
   let host = SessionView()
   let scene = Snapshot()
   host.snapshot = scene
-  scene.scope = 2048 | 1024
   scene.filters = ["current", "all", "tag"]
   let source = UIViewController()
   host.controllers[1] = source
@@ -419,6 +442,33 @@ func checkSearchTokens() {
   precondition(bar.scopeButtonTitles == nil && values() == ["current", "all", "tag"], "tokens")
   field.text = "海辺"
   precondition(field.becomeFirstResponder())
+  scene.scope = 2048 | 1024
+  sync()
+  precondition(
+    bar.scopeButtonTitles == ["Current Collection", "All Collections"] && values().count == 3,
+    "scopes and tokens")
+  let caret = NSRange(location: 1, length: 0)
+  field.selectedTextRange = field.textInputRange(caret)
+  func choose(_ index: Int) {
+    bar.selectedScopeButtonIndex = index
+    bar.delegate?.searchBar?(bar, selectedScopeButtonIndexDidChange: index)
+    sync()
+    precondition(bar.selectedScopeButtonIndex == index && bar.accessibilityLabel == "Search in")
+  }
+  choose(1)
+  precondition(host.choices == ["all"] && field.text == "海辺" && field.textInputSelection == caret)
+  precondition(values() == ["current", "all", "tag"])
+  field.selectedTextRange = field.textInputRange(NSRange(location: 0, length: 0))
+  field.deleteBackward()
+  // UIKit can select the last token on the first Backspace.
+  if field.selectedTextRange?.isEmpty == false { field.deleteBackward() }
+  precondition(host.choices == ["all", "current\0all\0"] && scene.selected == "all")
+  precondition(values() == ["current", "all"] && field.text == "海辺")
+  field.selectedTextRange = field.textInputRange(caret)
+  scene.filters!.insert("tag")
+  sync()
+  precondition(values().count == 3 && field.textInputSelection == caret, "token moved caret")
+  host.choices.removeAll()
   field.selectedTextRange = field.textInputRange(NSRange(location: 1, length: 1))
   precondition(field.text(in: field.selectedTextRange!) == "辺", "token in query offsets")
   field.selectedTextRange = field.textRange(
@@ -426,11 +476,14 @@ func checkSearchTokens() {
   precondition(field.textInputSelection == NSRange(location: 0, length: 0))
   field.deleteBackward()
   precondition(host.choices == ["all\0tag\0"] && values() == ["all", "tag"], "duplicate title")
+  precondition(scene.selected == "all" && bar.selectedScopeButtonIndex == 1)
   field.undoManager!.undo()
   precondition(host.choices == ["all\0tag\0", "current\0all\0tag\0"], "undo")
   precondition(field.text == "海辺" && field.isFirstResponder)
   field.selectedTextRange = field.textInputRange(NSRange(location: 2, length: 0))
   field.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0))
+  choose(0)
+  precondition(host.choices.last == "current" && field.markedTextRange != nil)
   scene.filters!.remove("tag")
   sync()
   precondition(field.markedTextRange.flatMap { field.text(in: $0) } == "かな", "committed mark")
@@ -439,7 +492,7 @@ func checkSearchTokens() {
   while values().count != 2 && Date() < deadline {
     RunLoop.main.run(mode: .default, before: deadline)
   }
-  precondition(values() == ["current", "all"] && host.choices.count == 2, "stale filters")
+  precondition(values() == ["current", "all"] && host.choices.count == 3, "stale filters")
   precondition(field.isFirstResponder && field.text == "海辺仮名", "lost query")
   host.decline = true
   field.selectedTextRange = field.textRange(
@@ -496,12 +549,12 @@ func checkSearchTokens() {
   precondition(inline.tokens.count == 2)
   scene.filters = ["tag"]
   let placeholder = UIButton()
-  host.views[13] = placeholder
-  inlineSearchTokens(host, 13)
+  host.views[17] = placeholder
+  inlineSearchTokens(host, 17)
   precondition(inline.tokens.compactMap { $0.representedObject as? String } == ["tag"])
   for allowed in [true, false, true] {
     scene.allowed = allowed
-    host.applyInputGates([13], scene, { _ in !allowed }, { _ in !allowed })
+    host.applyInputGates([17], scene, { _ in !allowed }, { _ in !allowed })
     precondition(
       !placeholder.isAccessibilityElement && placeholder.accessibilityElementsHidden,
       "exposed inline picker")

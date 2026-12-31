@@ -10,7 +10,7 @@ license = "MIT"
 publish = false
 
 [target.'cfg(target_os = "linux")'.dependencies]
-exact-uniform = { path = ".." }
+exact-uniform = { path = "..", features = ["reduced-pictures"] }
 exact-gpu-device = { path = "../../gpu/device" }
 exact-gpu-manifest = { path = "../../gpu/manifest" }
 exact-gpu-vulkan = { path = "../../gpu/vulkan" }

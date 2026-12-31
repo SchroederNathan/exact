@@ -2,7 +2,7 @@
 #![cfg(feature = "standard")]
 mod support;
 use exact_windows::{
-    paint::{Contrast, Palette},
+    paint::{self, Contrast, Palette},
     Display, Held, Input,
 };
 use exact_windows_app::Standard;
@@ -331,4 +331,36 @@ component App:
     click(&mut display, "round");
     assert_eq!(display.host.take_window(), Some(true));
     assert_eq!(said(&mut display, false, 1), "visible false 1 4");
+}
+
+#[test]
+fn a_new_system_accent_repaints_controls_and_links() {
+    let mut display = open(
+        r#"component App:
+  view:
+    column gap=8 align-items="start":
+      input type="checkbox" checked=true aria-label="Done" testId="box"
+      input type="checkbox" switch checked=true aria-label="Sound" testId="switch"
+      input type="radio" checked=true name="size" aria-label="Small" testId="radio"
+      input type="range" value=50 aria-label="Level" width=100 height=20 testId="slider"
+      progress value=0.5 aria-label="Load" width=100 height=20 testId="bar"
+      link "Help" href="https://example.org" testId="link"
+"#,
+    );
+    for accent in [0x0055ccff, 0xffcc00ff] {
+        display
+            .host
+            .set_desktop(paint::Desktop::Accent(Some(accent)));
+        show(&mut display);
+        for name in ["box", "switch", "radio", "slider", "bar", "link"] {
+            assert!(count(&display, name, accent >> 8) > 0, "{name}");
+        }
+    }
+    display.host.set_contrast(Some(SYSTEM));
+    show(&mut display);
+    assert!(count(&display, "link", SYSTEM.link >> 8) > 0);
+    assert!(count(&display, "switch", SYSTEM.highlight >> 8) > 0);
+    display.host.set_contrast(None);
+    show(&mut display);
+    assert!(count(&display, "link", 0xffcc00) > 0);
 }

@@ -9,6 +9,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) enum Mail {
     /// The answer to the call with this number.
     Called(u64, Result<Vec<u8>, CallFailure>),
+    /// The answer to the call as an IBSL v1 table shared without a copy (LLP 1279 D4).
+    #[cfg(feature = "app-code")]
+    CalledTable(u64, exact_engine_api::SharedBytes),
+    /// A compiled-code stream update or resource refresh (LLP 1279 step 5c).
+    #[cfg(feature = "app-code")]
+    Compiled(crate::app_code::CompiledMail),
     Fetched(Capability, Reply),
     #[cfg(feature = "loopback-stream")]
     Records(crate::ndjson::Batch),
@@ -18,11 +24,29 @@ pub(crate) enum Mail {
     /// The stream that this call opened has values.
     #[cfg(any(test, feature = "services"))]
     Sent(u64, Arc<crate::providers::Line>),
+    /// The value that this call of app.ts has now.
+    #[cfg(all(any(test, feature = "services"), feature = "script-worker"))]
+    Read(u64, Read),
     /// The app's data source asks for its live queries to be read again.
     #[cfg(any(feature = "queries", feature = "linked-queries"))]
     Reread,
+    /// A person clicked a reminder, which can name a page.
+    #[cfg(feature = "reminder-clicks")]
+    Reminder(Option<String>),
+    #[cfg(feature = "reminder-clicks")]
+    ReminderClick(Box<serde_json::Value>),
     /// What was typed on the system's keyboard, or nothing if it was put away.
     Typed(Option<String>),
+}
+
+/// One value of a function that returned an async iterator.
+#[cfg(all(any(test, feature = "services"), feature = "script-worker"))]
+pub(crate) struct Read {
+    /// It counts from one.
+    pub sequence: u64,
+    pub value: Vec<u8>,
+    /// Asks the function for its next value, once the page has this one.
+    pub next: Box<dyn FnOnce() + Send>,
 }
 
 impl Mail {
@@ -35,6 +59,14 @@ impl Mail {
         if let Self::Sent(..) = self {
             return true;
         }
+        #[cfg(feature = "app-code")]
+        if let Self::Compiled(mail) = self {
+            return mail.streamed();
+        }
+        #[cfg(all(any(test, feature = "services"), feature = "script-worker"))]
+        if let Self::Read(..) = self {
+            return true;
+        }
         false
     }
 }
@@ -43,6 +75,8 @@ impl Mail {
 #[derive(Default)]
 pub(crate) struct Mailbox {
     mail: Mutex<Vec<Mail>>,
+    #[cfg(feature = "test-receipts")]
+    last_error: Mutex<Option<String>>,
     wake: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
@@ -58,6 +92,23 @@ impl Mailbox {
         let mut mail = held(&self.mail);
         let end = mail.iter().position(|mail| !streams && mail.streamed());
         let end = end.unwrap_or(mail.len());
+        // An activation gets a turn of its own. A reply beside it cannot borrow its press.
+        #[cfg(feature = "reminder-clicks")]
+        let end = match mail[..end]
+            .iter()
+            .position(|m| matches!(m, Mail::ReminderClick(_)))
+        {
+            Some(0) => 1,
+            Some(before) => before,
+            None => end,
+        };
+        #[cfg(feature = "test-receipts")]
+        if let Some(error) = mail[..end].iter().rev().find_map(|m| match m {
+            Mail::Called(_, Err(e)) => Some(&e.message),
+            _ => None,
+        }) {
+            *held(&self.last_error) = Some(format!("{error:.256}"));
+        }
         mail.drain(..end).collect()
     }
 
@@ -77,7 +128,7 @@ impl Mailbox {
         held(&self.mail).push(mail);
     }
 
-    #[cfg(feature = "app-code")]
+    #[cfg(any(feature = "app-code", feature = "data-actor"))]
     pub(crate) fn wake(&self) {
         if let Some(wake) = held(&self.wake).as_ref() {
             wake();
@@ -238,6 +289,12 @@ impl Answer {
         self.given = true;
         self.mailbox.put_quiet(Mail::Called(self.call, reply));
     }
+
+    #[cfg(feature = "app-code")]
+    pub(crate) fn complete_table_quiet(mut self, table: exact_engine_api::SharedBytes) {
+        self.given = true;
+        self.mailbox.put_quiet(Mail::CalledTable(self.call, table));
+    }
 }
 
 impl Drop for Answer {
@@ -287,3 +344,36 @@ const _: fn() = || {
     crosses::<Answer>();
     crosses::<Typed>();
 };
+
+#[cfg(feature = "reminder-clicks")]
+#[test]
+fn a_reminder_click_alone_has_the_press() {
+    let mail = Mailbox::default();
+    mail.put(Mail::Typed(None));
+    mail.put(Mail::ReminderClick(Box::new(serde_json::Value::Null)));
+    mail.put(Mail::Typed(None));
+    assert!(matches!(&mail.take(true)[..], [Mail::Typed(None)]));
+    assert!(matches!(&mail.take(true)[..], [Mail::ReminderClick(_)]));
+    assert!(matches!(&mail.take(true)[..], [Mail::Typed(None)]));
+}
+
+#[cfg(feature = "test-receipts")]
+impl<C: crate::Calls, H: crate::Http> crate::Host<C, H> {
+    pub fn last_call_error(&self) -> Option<String> {
+        held(&self.mailbox.last_error).clone()
+    }
+}
+
+#[cfg(feature = "test-receipts")]
+#[test]
+fn only_a_delivered_batch_changes_the_reported_failure() {
+    let mail = Arc::new(Mailbox::default());
+    for (key, why) in [(1, "first"), (2, "capture refused")] {
+        Answer::to(key, mail.clone()).give(Err(why.into()));
+    }
+    assert!(held(&mail.last_error).is_none());
+    mail.take(true);
+    assert_eq!(held(&mail.last_error).as_deref(), Some("capture refused"));
+    mail.take(true);
+    assert_eq!(held(&mail.last_error).as_deref(), Some("capture refused"));
+}

@@ -1,25 +1,35 @@
+use readImage, ClipboardImage from "{scope}/clipboard"
+
 routes nav:
   tab home "/" Home:
     detail "/detail" Detail
+    titled "/titled" Titled
 
 component App:
   action open:
     nav = push(nav, path("detail"))
+  action openTitled:
+    nav = push(nav, path("titled"))
   action goBack:
     nav = back(nav)
   provide:
     open
+    openTitled
     goBack
   view:
     column width="100%" height="100%" background-color="#ffffff":
-      main navigationBack="back" flex=1 min-height=0 width="100%":
+      main navigationBack="back" flex=1 min-height=0 width="100%" display="flex" flex-direction="column":
         outlet
-      row position="absolute" left=0 right=0 bottom=0 height=60 background-color="#800080" testId="bar":
+        row height=40 margin-top=640 background-color="#ffa500":
+          text "Orange"
+      row position="absolute" left=40 right=0 bottom="env(safe-area-inset-bottom)" height=60 background-color="#800080" -exact-safe-area-extend="bottom" testId="bar":
         text "Purple"
+      image "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP4z/AfiBggFAA31gf5htMR8gAAAABJRU5ErkJggg==" alt="Sea" position="absolute" right=0 bottom="env(safe-area-inset-bottom)" width=60 height=60 -exact-tint-color="#0000ff" -exact-safe-area-extend="bottom"
 
 component Home(visitId: string):
   inject:
     open: action()
+    openTitled: action()
   state holds = 0
   action hold:
     holds = holds + 1
@@ -34,7 +44,12 @@ component Home(visitId: string):
           text "Blue"
       row position="absolute" top=40 left=160 width=160 height=40 background-color="#ffff00":
         text "Yellow"
+      row position="absolute" top=90 left=160 width=160 height=40 background-color="#ffff00":
+        column width=140 height=40 overflow-y="auto":
+          row height=80 flex-shrink=0 background-color="#00ffff":
+            text "Inner"
       button "Open" press=open testId="open"
+      button "Titled" press=openTitled testId="titled"
       button "Ask" command="show-modal" commandfor="ask" testId="ask-button"
       button press=hold testId="hold" width=200 height=50 padding=0 border-radius=0 background-color="#ffa500":
         :active:
@@ -46,6 +61,9 @@ component Home(visitId: string):
         :active:
           scale=0.5
         text "Shrink"
+      text "█████" role="option" aria-selected=true press=hold color="#0000ff33"
+      text "Some words to keep" user-select="text"
+      text "Walk to [the lake](https://example.org/lake)" markup="markdown" user-select="text" data-markdown-links="true"
       dialog id="ask" aria-label="Ask" width="20rem" height="20rem":
         row width="100%" height="100%" gap=40 background-color="#00ffff":
           text "Cyan"
@@ -54,8 +72,84 @@ component Home(visitId: string):
 component Detail(visitId: string):
   inject:
     goBack: action()
+  state turned = false
+  action turn:
+    turned = !turned
   view:
     column navigationKey=visitId navigationBar="none" position="absolute" inset=0 overflow-y="auto" background-color="#ffffff":
       row background-color="#808080" transform="translateX(40px)":
         text "Grey"
+      row color-scheme="dark" background-color="light-dark(#ff0000, #008080)":
+        text "Dark"
+      row:
+        text "Tinted"
+        image "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP4z/AfiBggFAA31gf5htMR8gAAAABJRU5ErkJggg==" alt="" width=40 height=20 -exact-tint-color="#008000"
+      row:
+        text "Cast"
+        image "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP4z/AfiBggFAA31gf5htMR8gAAAABJRU5ErkJggg==" alt="" margin-left=60 width=20 height=20 filter="drop-shadow(-52px 0 0 #ff8000)"
+      row:
+        text "Soft"
+        image "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP4z/AfiBggFAA31gf5htMR8gAAAABJRU5ErkJggg==" alt="" width=40 height=20 filter="blur(1px)"
+      row backgroundMaterial="thin":
+        text "Frosted"
+        box width=40 height=20 background-color="#004080"
+      row backgroundMaterial="glass" border-radius=8:
+        text "Glass"
+        box width=40 height=20 background-color="#408000"
+      row glassGroup=8:
+        row backgroundMaterial="glass" border-radius=8:
+          text "Grouped"
+          box width=40 height=20 background-color="#800040"
+      row:
+        text "Painted"
+        svg width=40 height=20 viewBox="0 0 40 20":
+          clipPath id="left":
+            rect width=30 height=20
+          linearGradient id="brown":
+            stop offset=0 stop-color="#804000"
+            stop offset=1 stop-color="#804000"
+          rect width=40 height=20 fill="url(#brown)" clip-path="url(#left)"
+      row:
+        text "Turning"
+        svg width=40 height=20 viewBox="0 0 40 20":
+          rect width=40 height=20 fill=(turned ? "#0000ff" : "#ff0000") transition="fill 3s linear"
+      row:
+        text "Kept"
+        image (turned ? "https://localhost:9/none.png" : "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP4z/AfiBggFAA31gf5htMR8gAAAABJRU5ErkJggg==") alt="" width=40 height=20 -exact-tint-color="#804080"
+      button "Turn" press=turn testId="turn"
       button "Back" id="back" press=goBack testId="back"
+
+component Titled(visitId: string):
+  inject:
+    goBack: action()
+  mutation pasted as shape ClipboardImage
+  derive path = match pasted { case some(c) => c.path ?? "", case none => "" }
+  action copy:
+    copyImage("#card")
+  action paste:
+    send pasted = readImage()
+  view:
+    column navigationKey=visitId position="absolute" inset=0 border-radius=40 background-color="#e0ffe0":
+      header:
+        h1 "Title"
+      row background-color="#ff0000":
+        text "Under"
+      button "Back" press=goBack testId="untitle"
+      button buttonStyle="filled" press=goBack:
+        progress
+        text "Busy"
+      row id="card" width=120 height=40 background-color="#808080":
+        image "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==" alt="" width=60 height=40
+      button "Copy" press=copy testId="copy"
+      button "Paste" press=paste testId="paste"
+      if path != "":
+        row:
+          text "Pasted"
+          image path alt="" width=120 height=40
+      list listStyle="inset-grouped" height=300:
+        for group in range(40) key=group:
+          section:
+            row:
+              text `Over ${group}`
+            row:
+              text `Below ${group}`

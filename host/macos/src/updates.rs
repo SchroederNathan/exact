@@ -8,7 +8,7 @@ use exact_apple_tool::swift_sources;
 /// stays in the list: it changes which provider answers a call. A flag that only corrects AppKit
 /// is left out too: an installed app without it runs the update as before.
 const BUILD_ONLY: &str =
-    "core.development core.debug_info styled_measure keep_running hidden_title hide_buttons window_background accessory automatic_activation launch workspace menu_titles menu_languages menu_language_choice first_click bare_field password_field link_titles";
+    "core.development core.debug_info styled_measure keep_running ideal_window_size auto_hide_toolbar hidden_title hide_buttons window_background accessory automatic_activation launch workspace menu_titles menu_languages menu_language_choice first_click bare_field password_field link_titles";
 
 /// The final selection's features that a delivered plan can need, the engine's native tables,
 /// which the core link emits only for a build with native hints, and the files that the plan's
@@ -61,6 +61,7 @@ fn numbered_settings(selected: &super::SelectedPlan) -> String {
     for pref in &selected.split_preferences {
         let _ = writeln!(out, "pane {pref:?}");
     }
+    out.push_str(&selected.inspector_widths);
     for split in &selected.route_dividers {
         let _ = writeln!(out, "split {split:?}");
     }
@@ -83,7 +84,12 @@ fn evaluator_features(
     use sha2::{Digest, Sha256};
 
     let (links, host) = contract::target_links("macos", plan);
-    let used = links.admit_on(host, plan, |_, _| {})?.used;
+    let used = if update {
+        links.admit_update::<true, { u32::MAX }>(host, plan)?
+    } else {
+        links.admit_on(host, plan, |_, _| {})?
+    }
+    .used;
     let mut names: Vec<_> = exact_core_plan::kinds(plan, &used)
         .into_iter()
         .map(|kind| format!("kind.{kind}"))
@@ -134,12 +140,16 @@ pub(crate) fn record_host(
     (plan, bytes): (&exact_plan::Plan, &[u8]),
     vectors: &[u8],
     update: bool,
+    app_code_digest: Option<&str>,
 ) -> Result<Option<Vec<u8>>, String> {
     let Some(json) = bootstrap else {
         return Ok(None);
     };
     let mut linked = host_features(selected, plan);
     linked.extend(evaluator_features(selected, plan, update)?);
+    if let Some(digest) = app_code_digest {
+        linked.push(format!("app-code#{digest}"));
+    }
     let names = linked.iter().map(String::as_str);
     delivery::record_mac_host(&json, names, bundle, (plan, bytes), vectors)
         .map(Some)
@@ -161,24 +171,29 @@ pub(super) fn emit_workspace_check(
         )
         .unwrap();
     }
-    let inspect = selected.archive_plan.any_expression;
-    if !delivery
-        || (!inspect && !selected.archive_plan.mac_table && selected.workspace_save.is_none())
-    {
+    if !delivery {
         return;
     }
-    swift.push_str("func deliverySessionRefusal(_ plan: Data) -> String? {\n");
-    if inspect {
-        header.push_str("size_t exact_apple_check_update(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);\n");
-        swift.push_str(
-            r#"  var message = [UInt8](repeating: 0, count: 1024)
+    header.push_str("size_t exact_apple_check_update(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);\n");
+    swift.push_str(
+        r#"func deliveryAdmitsStage(_ host: UnsafeMutableRawPointer, _ sequence: UInt64,
+  _ digest: UnsafeBufferPointer<UInt8>) -> Bool {
+  exact_delivery_check_mac_plan(host, sequence, digest.baseAddress, digest.count) { bytes, count in
+    guard let bytes else { return false }
+    let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), count: count, deallocator: .none)
+    guard let reason = deliverySessionRefusal(data) else { return true }
+    NSLog("ExactDelivery: session refused the update: %@", reason)
+    return false
+  }
+}
+func deliverySessionRefusal(_ plan: Data) -> String? {
+  var message = [UInt8](repeating: 0, count: 1024)
   guard let count = withDecodedPlanBytes(plan, { bytes in
     exact_apple_check_update(bytes.baseAddress, bytes.count, nil, 0, &message, message.count)
   }) else { return "Cannot read the update plan." }
   if count != 0 { return String(decoding: message.prefix(count), as: UTF8.self) }
 "#,
-        );
-    }
+    );
     if selected.workspace_save.is_some() {
         header.push_str(
             "bool exact_mac_save_matches(const uint8_t *, size_t, const uint8_t *, size_t);\n",
@@ -416,9 +431,109 @@ fn recorded_host(plan: &exact_plan::Plan, selected: &super::SelectedPlan, update
         (plan, &bytes),
         &delivery::NO_VECTORS,
         update,
+        None,
     );
     let json: serde_json::Value = serde_json::from_slice(&json.unwrap().unwrap()).unwrap();
     serde_json::from_value(json["linked_capabilities"].clone()).unwrap()
+}
+
+#[test]
+fn seeded_mac_updates_keep_compiled_app_code_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(app.join(name), text).unwrap();
+    let manifest_text = r#"{"app":{"id":"com.example.macota","name":"MacOta"}}"#;
+    write("app.json", manifest_text);
+    write(
+        "app.rs",
+        "use exact_app::Error;\nexact_app::export!(App: greet);\n#[derive(Default)]\nstruct App;\nimpl App { async fn greet(&self) -> Result<String, Error> { Ok(\"v1\".into()) } }\n",
+    );
+    write(
+        "app.ts",
+        "export function subtitle(): string { return \"ts-v1\"; }\n",
+    );
+    let contract_v1 = r#"component App:
+  resource g = greet() as shape string
+  resource s = subtitle() as shape string
+  view:
+    column:
+      text g
+      text s
+      text "Label v1"
+"#;
+    write("app.contract", contract_v1);
+    let plan_v1 = contract::compile_path(&app.join("app.contract")).unwrap();
+    let manifest_v1: serde_json::Value = serde_json::from_str(manifest_text).unwrap();
+    let digest_v1 = exact_apple_tool::build::app_code::delivery_digest(app, &plan_v1, &manifest_v1)
+        .unwrap()
+        .expect("app.rs digest");
+    let record = |plan: &exact_plan::Plan, digest: Option<&str>| -> Names {
+        let mut fixture = signed::Fixture::new();
+        fixture.root.expires_at = u64::from(u32::MAX);
+        let root = String::from_utf8(fixture.bootstrap().root_bytes).unwrap();
+        let bootstrap = serde_json::json!({
+            "domain": fixture.root.domain, "channel": fixture.root.channel,
+            "origin": "https://example.com", "root_version": 1, "root_text": root,
+            "target": "macos-arm64", "runtime_abi": 1, "plan_format": 1, "schema_version": 1
+        });
+        let selected = crate::select::select_for_plan(
+            plan,
+            &crate::MacosAppConfig::defaults_for("MacOta"),
+            false,
+        );
+        let bytes = plan.encode();
+        let json = record_host(
+            Some(bootstrap.to_string().into_bytes()),
+            &selected,
+            fixture.dir.path(),
+            (plan, &bytes),
+            &delivery::NO_VECTORS,
+            false,
+            digest,
+        )
+        .unwrap()
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        serde_json::from_value(json["linked_capabilities"].clone()).unwrap()
+    };
+    let installed = record(&plan_v1, Some(&digest_v1));
+    assert!(
+        installed
+            .iter()
+            .any(|c| c == &format!("{}{digest_v1}", exact_delivery::MAC_APP_CODE)),
+        "{installed:?}"
+    );
+
+    // Updating only Contract UI and app.ts keeps the compiled app-code digest unchanged: accepted.
+    write(
+        "app.ts",
+        "export function subtitle(): string { return \"ts-v2\"; }\n",
+    );
+    write("app.contract", &contract_v1.replace("Label v1", "Label v2"));
+    let plan_v2 = contract::compile_path(&app.join("app.contract")).unwrap();
+    let digest_v2 = exact_apple_tool::build::app_code::delivery_digest(app, &plan_v2, &manifest_v1)
+        .unwrap()
+        .expect("app.rs digest");
+    assert_eq!(digest_v1, digest_v2);
+    assert_eq!(
+        stage(&installed, record(&plan_v2, Some(&digest_v2))),
+        "staged"
+    );
+
+    // Changing app.rs changes the digest and is refused by exact-delivery (LLP 1172.014 E7).
+    write(
+        "app.rs",
+        "use exact_app::Error;\nexact_app::export!(App: greet);\n#[derive(Default)]\nstruct App;\nimpl App { async fn greet(&self) -> Result<String, Error> { Ok(\"v2\".into()) } }\n",
+    );
+    let digest_v3 = exact_apple_tool::build::app_code::delivery_digest(app, &plan_v2, &manifest_v1)
+        .unwrap()
+        .expect("app.rs digest");
+    assert_ne!(digest_v1, digest_v3);
+    let refused = stage(&installed, record(&plan_v2, Some(&digest_v3)));
+    assert!(
+        refused.contains("compiled app code, which only a new binary can change"),
+        "{refused}"
+    );
 }
 
 /// What an app with the list `installed` says to an update with the list `listed`.
@@ -484,7 +599,7 @@ fn seeded_mac_updates_keep_the_workspace_save_binding() {
         let plain = crate::select::select_for_plan(&plan, &config, true);
         let (_, swift) = super::emit_with_updates(&plain, true, true, true);
         assert!(!swift.contains("exact_mac_save_matches"));
-        assert_eq!(swift.contains("func deliverySessionRefusal("), table);
+        assert!(swift.contains("func deliverySessionRefusal("));
         let removed = recorded_host(&plan, &plain, true);
         assert!(!has_binding(&removed));
         let refusal = stage(&installed, removed);
@@ -733,4 +848,38 @@ fn a_mac_update_needs_the_departure_prompt_in_the_binary() {
     assert!(installed.remove(prompt));
     let reason = stage(&installed, update);
     assert!(reason.contains(prompt), "{reason}");
+}
+
+#[test]
+fn signed_mac_updates_refuse_every_style_gap_in_target_admission() {
+    use exact_schema::StyleId;
+
+    let config = crate::MacosAppConfig::defaults_for("Reader");
+    let source = |value| format!("component App:\n  view:\n    view margin-top={value}\n");
+    let mut refused = 0;
+    for value in [r#""-21474836.48%""#, "-1e38", "1e38"] {
+        let mut plan = contract::compile(&source(value)).unwrap();
+        let selected = crate::select::select_for_plan(&plan, &config, true);
+        let index = plan.bindings.iter().position(|b| b.written).unwrap();
+        for id in StyleId::ALL {
+            plan.bindings.to_mut()[index].id = id.bit() as u16;
+            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+            let (links, host) = contract::target_links("macos", &wire);
+            let report = links.admit_on(host, &wire, |_, _| {}).unwrap();
+            if report.missing.is_empty() {
+                continue;
+            }
+            refused += 1;
+            let reason = evaluator_features(&selected, &wire, true).unwrap_err();
+            assert!(
+                reason.contains(&id.name().replace('_', "-")) && reason.contains("View"),
+                "{id:?}: {reason}"
+            );
+        }
+    }
+    eprintln!("{refused} refusals across {} styles", StyleId::COUNT);
+    assert!(refused >= StyleId::COUNT);
+    let valid = contract::compile(&source(r#""-21474836.47%""#)).unwrap();
+    let selected = crate::select::select_for_plan(&valid, &config, true);
+    evaluator_features(&selected, &valid, true).unwrap();
 }

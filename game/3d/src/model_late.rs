@@ -3,7 +3,6 @@
 //! name and free layers, and then arrives as any group does.
 
 use super::*;
-use exact_game_asset::Missed;
 use exact_game_render_core::Renderer;
 use std::fmt;
 
@@ -50,6 +49,8 @@ pub enum LoadRefused {
         needs: u32,
         holds: u32,
     },
+    /// The model has joints, animations or morph targets, and this producer draws still models.
+    Moving,
     /// The catalogue or a record is refused.
     Record(Refused),
     /// Another load or an unload took the place while this one was under way.
@@ -73,6 +74,9 @@ impl fmt::Display for LoadRefused {
                     "the model needs {needs} {what}, and its place has {holds}"
                 )
             }
+            Self::Moving => f.write_str(
+                "the model moves; load a still one, or reserve with `Solids::animated_models`",
+            ),
             Self::Record(why) => write!(f, "{}: {}", why.code(), why.fix()),
             Self::Replaced => f.write_str("another load or an unload took this place"),
         }
@@ -337,9 +341,21 @@ impl ModelAssets {
         bound: u32,
     ) -> Result<ModelLoad, LoadRefused> {
         let given = (catalogue, records, bound);
-        begin(self, renderer, place, given, Arrival::record, |_, _, _| {
-            Ok(())
-        })
+        begin(
+            self,
+            renderer,
+            place,
+            given,
+            |arrival, digest, bytes| {
+                // A record states its kind and version here: a model moves in versions 2 and 3.
+                let moves = matches!(bytes.get(4..6), Some([5, 2 | 3]));
+                arrival.record(digest, bytes).map_err(|(why, _)| match why {
+                    Refused::Version if moves => LoadRefused::Moving,
+                    why => why.into(),
+                })
+            },
+            |_, _, _| Ok(()),
+        )
     }
 }
 
@@ -373,7 +389,7 @@ pub(crate) fn begin<M: Mode>(
     renderer: &mut Renderer,
     place: Model,
     (catalogue, mut records, bound): (&[u8], Records, u32),
-    admit: impl Fn(&mut Arrival, u64, Vec<u8>) -> Result<(), Missed>,
+    admit: impl Fn(&mut Arrival, u64, Vec<u8>) -> Result<(), LoadRefused>,
     fits: impl FnOnce(usize, &Entry, &[u8]) -> Result<(), LoadRefused>,
 ) -> Result<ModelLoad<M>, LoadRefused> {
     let mut s = assets.0.borrow_mut();
@@ -413,7 +429,7 @@ pub(crate) fn begin<M: Mode>(
         let Some(digest) = next else { break };
         let found = records.iter().position(|r| r.0 == digest);
         let (_, bytes) = records.swap_remove(found.ok_or(Refused::Absent)?);
-        admit(&mut arrival, digest, bytes).map_err(|(why, _)| why)?;
+        admit(&mut arrival, digest, bytes)?;
     }
 
     // Nothing below can refuse the model.

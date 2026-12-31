@@ -43,6 +43,31 @@ fn only_a_markdown_field_selects_its_styles_and_commands() {
 }
 
 #[test]
+fn replacing_a_plain_selection_links_the_toolbar_without_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    let source = r#"component App:
+  state note = "Milk"
+  action hide:
+    setRangeText("note", "…")
+  view:
+    column:
+      textarea id="note" bind=note aria-label="Note"
+      button "Hide" press=hide retainFocus=true
+"#;
+    let build = |source: &str| Features::for_plan(&contract::compile(source).unwrap());
+    let features = build(source);
+    let focus = build(&source.replace(r#"setRangeText("note", "…")"#, r#"focus("note")"#));
+    let replacement = "--cfg=exact_set_range_text";
+    assert!(!focus.link_flags.contains(&replacement));
+    assert!(features.link_flags.contains(&replacement));
+    let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+    let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+    assert!(has("fields/FieldCommands.kt") && has("fields/FieldToolbar.kt"));
+    assert!(has("MarkdownFieldStub.kt") && !has("fields/MarkdownField.kt"));
+}
+
+#[test]
 fn caret_selects_the_scope_and_cursor_but_only_a_role_needs_the_palette() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);

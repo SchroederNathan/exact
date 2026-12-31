@@ -65,7 +65,7 @@ fn parse_bootstrap(bytes: &[u8], now: u64) -> Result<(DeliveryBootstrap, RootMet
     }
 }
 
-pub(crate) fn keys(dir: &Path, config: &Path, now: u64) -> Result<()> {
+pub(crate) fn keys(dir: &Path, config: &Path, now: u64, signed_head: bool) -> Result<()> {
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(config)?)?;
     if !config.is_object()
         || config.get("root_text").is_some()
@@ -78,7 +78,14 @@ pub(crate) fn keys(dir: &Path, config: &Path, now: u64) -> Result<()> {
     let mut app: DeliveryBootstrap = serde_json::from_value(config)?;
     let (root_key, key) = generate()?;
     let (targets_key, targets) = generate()?;
-    let (timestamp_key, timestamp) = generate()?;
+    let timestamp = (!signed_head).then(generate).transpose()?;
+    let (freshness, max_targets_validity) = if signed_head {
+        let max_age_secs = DEFAULT_SIGNED_HEAD_MAX_AGE;
+        (FreshnessPolicy::SignedHead { max_age_secs }, max_age_secs)
+    } else {
+        let max_age_secs = DEFAULT_AUTOMATED_MAX_AGE;
+        (FreshnessPolicy::Automated { max_age_secs }, max_age_secs)
+    };
     let role = |key| RoleKeys {
         threshold: 1,
         keys: vec![public(key)],
@@ -89,13 +96,17 @@ pub(crate) fn keys(dir: &Path, config: &Path, now: u64) -> Result<()> {
         version: 1,
         issued_at: now,
         expires_at: now + MAX_SIGNED_HEAD_AGE,
-        freshness: FreshnessPolicy::Automated {
-            max_age_secs: DEFAULT_AUTOMATED_MAX_AGE,
-        },
-        max_targets_validity: DEFAULT_AUTOMATED_MAX_AGE,
+        freshness,
+        max_targets_validity,
         root: role(&key),
         targets: role(&targets),
-        timestamp: role(&timestamp),
+        timestamp: match &timestamp {
+            Some((_, key)) => role(key),
+            None => RoleKeys {
+                threshold: 0,
+                keys: vec![],
+            },
+        },
     };
     app.root_text = envelope(&key, &serialize_root(&root));
     let bytes = serde_json::to_vec_pretty(&app)?;
@@ -108,7 +119,9 @@ pub(crate) fn keys(dir: &Path, config: &Path, now: u64) -> Result<()> {
     directory.create(&release)?;
     save(&dir.join("root.pk8"), root_key.as_ref())?;
     save(&release.join("targets.pk8"), targets_key.as_ref())?;
-    save(&release.join("timestamp.pk8"), timestamp_key.as_ref())?;
+    if let Some((key, _)) = timestamp {
+        save(&release.join("timestamp.pk8"), key.as_ref())?;
+    }
     save(
         &release.join("sequence"),
         app.targets_seq_floor.to_string().as_bytes(),
@@ -157,7 +170,11 @@ pub(crate) fn sign_manifest(
     if seq <= fs::read_to_string(&sequence)?.parse::<u64>()? {
         return Err("choose a sequence above the last signed release".into());
     }
-    let expires_at = (now + DEFAULT_AUTOMATED_MAX_AGE).min(root.expires_at);
+    let age = match root.freshness {
+        FreshnessPolicy::Automated { max_age_secs }
+        | FreshnessPolicy::SignedHead { max_age_secs } => max_age_secs,
+    };
+    let expires_at = (now + age.min(root.max_targets_validity)).min(root.expires_at);
     let targets = envelope(
         &decode_key(&fs::read(dir.join("targets.pk8"))?)?,
         &serialize_targets(&TargetsMetadata {
@@ -174,18 +191,21 @@ pub(crate) fn sign_manifest(
             qualification_sha256: None,
         }),
     );
-    let timestamp = envelope(
-        &decode_key(&fs::read(dir.join("timestamp.pk8"))?)?,
-        &serialize_timestamp(&TimestampMetadata {
-            domain: app.domain.clone(),
-            channel: app.channel.clone(),
-            timestamp_seq: seq,
-            issued_at: now,
-            expires_at,
-            targets_sequence: seq,
-            targets_sha256: sha256_bytes(targets.as_bytes()),
-        }),
-    );
+    let timestamp = match root.freshness {
+        FreshnessPolicy::SignedHead { .. } => None,
+        FreshnessPolicy::Automated { .. } => Some(envelope(
+            &decode_key(&fs::read(dir.join("timestamp.pk8"))?)?,
+            &serialize_timestamp(&TimestampMetadata {
+                domain: app.domain.clone(),
+                channel: app.channel.clone(),
+                timestamp_seq: seq,
+                issued_at: now,
+                expires_at,
+                targets_sequence: seq,
+                targets_sha256: sha256_bytes(targets.as_bytes()),
+            }),
+        )),
+    };
     let v = app.schema_version;
     let config = app.into_host_config(
         Default::default(),
@@ -201,7 +221,7 @@ pub(crate) fn sign_manifest(
         &config.bootstrap.into_trust_state(),
         Some(now),
         &[],
-        Some(timestamp.as_bytes()),
+        timestamp.as_deref().map(str::as_bytes),
         targets.as_bytes(),
         &RingEd25519Verifier,
         Default::default(),
@@ -210,7 +230,7 @@ pub(crate) fn sign_manifest(
     verify_head(&verified, manifest.as_bytes(), &config.envelope)?;
     let update = serde_json::to_vec(&SignedUpdateMetadata {
         root_chain: vec![],
-        timestamp: Some(timestamp),
+        timestamp,
         targets,
         manifest,
     })?;
@@ -253,35 +273,68 @@ mod tests {
     use exact_delivery::host::HostSession;
     use exact_delivery::{encode_hex, PriorTermination};
 
+    const CONFIG: &str = r#"{"domain":"example.app","channel":"stable","origin":"https://example.com","target":"ios-arm64","runtime_abi":1,"plan_format":7,"schema_version":1}"#;
+    const MANIFEST: &str = r#"{"target":"ios-arm64","runtime_abi":1,"plan_format":7,"grants":[],"linked_capabilities":[],"schema":{"min_read":1,"max_read":1,"writes":1},"assets":{}}"#;
+
+    #[test]
+    fn a_static_release_expires_with_its_root() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("private");
+        let config = temp.path().join("input.json");
+        fs::write(&config, CONFIG)?;
+        keys(&dir, &config, 10000, true)?;
+        let bootstrap = fs::read(dir.join("delivery.json"))?;
+        let (_, root) = parse_bootstrap(&bootstrap, 10000)?;
+        assert!(matches!(root.freshness, FreshnessPolicy::SignedHead { .. }));
+        let bytes = sign_manifest(
+            &dir.join("release"),
+            &bootstrap,
+            MANIFEST.into(),
+            1,
+            "release-1",
+            root.expires_at - 3600,
+        )?;
+        let update: SignedUpdateMetadata = serde_json::from_slice(&bytes)?;
+        let (_, targets) = parse_targets(update.targets.as_bytes())?;
+        assert_eq!(targets.expires_at, root.expires_at);
+        let mut host = HostSession::launch_bootstrap_assets_json(
+            &bootstrap,
+            temp.path().join("store"),
+            temp.path().to_owned(),
+            b"{}",
+            PriorTermination::Unknown,
+        )?;
+        assert!(host.stage_metadata_json(&bytes, root.expires_at).is_err());
+        host.stage_metadata_json(&bytes, root.expires_at - 1)?;
+        Ok(())
+    }
+
     #[test]
     fn a_signed_head_stages_in_the_host_and_rejects_mismatched_inputs() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("private");
         let config = temp.path().join("input.json");
-        fs::write(
-            &config,
-            r#"{"domain":"example.app","channel":"stable","origin":"https://example.com","target":"ios-arm64","runtime_abi":1,"plan_format":7,"schema_version":1}"#,
-        )?;
+        fs::write(&config, CONFIG)?;
         let now = 10000;
         let invalid = temp.path().join("invalid.json");
         fs::write(
             &invalid,
             fs::read_to_string(&config)?.replace("https:", "http:"),
         )?;
-        assert!(keys(&dir, &invalid, now).is_err());
+        assert!(keys(&dir, &invalid, now, false).is_err());
         assert!(!dir.exists());
-        keys(&dir, &config, now)?;
-        assert!(keys(&dir, &config, now).is_err());
+        keys(&dir, &config, now, false)?;
+        assert!(keys(&dir, &config, now, false).is_err());
         let bootstrap = dir.join("delivery.json");
         let release = dir.join("release");
         let path = temp.path().join("manifest.json");
-        let manifest = r#"{"target":"ios-arm64","runtime_abi":1,"plan_format":7,"grants":[],"linked_capabilities":[],"schema":{"min_read":1,"max_read":1,"writes":1},"assets":{}}"#;
+        let manifest = MANIFEST;
         fs::write(&path, manifest)?;
         let digest = encode_hex(sha256_bytes(manifest.as_bytes()));
         let issue = |sha: &str| sign(&release, &bootstrap, &path, sha, 1, "release-1", now);
         assert!(issue("unapproved").is_err());
         let other = temp.path().join("other");
-        keys(&other, &config, now)?;
+        keys(&other, &config, now, false)?;
         assert!(sign(
             &release,
             &other.join("delivery.json"),
@@ -336,7 +389,7 @@ mod tests {
         )?;
         let now = 10000;
         let dir = temp.path().join("private");
-        keys(&dir, &config, now)?;
+        keys(&dir, &config, now, false)?;
         let path = temp.path().join("manifest.json");
         let plan = sha256_bytes(b"plan");
         let bound = |digests: &[[u8; 32]]| {

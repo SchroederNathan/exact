@@ -87,6 +87,22 @@ final class AccessibilityChecks {
     }
     guard snapshot.header.revision > waitingFor, host.acknowledgement == nil, host.failure == nil
     else { return poll() }
+    if CommandLine.arguments.contains("--scroll-status") {
+      let ports = host.views.values.compactMap { $0 as? UIScrollView }
+      guard let scroll = ports.first(where: { $0.contentSize.width >= 960 }),
+        let list = ports.first(where: { $0.contentSize.height == 270 })
+      else { return poll() }
+      let delegate = scroll.delegate as? UIScrollViewAccessibilityDelegate
+      let statuses = [0, 2, 1, 3].map { page in
+        scroll.contentOffset = CGPoint(x: page * 240, y: 0)
+        return delegate?.accessibilityScrollStatus?(for: scroll) ?? ""
+      }
+      list.contentOffset = CGPoint(x: 0, y: 180)
+      let reader = list.delegate as? UIScrollViewAccessibilityDelegate
+      let row = reader?.accessibilityScrollStatus?(for: list) ?? ""
+      records.append(["statuses": statuses, "row": row])
+      return finish()
+    }
     if CommandLine.arguments.contains("--list-menu") {
       return MainActor.assumeIsolated { checkListActions(self, host, snapshot) }
     }
@@ -605,10 +621,92 @@ final class AccessibilityChecks {
       }
     }
     let before = points()
+    guard host.accessibleTree(nil).contains(where: { $0 as? UIView === page }),
+      let group = page.accessibilityElements?.first as? NSObject,
+      let clip = group.accessibilityElements?.first as? UIAccessibilityElement,
+      clip.accessibilityLabel == "Clip",
+      let id = snapshot.order.first(where: { snapshot.name($0) == "Clip" }),
+      let flat = host.baseAccessibility(id, forAutomation: true, inside: false).first
+        as? UIAccessibilityElement
+    else {
+      failures.append("missing viewless clip")
+      return finish()
+    }
+    func checkLocations(
+      _ element: NSObject, _ frame: CGRect, _ sources: [String], _ targets: [String]
+    ) {
+      let drags = element.accessibilityDragSourceDescriptors ?? []
+      let drops = element.accessibilityDropPointDescriptors ?? []
+      let expected =
+        [
+          CGPoint(x: frame.midX, y: frame.midY), CGPoint(x: frame.midX, y: frame.minY),
+        ].prefix(sources.count)
+        + [0.05, 0.95].prefix(targets.count).map {
+          CGPoint(x: frame.minX + frame.width * $0, y: frame.midY)
+        }
+      let actual = (drags + drops).compactMap {
+        $0.view?.convert($0.point, to: screen.coordinateSpace)
+      }
+      if drags.map(\.name) != sources || drops.map(\.name) != targets
+        || (element === wave && !(drags + drops).allSatisfy { $0.view === wave })
+        || !actual.elementsEqual(
+          expected,
+          by: {
+            abs($0.x - $1.x) < 0.1 && abs($0.y - $1.y) < 0.1
+          })
+      {
+        failures.append(
+          "wrong locations for \(element.accessibilityLabel ?? "") at step \(step): \(actual), expected \(expected)"
+        )
+      }
+    }
+    let recording = wave.accessibilityFrame
+    let strip = clip.accessibilityFrame
+    func checkBoth(_ offset: CGFloat) {
+      checkLocations(
+        wave, recording.offsetBy(dx: 0, dy: -offset), step < 2 ? ["Clip", "Handle"] : [],
+        ["Insert before", "Insert after"])
+      for element in [clip, flat] {
+        checkLocations(
+          element, strip.offsetBy(dx: 0, dy: -offset), step < 2 ? ["Lift"] : [],
+          step < 2 ? ["Before", "After"] : [])
+      }
+    }
+    checkBoth(0)
     let top = wave.accessibilityActivationPoint.y
     page.contentOffset.y += 20
+    checkBoth(20)
     if points() != before || abs(wave.accessibilityActivationPoint.y - top + 20) > 0.1 {
       failures.append("a scroll at step \(step) leaves the point behind")
+    }
+    if step == 0 {
+      // Keep the same descriptors through a bounds change without a scene revision.
+      let drags = wave.accessibilityDragSourceDescriptors ?? []
+      let drops = wave.accessibilityDropPointDescriptors ?? []
+      let saved = wave.bounds
+      wave.bounds.size.width = 120
+      if drags.map(\.point) != [CGPoint(x: 60, y: 30), CGPoint(x: 60, y: 0)]
+        || drops.map(\.point) != [CGPoint(x: 6, y: 30), CGPoint(x: 114, y: 30)]
+      {
+        failures.append("retained drag or drop locations did not resize")
+      }
+      wave.bounds = saved
+      let frame = clip.accessibilityFrameInContainerSpace
+      let ends = clip.accessibilityDropPointDescriptors ?? []
+      clip.accessibilityFrameInContainerSpace.size.width = 120
+      if ends.map(\.point) != [6, 114].map({ CGPoint(x: frame.minX + $0, y: frame.midY) }) {
+        failures.append("retained viewless destinations did not resize")
+      }
+      clip.accessibilityFrameInContainerSpace = frame
+      let listing = clip.accessibilityContainer as? UIView
+      // While the tree is built, UIKit sees the nearest parent but the frame is in the list.
+      clip.accessibilityContainer = wave
+      if ends.first?.view !== listing {
+        failures.append("used the parent instead of the listing view")
+      }
+      clip.accessibilityContainer = nil
+      if ends.first?.view != nil { failures.append("retained a detached destination") }
+      clip.accessibilityContainer = listing
     }
     // The control starts after a word, and its second line at the edge of the paragraph.
     let start = route.accessibilityActivationPoint

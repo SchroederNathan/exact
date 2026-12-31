@@ -752,9 +752,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut runs: Vec<Run> = Vec::with_capacity(change.parents.len());
         for &x in &change.parents {
             let ix = at(x)?;
-            let order = reader.child_order(x);
-            let mut ids = Vec::with_capacity(order.len() as usize);
-            ids.extend((0..order.len()).filter_map(|i| order.get(i)));
+            let mut ids = Vec::new();
+            reader.append_children(x, &mut ids);
             let target = if reuse_staged {
                 &mut staged
             } else {
@@ -1118,13 +1117,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 return Ok(None);
             }
             let row = reader.get(id).ok_or("a created node is not mounted")?;
-            let order = reader.child_order(id);
-            let children = if order.len() == 0 {
+            ids.clear();
+            reader.append_children(id, ids);
+            let children = if ids.is_empty() {
                 Vec::new()
             } else {
-                ids.clear();
-                ids.reserve(order.len() as usize);
-                ids.extend((0..order.len()).filter_map(|i| order.get(i)));
                 #[cfg(all(test, debug_assertions))]
                 if self.defects.misnumbered {
                     seed_misnumbered(

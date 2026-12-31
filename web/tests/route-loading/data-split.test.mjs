@@ -524,7 +524,7 @@ for (const engine of Object.keys(engines)) {
       await withPublicationHost(out, async origin => {
         const {page, errors} = await openPage(browser);
         const held = Promise.withResolvers(), asked = Promise.withResolvers();
-        await seedRuntime(page, site, source => source.replace(/function routeRestore\([^)]*\(\)\)\{/, '$&window.restored=true;'));
+        await seedRuntime(page, site, source => source.replace(/function routeRestore\([^{]*\)\{/, '$&window.restored=true;'));
         await page.route('**' + regions.templates.solo, async route => {
           asked.resolve();
           await held.promise;

@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-/// A document with scripts shows its PNG but no SVG. Another asks a server on this machine in each
+/// A document with scripts shows both embedded pictures. Another asks a server on this machine in each
 /// way of `roads`.
 @main
 struct ReaderNetwork {
@@ -33,8 +33,8 @@ struct ReaderNetwork {
         csp: CommandLine.arguments[1], rules: CommandLine.arguments[2])
       guard await wait({ said != nil }) else { fatalError("the document did not run") }
     }
-    await show(pictures)
-    guard said == "png 1,svg 0" else { fatalError(said!) }
+    await show(pictures(closed.ports[7]))
+    guard said == "png 1,svg 7" else { fatalError(said!) }
     await show(document(closed.ports))
     // A secure context has more interfaces, and some of them reach the network.
     guard said == "secure context: false" else { fatalError(said!) }

@@ -697,10 +697,34 @@ impl<W: Send + Clone + 'static> Pump<W> {
         mount: &mut Mount<DeviceEvent, D, H>,
         frame: &mut FrameHandle<W>,
         handle: &mut Handle<DeviceEvent, Lease<W>>,
+        pictured: impl FnMut(Pictured),
+        posts: &exact_android_shell::PostInbox,
+        on_record: Option<&(dyn Fn(&str) + Send + Sync)>,
+        audio: Option<&mut crate::MobileAudioController>,
+    ) -> Result<(), Refusal> {
+        self.drive_loop(
+            mount,
+            frame,
+            handle,
+            pictured,
+            posts,
+            on_record,
+            audio,
+            || {},
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drive_loop<D: Device, H: FrameHost<D, Window = Lease<W>> + Pictures>(
+        &mut self,
+        mount: &mut Mount<DeviceEvent, D, H>,
+        frame: &mut FrameHandle<W>,
+        handle: &mut Handle<DeviceEvent, Lease<W>>,
         mut pictured: impl FnMut(Pictured),
         posts: &exact_android_shell::PostInbox,
         on_record: Option<&(dyn Fn(&str) + Send + Sync)>,
         mut audio: Option<&mut crate::MobileAudioController>,
+        cancel_draw: impl Fn(),
     ) -> Result<(), Refusal> {
         let mut reported = false;
         let mut pending_posts: Vec<(u64, Box<str>)> = Vec::new();
@@ -752,7 +776,9 @@ impl<W: Send + Clone + 'static> Pump<W> {
                 ctrl.set_foreground(!self.stopped && !self.destroyed && !self.held.is_empty());
                 ctrl.poll();
             }
-            let turn = mount.turn(BOUND).map_err(|failed| failed.why)?;
+            let turn = mount
+                .turn_with_draw_cancellation(BOUND, &cancel_draw)
+                .map_err(|failed| failed.why)?;
             if let Some(cb) = on_record {
                 if let Some(snap) = handle.take_record() {
                     cb(&snap.text);

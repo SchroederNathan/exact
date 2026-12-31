@@ -23,7 +23,7 @@ fn bundled_page_refuses_navigation_without_changing_its_sandbox() {
 }
 
 #[test]
-fn android_frames_only_veto_links_in_passive_inline_documents() {
+fn android_frames_require_an_unconditional_veto_in_a_sandbox_or_tab() {
     let source = r#"component App
   state last = ""
   action went(e: FrameNavigation)
@@ -38,9 +38,41 @@ fn android_frames_only_veto_links_in_passive_inline_documents() {
     let check = |src: &str| {
         require_presenters(&contract::compile(src).unwrap(), Some(android_targets()[0]))
     };
+    let all = |s: &str| s.replace("navigate=went", r#"navigate=went -exact-navigation="all""#);
+    check(&all(&passive)).unwrap();
+    let opted = contract::compile(&all(&passive)).unwrap();
+    for host in ["iOS", "macOS", "Windows", "Linux"] {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let events = &exact_core_plan::FRAME_EVENTS;
+        let error = crate::reader::documents(&opted, app, false, host, events, None).unwrap_err();
+        assert!(error.contains("-exact-navigation"), "{error}");
+    }
+    check(&all(&vetoed)).unwrap();
+    assert!(check(&all(source))
+        .unwrap_err()
+        .contains("-exact-navigation"));
+    assert!(contract::compile(&all(source).replace(r#""all""#, r#""some""#)).is_err());
     check(&passive).unwrap();
+    for page in [&passive, &vetoed] {
+        check(&page.replace("data:text/html,Hello", "https://example.com/")).unwrap();
+    }
+    let tab = passive.replace(
+        r#""data:text/html,Hello" sandbox="""#,
+        r#""https://example.com/" partition="persist:work""#,
+    );
+    check(&tab).unwrap();
     for bad in [
-        passive.replace("data:text/html,Hello", "https://example.com/"),
+        tab.replace("https://example.com/", "http://example.com/"),
+        tab.replace(
+            "  view\n",
+            "  action window(e: FrameNewWindow)\n    last = e.url\n  view\n",
+        )
+        .replace("navigate=went", "navigate=went newwindow=window"),
+        tab.replace(
+            "preventDefault()",
+            "if e.url == last\n      preventDefault()",
+        ),
+        passive.replace("data:text/html,Hello", "http://example.com/"),
         passive.replace(r#" sandbox="""#, ""),
         passive.replace(
             "preventDefault()",
@@ -52,11 +84,7 @@ fn android_frames_only_veto_links_in_passive_inline_documents() {
     let [plan, vetoed] = [source, &vetoed].map(|src| contract::compile(src).unwrap());
     for target in android_targets() {
         require_presenters(&plan, Some(target)).unwrap();
-        let error = require_presenters(&vetoed, Some(target)).unwrap_err();
-        assert!(
-            error.contains("`preventDefault()`") && error.contains("iframe"),
-            "{error}"
-        );
+        require_presenters(&vetoed, Some(target)).unwrap();
     }
 }
 

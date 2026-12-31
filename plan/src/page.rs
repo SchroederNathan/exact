@@ -181,7 +181,7 @@ pub struct Page {
     pub on_line: bool,
     /// `typeof navigator.share === "function"` (LLP 1069.003 D5).
     pub can_share: bool,
-    /// `share(files=[…])` takes `app:/` files: Apple's sheets, and a
+    /// `share(files=[…])` takes `app:/` files: the native sheets, and a
     /// browser whose `navigator.canShare({files})` is true (LLP 1125 D12).
     pub can_share_files: bool,
     /// `share(files=["#id"])` takes an element's picture: iOS and macOS,

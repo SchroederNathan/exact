@@ -206,9 +206,82 @@ impl Installation {
         let entry = self.entry.clone();
         // An update brings no font files, so they are the installed ones.
         let folder = self.config.embedded_dir.clone();
-        self.observed(Self::load, |content, witness| {
+        #[cfg(feature = "app-code")]
+        let installed_app_code = self.installed_app_code;
+        #[cfg(all(feature = "app-code-direct", feature = "app-http"))]
+        let presenter = self.presenter;
+        #[cfg_attr(not(feature = "app-code-direct"), allow(unused_mut))]
+        self.observed(Self::load, |mut content, witness| {
             fonts::register(&content.plan, &folder)?;
             let before_unload = Rc::new(Cell::new(api::before_unload(&content.plan)));
+            #[cfg(feature = "app-code")]
+            if let Some(digest) = installed_app_code {
+                let lib = folder.join(api::app_code::FILE);
+                let code_http = cfg!(feature = "app-code-http")
+                    && content.app.app_code.as_ref().is_some_and(|c| c.http);
+                let app_code = crate::app_code::AppCode::open_file(
+                    &lib,
+                    Some(digest),
+                    &content.plan,
+                    code_http,
+                )?;
+                let options = Options {
+                    entry,
+                    witness,
+                    before_unload,
+                    #[cfg(feature = "commands")]
+                    commands: Some(commands::Policy::read(&content.plan)),
+                    #[cfg(feature = "commands")]
+                    slider: exact_core_plan::needs_slider(&content.plan),
+                    #[cfg(feature = "surfaces")]
+                    surfaces: surface::App::new(&content.app),
+                    ..Default::default()
+                };
+                #[cfg(feature = "app-code-direct")]
+                if let Some(api::Payload::Script(module)) = content.app.payload.take() {
+                    #[cfg(feature = "app-http")]
+                    if presenter.app_http() {
+                        let files = std::sync::Arc::<crate::app_files::AppFiles>::default();
+                        crate::worker::Requests::keep(&files, data_dir(&content.app));
+                        let calls = crate::app_code::ScriptWithAppCode::open(
+                            app_code,
+                            content.plan.clone(),
+                            module,
+                            files,
+                        )?;
+                        return facts::show(
+                            content.app,
+                            content.plan,
+                            content.catalogue,
+                            calls,
+                            Some(content.facts),
+                            options,
+                        );
+                    }
+                    let calls = crate::app_code::ScriptWithAppCode::open(
+                        app_code,
+                        content.plan.clone(),
+                        module,
+                        (),
+                    )?;
+                    return facts::show(
+                        content.app,
+                        content.plan,
+                        content.catalogue,
+                        calls,
+                        Some(content.facts),
+                        options,
+                    );
+                }
+                return facts::show(
+                    content.app,
+                    content.plan,
+                    content.catalogue,
+                    app_code,
+                    Some(content.facts),
+                    options,
+                );
+            }
             facts::show(
                 content.app,
                 content.plan,

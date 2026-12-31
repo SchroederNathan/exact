@@ -6,9 +6,11 @@ pub(super) fn compute(
     doc_path: &str,
     files: &Files,
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+    anchors: &mut crate::anchors::Queries,
 ) -> Result<Vec<Resolved>, String> {
     let mut styles: Vec<Resolved> = vec![];
     let mut root_overflow = [Overflow::Visible; 2];
+    let mut zoomed = false;
     for (index, cascade) in doc.cascades().enumerate() {
         let element = &doc.elements[index];
         let name = element.name.as_str();
@@ -320,6 +322,16 @@ pub(super) fn compute(
         };
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
+            if name == "anchor-name" || value.starts_with("anchor-size(") {
+                if !hidden {
+                    anchors.record(index, name, value, writing)?;
+                } else if name != "anchor-name" {
+                    // A boxless element can still expose a query's fallback in getComputedStyle.
+                    return Err("anchor size".into());
+                }
+                reading_extras.push_str(&format!("{name}:{value};"));
+                continue;
+            }
             match name.as_str() {
                 "display" | "border-spacing" | "direction" | "writing-mode" | "font-family"
                 | "font-size" | "font-weight" | "line-height" | "float" | "clear"
@@ -334,6 +346,7 @@ pub(super) fn compute(
                     continue;
                 }
                 "zoom" => {
+                    zoomed = true;
                     // The solvers keep unscaled pixels. A box with a width in px scales as a whole,
                     // and a checked zero is zero at every scale.
                     let zero = |(key, value): (&String, &String)| {
@@ -702,6 +715,11 @@ pub(super) fn compute(
             unboxed: false,
             intrinsic_box,
         });
+    }
+    // A scaled anchor can leave a nonzero gap between opposing insets
+    // even when the unscaled lengths fill the containing block.
+    if zoomed && !anchors.is_empty() {
+        return Err("zoom geometry".into());
     }
     Ok(styles)
 }

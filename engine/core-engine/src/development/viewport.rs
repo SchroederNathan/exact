@@ -211,6 +211,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             self.settle_offline_images(writes, &mut image_rounds)?;
             self.reveal_rows(&mut followed);
+            self.forget_removed_dialogs();
             if let Some(mut sizes) = self.inspect.dev.as_mut().unwrap().sizes.take() {
                 let resized = self.resize_listeners(&mut sizes, writes);
                 self.inspect.dev.as_mut().unwrap().sizes = Some(sizes);
@@ -227,6 +228,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 && !self.settle_popovers(writes)?
                 && !self.settle_focus(writes)?
             {
+                self.hold_captures();
                 return Ok(());
             }
             self.reveal_elements(commands, &mut followed, writes)?;
@@ -236,6 +238,68 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             refusal::Reason::Named("resize, scroll, focus and close handlers did not settle"),
         ));
         Err(Verdict::AppRefused)
+    }
+
+    fn hold_captures(&mut self) {
+        let commands = self
+            .session
+            .as_mut()
+            .unwrap()
+            .drain_named_commands("captureScreenshot");
+        for args in commands {
+            let Some((id, args)) = args.split_first() else {
+                continue;
+            };
+            let (Some(id), Some(capture)) = (id.as_str(), CanvasCapture::new(args)) else {
+                continue;
+            };
+            let Some(target) = self.command_targets().remove(id) else {
+                continue;
+            };
+            let Some(generation) = self.slot_generation(target.slot) else {
+                continue;
+            };
+            self.inspect.dev.as_mut().unwrap().captures.push((
+                (target.slot, generation),
+                id.into(),
+                capture,
+            ));
+        }
+    }
+
+    pub(crate) fn authored_capture(
+        &mut self,
+        reply: &exact_engine_api::CaptureReply,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        if !self.authored_test() {
+            return Verdict::AppRefused;
+        }
+        let session = self.session.as_ref().unwrap();
+        // Compared as numbers, because an app's arithmetic can give -0.
+        let clip = reply.clip.map(|rect| rect.map(|side| side as f32));
+        let captures = &self.inspect.dev.as_ref().unwrap().captures;
+        let Some(index) = captures
+            .iter()
+            .position(|((slot, generation), id, capture)| {
+                *id == reply.id
+                    && capture.path == reply.path
+                    && capture.clip.map(|rect| rect.map(f32::from_bits)) == clip
+                    && self.slot_generation(*slot) == Some(*generation)
+                    && session.handler(*slot, EventKind::Capture).is_some()
+            })
+        else {
+            return Verdict::Dropped;
+        };
+        let ((slot, _), _, capture) = self.inspect.dev.as_mut().unwrap().captures.remove(index);
+        let record = crate::canvas_capture::frame_capture(
+            &capture.path,
+            reply.width,
+            reply.height,
+            &reply.error,
+            &reply.message,
+        );
+        self.deliver_action(slot, EventKind::Capture, Some(record), writes)
     }
 
     fn resize_listeners(
@@ -406,7 +470,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return false;
         }
         let range = if horizontal {
-            port.maximum
+            Self::authored_bottom(session, id, port.maximum).1
         } else {
             port.horizontal_maximum
         };
@@ -516,7 +580,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let port = session.core().scroll_port(id).expect("a scroller");
         let ([along, across], range) = match horizontal {
-            true => (by, port.maximum),
+            true => (by, Self::authored_bottom(session, id, port.maximum).1),
             false => ([by[1], by[0]], port.horizontal_maximum),
         };
         let numbers = &mut self.view.numbers;
@@ -527,7 +591,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             numbers.remember_offsets(id, numbers.scroll_offset(id), f64::NAN);
             self.view.forget_frames();
         }
-        self.scroll_event(node, ScrollMotion::By(-along), writes)
+        self.scroll_event(node, ScrollMotion::By(-along), false, writes)
             .map_or_else(|v| v, |_| Verdict::Accepted)
     }
 
@@ -618,13 +682,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let [left, top] = Self::travel(session, &self.view.numbers, id);
                 let offset = if horizontal {
                     let low = x - f64::from(port.left);
+                    let leftward = core.computed_style(id).is_some_and(|s| s.scrolls_left());
+                    let inline = match inline {
+                        0 | 2 if leftward => 2 - inline,
+                        _ => inline,
+                    };
                     aligned(left, port.width, [low - ml, low + w + mr], [pl, pr], inline)
                 } else {
                     let low = y - f64::from(port.top);
                     aligned(top, port.height, [low - mt, low + h + mb], [pt, pb], block)
                 };
-                let Some(pos) = self.scroll_event(node, ScrollMotion::Offset(offset), writes)?
-                else {
+                let motion = ScrollMotion::Offset(offset);
+                let Some(pos) = self.scroll_event(node, motion, false, writes)? else {
                     break;
                 };
                 if pos.offset != if horizontal { left } else { top } {

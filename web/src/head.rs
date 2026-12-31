@@ -301,6 +301,7 @@ pub(crate) fn simple_patch(plan: &Plan, template: &str, census: &Census) -> Resu
         let guard = "if(node.getAttribute(name)!==String(value))";
         patch.before(guard, &crate::sdui::publish::style_write(plan))?;
     }
+    crate::leaving::preserve_moves(plan, &mut patch);
     Ok(patch)
 }
 

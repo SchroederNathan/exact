@@ -142,8 +142,11 @@ pub(crate) fn runtime(plan: &Plan, census: &Census) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(String::new());
     }
-    let own = census.fragment.is_some() || census.embed.is_some();
-    let root = crate::control_emission::choose(own, "r", "document.documentElement");
+    let root = match (&census.fragment, &census.embed) {
+        (Some(_), _) => crate::embed_build::FRAGMENT_HOST,
+        (None, Some(_)) => "r",
+        (None, None) => "document.documentElement",
+    };
     let (mut state, mut writes, mut start) = (String::new(), String::new(), "");
     for (i, dial) in plan.dials.iter().enumerate() {
         let value = crate::resource::expr(plan, plan.derives[dial.value.0 as usize].body)?;

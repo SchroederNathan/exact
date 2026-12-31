@@ -4,7 +4,7 @@ use skrifa::{
     instance::Size,
     outline::{DrawSettings, OutlinePen, pen::PathStyle},
 };
-use std::{mem, ops::Range};
+use std::ops::Range;
 
 /// All that a glyph's coverage depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,8 @@ pub type Point = [f64; 2];
 pub enum Rule {
     NonZero,
     EvenOdd,
+    /// What outlines wind around so many times, all the same way.
+    AtLeast(i32),
 }
 
 /// A straight piece of an outline from its upper end to its lower one.
@@ -68,6 +70,12 @@ impl Line {
         } else {
             None
         }
+    }
+
+    /// The same, wound around so many times.
+    pub fn times(self, turns: i32) -> Self {
+        let winding = self.winding * turns;
+        Self { winding, ..self }
     }
 
     #[inline]
@@ -139,10 +147,9 @@ pub fn rasterize(key: &GlyphKey) -> Option<Mask> {
     fill(&lines(key)?, Rule::NonZero, ANYWHERE)
 }
 
-/// The leftmost and rightmost ink of a glyph between two heights, in pixels from its origin, down
-/// and to the right. `None` when it has none there.
-pub fn crossing(key: &GlyphKey, [top, bottom]: [f64; 2]) -> Option<[f64; 2]> {
-    let lines = lines(key)?;
+/// The leftmost and rightmost place that an outline reaches between two heights. `None` when it has none
+/// there.
+pub fn crossing(lines: &[Line], [top, bottom]: [f64; 2]) -> Option<[f64; 2]> {
     let within = lines.iter().filter_map(|line| {
         let (from, to) = (line.from[1].max(top), line.to[1].min(bottom));
         (from < to).then(|| [line.x(from), line.x(to)])
@@ -153,7 +160,8 @@ pub fn crossing(key: &GlyphKey, [top, bottom]: [f64; 2]) -> Option<[f64; 2]> {
     (left < right).then_some([left, right])
 }
 
-fn lines(key: &GlyphKey) -> Option<Vec<Line>> {
+/// A glyph's outline, in pixels from its origin, down and to the right.
+pub fn lines(key: &GlyphKey) -> Option<Vec<Line>> {
     let font = font(key.face.file());
     let size = f32::from_bits(key.size);
     let scale = f64::from(size) * f64::from(f32::from_bits(key.scale));
@@ -176,22 +184,31 @@ fn lines(key: &GlyphKey) -> Option<Vec<Line>> {
     Some(lines.out)
 }
 
+/// The whole left, top, right and bottom edges of the pixels that outlines reach.
+pub fn bounds(lines: &[Line]) -> [f64; 4] {
+    let ends = lines.iter().flat_map(|line| [line.from, line.to]);
+    let bounds = ends.fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |[left, top, right, bottom], [x, y]| [left.min(x), top.min(y), right.max(x), bottom.max(y)],
+    );
+    let [left, top, right, bottom] = bounds;
+    [left.floor(), top.floor(), right.ceil(), bottom.ceil()]
+}
+
 /// The exact area that closed outlines enclose in each pixel. Outlines may overlap, as those of
 /// a variable font do: an area is what they enclose together and not the sum. The mask holds
 /// what is within these whole left, top, right and bottom edges.
 pub fn fill(lines: &[Line], rule: Rule, within: [f64; 4]) -> Option<Mask> {
-    let ends = || lines.iter().flat_map(|line| [line.from, line.to]);
-    let low = |i: usize| {
-        let low = ends().map(|p| p[i]).fold(f64::INFINITY, f64::min);
-        low.floor().max(within[i])
-    };
-    let high = |i: usize| {
-        let high = ends().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
-        high.ceil().min(within[i + 2])
-    };
-    let (left, top) = (low(0), low(1));
+    let edges_of = bounds(lines);
+    let (left, top) = (edges_of[0].max(within[0]), edges_of[1].max(within[1]));
+    let (right, bottom) = (edges_of[2].min(within[2]), edges_of[3].min(within[3]));
     // Not a number, or less than none, is no pixels.
-    let (width, height) = ((high(0) - left) as usize, (high(1) - top) as usize);
+    let (width, height) = ((right - left) as usize, (bottom - top) as usize);
     if width == 0 || height == 0 {
         return None;
     }
@@ -203,9 +220,6 @@ pub fn fill(lines: &[Line], rule: Rule, within: [f64; 4]) -> Option<Mask> {
         rule,
         area: vec![0.; width],
         onward: vec![0.; width + 1],
-        cuts: vec![],
-        bands: vec![],
-        straight: vec![],
     };
     let mut inside: Vec<Edge> = Vec::with_capacity(16);
     let mut cuts: Vec<f64> = Vec::with_capacity(16);
@@ -245,13 +259,14 @@ pub fn fill(lines: &[Line], rule: Rule, within: [f64; 4]) -> Option<Mask> {
                     row.cross(&mut winding, edge.winding, &parts[edge.parts.clone()]);
                 }
             } else {
-                row.cross_apart(&parts, [from, to]);
+                row.cross_apart(&parts, to);
             }
         }
         let mut all = 0.;
         coverage.extend(row.area.iter().zip(&row.onward).map(|(area, onward)| {
             all += onward;
-            ((area + all) * 255. + 0.5) as u8
+            // Half a step goes up, however the sum was rounded.
+            ((area + all) * 255. + 0.500_001) as u8
         }));
     }
     Some(Mask {
@@ -361,10 +376,6 @@ struct Row {
     /// What edges cover of the pixels they cross, and of every pixel from one on.
     area: Vec<f64>,
     onward: Vec<f64>,
-    /// What [`Self::cross_apart`] works in.
-    cuts: Vec<f64>,
-    bands: Vec<(f64, f64)>,
-    straight: Vec<Line>,
 }
 
 impl Row {
@@ -372,6 +383,7 @@ impl Row {
         match self.rule {
             Rule::NonZero => winding != 0,
             Rule::EvenOdd => winding % 2 != 0,
+            Rule::AtLeast(times) => winding.abs() >= times,
         }
     }
 
@@ -407,65 +419,72 @@ impl Row {
                     *slot += height * (x as f64 + 1. - near).clamp(0., 1.);
                 }
             } else {
-                let width_x = far - near;
                 for (x, slot) in slots {
                     let e = x as f64 + 1.;
-                    *slot += height * ((held(e - near) - held(e - far)) / width_x);
+                    *slot += height * ((held(e - near) - held(e - far)) / (far - near));
                 }
             }
         }
         self.onward[past.min(width)] += height;
     }
 
-    /// Crosses edges that touch or cross one another in this band. Between the ends of their parts and
-    /// their crossings each is straight, and they have one order.
-    fn cross_apart(&mut self, parts: &[Line], [from, to]: [f64; 2]) {
-        let mut cuts = mem::take(&mut self.cuts);
-        let mut bands = mem::take(&mut self.bands);
-        let mut across = mem::take(&mut self.straight);
-        cuts.clear();
-        cuts.extend([from, to]);
+    /// Crosses edges that touch or cross one another in this band. Between the ends of their parts
+    /// each is straight, and is taken once, in the pieces that the others cut it into: a split of
+    /// the band at each crossing would take every line again, and folds have thousands.
+    fn cross_apart(&mut self, parts: &[Line], to: f64) {
         // A part begins where the last one of its edge ends, or with the band.
-        let ends = parts.iter().map(|part| part.from[1]);
-        cuts.extend(ends.filter(|y| *y > from));
-        if cuts.len() > 2 {
-            cuts.sort_unstable_by(f64::total_cmp);
-            cuts.dedup();
-        }
-        bands.extend(cuts.windows(2).map(|pair| (pair[0], pair[1])));
-        while let Some((from, to)) = bands.pop() {
+        let mut cuts: Vec<f64> = parts.iter().map(|part| part.from[1]).chain([to]).collect();
+        cuts.sort_unstable_by(f64::total_cmp);
+        cuts.dedup();
+        let near = |line: &Line| line.from[0].min(line.to[0]);
+        let far = |line: &Line| line.from[0].max(line.to[0]);
+        let (mut across, mut turns): (Vec<Line>, _) = (vec![], vec![]);
+        for band in cuts.windows(2) {
+            let through = |part: &&Line| part.from[1] <= band[0] && part.to[1] >= band[1];
+            let straight = |part: &Line| Line {
+                from: [part.x(band[0]), band[0]],
+                to: [part.x(band[1]), band[1]],
+                ..*part
+            };
             across.clear();
-            let through = parts
-                .iter()
-                .filter(|part| part.from[1] <= from && part.to[1] >= to);
-            across.extend(through.map(|part| Line {
-                from: [part.x(from), from],
-                to: [part.x(to), to],
-                winding: part.winding,
-            }));
-            // Between crossings the lines are in their order halfway down. At a crossing itself
-            // rounding decides it. There are few of them.
-            sort_few(&mut across, |line| line.from[0] + line.to[0]);
-            // Lines that cross are taken above and below the crossing.
-            let crossing = across.windows(2).find_map(|pair| {
-                let (above, below) = (
-                    pair[1].from[0] - pair[0].from[0],
-                    pair[1].to[0] - pair[0].to[0],
-                );
-                let y = from + (to - from) * above / (above - below);
-                (above.min(below) < -1e-9 && y > from && y < to).then_some(y)
-            });
-            if let Some(y) = crossing {
-                bands.push((from, y));
-                bands.push((y, to));
-                continue;
-            }
-            let mut winding = 0;
-            for line in &across {
-                self.cross(&mut winding, line.winding, std::slice::from_ref(line));
+            across.extend(parts.iter().filter(through).map(straight));
+            across.sort_unstable_by(|a, b| near(a).total_cmp(&near(b)));
+            // Lines in one order from top to bottom do not cross, however far they reach over one another.
+            let apart = across.is_sorted_by(|a, b| a.from[0] <= b.from[0] && a.to[0] <= b.to[0]);
+            let end = if apart { 0 } else { across.len() };
+            // The first line that is not wholly left of this one, and the winding of those before it.
+            let (mut first, mut passed) = (0, 0);
+            for (i, line) in across.iter().enumerate() {
+                while first < i && (apart || far(&across[first]) <= near(line)) {
+                    passed += across[first].winding;
+                    first += 1;
+                }
+                // The winding just left of its top. It turns wherever another line comes across.
+                let mut left = passed;
+                let after = (i + 1..end).take_while(|j| near(&across[*j]) < far(line));
+                for j in (first..i).chain(after) {
+                    #[cfg(test)]
+                    tests::STEPS.set(tests::STEPS.get() + 1);
+                    let [above, below] = [across[j].from, across[j].to].map(|end| end[0]);
+                    let (above, below) = (above - line.from[0], below - line.to[0]);
+                    // Lines in one place are in the order that they are listed in.
+                    let is_left = |by| i32::from((by, j) < ([0., 0.], i)) * across[j].winding;
+                    let (starts, ends) = (is_left([above, below]), is_left([below, above]));
+                    left += starts;
+                    if starts != ends {
+                        turns.push((above / (above - below), ends - starts));
+                    }
+                }
+                turns.sort_unstable_by(|a: &(f64, i32), b| a.0.total_cmp(&b.0));
+                let mut from = line.from;
+                for (part, turn) in turns.drain(..).chain([(1., 0)]) {
+                    let to = [0, 1].map(|i| line.from[i] + (line.to[i] - line.from[i]) * part);
+                    let piece = Line { from, to, ..*line };
+                    self.cross(&mut { left }, line.winding, &[piece]);
+                    (from, left) = (to, left + turn);
+                }
             }
         }
-        (self.cuts, self.bands, self.straight) = (cuts, bands, across);
     }
 }
 

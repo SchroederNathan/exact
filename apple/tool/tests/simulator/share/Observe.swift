@@ -151,6 +151,28 @@ final class Observe: XCTestCase {
     expect(club.staticTexts["Signed in as ada"].firstMatch)
   }
 
+  @MainActor func testExpiredShare() throws {
+    continueAfterFailure = false
+    let sender = XCUIApplication(bundleIdentifier: "com.example.sender")
+    let club = XCUIApplication(bundleIdentifier: "com.example.club")
+    let target = sender.cells["Club"].firstMatch
+    func ranked(_ button: String) {
+      share(button, from: sender, to: target)
+      expect(sender.staticTexts["Ranked 2 of 4"].firstMatch)
+      sender.buttons["OK"].firstMatch.tap()
+      expect(target, present: false)
+    }
+
+    ranked("Share result")
+    club.launch()
+    expect(club.staticTexts["Home"].firstMatch)
+    club.buttons["Check profile"].firstMatch.tap()
+    ranked("Share practice")
+    share("Multiline", from: sender, to: target)
+    expectDraft("Multiline", in: club, from: sender, to: target)
+    expect(club.buttons["Sign in"].firstMatch)
+  }
+
   @MainActor func testReviewQueue() throws {
     continueAfterFailure = false
     let sender = XCUIApplication(bundleIdentifier: "com.example.sender")

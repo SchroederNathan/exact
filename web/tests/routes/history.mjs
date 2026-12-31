@@ -372,7 +372,7 @@ export function historyTests({test,tab,afterAll}){
    e=>e.code==='ERR_ASSERTION'&&e.message.startsWith('the adopted opener carries its visit frame'));
   for(const mode of ['paned-dev','paned-release']){
    await run(frame,undefined,mode);
-   await assert.rejects(()=>run(frame,s=>once(s,'node.dataset.k.match(/\\[.*/)?.[0]',"''"),mode),
+   await assert.rejects(()=>run(frame,s=>once(s,"node.closest('[data-route-pane]')","false"),mode),
     e=>e.code==='ERR_ASSERTION'&&e.message.startsWith('the adopted opener carries its visit frame'));
   }
  },120000);
@@ -384,7 +384,7 @@ export function historyTests({test,tab,afterAll}){
    await p.evaluate(`(()=>{const n=[...document.querySelectorAll('[data-testid=heading],[data-testid$=-title]')].find(n=>n.textContent==='search').parentElement.querySelector('[data-testid=push-product]');n.setAttribute('${attribute}','true')})()`);
    await traverse(p,-1);assert.equal(await p.evaluate('document.activeElement.dataset.testid'),'heading','hidden opener gets heading');
   });
-  await assert.rejects(()=>run(globalFocus,s=>once(once(s,'frame!==null&&visit!==undefined','visit!==undefined'),'p[0]===frame&&','')),
+  await assert.rejects(()=>run(globalFocus,s=>once(once(s,'frame!=null&&visit','visit'),'key.replace(pair(visit),pair(routeTop()[0]))',`key.replace(visit+':0',routeTop()[0]+':0')`)),
    e=>e.code==='ERR_ASSERTION'&&e.message.startsWith('a global row key is independent'));
   await run(focus,undefined,'release');console.info('HISTORY_SEED_REFUSED=focus restoration');
  },120000);

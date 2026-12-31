@@ -69,6 +69,15 @@ pub(crate) fn no_interval_progress(target: &str) -> String {
     format!("`{target}` cannot show `progress start=… end=…`. Use `progress value=…` with a fraction from 0 to 1, or target iOS, macOS or Android.")
 }
 
+pub(crate) fn no_font_leading(target: &str) -> String {
+    let remedy = if target == "terminal" {
+        "Omit `line-height`."
+    } else {
+        "Omit `line-height` or set a multiple such as `line-height=1.5`."
+    };
+    format!("`{target}` cannot use `-exact-tight` or `-exact-loose` on `line-height`. {remedy}")
+}
+
 pub(crate) fn no_scaled_font(target: &str) -> String {
     if target == "terminal" {
         return "A terminal has one text size. Omit `font-size` and its `-exact-scaled()` value."
@@ -213,6 +222,18 @@ impl Scope<'_> {
             };
             for row in rows.iter() {
                 match admission(*row) {
+                    None if *row == StyleId::LineHeight
+                        && exact_kernel_style::style::metrics::FONT_LEADING
+                            .iter()
+                            .any(|word| says(&a.value, word)) =>
+                    {
+                        errors.push(refusal(
+                            "terminal-refused",
+                            no_font_leading("terminal"),
+                            a.span,
+                        ));
+                        break;
+                    }
                     None if *row == StyleId::FontSize && says(&a.value, "-exact-scaled(") => {
                         errors.push(refusal(
                             "terminal-refused",
@@ -366,6 +387,15 @@ mod tests {
                 "terminal-tag"
             ]
         );
+    }
+
+    #[test]
+    fn a_box_that_chooses_among_versions_is_refused_by_name() {
+        let source = "component A\n  view\n    view -exact-view-that-fits=\"horizontal\"\n      text \"a\"\n      text \"b\"\n";
+        let error = crate::compile_terminal(source).unwrap_err();
+        assert_eq!(error.id, "terminal-refused");
+        let name = "`-exact-view-that-fits` on `view`";
+        assert!(error.message.contains(name), "{error}");
     }
 
     /// A windowed row's margin is a length before layout. A terminal's line is one row.

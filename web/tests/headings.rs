@@ -121,7 +121,7 @@ fn a_resource_row_with_a_live_heading_role_keeps_role_and_level() {
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
     assert!(
-        html.contains(r#"attrs:{...{},role:(v[2]?"heading":"note"),'aria-level':2,"#)
+        html.contains(r#"attrs:{role:(v[2]?"heading":"note"),'aria-level':2,"#)
             && html.contains("tag:'h3'"),
         "{html}"
     );

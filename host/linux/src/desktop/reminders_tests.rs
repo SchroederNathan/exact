@@ -8,13 +8,19 @@ fn seeded_rejected_ticket_does_not_end_activation() {
         requests,
         app: None,
         signal: None,
+        first: None,
+        token: None,
     };
-    send.unbounded_send(Request::Open("invalid".into(), None))
-        .unwrap();
-    send.unbounded_send(Request::Present).unwrap();
+    send.unbounded_send(Request::Open {
+        ticket: "invalid".into(),
+        id: None,
+        token: Some("invalid click".into()),
+    })
+    .unwrap();
+    send.unbounded_send(Request::Present(None)).unwrap();
     drop(send);
     glib::MainContext::new().block_on(async {
-        assert_eq!(receiver.next().await, Some(None));
+        assert_eq!(receiver.next().await, Some((None, None)));
         assert_eq!(receiver.next().await, None);
     });
 }
@@ -75,7 +81,7 @@ component App:
             let args = (
                 "open-reminder",
                 vec![token.to_variant()],
-                BTreeMap::<String, glib::Variant>::new(),
+                BTreeMap::from([("activation-token", "click".to_variant())]),
             );
             let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
             bus.call(
@@ -94,10 +100,11 @@ component App:
             );
         });
         let mut entry = LaunchUrl::default();
-        let _receiver = Receiver::register(&app, &plan, &mut entry, true)
+        let receiver = Receiver::register(&app, &plan, &mut entry, true)
             .unwrap()
             .unwrap();
         assert!(!ticket.exists());
+        assert_eq!(receiver.token.as_deref(), Some("click"));
         if name == "notes" {
             let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while fs::read_dir(&tickets).unwrap().count() != 128 {
@@ -110,6 +117,129 @@ component App:
         host.frame().unwrap();
         assert_eq!(host.text("page").as_deref(), Some(expected));
     }
+}
+
+#[test]
+fn seeded_each_activation_keeps_its_own_token() {
+    use std::{collections::BTreeMap, fs};
+    if !crate::providers::tests::private_session() {
+        return;
+    }
+    const ID: &str = "org.example.tokens";
+    let root = glib::user_data_dir();
+    let applications = root.join("applications");
+    fs::create_dir_all(&applications).unwrap();
+    let program = std::env::current_exe().unwrap();
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Tokens\nExec={}\nDBusActivatable=true\n",
+        program.display()
+    );
+    fs::write(applications.join(format!("{ID}.desktop")), entry).unwrap();
+    let plan = contract::compile("component App:\n  view:\n    text \"Home\"\n").unwrap();
+    let mut app = api::describe(&root, &plan, false).unwrap();
+    app.id = ID.into();
+    let mut receiver = Receiver::register(&app, &plan, &mut LaunchUrl::default(), false)
+        .unwrap()
+        .unwrap();
+    let ticket = glib::uuid_string_random().to_string();
+    let tickets = notifications::tickets(&data_dir(&app).unwrap());
+    fs::create_dir_all(&tickets).unwrap();
+    fs::write(
+        tickets.join(&ticket),
+        serde_json::to_vec(&("one", "/")).unwrap(),
+    )
+    .unwrap();
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+    let call = |method: &str, args: glib::Variant| {
+        bus.call_future(
+            Some(ID),
+            "/org/example/tokens",
+            "org.freedesktop.Application",
+            method,
+            Some(&args),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+        )
+    };
+    let token = |key: &'static str, value: &str| BTreeMap::from([(key, value.to_variant())]);
+    let click = (
+        "open-reminder",
+        vec![ticket.to_variant()],
+        token("activation-token", "click"),
+    );
+    glib::MainContext::default().block_on(async {
+        // All of them wait while the host is busy with an earlier click.
+        call("ActivateAction", click.to_variant()).await.unwrap();
+        for platform in [token("desktop-startup-id", "launch"), BTreeMap::new()] {
+            call("Activate", (platform,).to_variant()).await.unwrap();
+        }
+        let click = Some(Tap::Open("/".into()));
+        assert_eq!(receiver.next().await, Some((click, Some("click".into()))));
+        assert_eq!(receiver.next().await, Some((None, Some("launch".into()))));
+        assert_eq!(receiver.next().await, Some((None, None)));
+    });
+}
+
+/// The arguments of a second copy of the app, in the process that is that copy.
+#[cfg(feature = "login-item")]
+const COPY: &str = "EXACT_REMINDER_COPY";
+
+#[cfg(feature = "login-item")]
+#[test]
+fn seeded_a_second_login_start_leaves_the_running_window() {
+    if !crate::providers::tests::private_session() {
+        return;
+    }
+    const ID: &str = "org.example.again";
+    let root = glib::user_data_dir();
+    let applications = root.join("applications");
+    std::fs::create_dir_all(&applications).unwrap();
+    let program = std::env::current_exe().unwrap();
+    let file = format!(
+        "[Desktop Entry]\nType=Application\nName=Again\nExec={}\nDBusActivatable=true\n",
+        program.display()
+    );
+    std::fs::write(applications.join(format!("{ID}.desktop")), file).unwrap();
+    let plan = contract::compile("component App:\n  view:\n    text \"Home\"\n").unwrap();
+    let mut app = api::describe(&root, &plan, false).unwrap();
+    app.id = ID.into();
+    if let Some(argument) = std::env::var_os(COPY) {
+        let arguments: Vec<_> = Some(argument)
+            .filter(|a| !a.is_empty())
+            .into_iter()
+            .collect();
+        let mut entry = LaunchUrl::split(&arguments).unwrap().0;
+        let copy = Receiver::register(&app, &plan, &mut entry, false).unwrap();
+        assert!(copy.is_none());
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+        bus.flush_sync(gio::Cancellable::NONE).unwrap();
+        return;
+    }
+    let mut receiver = Receiver::register(&app, &plan, &mut LaunchUrl::default(), false)
+        .unwrap()
+        .unwrap();
+    let name = std::thread::current().name().unwrap().to_owned();
+    glib::MainContext::default().block_on(async {
+        for argument in ["--exact-login", ""] {
+            let mut copy = std::process::Command::new(&program);
+            copy.args(["--nocapture", "--exact", &name])
+                .env(COPY, argument);
+            // The running copy answers the second one meanwhile.
+            let ended = gio::spawn_blocking(move || copy.status()).await.unwrap();
+            assert!(ended.unwrap().success());
+        }
+        let mut next = async |seconds| {
+            let limit = glib::timeout_future(std::time::Duration::from_secs(seconds));
+            match select(Box::pin(receiver.next()), limit).await {
+                Either::Left((request, _)) => request,
+                Either::Right(_) => None,
+            }
+        };
+        assert_eq!(next(10).await, Some((None, None)), "the person's launch");
+        assert_eq!(next(1).await, None, "the login asked for the window");
+    });
 }
 
 fn seed(folder: &std::path::Path, count: usize, age: u64) {
@@ -133,6 +263,8 @@ fn seeded_portable_launch_keeps_the_installed_copys_recent_tickets() {
         requests,
         app: None,
         signal: None,
+        first: None,
+        token: None,
     };
     let folder = notifications::tickets(&receiver.directory);
     std::fs::create_dir_all(&folder).unwrap();
@@ -140,4 +272,46 @@ fn seeded_portable_launch_keeps_the_installed_copys_recent_tickets() {
     seed(&folder, 1, 8 * 86400);
     glib::MainContext::new().block_on(receiver.sweep()).unwrap();
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 129);
+}
+
+#[cfg(feature = "origin")]
+#[test]
+fn a_click_that_runs_an_action_counts_as_a_press() {
+    let taps = [Tap::Run(serde_json::json!({})), Tap::Open("/".into())];
+    assert_eq!(
+        taps.map(|tap| Action::Reminder(tap).presses()),
+        [true, false]
+    );
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn seeded_an_action_waits_for_the_focus_that_the_desktop_gives() {
+    gtk4::init().unwrap();
+    let context = glib::MainContext::default();
+    for refused in [false, true] {
+        let window = Window::new();
+        if refused {
+            window.connect_map(|window| window.set_visible(false));
+        }
+        let (_open, requests) = unbounded();
+        let receiver = Receiver {
+            directory: PathBuf::new(),
+            requests,
+            app: None,
+            signal: None,
+            first: Some(Tap::Run(serde_json::json!({}))),
+            token: None,
+        };
+        let (input, actions) = std::sync::mpsc::channel();
+        let listener = receiver.listen(&window, input);
+        let start = std::time::Instant::now();
+        while actions.try_recv().is_err() {
+            assert!(start.elapsed() < 5 * FOCUS, "no action");
+            context.iteration(false);
+        }
+        assert_eq!(window.is_active(), !refused);
+        listener.abort();
+        window.destroy();
+    }
 }

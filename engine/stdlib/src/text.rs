@@ -31,8 +31,19 @@ pub fn length(text: &str) -> usize {
     if text.is_ascii() {
         return text.len();
     }
-    let mut units = 0usize;
-    for &b in text.as_bytes() {
+    let (words, tail) = text.as_bytes().as_chunks::<8>();
+    let mut units = 0;
+    for word in words {
+        // Each high bit counts a byte outside 10xxxxxx, plus one more
+        // for 1111xxxx. Multiplication sums the eight counts in the top byte.
+        let x = u64::from_ne_bytes(*word);
+        let first = !x | (x << 1);
+        let pair = x & (x << 1) & (x << 2) & (x << 3);
+        let mask = 0x0101_0101_0101_0101;
+        let counts = ((first >> 7) & mask) + ((pair >> 7) & mask);
+        units += (counts.wrapping_mul(mask) >> 56) as usize;
+    }
+    for &b in tail {
         units += usize::from((b & 0xc0) != 0x80) + usize::from(b >= 0xf0);
     }
     units

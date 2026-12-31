@@ -10,6 +10,15 @@ const MAIN_WORKSPACE: [&str; 3] = [
 fn only_rows_that_declare_linux_leave_the_real_macos_command_list() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
+    let runs_animation_start = |platform| {
+        super::commands_in(&units, platform, super::Tier::Daily)
+            .iter()
+            .any(|c| c.command.contains("web/tests/animation-start-browser.test.mjs"))
+    };
+    assert_eq!(
+        (runs_animation_start(Platform::Macos), runs_animation_start(Platform::Linux)),
+        (true, false)
+    );
     let linux = commands_for(&units, Platform::Linux);
     let macos = commands_for(&units, Platform::Macos);
     let mut expected = super::commands(&units);

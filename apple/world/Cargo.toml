@@ -16,12 +16,15 @@ capture = ["surface", "exact-game-surface/capture"]
 default = ["rendered"]
 # `RenderedWorld`, for a world that runs a game session.
 rendered = ["dep:exact-game-hosted", "dep:exact-game-session"]
+models = ["rendered"]
+glb = ["models", "dep:exact-game-glb"]
 # Rows whose drawer is an app's `Surface` (LLP 1009).
 surface = ["dep:exact-game-os-text", "dep:exact-game-surface", "dep:exact-gpu-surface"]
 # The headless host and the counter world, for tests: a shipping Apple archive has neither.
 fixture = []
 
 [dependencies]
+exact-game-glb = { path = "../../game/glb", optional = true }
 exact-game-core = { path = "../../game/core" }
 exact-game-host = { path = "../../game/host" }
 exact-game-hosted = { path = "../../game/hosted", optional = true }
@@ -39,7 +42,12 @@ dispatch2 = "0.3.1"
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAMetalLayer"] }
 
 [dev-dependencies]
-exact-apple-world = { path = ".", features = ["fixture", "capture", "editor"] }
+exact-game-3d = { path = "../../game/3d" }
+exact-game-asset = { path = "../../game/asset" }
+exact-game-glb = { path = "../../game/glb" }
+exact-game-model-preview = { path = "../../game/fixtures/model-preview" }
+exact-game-post = { path = "../../game/post" }
+exact-apple-world = { path = ".", features = ["fixture", "capture", "editor", "glb"] }
 exact-game-2d = { path = "../../game/2d" }
 exact-game-audio = { path = "../../game/audio" }
 exact-game-audio-player = { path = "../../game/player" }

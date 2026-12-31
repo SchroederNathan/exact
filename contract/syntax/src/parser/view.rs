@@ -468,6 +468,9 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        if word == "outlet" {
+            check_outlet(&head, &children)?;
+        }
         self.finalize_element(
             word,
             head.paren_touching,
@@ -519,4 +522,36 @@ pub(super) fn heading_tag(word: String, span: Span, attrs: &mut Vec<Attr>) -> R<
         });
     }
     Ok("text".into())
+}
+
+fn check_outlet(head: &ElementHead, children: &[Node]) -> R<()> {
+    let first_attr = head.attrs.first().filter(|attr| {
+        head.positional.first().is_none_or(|arg| {
+            let span = arg.span();
+            (attr.span.line, attr.span.col) < (span.line, span.col)
+        })
+    });
+    let (span, message) = if let Some(attr) = first_attr {
+        (
+            attr.span,
+            format!("Move `{}` to the box around `outlet`.", attr.name),
+        )
+    } else if let Some(arg) = head.positional.first() {
+        (
+            arg.span(),
+            "Remove this argument. Put attributes on the box around `outlet`.".into(),
+        )
+    } else if let Some(child) = children.first() {
+        (
+            child.span(),
+            "Move this child beside `outlet` in the box around it.".into(),
+        )
+    } else {
+        return Ok(());
+    };
+    Err(SyntaxError {
+        id: "syntax-outlet-content",
+        message,
+        span,
+    })
 }

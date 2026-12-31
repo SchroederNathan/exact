@@ -48,6 +48,18 @@ extension UIAccessibility {
   }
   guard host.window != nil, let saved = id("saved") else { return test.poll() }
   let choices = [("B", "cancel"), ("B", "accept"), ("D", "accept")]
+  func file(_ name: String) {
+    guard let action = element(name)?.accessibilityCustomActions?.first,
+      action.name == "File \(name)", action.actionHandler?(action) == true
+    else {
+      test.failures.append("missing File \(name)")
+      return
+    }
+  }
+  func filed(_ name: String) -> Bool {
+    guard let label = id("saved-\(name)") else { return false }
+    return scene.text(label) == "\(name) saved A"
+  }
   switch test.step {
   case 0:
     _ = element("D")
@@ -62,28 +74,59 @@ extension UIAccessibility {
     if host.revisionWork["list-action-row"] != nil {
       test.failures.append("changing an unrelated label revisited the rows")
     }
-    invoke("D", "Save")
+    file("Right")
   case 2:
+    guard filed("Right") else { return test.poll() }
+    file("Left")
+  case 3:
+    guard filed("Left") else { return test.poll() }
+    // Retire the capture before UIKit acknowledges it. The next row
+    // action must still run, and the refused Save must never run.
+    invoke("A", "Save")
+    guard let actions = ListActionRows.held(host), actions.afterCapture != nil,
+      let session = host.session, let h = host.snapshot?.header
+    else {
+      test.failures.append("missing pending action")
+      return test.finish()
+    }
+    var ack = ExactSceneAcknowledgement(
+      session: h.session, revision: h.revision, generation: h.generation)
+    if !exact_session_refuse(session, &ack) { test.failures.append("could not retire capture") }
+    let observe = CFRunLoopObserverCreateWithHandler(
+      nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max
+    ) { _, _ in
+      MainActor.assumeIsolated {
+        if host.failure == nil || actions.waiting || actions.afterCapture != nil {
+          test.failures.append("refused frame retained the row action")
+        }
+        host.failure = nil
+      }
+    }
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observe, .commonModes)
+  case 4:
+    if scene.text(saved) != "Archived [*]" { test.failures.append("ran a refused Save") }
+    invoke("D", "Save")
+  case 5:
     guard scene.text(saved) == "Archived [D]" else { return test.poll() }
     invoke("D", "Save")
-  case 3:
+  case 6:
     guard host.postedRuns == 0, let info = id("info") else { return test.poll() }
     // The press leaves the label unchanged and UIKit cannot present the alert.
     let controller = host.dialogues.controllers.removeValue(forKey: info)
     invoke("D", "Details")
     host.dialogues.controllers[info] = controller
-  case 4:
+  case 7:
     guard host.postedRuns == 0 else { return test.poll() }
     invoke("B", "Archive")
-  case 5:
+  case 8:
     guard scene.text(saved) == "Archived [A,B,C]" else { return test.poll() }
     invoke("B", "Pin")
-  case 6:
+  case 9:
     guard scene.text(saved) == "Archived [B]" else { return test.poll() }
     tap("clear")
     test.waitingFor = scene.header.revision
-  case 7, 9, 11:
-    let index = (test.step - 7) / 2
+  case 10, 12, 14:
+    let index = (test.step - 10) / 2
     guard test.records.count == index else { return test.poll() }
     if index == 0 {
       let cover = ListActionCover()
@@ -95,8 +138,8 @@ extension UIAccessibility {
     test.heldDelete = element(key)?.accessibilityCustomActions?.first { $0.name == "Delete" }
     invoke(key, "Delete")
     rejectHeldDelete()
-  case 8, 10, 12:
-    let index = (test.step - 8) / 2
+  case 11, 13, 15:
+    let index = (test.step - 11) / 2
     if let cover = host.dialogues.owner() as? ListActionCover, cover.hold {
       guard host.postedRuns == 0 else { return test.poll() }
       if !host.dialogues.presented.isEmpty { test.failures.append("presented during a transition") }
@@ -116,29 +159,38 @@ extension UIAccessibility {
       test.failures.append("unexpected alert \(alert.title ?? "") / \(alert.message ?? "")")
     }
     answer(button)
-  case 13:
+  case 16:
     guard test.records.count == 3 else { return test.poll() }
     rejectHeldDelete()
     invoke("C", "Details")
-  case 14:
+  case 17:
     guard let dialog = id("info"),
       let alert = host.dialogues.controllers[dialog] as? UIAlertController,
       !alert.isBeingPresented, alert.view.window != nil, let button = id("done")
     else { return test.poll() }
     answer(button)
-  case 15:
+  case 18:
     guard test.records.count == 4 else { return test.poll() }
     tap("conceal")
     test.waitingFor = scene.header.revision
-  case 16:
+  case 19:
     if element("C")?.accessibilityCustomActions?.isEmpty == false { test.failures.append("hidden") }
     tap("conceal")
     test.waitingFor = scene.header.revision
-  case 17:
+  case 20:
     if element("C")?.accessibilityCustomActions?.count != 5 { test.failures.append("unhidden") }
-    tap("lock")
-    test.waitingFor = scene.header.revision
+    // Deliver Lock with the capture, after VoiceOver read the enabled action.
+    guard let lock = id("lock").flatMap(scene.nativeTarget), host.postNativeInput(lock, .activate)
+    else {
+      test.failures.append("could not queue Lock")
+      return test.finish()
+    }
+    invoke("C", "Details")
+    if ListActionRows.held(host)?.afterCapture == nil { test.failures.append("no capture frame") }
   default:
+    if !host.dialogues.presented.isEmpty || host.dialogues.hasPendingShow {
+      test.failures.append("opened disabled Details")
+    }
     if element("C")?.accessibilityCustomActions?.isEmpty == false { test.failures.append("locked") }
     return test.finish()
   }

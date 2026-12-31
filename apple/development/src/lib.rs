@@ -90,6 +90,10 @@ pub unsafe extern "C" fn exact_host_edit(
     if let Err(why) = session.engine.development_sites(sites) {
         eprintln!("the save has no source table: {why}");
     }
+    #[cfg(exact_tier2_text)]
+    if let Ok(plan) = exact_plan::Plan::decode(plan) {
+        exact_apple_session::tier2_text::replace_stacks(raw, &plan);
+    }
     let listener = &mut *listener.cast::<Listener>();
     listener.selections = Some(selections.to_vec());
     listener.state_schema = None;

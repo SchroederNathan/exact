@@ -451,11 +451,15 @@ internal class ListPlacement {
         state.maximum = maximum
         val old = node.along
         if (state.gesture == null) {
-            val target = when {
+            val proposed = when {
                 cancelled || request == null -> old
                 state.ends(request) -> maximum
                 else -> (old + state.unapplied(request)).toFloat()
-            }.coerceIn(0f, maximum)
+            }
+            val target = proposed.coerceIn(0f, maximum)
+            if (target != proposed) node.inputToken?.scroll?.let {
+                if (node.placesAcross) it.x = 0.0 else it.y = 0.0
+            }
             if (request != null && request.run != 0) {
                 state.run = request.run
                 state.applied = request.total

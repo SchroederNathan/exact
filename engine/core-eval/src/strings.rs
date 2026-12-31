@@ -9,11 +9,12 @@
 //! into its halves, and `replaceAll("😀", "", "")` joins them again.
 
 use alloc::{
-    borrow::ToOwned,
-    string::{String, ToString},
+    borrow::{Cow, ToOwned},
+    string::String,
     vec::Vec,
 };
 use core::cmp::Ordering;
+use exact_stdlib::text::length;
 
 /// String iteration visits each Unicode scalar once, including combining marks.
 #[cfg(exact_count_scalars)]
@@ -165,18 +166,59 @@ pub(crate) fn clamp(index: f64, len: usize) -> usize {
 /// never grows its input — a cut half's U+FFFD is 3 bytes of its pair's 4 —
 /// so it needs no bound of its own.
 pub fn slice(s: &str, start: f64, end: f64) -> String {
-    if s.is_ascii() {
-        let (from, to) = (clamp(start, s.len()), clamp(end, s.len()));
-        return s[from..to.max(from)].to_owned();
-    }
-    let units: Vec<u16> = s.encode_utf16().collect();
-    let (from, to) = (clamp(start, units.len()), clamp(end, units.len()));
+    slice_view(s, start, end).into_owned()
+}
+
+pub(crate) fn slice_view(s: &str, start: f64, end: f64) -> Cow<'_, str> {
+    // Only a negative index needs the whole length. Otherwise a byte count
+    // is an upper bound, and cut stops at the end of the text.
+    let len = if start <= -1.0 || end <= -1.0 {
+        length(s)
+    } else {
+        s.len()
+    };
+    let (from, to) = (clamp(start, len), clamp(end, len));
     if from >= to {
-        return String::new();
+        return Cow::Borrowed("");
     }
-    let mut b = Built::new(usize::MAX);
-    let _ = b.units(&units[from..to]);
-    b.finish().unwrap_or_default()
+    if s.as_bytes()[..to].is_ascii() {
+        return Cow::Borrowed(&s[from..to]);
+    }
+    let (_, tail, left) = cut(s, from);
+    // A cut inside a pair consumes its second half in the output.
+    let (part, _, right) = cut(tail, to - from - usize::from(left));
+    if !left && !right {
+        return Cow::Borrowed(part);
+    }
+    let mut out = String::with_capacity(part.len() + 6);
+    if left {
+        out.push(char::REPLACEMENT_CHARACTER);
+    }
+    out.push_str(part);
+    if right {
+        out.push(char::REPLACEMENT_CHARACTER);
+    }
+    Cow::Owned(out)
+}
+
+/// Split at a UTF-16 offset. Omit any straddling pair and report it.
+/// A unit takes at least one UTF-8 byte. Count a prefix of that many bytes
+/// in bulk, finishing its last scalar. Only that scalar can cross the cut.
+fn cut(text: &str, mut units: usize) -> (&str, &str, bool) {
+    let mut at = 0;
+    while units > 0 {
+        if units >= text.len() - at {
+            return (text, "", false);
+        }
+        let next = text.ceil_char_boundary(at + units);
+        let count = length(&text[at..next]);
+        if count > units {
+            return (&text[..next - 4], &text[next..], true);
+        }
+        at = next;
+        units -= count;
+    }
+    (&text[..at], &text[at..], false)
 }
 
 /// A `replaceAll` replacement, read once: ECMA-262's `GetSubstitution` for
@@ -329,9 +371,12 @@ pub(crate) fn replace_all_opt(
 /// non-empty needle is well formed, so its matches begin on character
 /// boundaries: the same first match as in UTF-16, found in UTF-8.
 pub fn index_of(s: &str, needle: &str) -> f64 {
-    match s.find(needle) {
-        Some(at) if s[..at].is_ascii() => at as f64,
-        Some(at) => s[..at].encode_utf16().count() as f64,
+    let found = match needle.chars().next() {
+        Some(c) if c.len_utf8() == needle.len() => s.find(c),
+        _ => s.find(needle),
+    };
+    match found {
+        Some(at) => length(&s[..at]) as f64,
         None => -1.0,
     }
 }
@@ -340,8 +385,7 @@ pub fn index_of(s: &str, needle: &str) -> f64 {
 /// the VM charges their list steps first (LLP 1090 D3).
 pub fn pieces(s: &str, sep: &str) -> usize {
     match sep.is_empty() {
-        true if s.is_ascii() => s.len(),
-        true => s.encode_utf16().count(),
+        true => exact_stdlib::text::length(s),
         false => s.matches(sep).count() + 1,
     }
 }
@@ -350,18 +394,22 @@ pub fn pieces(s: &str, sep: &str) -> usize {
 /// the pieces between its matches, left to right, none overlapping. An
 /// empty `sep` splits into code units, each made well formed on its own
 /// (an astral character's halves are two U+FFFD), and `""` into none.
-pub fn split(s: &str, sep: &str) -> Vec<String> {
+/// `count` is what [`pieces`] gives.
+pub(crate) fn split<'a, T: From<&'a str>>(s: &'a str, sep: &str, count: usize) -> Vec<T> {
+    let mut out = Vec::with_capacity(count);
     if sep.is_empty() {
-        return s
-            .encode_utf16()
-            .map(|u| {
-                char::from_u32(u32::from(u))
-                    .unwrap_or('\u{FFFD}')
-                    .to_string()
-            })
-            .collect();
+        for (at, c) in s.char_indices() {
+            if c.len_utf16() == 2 {
+                out.push(T::from("\u{FFFD}"));
+                out.push(T::from("\u{FFFD}"));
+            } else {
+                out.push(T::from(&s[at..at + c.len_utf8()]));
+            }
+        }
+    } else {
+        out.extend(s.split(sep).map(T::from));
     }
-    s.split(sep).map(str::to_owned).collect()
+    out
 }
 
 #[cfg(test)]

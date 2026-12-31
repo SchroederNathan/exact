@@ -204,6 +204,195 @@ component App:
 }
 
 #[test]
+fn only_rows_comparing_a_record_with_a_list_share_its_comparison() {
+    let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},"worlds":{"world":"exact-game-plant-life"}}"#;
+    let source = r#"type Hud = { coins: number }
+component App:
+  state n = 2
+  action tick:
+    n = n + 1
+  view:
+    column:
+      button "Tick" press=tick
+      canvas surface=world() width=100 height=100 aria-label="World"
+      for x in range(n) key=x:
+        text x.toString()
+"#;
+    let reader = source
+        .replace(
+            "  state",
+            "  resource hud = exactSurface(\"world\") as shape Hud keep\n  state",
+        )
+        .replace("x.toString()", "(x + hud.coins).toString()");
+    let lists = reader.replace("coins: number", "coins: number, scores: number[]");
+    let plain = lists.replace("(x + hud.coins)", "x");
+    let outside = plain.replace(
+        "      for x",
+        "      text sum(hud.scores).toString()\n      for x",
+    );
+    let subject = plain.replace("range(n)", "range(hud.scores.length)");
+    let key = plain.replace("key=x", "key=(x + hud.scores.length)");
+    let inside = lists.replace("hud.coins", "sum(hud.scores)");
+    let both = lists.replace("hud.coins", "hud.coins + sum(hud.scores)");
+    // A hint where the replies differ does not shorten the walk of an equal list of the surface.
+    let hinted = both
+        .replace(
+            "component App:\n",
+            "type Screen = { width: number }\nsource costs() -> number[]:\n  url \"https://shop.example/costs\"\ncomponent App:\n  resource screen = exactViewport() as shape Screen\n  resource prices = costs() as shape number[]\n",
+        )
+        .replace("    n = n + 1", "    n = n + 1\n    refresh prices")
+        .replace("      button", "      text `${screen.width}`\n      button")
+        + "      for i in range(9) key=i:\n        text match prices.at(i) { case some(p) => `${p}`, case none => \"-\" }\n";
+    for (page, reads) in [
+        (source, false),
+        (&reader, false),
+        // The one number that a row reads is compared alone.
+        (&lists, false),
+        (&both, true),
+        (&hinted, true),
+        (&plain, false),
+        (&outside, false),
+        (&subject, false),
+        (&key, false),
+        (&inside, true),
+    ] {
+        let (dir, result) = crate::tests::build_app(manifest, page, false);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+        assert_eq!(html.contains("function equalLists("), reads, "{page}");
+    }
+}
+
+#[test]
+fn rows_reading_two_fields_of_a_reply_compare_its_list_once() {
+    let source = r#"routes nav:
+  tab home "/" render=client
+  tab help "/help" render=client
+type Item = { id: string, price: number }
+type Shelf = { currency: string, unit: string, saved: string[], items: Item[] }
+source load() -> Shelf:
+  url "https://shop.example/shelf"
+component App:
+  resource shelf = load() as shape Shelf else empty()
+  state picked = ""
+  action again:
+    refresh shelf
+  action pick(id: string):
+    picked = id
+  view:
+    main navigationKey=top(nav).url:
+      button "Again" press=again
+      text picked
+      for item in shelf.items key=item.id:
+        button press=pick(item.id):
+          text `${item.price} ${shelf.currency} ${shelf.unit}`
+"#;
+    let shares = |source: &str| {
+        let html = crate::expr_tests::build(source).unwrap();
+        html.contains("function equalLists(")
+    };
+    assert!(shares(source));
+    // A reply that cannot come again is compared with nothing that it repeats.
+    assert!(!shares(&source.replace("refresh shelf", "picked = \"\"")));
+    // One field is compared alone, unless it is a list. So is each item.
+    let one = source.replace(" ${shelf.unit}", "");
+    assert!(!shares(&one));
+    assert!(shares(&one.replace(
+        "${shelf.currency}",
+        "${shelf.saved.includes(item.id) ? \"In\" : \"Out\"}"
+    )));
+    let items = one.replace(" ${shelf.currency}", "");
+    assert!(!shares(&items));
+    // A row that draws the list visits its items in any case.
+    let (head, list) = items.split_once("      for item").unwrap();
+    let list = list.replace("\n  ", "\n    ");
+    assert!(!shares(&format!(
+        "{head}      for shelf_id in [1, 2] key=shelf_id:\n        for item{list}"
+    )));
+    // A page that looks up its rows in a reply hints where two lists differ instead.
+    let hinted = source
+        .replace(
+            "component App:\n",
+            "type Screen = { width: number }\ncomponent App:\n  resource screen = exactViewport() as shape Screen\n",
+        )
+        .replace("      text picked\n", "      text `${screen.width}`\n");
+    assert!(shares(&hinted));
+    let looked_up = hinted
+        .replace(
+            "  state picked",
+            "  resource prices = costs() as shape number[]\n  state picked",
+        )
+        .replace(
+            "component App:",
+            "source costs() -> number[]:\n  url \"https://shop.example/costs\"\ncomponent App:",
+        )
+        + "      for i in range(9) key=i:\n        text match prices.at(i) { case some(p) => `${p}`, case none => \"-\" }\n";
+    assert!(!shares(&looked_up));
+    // A visit that reads the reply is not one of many rows.
+    let (head, page) = items
+        .split_once("    main navigationKey=top(nav).url:\n")
+        .unwrap();
+    let page = page.replace("      ", "            ");
+    assert!(!shares(&format!(
+        "{head}    main navigationKey=top(nav).id.toString():
+      for tab in nav.tabs key=tab.name:
+        for visit in tab.stack key=visit.id:
+          column navigationKey=visit.id.toString():
+            text shelf.currency
+            text shelf.unit
+{page}"
+    )));
+}
+
+#[test]
+fn the_visit_that_presents_a_page_does_not_share_its_comparison() {
+    let source = r#"routes nav:
+  edit "/" Editor:
+    meaning "/meaning" Meaning
+type Shelf = { currency: string, unit: string, saved: string[] }
+source load() -> Shelf:
+  url "https://shop.example/shelf"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Editor:
+  state draft = "First"
+  action change(value: string):
+    draft = value
+  action show:
+    nav = push(nav, path("meaning"))
+  provide:
+    draft
+    change
+  view:
+    button draft press=show
+component Meaning:
+  inject:
+    draft: string
+    change: action(string)
+  resource shelf = load() as shape Shelf else empty()
+  action again:
+    refresh shelf
+  view:
+    column:
+      input value=draft input=change aria-label="Meaning"
+      button "Again" press=again
+      text shelf.currency
+      text shelf.unit
+"#;
+    let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"}}"#;
+    let (dir, result) = crate::tests::build_app(manifest, source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let scripts: Vec<_> = std::fs::read_dir(dir.path().join("out/regions"))
+        .unwrap()
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect();
+    assert!(scripts.iter().any(|script| script.contains("currency")));
+    assert!(!scripts.iter().any(|script| script.contains("equalLists")));
+}
+
+#[test]
 fn an_app_answer_calls_the_function_only_where_it_repeats_records() {
     let quote = "type Quote = { price: string }\n";
     // The timer is the last part of a page that is emitted, and here the only one that parses.

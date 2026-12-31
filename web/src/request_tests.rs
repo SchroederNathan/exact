@@ -930,14 +930,14 @@ fn published_assets_and_metadata_survive_removing_the_sources() {
         "color-scheme:dark",
         "@font-face",
         "#123456",
-        "data-exact-control=",
+        "data-exact-control-",
         ":hover",
         ":focus-visible",
         "body{background-color:#102a43ff",
         "#345678",
         "#abcdef",
         "--exact-template:#654321",
-        "<image href=",
+        "fill=\"var(--exact-template,transparent)\"",
         &assets[0],
         &assets[1],
     ] {
@@ -947,6 +947,8 @@ fn published_assets_and_metadata_survive_removing_the_sources() {
             "request lacks {part}: {answer:?}"
         );
     }
+    assert!(!static_html.contains("<image href="));
+    assert!(!answer.html.contains("<image href="));
 }
 
 #[test]

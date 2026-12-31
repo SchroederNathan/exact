@@ -93,6 +93,21 @@ class FieldAtomsTest {
         assertTrue(edit.requestFocus())
     }
 
+    @Test fun toolbarReplacesTheWholePill() {
+        open("hi @ada there")
+        edit.setSelection(0, 2)
+        assertEquals(0 to 2, edit.selectionStart to edit.selectionEnd)
+        fields.replaceRange(field.id, "x", 4, 5, 1)
+        assertEquals("hi x there", edit.text.toString())
+        assertEquals(3 to 4, edit.selectionStart to edit.selectionEnd)
+        assertTrue(edit.onTextContextMenuItem(android.R.id.undo))
+        assertEquals("hi @ada there", edit.text.toString())
+        assertEquals(0 to 2, edit.selectionStart to edit.selectionEnd)
+        fields.replaceRange(field.id, "!", 5, 5, 1)
+        assertEquals("hi @ada! there", edit.text.toString())
+        assertEquals(7 to 8, edit.selectionStart to edit.selectionEnd)
+    }
+
     private fun layout() {
         val exact = { size: Int -> View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY) }
         page.measure(exact(400), exact(400))

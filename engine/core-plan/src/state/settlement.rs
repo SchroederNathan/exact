@@ -27,6 +27,37 @@ fn pair_modal_blurs(commands: &mut [(String, Vec<Value>)]) {
     }
 }
 
+// Mount and each commit checked the previous value against this type.
+// In a list of records an insertion can shift a whole unchanged suffix.
+fn reuses_check(plan: &Plan, ty: exact_plan::TypesId, held: &Value, value: &Value) -> bool {
+    use exact_core_eval::same;
+    let (Value::List(old), Value::List(new)) = (held, value) else {
+        return matches!(value, Value::Record(_) | Value::Option(Some(_))) && same(held, value);
+    };
+    if exact_plan::Items::ptr_eq(old, new) {
+        return true;
+    }
+    let Some(elem) = plan.type_(ty).elem else {
+        return false;
+    };
+    if plan.type_(elem).kind != exact_plan::TypeKind::Record
+        || plan.list_length_violation(ty, new.len()).is_some()
+    {
+        return false;
+    }
+    let prefix = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    let tail = &new[prefix..];
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(tail.iter().rev())
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let changed = &tail[..tail.len() - suffix];
+    // For larger edits, the bulk check shares field lookups across rows.
+    changed.len() <= new.len() / 8 && changed.iter().all(|item| item.conforms(plan, elem))
+}
+
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Observe the selected visit without issuing work or waiting for covered visits.
     pub fn restoration_lookup(&self, resource: usize) -> Option<(u64, crate::VisitLookup)> {
@@ -121,6 +152,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut opening = None;
         let mut turn_did_reset = false;
         let mut turn_asked = Vec::new();
+        let mut turn_restarted = BTreeSet::new();
         let mut pane_styles_before = None;
         let mut settled_view = state.settled.clone();
         let mut refuse = |error, fault| {
@@ -225,6 +257,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 #[cfg(exact_route_results)]
                 result,
                 did_reset: action_did_reset,
+                fenced,
             } = writes(&self.plan, state).map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
             #[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_forget)))]
             {
@@ -284,6 +317,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             for (id, value) in &writes {
                 let row = self.plan.slot(*id);
+                let held = &state.graph.slots[id.0 as usize].value;
+                if row.owner.is_none() && reuses_check(&self.plan, row.ty, held, value) {
+                    continue;
+                }
                 let name = self.plan.str(row.name);
                 check_value(&self.plan, row.ty, value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
@@ -345,6 +382,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 plan: &self.plan,
                 state,
                 candidate: Candidate::default(),
+                restarted: BTreeSet::new(),
                 affected: state.graph.clock_readers(clock_changed),
                 #[cfg(exact_list_selection)]
                 questions: boot_questions,
@@ -364,9 +402,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if let (true, Some(mutations)) = (DATA, &mutation_changes) {
                 staging.mutations::<SELECT>(turn, mutations, &observing, context, &mut locals)?;
             }
-            #[cfg(any(exact_data_actor, not(exact_core_product)))]
-            if DATA && did_reset {
-                staging.reset_actor_reads(turn, &mut demands)?;
+            if DATA {
+                if did_reset {
+                    staging.reset::<SELECT>(turn, &mut demands, fenced, true)?;
+                }
+                staging.restart(turn, &demands)?;
             }
             if let (true, Some(data)) = (DATA, &state.data) {
                 staging
@@ -570,7 +610,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             #[cfg(exact_shared_answers)]
                             let question = {
                                 let mut question = question;
-                                if !(did_reset || other_login) {
+                                if !(did_reset
+                                    || other_login
+                                    || staging.restarted.contains(&resource))
+                                {
                                     data::take_answers(&self.plan, state, resource, &mut question);
                                 }
                                 question
@@ -670,7 +713,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         }
                         Destination::Derive(slot, ty, id) => {
                             let v = value.ok_or(CoreFault::TypeMismatch)?;
-                            check_derive(&self.plan, ty, id, &v, pc)
+                            let held = &state.graph.slots[slot.0 as usize].value;
+                            check_derive(&self.plan, ty, id, held, &v, pc)
                                 .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
                             staging.stage(turn, slot.0 as usize, v)?;
                         }
@@ -719,9 +763,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     staging.stage(turn, slot.0 as usize, value)?;
                 }
                 if writes.reset {
-                    #[cfg(any(exact_data_actor, not(exact_core_product)))]
                     if DATA && !did_reset {
-                        staging.reset_actor_reads(turn, &mut demands)?;
+                        staging.reset::<SELECT>(turn, &mut demands, false, false)?;
+                        staging.restart(turn, &demands)?;
                     }
                     did_reset = true;
                     settled_view.end_answers(&self.plan);
@@ -748,14 +792,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let data::Staging {
                 mut candidate,
                 questions,
+                restarted,
                 ..
             } = staging;
+            turn_restarted = restarted;
             if did_reset && !self.plan.route_guards.is_empty() {
                 commands.retain(|(cmd, _)| cmd != "openWindow");
             }
             turn_did_reset = did_reset;
             if did_reset {
-                turn_asked.extend(questions.keys().copied());
+                let asked = questions.iter().filter(|(_, q)| q.pending());
+                turn_asked.extend(asked.map(|(&resource, _)| resource));
             }
 
             turn.table_work().count(|c| c.bindings_run += runs as u64);
@@ -838,7 +885,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             return Ok(false);
                         }
                         if region.has_sites() {
-                            image.siblings = Some(region.reads.candidate(&changed, &locals));
+                            let mut parts = region.reads.candidate(&changed, &locals);
+                            if !region.positions && region.rows.is_none() {
+                                parts.allow_row_shifts();
+                            }
+                            image.siblings = Some(parts);
                         }
                         let kept = match (&region.rows, &program) {
                             #[cfg(test)]
@@ -978,7 +1029,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             refused_style.report(&mut journal);
             let live_times = if let Some(lt) = state.live_times.as_deref() {
-                let (next, _) = lt.stage(turn, &mut names, state.now_ms, &lt.context)?;
+                let still = cfg!(exact_visibility_motion)
+                    && commands.iter().any(|(name, _)| name == "motion");
+                let (next, _) =
+                    lt.stage_update(turn, &mut names, state.now_ms, &lt.context, still)?;
                 Some(Box::new(next))
             } else {
                 None
@@ -1232,6 +1286,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // The turn's own requests take their tickets later, so their answers are kept.
         if turn_did_reset {
             state.end_kept();
+        }
+        if let Some(data) = state.data.as_mut().filter(|_| DATA) {
+            // Installing the turn notes the answers that it brings.
+            for resource in turn_restarted {
+                data.forget_answer(resource);
+            }
         }
         #[cfg(exact_shared_answers)]
         if let (true, Some(data)) = (turn_did_reset || other_login, state.data.as_mut()) {

@@ -159,16 +159,25 @@ impl CoreLayoutDriver {
     }
 
     // The document size stays available for a fit-content height and for withdrawal.
-    pub(super) fn dialog_viewport(&mut self, id: SlotId, space: Constraints) -> Rc<BoxStyle> {
+    pub(super) fn dialog_size(&self, id: SlotId, space: Constraints) -> Constraints {
         let inner = self
             .observations
             .as_ref()
             .and_then(|s| s.containers.get(&id));
-        let size = inner.map_or(space, |&(width, height)| Constraints {
+        inner.map_or(space, |&(width, height)| Constraints {
             width,
             height: height.unwrap_or(space.height),
-        });
-        self.viewport_box_style(size)
+        })
+    }
+
+    pub(super) fn resize_viewport(&mut self, viewport: NodeKey, size: Constraints) {
+        // A viewport that fits its content or is shared gets a whole style.
+        let pixels = [size.width, size.height].map(|units| units as f32 / 64.);
+        if !self.job.txn_resize_root(viewport, pixels) {
+            let style = self.viewport_box_style(size);
+            self.job.txn_set_shared_style(viewport, style);
+        }
+        debug_assert!(*self.job.tree().style(viewport) == viewport_style(size));
     }
 
     /// The document and its top-layer boxes each have a solver viewport.
@@ -181,12 +190,12 @@ impl CoreLayoutDriver {
         meta.root_mut().space = Some(space);
         let is_top = meta.kind.is_top_layer();
         if let Some(viewport) = meta.viewport() {
-            let vp = if is_top {
-                self.dialog_viewport(id, space)
+            let size = if is_top {
+                self.dialog_size(id, space)
             } else {
-                self.viewport_box_style(space)
+                space
             };
-            self.job.txn_set_shared_style(viewport, vp);
+            self.resize_viewport(viewport, size);
         }
         if is_top {
             self.restyle_slot(id)?;
@@ -240,7 +249,7 @@ impl CoreLayoutDriver {
                 }
             }
         }
-        Ok(())
+        self.refit_canvas(parent)
     }
 
     pub(super) fn dom_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
@@ -449,4 +458,83 @@ fn reversed_vertical_travel_is_independent_of_horizontal_overflow() {
     let bounds = scroll_bounds(Some(ScrollGeometry { port, overflow }), [0; 4]).unwrap();
     assert_eq!(bounds.overflow_bottom, px(100).raw());
     assert_eq!(bounds.travel(), (100., 80.));
+}
+
+/// A window that is resized gives its viewport, and that of a dialog over it, their new size
+/// without a new style. The boxes are those of a page opened at that size.
+#[test]
+fn a_resized_window_keeps_the_styles_of_its_viewports() {
+    use exact_core::style_ir::StyleValue;
+    let slot = |slot| SlotId {
+        slot,
+        generation: 1,
+    };
+    let ids @ [page, _, dialog, _] = [1, 2, 3, 4].map(slot);
+    let space = |width, height| Constraints::new(width * 64, height * 64);
+    let flush = |driver: &mut CoreLayoutDriver, boxes: &mut [Rect; 4]| {
+        driver
+            .flush_sync(&TextSource::default(), &mut |delta| {
+                boxes[ids.iter().position(|&id| id == delta.id).unwrap()] = delta.rect;
+                Ok(())
+            })
+            .unwrap();
+    };
+    let opened = |space| {
+        let mut solvers = SolverRegistry::new(exact_layout_block::block_factory);
+        solvers.register_measured_leaves();
+        let mut driver = CoreLayoutDriver::new(solvers);
+        let mut half = ComputedStyle::default();
+        (half.width, half.height) = (StyleValue::Percent(5000), StyleValue::Percent(5000));
+        driver.begin();
+        for (id, parent, kind) in [
+            (page, None, LayoutKind::Container),
+            (ids[1], Some(page), LayoutKind::Container),
+            (dialog, Some(page), LayoutKind::Dialog),
+            (ids[3], Some(dialog), LayoutKind::Container),
+        ] {
+            let space = parent.is_none().then_some(space);
+            assert!(driver.mount(id, parent, kind, &half, "", space).unwrap());
+        }
+        let mut boxes = [Rect::default(); 4];
+        flush(&mut driver, &mut boxes);
+        while !driver.commit() {}
+        (driver, boxes)
+    };
+    let styles = |driver: &CoreLayoutDriver| {
+        [page, dialog].map(|id| {
+            let viewport = driver
+                .nodes
+                .find(&slot_key(id))
+                .unwrap()
+                .viewport()
+                .unwrap();
+            core::ptr::from_ref(driver.job.tree().style(viewport))
+        })
+    };
+    let first = space(320, 480);
+    let (mut driver, mut boxes) = opened(first);
+    let before = styles(&driver);
+    for undone in [false, true] {
+        for size in [space(200, 480), space(500, 480), space(500, 300), first] {
+            let (space_before, boxes_before) = (driver.viewport_space, boxes);
+            driver.begin();
+            driver.constrain_root(page, size).unwrap();
+            assert_eq!(styles(&driver), before);
+            flush(&mut driver, &mut boxes);
+            assert_eq!(boxes, opened(size).1, "{size:?}");
+            if undone {
+                while driver.rollback().is_none() {}
+                boxes = boxes_before;
+                let viewport = driver
+                    .nodes
+                    .find(&slot_key(page))
+                    .unwrap()
+                    .viewport()
+                    .unwrap();
+                assert!(*driver.job.tree().style(viewport) == viewport_style(space_before));
+            } else {
+                while !driver.commit() {}
+            }
+        }
+    }
 }

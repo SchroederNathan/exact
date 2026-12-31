@@ -283,6 +283,7 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
                 &mut String::new(),
                 &mut sources,
             );
+            hooks.scroll_policy(&plan, false, &mut sources, &mut String::new());
             let linked = |file: &str| sources.iter().any(|path| path.ends_with(file));
             assert_eq!(linked("GestureBridge.swift"), gesture);
             let pinch = gesture && (reloadable || view.contains("pinch=zoom"));
@@ -292,6 +293,7 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
             assert_eq!(linked("GestureEvents.swift"), gesture);
             assert_eq!(linked("AppleReorder.swift"), grips);
             assert_eq!(linked("ReorderGesture.swift"), grips);
+            assert_eq!(linked("PanDirections.swift"), grips);
             assert_eq!(linked("NoReorder.swift"), gesture && !grips);
             let group = grips && (reloadable || view.contains("bind="));
             assert_eq!(linked("ReorderSelection.swift"), group);
@@ -796,6 +798,39 @@ fn gestures_select_measurement_and_feedback_independently() {
             measures,
             "{gesture}"
         );
+    }
+}
+
+#[test]
+fn only_a_start_time_links_the_clock_of_animations() {
+    use crate::build::{core_product::Selected, swift_link::select_opt_in_hosts, BuildAction};
+    let start = " -exact-animation-start-time=500";
+    for (animation, style, reloadable, expected) in [
+        ("animation", "", false, false),
+        ("animation", start, false, true),
+        ("-exact-exit-animation", start, false, false),
+        ("animation", "", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "keyframes fade:\n  from opacity=0\ncomponent App:\n  view:\n    box {animation}=\"fade 1s\"{style}\n"
+        ))
+        .unwrap();
+        assert_eq!(crate::selection::clock(&plan), animation == "animation");
+        let mut sources = Vec::new();
+        let hooks = select_opt_in_hosts(
+            &plan,
+            &crate::root().join("apps/hello"),
+            false,
+            false,
+            reloadable,
+            &mut sources,
+            &Selected::of(&BuildAction::Link),
+        )
+        .unwrap();
+        assert!(hooks.motion);
+        assert_eq!(hooks.animation_start, expected);
+        let linked = |path: &std::path::PathBuf| path.ends_with("AnimationStart.swift");
+        assert_eq!(sources.iter().any(linked), expected);
     }
 }
 

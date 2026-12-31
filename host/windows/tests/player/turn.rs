@@ -230,6 +230,7 @@ fn seeded_pause_and_clock_cannot_both_claim_the_displayed_version() {
     for _ in 0..2 {
         let mut pending = None;
         assert!(gate
+            .turn()
             .next(&mut state, || {
                 pending = rx.try_recv().ok();
                 pending.is_none()
@@ -239,26 +240,26 @@ fn seeded_pause_and_clock_cannot_both_claim_the_displayed_version() {
         app.deliver(pending.unwrap(), show).unwrap();
     }
     assert_eq!(app.host.text("status").as_deref(), Some("Paused"));
-    let event = gate.next(&mut state, || true).unwrap();
+    let event = gate.turn().next(&mut state, || true).unwrap();
     app.host.audio_event(&track, event).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
     assert_eq!(app.host.text("time").as_deref(), Some("0:01 / –:––"));
     version.store(28, Ordering::Release);
-    assert!(gate.next(&mut state, || true).is_none());
+    assert!(gate.turn().next(&mut state, || true).is_none());
     assert!(queue(28, watch.invoke(id).unwrap()));
     app.deliver(rx.try_recv().unwrap(), show).unwrap();
 
     // A clock turn wins. Neither focus nor Invoke may claim the old picture.
     assert!(state.sample(state.load, Sample::Position(20_000_000)));
     let late = watch.invoke(id).unwrap();
-    let event = gate.next(&mut state, || true).unwrap();
+    let event = gate.turn().next(&mut state, || true).unwrap();
     assert!(!queue(28, watch.focus(id).unwrap()));
     app.host.audio_event(&track, event).unwrap();
     assert!(!queue(28, watch.invoke(id).unwrap()));
     assert!(rx.try_recv().is_err());
     app.dispatch(Input::Tick, show).unwrap();
     version.store(29, Ordering::Release);
-    assert!(gate.next(&mut state, || true).is_none());
+    assert!(gate.turn().next(&mut state, || true).is_none());
     assert!(!queue(28, late));
     assert!(queue(29, watch.invoke(id).unwrap()));
     app.deliver(rx.try_recv().unwrap(), show).unwrap();
@@ -267,9 +268,9 @@ fn seeded_pause_and_clock_cannot_both_claim_the_displayed_version() {
 
     // The app can ignore a sample. Reopen even without a version bump.
     assert!(state.sample(state.load, Sample::Position(30_000_000)));
-    assert!(gate.next(&mut state, || true).is_some());
+    assert!(gate.turn().next(&mut state, || true).is_some());
     assert!(!queue(29, watch.invoke(id).unwrap()));
-    assert!(gate.next(&mut state, || true).is_none());
+    assert!(gate.turn().next(&mut state, || true).is_none());
     assert!(queue(29, watch.invoke(id).unwrap()));
     app.deliver(rx.try_recv().unwrap(), show).unwrap();
     assert_eq!(app.host.text("status").as_deref(), Some("Now playing"));
@@ -338,6 +339,8 @@ fn seeded_seeks_rebase_the_clock_only_after_landing_on_the_current_load() {
     let mut state = State::default();
     state.update(Some(&track));
     state.video = true;
+    state.timed = true;
+    state.seekable = true;
     let load = state.load;
     let second = 10_000_000;
     state.seek(&track, 30.);
@@ -371,6 +374,8 @@ fn seeded_seeks_rebase_the_clock_only_after_landing_on_the_current_load() {
     assert!(state.landed(load, 19 * second));
     assert!(state.take_event(true).is_none());
     state.minimized = false;
+    // Restore reports the latest landing and its position together.
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Seeked)));
     assert!(matches!(
         state.take_event(true),
         Some(AudioEvent::TimeUpdate(19.))
@@ -382,6 +387,7 @@ fn seeded_seeks_rebase_the_clock_only_after_landing_on_the_current_load() {
     assert!(state.take_event(true).is_none());
     assert_eq!(state.begin_seek(load), Some(19 * second));
     assert!(state.landed(load, 19 * second));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Seeked)));
     assert!(matches!(
         state.take_event(true),
         Some(AudioEvent::TimeUpdate(19.))
@@ -763,4 +769,284 @@ fn seeded_bounds_added_while_playing_report_the_time_from_their_start() {
     assert_eq!(told(&mut state), Some(1.));
     assert!(state.sample(load, Sample::Position(2 * audio::SECOND)));
     assert_eq!(told(&mut state), Some(2.));
+}
+
+#[test]
+fn video_reports_one_start_pause_and_seek_on_the_current_load() {
+    let mut state = State::default();
+    state.video = true;
+    state.timed = true;
+    state.seekable = true;
+    let mut track = AudioTrack {
+        node: 4,
+        generation: 1,
+        source: "clip".into(),
+        paused: false,
+    };
+    state.update(Some(&track));
+    let load = state.load;
+    state.running(load, true);
+    state.running(load, true);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Play)));
+    assert!(state.take_event(true).is_none());
+    assert!(!state.playing(load - 1, 1));
+    assert!(state.playing(load, 25_000_000));
+    assert!(!state.playing(load, 26_000_000));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::Playing(2.5))
+    ));
+    track.paused = true;
+    state.update(Some(&track));
+    state.running(load, false);
+    state.running(load, false);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Pause)));
+    state.sample(load, Sample::Duration(50_000_000));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::DurationChange(_))
+    ));
+    state.seek(&track, 2.);
+    assert_eq!(state.begin_seek(load), Some(20_000_000));
+    assert!(state.take_event(true).is_none());
+    assert!(state.landed(load, 20_000_000));
+    assert!(!state.landed(load, 20_000_000));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Seeked)));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(2.))
+    ));
+    assert!(state.take_event(true).is_none());
+    state.running(load, true);
+    state.update(None);
+    state.arrived(load);
+    assert!(state.take_event(true).is_none());
+}
+
+fn opening_video() -> State {
+    let mut state = State::default();
+    state.video = true;
+    state.timed = true;
+    state.seekable = true;
+    state.update(Some(&AudioTrack {
+        node: 4,
+        generation: 1,
+        source: "clip".into(),
+        paused: false,
+    }));
+    state
+}
+
+#[test]
+fn video_waits_for_validation_before_starting() {
+    let shared = std::sync::Mutex::new(opening_video());
+    let load = shared.lock().unwrap().load;
+    assert!(State::start(&shared, load, || -> Result<(), ()> {
+        panic!("started before validation")
+    })
+    .unwrap()
+    .is_none());
+    let mut state = shared.lock().unwrap();
+    assert!(state.complete(load, AudioEvent::Error));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Error)));
+}
+
+#[test]
+fn video_accepts_a_frame_inside_resume() {
+    let shared = std::sync::Mutex::new(opening_video());
+    let load = shared.lock().unwrap().load;
+    let resume = || {
+        State::start(&shared, load, || {
+            assert!(!shared.lock().unwrap().playing(load, 0));
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+    };
+    assert!(shared.lock().unwrap().validated(load));
+    assert_eq!(resume(), Some(true));
+    let mut state = shared.lock().unwrap();
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Play)));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::Playing(0.))
+    ));
+}
+
+#[test]
+fn only_a_seek_after_mount_reports_seeked_on_a_part() {
+    let mut state = opening_video();
+    let load = state.load;
+    state.validated(load);
+    let (at, explicit) = state.part_seek(true, Some(0));
+    state.part_jump(at.unwrap(), false, explicit);
+    state.running(load, true);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Play)));
+    for at in [0, 25_000_000] {
+        state.part_jump(at, false, false);
+        assert!(!state.running(load, true));
+        assert!(matches!(
+            state.take_event(true),
+            Some(AudioEvent::TimeUpdate(_))
+        ));
+    }
+    let (at, explicit) = state.part_seek(false, Some(30_000_000));
+    state.part_jump(at.unwrap(), false, explicit);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Seeked)));
+    state.part_jump(39_990_000, true, false);
+    state.running(load, false);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Pause)));
+    state.part_jump(10_000_000, false, false);
+    state.running(load, true);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Play)));
+}
+
+#[test]
+fn failed_video_discards_undelivered_transitions() {
+    let mut state = opening_video();
+    let load = state.load;
+    state.validated(load);
+    state.running(load, true);
+    state.seeked();
+    state.minimized = true;
+    assert!(state.complete(load, AudioEvent::Error));
+    assert!(matches!(state.take_event(false), Some(AudioEvent::Error)));
+    assert!(state.take_event(true).is_none());
+}
+
+#[test]
+fn first_explicit_seek_on_a_part_reports_even_at_zero() {
+    let mut state = opening_video();
+    state.part = Some(Default::default());
+    state.seek(&state.track.clone().unwrap(), 0.);
+    let (at, explicit) = state.part_seek(true, Some(0));
+    state.part_jump(at.unwrap(), false, explicit);
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Seeked)));
+}
+
+#[test]
+fn failed_resume_never_publishes_its_synchronous_frame() {
+    let shared = std::sync::Mutex::new(opening_video());
+    let load = shared.lock().unwrap().load;
+    shared.lock().unwrap().validated(load);
+    let result = State::start(&shared, load, || {
+        let mut state = shared.lock().unwrap();
+        state.playing(load, 0);
+        assert!(state.take_event(true).is_none());
+        Err(())
+    });
+    assert!(result.is_err());
+    assert!(shared.lock().unwrap().take_event(true).is_none());
+}
+
+#[test]
+fn end_waits_for_input_before_draining_earlier_transitions() {
+    let mut state = opening_video();
+    let load = state.load;
+    state.running(load, true);
+    state.playing(load, 0);
+    state.complete(load, AudioEvent::Ended);
+    let gate = audio::Admission::default();
+    assert!(gate.turn().next(&mut state, || false).is_none());
+    assert!(matches!(
+        gate.turn().next(&mut state, || true),
+        Some(AudioEvent::Play)
+    ));
+    assert!(matches!(
+        gate.turn().next(&mut state, || true),
+        Some(AudioEvent::Playing(_))
+    ));
+    assert!(matches!(
+        gate.turn().next(&mut state, || true),
+        Some(AudioEvent::Pause)
+    ));
+    assert!(matches!(
+        gate.turn().next(&mut state, || true),
+        Some(AudioEvent::Ended)
+    ));
+}
+
+#[test]
+fn minimized_video_keeps_only_the_latest_transport_and_seek() {
+    let mut state = opening_video();
+    let load = state.load;
+    state.minimized = true;
+    for _ in 0..32 {
+        state.running(load, true);
+        state.playing(load, 0);
+        state.running(load, false);
+        state.seeked();
+    }
+    state.minimized = false;
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Pause)));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Seeked)));
+    assert!(state.take_event(true).is_none());
+}
+
+#[test]
+fn attaching_parts_keeps_the_same_play_interval() {
+    let mut state = opening_video();
+    let load = state.load;
+    state.validated(load);
+    state.running(load, true);
+    state.playing(load, 0);
+    state.attached(load, audio::SECOND);
+    let shared = std::sync::Mutex::new(state);
+    let changed = State::start(&shared, load, || Ok::<_, ()>(())).unwrap();
+    let mut state = shared.lock().unwrap();
+    assert!(!state.playing(load, audio::SECOND));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Play)));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::Playing(0.))
+    ));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(1.))
+    ));
+    assert!(state.take_event(true).is_none());
+    assert_eq!(changed, Some(false));
+}
+
+#[test]
+fn time_only_video_does_not_report_seeked() {
+    let mut state = opening_video();
+    state.seekable = false;
+    state.part_jump(audio::SECOND, false, true);
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(1.))
+    ));
+}
+
+#[test]
+fn replacing_a_stream_retires_its_reader_and_first_terminal_event_wins() {
+    let mut state = State::default();
+    state.video = true;
+    let mut track = AudioTrack {
+        node: 3,
+        generation: 1,
+        source: "https://example.com/a.m3u8".into(),
+        paused: false,
+    };
+    state.update(Some(&track));
+    let first = state.load;
+    let opening = state.reader(first);
+    assert!(opening.upgrade().is_some());
+    track.source = "https://example.com/b.mp4".into();
+    state.update(Some(&track));
+    assert!(opening.upgrade().is_none());
+    assert!(!state.validated(first));
+    assert!(!state.stop(first, AudioEvent::Ended));
+    let second = state.load;
+    assert!(state.stop(second, AudioEvent::Error));
+    assert!(!state.stop(second, AudioEvent::Ended));
+    assert!(state.end(second, None));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Error)));
+    track.source = "https://example.com/a.m3u8".into();
+    state.update(Some(&track));
+    assert!(!state.stop(first, AudioEvent::Error));
+    assert!(state.stop(state.load, AudioEvent::Ended));
+    assert!(state.end(state.load, None));
+    assert!(matches!(state.take_event(true), Some(AudioEvent::Ended)));
+    assert!(state.take_event(true).is_none());
 }

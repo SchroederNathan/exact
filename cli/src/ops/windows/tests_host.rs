@@ -5,7 +5,7 @@ use super::{
 };
 use exact_session::cli::{
     web_test::{Problem, Unpublished},
-    Shot, WindowsStart, WindowsTestHost,
+    Shot, WindowsInput, WindowsStart, WindowsTestHost,
 };
 use std::{
     os::windows::ffi::OsStrExt,
@@ -24,8 +24,16 @@ pub(in crate::ops) fn publish(root: &Path, dir: &Path) -> Result<WindowsStart, U
     let package = compile_for(root, false, true)?;
     let (exe, _) = package.host(root, package.tool(false)?, false, dir, false)?;
     fs::write(dir.join(PACKAGE), package.bytes).map_err(|e| e.to_string())?;
-    Ok(Box::new(move || {
-        Ok(Box::new(Window::open(&exe).map_err(|e| e.to_string())?))
+    let calls = package.display_calls;
+    Ok(Box::new(move |display| {
+        let display = match display {
+            Some((name, path)) if calls.contains(name) => Some(path),
+            Some((name, _)) => return Err(format!("Cannot answer {name:?}. Use captureScreens from local/screen-capture in the app and name that call in the test.")),
+            None => None,
+        };
+        Ok(Box::new(
+            Window::open(&exe, display).map_err(|e| e.to_string())?,
+        ))
     }))
 }
 
@@ -33,7 +41,9 @@ struct Window {
     desktop: HDESK,
     process: PROCESS_INFORMATION,
     data: tempfile::TempDir,
-    buttons: usize,
+    delivered: usize,
+    /// A key can outlive the element that took its press.
+    pressed: std::collections::BTreeMap<u16, (String, u32)>,
     /// How many times the driver asked for a still window.
     holds: usize,
 }
@@ -57,8 +67,11 @@ impl Drop for Window {
 const LIMIT: Duration = Duration::from_secs(15);
 
 impl Window {
-    fn open(exe: &Path) -> io::Result<Self> {
+    fn open(exe: &Path, display: Option<&Path>) -> io::Result<Self> {
         let data = tempfile::tempdir()?;
+        if let Some(path) = display {
+            receipt::prepare_display(path, data.path())?;
+        }
         let mut name: Vec<_> = format!(
             "ExactTest-{}",
             data.path().file_name().unwrap().to_string_lossy()
@@ -96,7 +109,8 @@ impl Window {
                 desktop,
                 process: Default::default(),
                 data,
-                buttons: 0,
+                delivered: 0,
+                pressed: Default::default(),
                 holds: 0,
             };
             let startup = STARTUPINFOW {
@@ -123,7 +137,7 @@ impl Window {
         }
     }
 
-    /// Count both button transitions even when the tap changes no pixels. `read` gives a reason
+    /// Count input transitions even when they change no pixels. `read` gives a reason
     /// for what the frame lacks, or none when it has only to wait.
     fn wait<T>(&self, read: impl Fn(&Frame) -> Result<T, Option<String>>) -> Result<T, Problem> {
         let deadline = Instant::now() + LIMIT;
@@ -139,12 +153,12 @@ impl Window {
             match fs::read(&path) {
                 Ok(bytes) => {
                     let frame: Frame = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                    let Some(buttons) = frame.buttons else {
+                    let Some(delivered) = frame.delivered else {
                         return Err(Problem::Failed(
-                            "Windows discarded the tap after the layout changed.".into(),
+                            "Windows refused the input. Check the target, its focus and its editing limits.".into(),
                         ));
                     };
-                    if buttons == self.buttons {
+                    if delivered == self.delivered {
                         match read(&frame) {
                             Ok(value) => return Ok(value),
                             Err(None) => (),
@@ -215,6 +229,18 @@ impl Window {
         })
     }
 
+    fn transition(
+        &mut self,
+        window: usize,
+        message: u32,
+        w: usize,
+        l: isize,
+    ) -> Result<(), Problem> {
+        self.post(window, message, w, l)?;
+        self.delivered += 1;
+        self.wait(|_| Ok(()))
+    }
+
     /// Read the crop while the window presents nothing. None if the page changed meanwhile.
     fn still(&self, seen: &Frame, id: &str, rect: [u32; 4]) -> Result<Option<Shot>, Problem> {
         let request = self.holds;
@@ -231,7 +257,8 @@ impl Window {
         let Region::Ready(crop) = receipt::region(&held, id, rect)? else {
             return Ok(None);
         };
-        self.on_desktop(held.window, move |hwnd| Ok(picture(hwnd, crop)))
+        let drawn = (!held.bitmap).then(|| self.data.path().join("picture"));
+        self.on_desktop(held.window, move |hwnd| Ok(picture(hwnd, crop, drawn)))
             .unwrap_or_else(|why| Err(unread(&why)))
             .map(Some)
     }
@@ -241,8 +268,9 @@ fn unread(why: &str) -> Problem {
     Problem::Incomplete(format!("Windows gave no picture of the window: {why}"))
 }
 
-/// Copy a part of the client area as the window's own bitmap has it, with its child windows.
-fn picture(hwnd: HWND, crop: Crop) -> Result<Shot, Problem> {
+/// Copy a part of the client area as the window's own bitmap has it, with its child windows. `drawn` is the
+/// file with what is under these, of a window whose bitmap lacks it.
+fn picture(hwnd: HWND, crop: Crop, drawn: Option<PathBuf>) -> Result<Shot, Problem> {
     let failed = |what: &str| unread(&format!("{what}: {}", io::Error::last_os_error()));
     // SAFETY: `on_desktop` has checked the window and gives this thread to the copy alone. The
     // bitmap outlives the slice, and each object is freed once.
@@ -276,11 +304,19 @@ fn picture(hwnd: HWND, crop: Crop) -> Result<Shot, Problem> {
                 PrintWindow(hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0 && GdiFlush() != 0;
             let shot = if printed {
                 let (width, height) = (width as usize, height as usize);
-                let rows = std::slice::from_raw_parts(bits.cast::<u32>(), width * height);
-                receipt::cut(rows, width, crop).map(|rgb| Shot {
-                    width: crop.size.0,
-                    rgb,
-                })
+                let rows = std::slice::from_raw_parts_mut(bits.cast::<u32>(), width * height);
+                let whole = drawn.map_or(Ok(()), |file| {
+                    let drawn = fs::read(file).map_err(|e| e.to_string())?;
+                    let children = Children::of(hwnd)?;
+                    receipt::under(rows, width, &drawn, |x, y| children.cover(x, y))
+                });
+                whole
+                    .map_err(|why| unread(&why))
+                    .and_then(|()| receipt::cut(rows, width, crop))
+                    .map(|rgb| Shot {
+                        width: crop.size.0,
+                        rgb,
+                    })
             } else {
                 Err(failed("PrintWindow"))
             };
@@ -293,30 +329,120 @@ fn picture(hwnd: HWND, crop: Crop) -> Result<Shot, Problem> {
     }
 }
 
-impl WindowsTestHost for Window {
-    fn tap(&mut self, id: &str) -> Result<(), Problem> {
-        let (window, (x, y)) = self.wait(|frame| {
-            let point = receipt::point(&frame.targets, id)?;
-            Ok((frame.window, point))
-        })?;
-        for (message, held) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
-            self.post(window, message, held, (x | (y << 16)) as isize)
-                .map_err(|why| Problem::Incomplete(format!("Could not tap {id:?}: {why}")))?;
-            self.buttons += 1;
-            self.wait(|_| Ok(()))?;
+/// The part of a client area that child windows show.
+struct Children(HRGN);
+
+impl Children {
+    /// # Safety
+    /// The window outlives the call.
+    unsafe fn of(hwnd: HWND) -> Result<Self, String> {
+        unsafe extern "system" fn add(child: HWND, all: LPARAM) -> windows_sys::core::BOOL {
+            let all = all as HRGN;
+            let mut edges = RECT::default();
+            if IsWindowVisible(child) == 0 || GetWindowRect(child, &mut edges) == 0 {
+                return 1;
+            }
+            let mut corner = POINT {
+                x: edges.left,
+                y: edges.top,
+            };
+            ScreenToClient(GetAncestor(child, GA_ROOT), &mut corner);
+            let own = CreateRectRgn(0, 0, 0, 0);
+            if GetWindowRgn(child, own) == RGN_ERROR {
+                let (width, height) = (edges.right - edges.left, edges.bottom - edges.top);
+                SetRectRgn(own, 0, 0, width, height);
+            }
+            OffsetRgn(own, corner.x, corner.y);
+            CombineRgn(all, all, own, RGN_OR);
+            DeleteObject(own);
+            1
         }
-        Ok(())
+        let all = CreateRectRgn(0, 0, 0, 0);
+        if all.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        EnumChildWindows(hwnd, Some(add), all as LPARAM);
+        Ok(Self(all))
     }
 
-    fn expect_text(&mut self, id: &str, value: &str) -> Result<(), Problem> {
+    fn cover(&self, x: usize, y: usize) -> bool {
+        // SAFETY: The region is this value's own.
+        unsafe { PtInRegion(self.0, x as i32, y as i32) != 0 }
+    }
+}
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        // SAFETY: As above.
+        unsafe { DeleteObject(self.0) };
+    }
+}
+
+impl WindowsTestHost for Window {
+    fn input(&mut self, id: &str, input: WindowsInput<'_>) -> Result<(), Problem> {
+        use receipt::Event;
+        if let WindowsInput::Key {
+            code,
+            phase: Some("up"),
+            ..
+        } = input
+        {
+            if let Some(&(_, node)) = self.pressed.get(&code).filter(|(name, _)| name == id) {
+                let (window, keyboard) = self.wait(|frame| Ok((frame.window, frame.keyboard)))?;
+                self.transition(window, keyboard, node as usize, -(code as isize))?;
+                self.pressed.remove(&code);
+                return Ok(());
+            }
+        }
+        let hold_key = matches!(
+            input,
+            WindowsInput::Key {
+                phase: Some("down"),
+                ..
+            }
+        );
+        let read = |frame: &Frame, tapped| {
+            let tap = receipt::ready(frame, id, &input, tapped)?;
+            Ok((frame.clone(), tap))
+        };
+        let (mut frame, tap) = self.wait(|frame| read(frame, false))?;
+        if tap {
+            self.input(id, WindowsInput::Tap)?;
+            frame = self.wait(|frame| read(frame, true))?.0;
+        }
+        receipt::drive(&frame, id, input, |event| {
+            let (message, w, l) = match event {
+                Event::Down(at) => (WM_LBUTTONDOWN, 1, at),
+                Event::Up(at) => (WM_LBUTTONUP, 0, at),
+                Event::Move(at) => (WM_MOUSEMOVE, 1, at),
+                Event::Edit(node, text, append) => {
+                    let data = serde_json::to_vec(&(text, append)).map_err(|e| e.to_string())?;
+                    fs::write(self.data.path().join("edit"), data).map_err(|e| e.to_string())?;
+                    (frame.keyboard, node as usize, 0)
+                }
+                Event::Key(node, code) => {
+                    if hold_key {
+                        self.pressed.insert(code as u16, (id.into(), node));
+                    } else if code < 0 {
+                        self.pressed.remove(&(-code as u16));
+                    }
+                    (frame.keyboard, node as usize, code)
+                }
+            };
+            self.transition(frame.window, message, w, l)
+        })
+    }
+
+    fn expect(
+        &mut self,
+        id: &str,
+        check: &dyn Fn(&str, bool, bool) -> Option<String>,
+    ) -> Result<(), Problem> {
         self.wait(|frame| {
-            let actual = &receipt::target(&frame.targets, id)?.text;
-            if actual == value {
-                Ok(())
-            } else {
-                Err(Some(format!(
-                    "Expected text {id:?} to be {value:?}, got {actual:?}."
-                )))
+            let t = receipt::target(frame, id)?;
+            match check(&t.text, t.focused, t.disabled) {
+                None => Ok(()),
+                why => Err(why),
             }
         })
     }

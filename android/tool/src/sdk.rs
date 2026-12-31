@@ -292,8 +292,7 @@ pub(super) fn java_home() -> Result<PathBuf> {
         candidates.push(PathBuf::from(path));
     } else if cfg!(target_os = "macos") {
         for prefix in ["/opt/homebrew", "/usr/local"] {
-            candidates
-                .push(Path::new(prefix).join("opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"));
+            candidates.extend(homebrew(&Path::new(prefix).join("opt")));
         }
         let registered = "Library/Java/JavaVirtualMachines";
         let directories = [
@@ -303,6 +302,10 @@ pub(super) fn java_home() -> Result<PathBuf> {
         for directory in directories {
             candidates.extend(installations(&directory).map(|root| root.join("Contents/Home")));
         }
+        // Android Studio brings a JDK of its own.
+        let studio = "Applications/Android Studio.app/Contents/jbr/Contents/Home";
+        candidates.push(Path::new("/").join(studio));
+        candidates.push(env::home_dir().unwrap_or_default().join(studio));
     } else if !cfg!(windows) {
         candidates.extend(installations(Path::new("/usr/lib/jvm")));
     }
@@ -319,6 +322,21 @@ pub(super) fn java_home() -> Result<PathBuf> {
             })
         })
         .ok_or_else(|| fix.into())
+}
+
+/// The JDKs of Homebrew, oldest version first and the unversioned formula last.
+pub(super) fn homebrew(opt: &Path) -> Vec<PathBuf> {
+    let mut versions: Vec<_> = installations(opt)
+        .filter_map(|keg| {
+            let version = match keg.file_name()?.to_str()?.strip_prefix("openjdk")? {
+                "" => u32::MAX,
+                version => version.strip_prefix('@')?.parse().ok()?,
+            };
+            Some((version, keg.join("libexec/openjdk.jdk/Contents/Home")))
+        })
+        .collect();
+    versions.sort();
+    versions.into_iter().map(|(_, home)| home).collect()
 }
 
 fn installations(directory: &Path) -> impl Iterator<Item = PathBuf> {

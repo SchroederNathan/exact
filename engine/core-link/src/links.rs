@@ -113,6 +113,15 @@ pub const DYNAMIC: Links = Links {
 pub const VISIBILITY_COLUMNS: &exact_core_plan::ColumnLink =
     &DYNAMIC.columns.unwrap().with_visibility();
 
+/// Shared Apple hosts read a different plan on each launch.
+pub const fn apple_columns(mac: bool) -> &'static exact_core_plan::ColumnLink {
+    if mac {
+        &const { STATUS_COLUMNS.with_apple_visibility() }
+    } else {
+        &const { DYNAMIC.columns.unwrap().with_apple_visibility() }
+    }
+}
+
 /// The columns of [`DYNAMIC`] for a host that shows status items outside its windows.
 pub const STATUS_COLUMNS: &exact_core_plan::ColumnLink =
     &DYNAMIC.columns.unwrap().with_status_items();
@@ -162,6 +171,7 @@ pub const fn ios_target() -> Links {
         ..product_styles::<IMAGE_ROWS>(*BASE.styles.unwrap())
     };
     Links {
+        columns: Some(apple_columns(false)),
         native: Some(&NativeTables::UIKIT_WINDOW),
         styles: Some(&STYLES),
         ..BASE

@@ -5,6 +5,8 @@
 mod declined;
 #[path = "settle/framed.rs"]
 mod framed;
+#[path = "settle/kept.rs"]
+mod kept;
 use crate::common::{block, px, registry, sized, space};
 use exact_layout::*;
 

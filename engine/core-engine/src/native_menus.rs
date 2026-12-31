@@ -113,6 +113,7 @@ impl Dialogs {
         reader: &ReaderProjection,
         sides: &Sides,
         item_at: impl Fn(u32) -> Result<&'a exact_scene::Item, String>,
+        list_menu: impl Fn(u32, &Text) -> Option<u32>,
     ) -> Result<Menus, String> {
         let mut result = Menus::default();
         let mut menus = BTreeSet::new();
@@ -185,6 +186,7 @@ impl Dialogs {
                 if !preview(p)
                     && *pressed
                     && [
+                        exact_scene::Role::Menuitem,
                         exact_scene::Role::Menuitemcheckbox,
                         exact_scene::Role::Menuitemradio,
                     ]
@@ -298,7 +300,11 @@ impl Dialogs {
                 if (row.kind == Kind::Box as u32 || row.kind == Kind::Scroll as u32)
                     && row.flags & exact_scene::flag::NATIVECONTEXTMENU != 0
                 {
-                    let target = result.nearest(reader, id, &name)?.ok_or(POPOVER_ERR)?;
+                    let target = match list_menu(id, &name).filter(|target| menus.contains(target))
+                    {
+                        Some(target) => target,
+                        None => result.nearest(reader, id, &name)?.ok_or(POPOVER_ERR)?,
+                    };
                     result.holds.insert(id, target);
                     continue;
                 }

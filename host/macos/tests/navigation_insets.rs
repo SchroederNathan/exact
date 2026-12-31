@@ -39,20 +39,32 @@ fn macos_trim_selects_styled_measurement_and_ink_overflow() {
 }
 
 #[test]
-fn bitmap_cache_links_only_for_scroll_or_shadow_plans() {
-    for (body, expected) in [
-        (r#"text "Plain""#, false),
-        ("scroll height=80", true),
-        (r#"column box-shadow="0 2px 6px black""#, true),
+fn bitmap_cache_and_glyph_shadows_link_independently() {
+    for (body, cache, glyph) in [
+        (r#"text "Plain""#, false, false),
+        ("scroll height=80", true, false),
+        (
+            r#"text "Caption" text-shadow="0 1px 3px black""#,
+            false,
+            true,
+        ),
+        (r#"column box-shadow="0 2px 6px black""#, true, false),
+        (
+            r#"text "Both" box-shadow="0 2px 6px black" text-shadow="0 1px 3px black""#,
+            true,
+            true,
+        ),
     ] {
         let plan = contract::compile(&format!("component App\n  view\n    {body}\n")).unwrap();
         let cfg = MacosAppConfig::defaults_for("bitmaps");
-        let (_, links) = emit_links(&select_for_plan(&plan, &cfg, true));
-        assert_eq!(
-            links.contains("class MacImageClockCache"),
-            expected,
-            "{body}"
-        );
+        let selected = select_for_plan(&plan, &cfg, true);
+        let (_, links) = emit_links(&selected);
+        let separate = selected.box_shadow && selected.native_hints;
+        assert_eq!(separate, body.contains("box-shadow"), "{body}");
+        let readers = links.matches("enum ShadowWire").count() + usize::from(separate);
+        assert_eq!(readers, usize::from(glyph || separate), "{body}");
+        assert_eq!(links.contains("class MacImageClockCache"), cache, "{body}");
+        assert_eq!(links.contains("class MacShadowInk"), glyph, "{body}");
     }
 }
 
@@ -275,6 +287,10 @@ fn macos_appkit_idle_layer_memory_and_pixel_parity() {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "links/lines.rs"]
+mod lines;
+
+#[cfg(target_os = "macos")]
 #[test]
 fn appkit_refreshes_a_named_surface_on_contrast_change() {
     layer_parity("checkContrastChange()");
@@ -282,6 +298,12 @@ fn appkit_refreshes_a_named_surface_on_contrast_change() {
 
 #[cfg(target_os = "macos")]
 fn layer_parity(check: &str) {
+    let (source, flags) = parity_source(check);
+    run_swift_flags(&source, None, &flags);
+}
+
+#[cfg(target_os = "macos")]
+fn parity_source(check: &str) -> (String, Vec<String>) {
     let plan = contract::compile(
         r#"component App:
   view:
@@ -325,6 +347,9 @@ fn layer_parity(check: &str) {
         include_str!("../../../apple/selection/ParagraphStorage.swift"),
         include_str!("../../../modules/apple-runtime/ExactAppModules.swift"),
         include_str!("../swift/TextMark.swift"),
+        &exact_apple_tool::build::font_leading_swift(false),
+        include_str!("../../../apple/vertical/VerticalText.swift"),
+        include_str!("../swift/VerticalMetrics.swift"),
         include_str!("../../../apple/fonts/LineRoom.swift"),
         include_str!("../../../apple/fonts/NormalBox.swift"),
         include_str!("../swift/NormalLine.swift"),
@@ -333,6 +358,7 @@ fn layer_parity(check: &str) {
         include_str!("../../../apple/fonts/EditorLines.swift"),
         include_str!("../../../apple/fonts/ReaderLayout.swift"),
         include_str!("../swift/ReaderMetrics.swift"),
+        include_str!("../../../apple/tool/tests/typography/FontLeading.swift"),
         include_str!("MixedLines.swift"),
         include_str!("../../../apple/fonts/TextLineInk.swift"),
         include_str!("../swift/BitmapCache.swift"),
@@ -344,7 +370,7 @@ fn layer_parity(check: &str) {
     .join("\n");
     let mut flags = exact_macos::build::swift_defines(&selected);
     flags.push(concat!(env!("CARGO_MANIFEST_DIR"), "/swift/InlineRuns.swift").into());
-    run_swift_flags(&source, None, &flags);
+    (source, flags)
 }
 
 #[cfg(target_os = "macos")]
@@ -744,6 +770,9 @@ fn image_extension_links_only_for_authored_edges() {
     for attribute in [
         "",
         " -exact-safe-area-extend=\"top start\"",
+        " -exact-symbol-variable-value-mode=\"draw\"",
+        " -exact-symbol-color-rendering-mode=\"gradient\"",
+        " -exact-symbol-color-rendering-mode=\"preferred\"",
         " -exact-symbol-scale=\"small\"",
     ] {
         let plan = contract::compile(&format!(
@@ -756,6 +785,14 @@ fn image_extension_links_only_for_authored_edges() {
         assert_eq!(
             swift.contains("NSBackgroundExtensionView()"),
             attribute.contains("extend")
+        );
+        assert_eq!(
+            swift.contains("SymbolConfig(variableValueMode:"),
+            attribute.contains("-mode")
+        );
+        assert_eq!(
+            swift.contains("NSTintConfiguration(preferredColor:"),
+            attribute.contains("preferred")
         );
         assert_eq!(
             swift.contains("func scaledSymbol("),
@@ -789,10 +826,18 @@ fn image_sources() -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
+    let alert = include_str!("../swift/AlertIcon.swift");
+    let reports = include_str!("../swift/ImageReports.swift");
     let source = image_sources()
+        + exact_scene_images::SYMBOL_INK_SWIFT
+        + include_str!("../../../apple/image-pipeline/SymbolPaint.swift")
+        + include_str!("../../../apple/image-pipeline/SymbolModes.swift")
+        + include_str!("../../../apple/image-pipeline/SymbolValue.swift")
         + include_str!("../../../apple/image-pipeline/SymbolScale.swift")
         + "final class SessionView: NSView {}\n"
         + include_str!("../../../apple/image-pipeline/ImageArrival.swift")
+        + &alert[alert.find("private func macAlertSymbol(").unwrap()..]
+        + &reports[reports.find("func macImageTint(").unwrap()..]
         + include_str!("ImageEdges.swift");
     run_swift(&source, Some(exact_scene_images::C_HEADER));
 }

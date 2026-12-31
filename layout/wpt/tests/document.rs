@@ -562,6 +562,34 @@ pub fn encoding(source: &str, html: &Html) -> Result<(), String> {
     Ok(())
 }
 
+fn anchor_helper(bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+        == "a66160d10ad34bcb25bf6dbe16df7992a0070e7282da21187709cda6eeeccada"
+}
+
+// The verified helper calls window.checkLayout synchronously unless a
+// CHECK_LAYOUT_DELAY global requests extra animation frames. An element ID
+// can create that global even without another script.
+fn validate_anchor_scripts(html: &Html) -> Result<(), String> {
+    let mut scripts = 0;
+    for element in html.tree.nodes().filter_map(ElementRef::wrap) {
+        if matches!(
+            element.attr("id"),
+            Some("CHECK_LAYOUT_DELAY" | "checkLayoutForAnchorPos" | "checkLayout")
+        ) {
+            return Err("anchor helper".into());
+        }
+        if element.value().name() == "script" {
+            scripts += 1;
+        }
+    }
+    if scripts != HARNESS.len() + 1 {
+        return Err("anchor helper".into());
+    }
+    Ok(())
+}
+
 fn classic_script(element: ElementRef<'_>) -> bool {
     element.attr("nomodule").is_none()
         && element.attr("type").is_none_or(|t| {
@@ -840,6 +868,8 @@ impl<'a> Document<'a> {
         let mut scripts = 0;
         let mut setup = false;
         let mut style_change_loaded = false;
+        let mut anchor_loaded = false;
+        let mut anchor_call = false;
         let mut onload_fn = None;
         let mut raw_inline_scripts: Vec<(usize, bool, String)> = Vec::new();
         let mut font_sheet = false;
@@ -853,6 +883,25 @@ impl<'a> Document<'a> {
             tag(element, &mut markers)?;
             if let Some(value) = element.attr("onload") {
                 script_characters(value)?;
+                if anchor_loaded {
+                    if name != "body" || anchor_call {
+                        return Err("anchor helper".into());
+                    }
+                    let args = value
+                        .trim_matches(js_space)
+                        .strip_prefix("checkLayoutForAnchorPos")
+                        .ok_or("anchor helper")?;
+                    let selectors = final_check(&format!("checkLayout{args}"))?;
+                    load_calls.push((
+                        When::Load,
+                        vec![Call {
+                            selectors,
+                            done: true,
+                        }],
+                    ));
+                    anchor_call = true;
+                    continue;
+                }
                 match parse_script(value) {
                     Ok((when, found, is_setup)) => {
                         if name == "img"
@@ -892,6 +941,15 @@ impl<'a> Document<'a> {
                 }
                 "script" if element.attr("src").is_some() => {
                     let src = element.attr("src").unwrap();
+                    if scripts == HARNESS.len()
+                        && !anchor_loaded
+                        && classic_script(element)
+                        && related(files, path, src).is_some_and(anchor_helper)
+                    {
+                        validate_anchor_scripts(html)?;
+                        anchor_loaded = true;
+                        continue;
+                    }
                     if src.ends_with(mutations::STYLE_CHANGE_HELPER_SUFFIX)
                         && classic_script(element)
                         && related(files, path, src).is_some()
@@ -963,6 +1021,9 @@ impl<'a> Document<'a> {
                 }
                 _ => (),
             }
+        }
+        if anchor_loaded && (!anchor_call || onload_fn.is_some() || load_calls.len() != 1) {
+            return Err("anchor helper".into());
         }
         match html.errors.len() {
             0 => (),

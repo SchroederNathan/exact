@@ -37,10 +37,11 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.exact-layout]
 opt-level = 3
-# Level 3 made it larger for no measured gain (LLP 1277 D6).
-[profile.release.package.exact-layout-flex]
-opt-level = "s"
 [profile.release.package.exact-layout-block]
+opt-level = 3
+[profile.release.package.exact-layout-flex]
+opt-level = 3
+[profile.release.package.exact-layout-grid]
 opt-level = 3
 [profile.release.package.simdutf8]
 opt-level = 3

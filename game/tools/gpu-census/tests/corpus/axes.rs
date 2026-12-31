@@ -128,6 +128,9 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("morphed_socket_models", "unrecorded"),
             ("socket_lamps", "swept"),
             ("shape", "data"),
+            // Another mesh in the same layout: material and pipelines stay.
+            ("stream_shapes", "data"),
+            ("replace_shapes", "data"),
             ("cull", "data"),
             ("cull_cell", "data"),
             ("material", "data"),

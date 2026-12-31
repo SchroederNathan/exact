@@ -89,6 +89,10 @@ fn minus(a: TableCounters, b: TableCounters) -> TableCounters {
     }
 }
 
+/// How many rows a list beside other content has at least when the root keeps its rows. The
+/// rows of a shorter one are sites (LLP 1190 C9.2).
+const KEPT: usize = 64;
+
 /// The operations of the table, each with the law of every counter it names. A counter a
 /// law leaves out is reported and not bounded.
 pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
@@ -145,14 +149,34 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
         // One row's title changes. The reply's decoder names the one position at which
         // its element is not the held one, and matching reads the occurrence kept there
         // and no other: C9's count, zero visits to an unchanged row after the body is
-        // decoded. In Notes the list is kept inside the navigation stack's occurrence, in
-        // its route's branch and below an error line.
+        // decoded. In Notes the root keeps the list from [`KEPT`] rows, in a page of the
+        // stack, in its route's branch and below an error line.
         "reply-one-head" | "reply-one-middle" | "reply-one-tail" | "notes-reply-one" => {
             let mut v = selective(1, 1, 2);
             v.push(("keys_compared", Exactly(4)));
             v.push(("rows_visited", AtMost(1)));
             v
         }
+        // The same reply into a shorter list in Notes. The changed row is a site, so the turn
+        // also runs the bindings and keys of the page around it, the same number at every
+        // length, and matches no kept occurrence. In return a value that every row reads
+        // renders only its part of each row
+        // (`a_short_list_renders_only_the_part_of_each_row_that_changes`).
+        "short-notes-reply-one" => vec![
+            ("rows_rendered", Exactly(1)),
+            ("rows_reconciled", Exactly(1)),
+            ("bindings_run", Exactly(18)),
+            ("keys_compared", Exactly(9)),
+            ("rows_visited", Exactly(0)),
+            ("sites_projected", Exactly(1)),
+            ("pending_projected", AtMost(0)),
+            ("entries_compared", Exactly(5)),
+            ("acknowledgement_visits", Exactly(1)),
+            ("bytes_copied", AtMost(0)),
+            ("positions_shifted", AtMost(0)),
+            ("positions_visited", AtMost(0)),
+            ("whole_projections", AtMost(0)),
+        ],
         // Every row's title changes: the decoder names every position, and each kept
         // occurrence is read once.
         "reply-all" => vec![(
@@ -220,9 +244,9 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
             v
         }
         // Rows between two conditions of the root obey the laws of rows that fill it. The
-        // root keeps a list of 64 rows or more. The rows of a shorter one are sites: a press
-        // and a reply read the changed row's key twice more, and an order edit renders them
-        // all, which `short-` readings report.
+        // root keeps a list of [`KEPT`] rows or more. The rows of a shorter one are sites: a
+        // press and a reply read the changed row's key twice more, and an order edit renders
+        // the rows after it, which `short-` readings report.
         _ if op.starts_with("root-") => {
             let mut v = laws(&op["root-".len()..]);
             if op.contains("-press-") || op.contains("-reply-one-") {
@@ -355,7 +379,7 @@ fn sizes() -> Vec<usize> {
 /// one-row reply into the rows as a keyed list, mounted
 /// whole and windowed, and Notes' press to the detail, typed character, Back and one-row
 /// reply, at 10, 100, 1,000 and 10,000 rows, every counter printed and
-/// every law checked.
+/// every law checked. The reply in Notes is also read at lengths from 5 to 64 rows.
 #[test]
 #[ignore = "development counters over the table's operations at 10, 100, 1,000 and 10,000 rows"]
 fn table_work_obeys_its_laws() {
@@ -417,7 +441,7 @@ fn table_work_obeys_its_laws() {
         let short = |&(n, ..): &Reading| {
             let op = Op::matrix(n)[*i];
             let order = matches!(op, Op::Insert(_) | Op::Remove(_) | Op::Move);
-            name.starts_with("root-") && order && n < 64
+            name.starts_with("root-") && order && n < KEPT
         };
         let (short, shown): (Vec<_>, Vec<_>) = shown.into_iter().partition(short);
         failures.extend(report(&format!("short-{name}"), &short));
@@ -432,16 +456,58 @@ fn table_work_obeys_its_laws() {
         ("notes-press", Some(NotesStep::Press)),
         ("notes-type", Some(NotesStep::Type)),
         ("notes-back", Some(NotesStep::Back)),
-        ("notes-reply-one", None),
     ];
     for (op, step) in notes {
         let readings: Vec<Reading> = sizes.iter().map(|&n| counted_notes(n, step)).collect();
         failures.extend(report(op, &readings));
     }
+    // The lengths a page shows, and those on each side of the least that is kept.
+    let mut lengths = [&sizes[..], &[5, 20, 24, 30, 50, KEPT - 1, KEPT]].concat();
+    lengths.sort_unstable();
+    lengths.dedup();
+    let (short, kept): (Vec<_>, Vec<_>) = (lengths.iter())
+        .map(|&n| counted_notes(n, None))
+        .partition(|&(n, ..)| n < KEPT);
+    failures.extend(report("short-notes-reply-one", &short));
+    failures.extend(report("notes-reply-one", &kept));
     for f in &failures {
         println!("LAW {f}");
     }
     assert!(failures.is_empty(), "{} laws fail", failures.len());
+}
+
+/// The Rows plan between two conditions of the root, each row a card of texts of which the
+/// last shows a title that a press changes.
+#[cfg(debug_assertions)]
+fn cards_plan() -> Vec<u8> {
+    let src = include_str!("../../cost/src/rows.contract");
+    let mut cards = root_source(&parent_source(src));
+    for (from, to) in [
+        ("Counter(item=item)", "Counter(item=item, title=title)"),
+        ("    item: Row\n", "    item: Row\n    title: string\n"),
+        (
+            "    button press=increment testId=`row-${item.id}`:\n      text `${item.title} ${count}`\n",
+            "    column:\n      text item.title\n      text `Note ${item.id}`\n      button press=increment testId=`row-${item.id}`:\n        text `Read ${count} times`\n      text title\n",
+        ),
+    ] {
+        assert_eq!(cards.matches(from).count(), 1, "{from:?} is an anchor");
+        cards = cards.replace(from, to);
+    }
+    contract::compile(&cards).unwrap().encode()
+}
+
+/// Why a short list is not kept: a value that every row reads renders one text of each row,
+/// where a kept list renders its rows whole.
+#[cfg(debug_assertions)]
+#[test]
+fn a_short_list_renders_only_the_part_of_each_row_that_changes() {
+    let plan = cards_plan();
+    let bindings = |n| counted_rows(&plan, n, Op::Parent).1.bindings_run;
+    // The label of the rows' parent shows the title too, and runs one binding.
+    for n in [5, 10, 20, 24, 30, 50, KEPT - 1] {
+        assert_eq!(bindings(n), 6 * n as u64 + 1, "{n} rows by site");
+    }
+    assert_eq!(bindings(KEPT), 18 * KEPT as u64 + 1, "kept rows");
 }
 
 /// Print each reading of `op` and return its laws' failures.
@@ -769,6 +835,27 @@ fn the_laws_refuse_each_seeded_excess() {
         !refused.is_empty() && refused.iter().all(|r| r.contains("orders_recomposed")),
         "{refused:?}"
     );
+    // A short list whose changed row reads one key more or less, or runs one binding more.
+    let site = TableCounters {
+        rows_rendered: 1,
+        rows_reconciled: 1,
+        bindings_run: 18,
+        keys_compared: 9,
+        sites_projected: 1,
+        entries_compared: 5,
+        acknowledgement_visits: 1,
+        ..TableCounters::default()
+    };
+    let short = |seed| refusals("short-notes-reply-one", &[(5, site, 1), (10, seed, 1)]);
+    assert!(short(site).is_empty());
+    for (keys_compared, bindings_run) in [(8, 18), (10, 18), (9, 19)] {
+        let refused = short(TableCounters {
+            keys_compared,
+            bindings_run,
+            ..site
+        });
+        assert_eq!(refused.len(), 1, "{refused:?}");
+    }
     // The press to the detail rebuilt from the whole projection.
     let press = TableCounters {
         sites_projected: 20_006,

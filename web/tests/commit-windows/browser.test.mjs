@@ -1011,7 +1011,7 @@ add('scopeRetire before releaseDialogs', 'route', async (page, url, mode) => {
     const remove = Map.prototype.delete;
     Map.prototype.delete = function (key) {
       const retired = globalThis.probe?.retired;
-      if (retired && String(key).startsWith('binding:') && this.get(key)?.value === 'typed draft') {
+      if (retired && /^[0-9]+\|/.test(key) && this.get(key)?.value === 'typed draft') {
         retired.push(String(key));
       }
       return remove.call(this, key);
@@ -1255,7 +1255,7 @@ function failureProbe(html, fixture, mode, seed) {
     globalThis.countViewport=()=>{counts={frames:0,writes:0,start:performance.now()}};
     const begin=viewportBegin,remember=viewportRemember;
     viewportBegin=()=>{if(counts)counts.frames++;begin()};
-    viewportRemember=key=>{if(counts)counts.writes++;remember(key)};
+    viewportRemember=(key,entry)=>{if(counts)counts.writes++;remember(key,entry)};
     const takeCounts=()=>{const {frames,writes,start}=counts;counts=undefined;return {frames,writes,ms:performance.now()-start}};
   ` : '';
   const failure = 'function failedTurn(';

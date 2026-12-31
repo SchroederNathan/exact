@@ -1,0 +1,11 @@
+component App:
+  mutation step as shape string
+  action run(op: string):
+    send step = streamOp(op)
+  view:
+    column:
+      text match step { case some(v) => v, case none => "none" } testId="step"
+      button "OpenFirst" press=run("open") testId="open"
+      button "NextChunk" press=run("next") testId="next"
+      button "ReadRest" press=run("rest") testId="rest"
+      button "Whole" press=run("whole") testId="whole"

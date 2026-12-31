@@ -194,7 +194,7 @@ fn mode_sheet_and_viewport_use_the_same_patch_loop() {
             std::fs::create_dir_all(&dir).unwrap();
             let css = census.mode_css.values().cloned().collect::<String>();
             let page = [page.html.as_str(), page.activation.as_str()].concat();
-            let html = crate::embed_build::fragment_document("guest-app", None, &css, &page);
+            let html = crate::embed_build::fragment_document(None, &css, &page);
             std::fs::write(
                 dir.join("index.html"),
                 format!(r#"<!doctype html><section id="guest-app">{html}</section>"#),

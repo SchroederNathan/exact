@@ -174,30 +174,23 @@ fn the_watch_app_starts_once_and_again_after_an_edit_of_its_own() {
 fn a_watch_reinstalls_when_only_its_data_crate_changes() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
-    let fixture = crate::root().join("apps/caltrain");
-    for file in [
-        "app.json",
-        "watch.contract",
-        "logic/Cargo.toml",
-        "logic/src/lib.rs",
-        "data/Cargo.toml",
-    ] {
-        let path = app.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let text = fs::read_to_string(fixture.join(file))
-            .unwrap()
-            .replace("../../../", &format!("{}/", crate::root().display()))
-            .replace("version.workspace = true", "version = \"1.0.0\"")
-            .replace("edition.workspace = true", "edition = \"2021\"")
-            .replace("license.workspace = true", "");
-        fs::write(path, text).unwrap();
+    fs::write(app.join("app.json"), r#"{"app":{"id":"org.example.app","name":"App"},"watch":{"source":"watch.contract","component":"Wrist"}}"#).unwrap();
+    let screen =
+        "component Wrist:\n  resource name = station() as shape string\n  view:\n    text name\n";
+    for file in ["app.contract", "watch.contract"] {
+        fs::write(app.join(file), screen).unwrap();
     }
-    fs::create_dir_all(app.join("data/src")).unwrap();
-    let source = fixture.join("data/src");
-    for file in fs::read_dir(&source).unwrap() {
-        let file = file.unwrap();
-        fs::copy(file.path(), app.join("data/src").join(file.file_name())).unwrap();
+    let data = app.join("app.rs");
+    let source = r#"exact_app::export!(App: station);
+#[derive(Default)]
+struct App;
+impl App {
+    async fn station(&self) -> Result<String, exact_app::Error> {
+        Ok("Mountain View".into())
     }
+}
+"#;
+    fs::write(&data, source).unwrap();
     let phone_app = app.join("App.app");
     fs::create_dir(&phone_app).unwrap();
     fs::write(phone_app.join("Info.plist"), r#"{"CFBundleIdentifier":"org.example.app","CFBundleName":"App","CFBundleExecutable":"App","CFBundleShortVersionString":"1.0","CFBundleVersion":"1"}"#).unwrap();
@@ -218,21 +211,10 @@ fn a_watch_reinstalls_when_only_its_data_crate_changes() {
     };
     assert_eq!(save(), 1);
     assert_eq!(save(), 1);
-    let data = app.join("data/src/lib.rs");
-    let edited = fs::read_to_string(&data)
-        .unwrap()
-        .replace("Mountain View", "Other station");
-    fs::write(data, edited).unwrap();
+    fs::write(&data, source.replace("Mountain View", "Other station")).unwrap();
     assert_eq!(save(), 2);
     assert_eq!(save(), 2);
-
-    for file in ["app.json", "logic/Cargo.toml"] {
-        let path = app.join(file);
-        let renamed = fs::read_to_string(&path)
-            .unwrap()
-            .replace("caltrain-logic", "renamed-logic");
-        fs::write(path, renamed).unwrap();
-    }
+    fs::write(app.join("Cargo.toml"), "[dependencies]\n").unwrap();
     assert_eq!(save(), 3);
     assert_eq!(save(), 3);
 }
@@ -254,4 +236,54 @@ fn installed_toolchain_explains_the_missing_companion() {
     let line = watch.follow(path, &phone(), path, path, |_| true).unwrap();
     assert!(line.contains("Exact checkout"), "{line}");
     assert!(watch.follow(path, &phone(), path, path, |_| true).is_none());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "checks watchos.ts with the TypeScript tools"]
+fn a_watch_reinstalls_when_only_its_typescript_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let phone_app = app.join("App.app");
+    let watch = phone_app.join("Watch/App.app");
+    fs::create_dir_all(&watch).unwrap();
+    fs::write(watch.join("App"), "same interpreter").unwrap();
+    fs::write(phone_app.join("Info.plist"), r#"{"CFBundleIdentifier":"org.example.app","CFBundleName":"App","CFBundleExecutable":"App","CFBundleShortVersionString":"1.0","CFBundleVersion":"1"}"#).unwrap();
+    fs::write(app.join("app.json"), r#"{"app":{"id":"org.example.app","name":"App"},"watch":{"source":"watch.contract","component":"Wrist"}}"#).unwrap();
+    fs::write(
+        app.join("watch.contract"),
+        "component Wrist:\n  resource title = title() as shape string\n  view:\n    text title\n",
+    )
+    .unwrap();
+    let mut session = WatchApp::default();
+    let mut manifest = contract::Manifest::read(app).unwrap().json;
+    for (title, placement, expected) in [
+        ("First", "main", true),
+        ("First", "main", false),
+        ("Next", "main", true),
+        ("Next", "worker", true),
+        ("Next", "worker", false),
+    ] {
+        manifest["typescript"] =
+            serde_json::json!({"platforms":{"watchos":{"placement":placement}}});
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        fs::write(
+            app.join("watchos.ts"),
+            format!("export function title(): string {{ return '{title}'; }}"),
+        )
+        .unwrap();
+        let installed = std::cell::Cell::new(false);
+        session
+            .run(app, &phone(), &phone_app, app, |_| true, &|args| {
+                match args[0] {
+                    "list" => return Ok(pairs(&[("PHONE", "W", "Booted")])),
+                    "install" => installed.set(true),
+                    "launch" => return Ok(format!("{}: 1", args[3])),
+                    _ => {}
+                }
+                Ok(String::new())
+            })
+            .unwrap();
+        assert_eq!(installed.get(), expected);
+    }
 }

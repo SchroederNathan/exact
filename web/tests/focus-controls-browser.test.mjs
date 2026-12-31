@@ -275,8 +275,8 @@ component App:
       frame => toolbarFailures(frame, false),
       patch('data-testid="toolbar"', 'data-testid="toolbar" tabindex="-1"'), ['active element', 'event order', 'selection', 'value']],
     ['rewrite moves the caret to the end', editorSource('textarea', true), rewrite, rewriteFailures,
-      patch('n.setSelectionRange(a,b,selectionDirection)',
-        'n.setSelectionRange(value.length,value.length)'), ['caret']],
+      patch('n.setSelectionRange(a,b,d)',
+        'n.setSelectionRange(n.value.length,n.value.length)'), ['caret']],
     ['rewrite overwrites marked text', editorSource('textarea', true),
       async p => {
         const before = await compose(p);
@@ -421,6 +421,17 @@ for (const mode of modes) {
       },
     });
   }, 30000);
+
+  test(`${mode} focus reaches a new field beside a field named nodeType`, async () => {
+    await page(mode, focusSource('input'), async p => {
+      await p.evaluate(`(() => {
+        const form = document.createElement('form');
+        form.innerHTML = '<input name="nodeType"><input id="entry">';
+        document.getElementById('entry').replaceWith(form);
+      })()`);
+      expect((await move(p)).active).toBe('entry');
+    });
+  });
 
   test(`${mode} authored text can contain command code and legacy hook names`, async () => {
     const marker = '/*turn.effects*/ /*turn.command-begin*/ /*control.focus-missing*/ function focusById(id) { }';

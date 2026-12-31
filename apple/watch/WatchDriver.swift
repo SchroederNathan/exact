@@ -160,9 +160,17 @@ private func string(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?
     private let lock = NSLock()
     private var handler: (@Sendable () -> Void)?
     private var pending = false
+    private var refused = false
 
-    func fire() {
+    func check() throws {
       lock.lock()
+      defer { lock.unlock() }
+      if refused { throw WatchRefusal("Cannot load watch.ibc. Rebuild the watch app.") }
+    }
+
+    func fire(refused: Bool) {
+      lock.lock()
+      self.refused = self.refused || refused
       let handler = self.handler
       if handler == nil { pending = true }
       lock.unlock()
@@ -235,6 +243,9 @@ actor WatchDriver {
   #endif
 
   func send(_ event: WatchEvent) throws -> WatchFrame? {
+    #if WATCH_APP_CODE && WATCH_IBEX
+      if case .library = event { try wake.check() }
+    #endif
     if let session { return try session.send(event) }
     guard case .size(let size) = event else {
       throw WatchRefusal("Supply the watch viewport before input.")
@@ -268,6 +279,8 @@ actor WatchDriver {
 private final class Session {
   #if WATCH_APP_CODE
     private var worker: UnsafeMutableRawPointer?
+  #elseif WATCH_IBEX
+    private var carrier: UnsafeMutableRawPointer?
   #endif
   #if WATCH_MODULES
     private var requests: [WatchRequest] = []
@@ -295,34 +308,66 @@ private final class Session {
     self.size = size
     let error = string { exact_session_error(handle, $0) }
     if !error.isEmpty { throw WatchRefusal(error) }
+    #if WATCH_IBEX
+      let code = try Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent("watch.ibc"))
+    #endif
     #if WATCH_APP_CODE
       guard let watchWake = wake as? WatchWake else {
         throw WatchRefusal("Missing watch wake target.")
       }
       let context = Unmanaged.passRetained(watchWake).toOpaque()
-      guard
-        let calls = exact_mac_calls_start(
-          nil, 0, nil, 0, nil, context,
-          { raw, _ in
+      func start(_ plan: UnsafeRawBufferPointer, _ input: UnsafeRawBufferPointer)
+        -> UnsafeMutableRawPointer?
+      {
+        exact_mac_calls_start(
+          plan.bindMemory(to: UInt8.self).baseAddress, plan.count,
+          input.bindMemory(to: UInt8.self).baseAddress, input.count, nil, context,
+          { raw, refused in
             guard let raw else { return }
-            Unmanaged<WatchWake>.fromOpaque(raw).takeUnretainedValue().fire()
+            Unmanaged<WatchWake>.fromOpaque(raw).takeUnretainedValue().fire(refused: refused)
           },
           { raw in
             guard let raw else { return }
             Unmanaged<WatchWake>.fromOpaque(raw).release()
           })
+      }
+      #if WATCH_IBEX
+        let calls = data.withUnsafeBytes { plan in code.withUnsafeBytes { start(plan, $0) } }
+      #else
+        let empty = UnsafeRawBufferPointer(start: nil, count: 0)
+        let calls = start(empty, empty)
+      #endif
+      guard let calls
       else {
         throw WatchRefusal("Cannot start watch app code worker.")
       }
+      #if WATCH_APP_HTTP && WATCH_IBEX
+        guard installIbexHTTP(calls) != nil else {
+          throw WatchRefusal("Cannot install watch HTTP sender.")
+        }
+      #endif
       worker = calls
-      #if WATCH_APP_HTTP
+      #if WATCH_APP_HTTP && !WATCH_IBEX
         guard installLibraryHTTP(calls) else {
           throw WatchRefusal("Cannot install watch HTTP pool.")
         }
       #endif
-      guard exact_app_libraries_install(calls, exact_app_libraries()) else {
-        throw WatchRefusal("Cannot open watch app code.")
+      #if !WATCH_IBEX
+        guard exact_app_libraries_install(calls, exact_app_libraries()) else {
+          throw WatchRefusal("Cannot open watch app code.")
+        }
+      #endif
+    #elseif WATCH_IBEX
+      carrier = data.withUnsafeBytes { plan in
+        code.withUnsafeBytes { input in
+          exact_ibex_carrier_create(
+            plan.bindMemory(to: UInt8.self).baseAddress, plan.count,
+            input.bindMemory(to: UInt8.self).baseAddress, input.count)
+        }
       }
+      guard let carrier else { throw WatchRefusal("Cannot load watch.ibc.") }
+      let reason = string { exact_ibex_carrier_error(carrier, $0) }
+      if !reason.isEmpty { throw WatchRefusal(reason) }
     #else
       _ = wake
     #endif
@@ -334,6 +379,8 @@ private final class Session {
   deinit {
     #if WATCH_APP_CODE
       if let worker { exact_mac_calls_close(worker) }
+    #elseif WATCH_IBEX
+      exact_ibex_carrier_free(carrier)
     #endif
     exact_snapshot_free(snapshot)
     exact_session_free(raw)
@@ -407,17 +454,36 @@ private final class Session {
     }
   #endif
 
+  #if WATCH_APP_CODE
+    private func pump() throws {
+      guard let worker, exact_mac_calls_pump(worker, raw) else {
+        let error = string { exact_session_error(raw, $0) }
+        throw WatchRefusal(error.isEmpty ? "Watch app code pump failed." : error)
+      }
+    }
+  #endif
+
   func take(activated: Bool = false) throws -> WatchFrame? {
     #if WATCH_MODULES
       requests += watchRequests(raw, activated: activated)
     #endif
     #if WATCH_APP_CODE
-      guard let worker, exact_mac_calls_pump(worker, raw) else {
-        let error = string { exact_session_error(raw, $0) }
-        throw WatchRefusal(error.isEmpty ? "Watch app code pump failed." : error)
-      }
+      try pump()
       #if WATCH_MODULES
+        // A reply can issue another call, which the next pump sends only after it is collected.
         requests += watchRequests(raw, activated: false)
+        try pump()
+      #endif
+    #elseif WATCH_IBEX
+      #if WATCH_MODULES
+        // A reply can issue another call, which the next pump answers only after it is collected.
+        var turns = 0
+        while turns < 64, exact_ibex_carrier_pump_session(raw, carrier) {
+          requests += watchRequests(raw, activated: false)
+          turns += 1
+        }
+      #else
+        _ = exact_ibex_carrier_pump_session(raw, carrier)
       #endif
     #endif
     guard let revision = exact_session_take(raw) else { return nil }

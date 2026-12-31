@@ -15,12 +15,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+pub mod base;
+mod land;
+pub use land::land;
+
 pub struct SubmitOptions {
     pub root: PathBuf,
     pub branch: String,
     pub message: String,
     pub owner: String,
     pub owner_override: Option<String>,
+    /// Where `scripts/queue` took this checker from: a revision, then the paths of its sources.
+    pub checker: Option<String>,
     pub cache: PathBuf,
     pub deny: Option<PathBuf>,
 }
@@ -33,10 +39,30 @@ pub struct QueueVerdict {
     pub wall_ms: u64,
     #[serde(default)]
     pub phase_seconds: std::collections::BTreeMap<String, f64>,
+    /// The commit that the branch was judged against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<base::Main>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<String>,
+    /// The branch's commits by its log, as the check began.
+    #[serde(skip)]
+    states: Vec<String>,
+    /// The checked merge of the branch, squashed on `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attempts: u32,
     pub landed: Option<String>,
     pub qualification: Option<String>,
     pub failures: Vec<Finding>,
     pub authorized_rows: Vec<String>,
+    /// The reason that admitted `overridden_rows`, which belong to other owners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overridden_rows: Vec<String>,
     pub budget_misses: Vec<BudgetMiss>,
     /// The gate on the integrated tree, its revision checks included.
     pub gate: Option<GateReport>,
@@ -47,6 +73,10 @@ pub struct QueueVerdict {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<Cleanup>,
     pub cost: Cost,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -71,11 +101,20 @@ pub fn check_admission(options: &SubmitOptions, use_tip_message: bool) -> QueueV
 enum Mode {
     Submit,
     Check { use_tip_message: bool, admission: bool },
+    Land,
 }
 
 impl Mode {
     fn admission(self) -> bool {
-        matches!(self, Self::Check { admission: true, .. })
+        matches!(self, Self::Check { admission: true, .. } | Self::Land)
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Submit => "submit",
+            Self::Check { .. } => "check",
+            Self::Land => "land",
+        }
     }
 }
 
@@ -101,33 +140,52 @@ fn run(
     if verdict.gate.is_none() {
         verdict.gate_not_run = refusal_summary(&refusals);
     }
-    let verb = if matches!(mode, Mode::Submit) { "submit" } else { "check" };
-    let flag = if mode.admission() { " --admission" } else { "" };
-    verdict.failures = refusals
-        .into_iter()
-        .map(|reason| Finding {
+    verdict.passed = true;
+    verdict.refuse(options, mode, refusals);
+    verdict.wall_ms = started.elapsed().as_millis() as u64;
+    verdict
+}
+
+impl QueueVerdict {
+    fn refuse(
+        &mut self,
+        options: &SubmitOptions,
+        mode: Mode,
+        reasons: impl IntoIterator<Item = String>,
+    ) {
+        let flag =
+            if matches!(mode, Mode::Check { admission: true, .. }) { " --admission" } else { "" };
+        let command = format!(
+            "scripts/queue {} {} --owner {} --message-file <message>{flag}",
+            mode.verb(),
+            options.branch,
+            options.owner
+        );
+        self.failures.extend(reasons.into_iter().map(|reason| Finding {
             unit: "queue".into(),
-            append: None,
-            command: format!(
-                "scripts/queue {verb} {} --owner {} --message-file <message>{flag}",
-                options.branch, options.owner
-            ),
+            command: command.clone(),
             reason: if refusal_kind(&reason).is_some() {
                 reason
             } else {
                 format!("check-failed: {reason}")
             },
-        })
-        .collect();
-    verdict.wall_ms = started.elapsed().as_millis() as u64;
-    verdict.passed = verdict.failures.is_empty();
-    verdict
+        }));
+        self.passed = self.failures.is_empty();
+    }
 }
 
 fn refusal_kind(reason: &str) -> Option<&str> {
-    ["ownership", "merge-conflict", "message", "check-failed", "interrupted", "table-schema"]
-        .into_iter()
-        .find(|kind| reason.strip_prefix(kind).is_some_and(|rest| rest.starts_with(':')))
+    [
+        "ownership",
+        "merge-conflict",
+        "merge-request",
+        "message",
+        "check-failed",
+        "interrupted",
+        "table-schema",
+    ]
+    .into_iter()
+    .find(|kind| reason.strip_prefix(kind).is_some_and(|rest| rest.starts_with(':')))
 }
 
 fn refusal_summary(refusals: &[String]) -> Option<String> {
@@ -163,7 +221,7 @@ fn integrate(
     if options.owner_override.as_ref().is_some_and(|r| r.trim().is_empty()) {
         refusals.push("ownership: --owner-override needs a reason".into());
     }
-    let dry = matches!(mode, Mode::Check { .. });
+    let dry = !matches!(mode, Mode::Submit);
     let use_tip_message = matches!(mode, Mode::Check { use_tip_message: true, .. });
     if !use_tip_message {
         refusals.extend(message_failure(&options.message, deny.as_deref()));
@@ -177,17 +235,41 @@ fn integrate(
     let lease = (!dry)
         .then(|| Lease::acquire(&common.join("exact3-queue.lock"), Duration::from_secs(1320)))
         .transpose()?;
-    let main = git(&root, &["rev-parse", "--verify", "refs/heads/main^{commit}"])?;
+    let judged = if dry { base::fetched(&root)? } else { base::local(&root)? };
+    if let Some(built) = options.checker.as_ref().filter(|_| dry) {
+        base::same_checker(&root, built, &judged.revision)?;
+    }
+    if matches!(mode, Mode::Land) {
+        if options.branch == "main" {
+            return Err("a landing takes a branch other than main; name the branch".into());
+        }
+        if judged.no_origin {
+            return Err("a landing needs the remote origin; add it and retry".into());
+        }
+        if let Some(reason) = &judged.stale {
+            return Err(format!("{reason}; restore the connection and retry"));
+        }
+    }
+    let main = judged.revision.clone();
+    let no_origin = judged.no_origin;
+    verdict.main = Some(judged);
     // Updating a checked-out branch would leave its index and files behind its ref.
     let worktrees = git(&root, &["worktree", "list", "--porcelain"])?;
-    if worktrees.lines().any(|line| line == "branch refs/heads/main") {
+    if no_origin && worktrees.lines().any(|line| line == "branch refs/heads/main") {
         refusals.push("main is checked out; detach that checkout before submitting so its files cannot lag the ref".into());
     }
     git(&root, &["check-ref-format", &format!("refs/heads/{}", options.branch)])?;
+    if matches!(mode, Mode::Land) {
+        // Read before the branch, so that a state from after `submitted` is not among them.
+        let name = format!("refs/heads/{}", options.branch);
+        let states = git(&root, &["log", "-g", "--format=%H", &name, "--"])?;
+        verdict.states = states.lines().map(String::from).collect();
+    }
     let submitted = git(
         &root,
         &["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", options.branch)],
     )?;
+    verdict.submitted = Some(submitted.clone());
     let tip_message;
     let message = if use_tip_message {
         tip_message = git(&root, &["show", "-s", "--format=%B", &submitted])?;
@@ -270,6 +352,9 @@ fn integrate(
         refusals.extend(denied.iter().map(|row| format!(
             "ownership: {row}; ask the row's owner to submit, or provide --owner-override with a reason"
         )));
+    } else if !denied.is_empty() {
+        verdict.owner_override.clone_from(&options.owner_override);
+        verdict.overridden_rows.clone_from(&denied);
     }
     if !dry && !refusals.is_empty() {
         return Ok(());
@@ -279,12 +364,25 @@ fn integrate(
         &root,
         &["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", &main, "-m", message],
     )?;
+    verdict.candidate = Some(candidate.clone());
     let phase = Instant::now();
     fs::create_dir_all(&options.cache).map_err(|e| e.to_string())?;
     let cache = options.cache.canonicalize().map_err(|e| e.to_string())?;
-    let temporary =
-        if dry { Some(tempfile::tempdir_in(&cache).map_err(|e| e.to_string())?) } else { None };
-    let view = if let Some(directory) = &temporary {
+    // One lasting worktree serves the admission checks of this machine, one at a time. A check
+    // beside it takes a temporary one.
+    let admission = cache.join("admission");
+    let lasting = mode
+        .admission()
+        .then(|| Lease::acquire(&admission.join("view.lock"), Duration::from_secs(1320)).ok())
+        .flatten();
+    let temporary = if dry && lasting.is_none() {
+        Some(tempfile::tempdir_in(&cache).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let view = if lasting.is_some() {
+        integration(&root, &common, &admission, &candidate)?
+    } else if let Some(directory) = &temporary {
         let view = directory.path().join("integration");
         add_view(&root, &view, &candidate)?;
         view
@@ -293,12 +391,14 @@ fn integrate(
     };
     verdict.phase_seconds.insert("integration".into(), phase.elapsed().as_secs_f64());
     // The revision checks run inside the gate and cover the squash message.
+    // Admission runs no units, so a busy machine may take longer over it than the gate's budget.
+    let budget = Duration::from_secs(if mode.admission() { 300 } else { 30 });
     let gate_options = GateOptions {
         root: view.clone(),
         base: main.clone(),
         cache: cache.clone(),
         build_budget: Duration::from_secs(1200),
-        budget: Duration::from_secs(30),
+        budget,
         deny,
         all: false,
         remeasure: None,
@@ -663,6 +763,21 @@ fn integration(root: &Path, common: &Path, cache: &Path, main: &str) -> Result<P
         add_view(root, &path, main)?;
     }
     Ok(path)
+}
+
+/// Calls `read` with a temporary worktree of `revision`.
+pub(crate) fn with_view<T>(
+    root: &Path,
+    cache: &Path,
+    revision: &str,
+    read: impl FnOnce(&Path) -> T,
+) -> Result<T, String> {
+    let directory = tempfile::tempdir_in(cache).map_err(|e| e.to_string())?;
+    let view = directory.path().join("view");
+    add_view(root, &view, revision)?;
+    let result = read(&view);
+    git(root, &["worktree", "remove", "--force", view.to_str().unwrap()])?;
+    Ok(result)
 }
 
 fn add_view(root: &Path, path: &Path, candidate: &str) -> Result<(), String> {

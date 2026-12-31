@@ -41,6 +41,7 @@ pub fn decode(style: &mut StyleProps, r: &mut Reader<'_>) -> Result<(), DecodeEr
             9 => Unit::Concentric,
             10 => Unit::LineGap,
             11 => Unit::ScaledFont(r.u8()?),
+            12 => Unit::FontLeading(r.u8()?),
             4 => Unit::Ramp(r.u8()?),
             5 => Unit::TextStyleAtMost(r.u8()?),
             6 => Unit::Viewport(
@@ -60,6 +61,10 @@ pub fn decode(style: &mut StyleProps, r: &mut Reader<'_>) -> Result<(), DecodeEr
             Unit::System if n == 1.0 => crate::spacing::NAME.into(),
             Unit::Concentric => format!("max({num}px, -exact-concentric)"),
             Unit::LineGap => format!("-exact-gap({num}px)"),
+            Unit::FontLeading(i) if n == 1. => exact_schema::metrics::FONT_LEADING
+                .get(usize::from(i))
+                .ok_or(DecodeError::InvalidRelativeLength)?
+                .to_string(),
             Unit::TextStyle(i) | Unit::TextStyleAtMost(i) | Unit::ScaledFont(i) => {
                 let name = crate::TEXT_STYLES
                     .get(usize::from(i))
@@ -110,6 +115,13 @@ pub(super) mod tests {
             let mut style = StyleProps::default();
             style
                 .set_dynamic(StyleId::FontSize, &StyleValue::Text(text.into()))
+                .unwrap();
+            round_trip(style);
+        }
+        for text in exact_schema::metrics::FONT_LEADING {
+            let mut style = StyleProps::default();
+            style
+                .set_dynamic(StyleId::LineHeight, &StyleValue::Text(text.into()))
                 .unwrap();
             round_trip(style);
         }
@@ -197,6 +209,9 @@ pub(super) mod tests {
             (StyleId::FontSize, 3, 0, 1.0),
             (StyleId::Width, 6, 0, 1.0),
             (StyleId::Opacity, 6, 0, 1.0),
+            (StyleId::LineHeight, 12, 2, 1.0),
+            (StyleId::LineHeight, 12, 1, 0.0),
+            (StyleId::Width, 12, 1, 1.0),
         ] {
             let mut style = StyleProps::default();
             style.mask.set(row);
@@ -204,7 +219,7 @@ pub(super) mod tests {
             w.u16(1);
             w.u32(row.bit());
             w.u8(tag);
-            if matches!(tag, 2 | 4 | 5 | 6) {
+            if matches!(tag, 2 | 4 | 5 | 6 | 12) {
                 w.u8(unit);
             }
             w.f32(n);

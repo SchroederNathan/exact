@@ -983,7 +983,7 @@ impl crate::CoreSession {
     /// Borrow one committed row without retaining the projection or its fields.
     /// Keep snapshots alive while reading the shared pages.
     pub fn with_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
-        self.scene.reader.prior_row(id, read)
+        self.scene.reader.with_row(id, read)
     }
 
     pub fn reader_frame(&self, id: SlotId) -> Option<[f32; 4]> {
@@ -1019,6 +1019,15 @@ impl crate::CoreSession {
     /// Whether the edits since the last publication change a node's properties. Its text and
     /// its layout, `display` included, are not among them.
     pub fn pending_property_change(&self, id: SlotId) -> bool {
+        self.pending_properties_differ(id, |old, new| old != new)
+    }
+
+    /// Compare a projection of the properties before and after the pending edits.
+    pub fn pending_properties_differ(
+        &self,
+        id: SlotId,
+        differs: impl FnOnce(&Properties, &Properties) -> bool,
+    ) -> bool {
         let edits = &self.scene.pending.edits;
         edits.at(id.slot, |h| {
             let record = edits.read_row(h);
@@ -1027,7 +1036,7 @@ impl crate::CoreSession {
                 return true;
             };
             let (old, new) = (old.get(), new.get());
-            old.properties != new.properties
+            differs(&old.properties, &new.properties)
         }) == Some(true)
     }
 

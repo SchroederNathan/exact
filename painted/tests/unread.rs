@@ -2,7 +2,7 @@
 mod support;
 #[cfg(exact_vectors)]
 use exact_painted::Figure;
-use exact_painted::{read, read_part, Drawing, Part, Read, APART};
+use exact_painted::{read, read_part, Cast, Drawing, Part, Read, APART, POSED};
 
 fn unread(element: &str) -> Vec<&'static str> {
     let page = support::source(&format!(
@@ -58,6 +58,23 @@ fn a_drawing_names_the_kinds_it_cannot_hold() {
 fn a_drawing_names_the_effect_it_cannot_hold() {
     let moved = "column width=20 height=20 translate=\"4px 0\"";
     assert_eq!(unread(moved), ["a transform"]);
+    let still = "column width=20 height=20 transition=\"translate 1s\"";
+    assert_eq!(unread(still), [""; 0]);
+    let curved = "column width=20 height=20 border-radius=8 corner-shape=\"squircle\"";
+    assert_eq!(unread(curved), [""; 0]);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn a_box_with_a_transition_moves_only_once_it_is_elsewhere() {
+    let movers = |shown: &str| {
+        let page = support::source(&format!(
+            "component Page:\n  view:\n    column width=200 height=200:\n      column width=20 height=20 {shown}\n"
+        ));
+        exact_painted::movers(page.snapshot()).count()
+    };
+    assert_eq!(movers("transition=\"translate 1s\""), 0);
+    assert_eq!(movers("transition=\"translate 1s\" translate=\"4px 0\""), 1);
 }
 
 /// The lines of a Markdown text say how each run looks.
@@ -84,6 +101,162 @@ fn a_drawing_knows_the_translucent_boxes_around_it() {
     assert_eq!(opacities("One"), [0.5]);
     assert_eq!(opacities("Two"), [0.25, 0.5]);
     assert_eq!(opacities("Three"), [0.; 0]);
+}
+
+/// Only the hosts that can share one have the row that says what it is.
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_template_is_drawn_for_its_picture_and_on_no_page() {
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      text \"One\"\n      template id=\"report\" width=360 scale=2:\n        text \"Two\" testId=\"two\"\n",
+    );
+    let scene = page.snapshot();
+    let words = |read: Read| -> Vec<_> {
+        let drawn = read.display.into_iter().filter_map(|it| it.text);
+        drawn.map(|text| text.to_string()).collect()
+    };
+    assert_eq!(words(read(scene).unwrap()), ["One"]);
+    let part = Part {
+        top: scene.parent(page.find("two")),
+        ..Part::default()
+    };
+    assert_eq!(words(read_part(scene, part).unwrap()), ["Two"]);
+}
+
+/// The page of a host whose windows the uniform renderer draws.
+#[cfg(any(exact_native, exact_box_paint))]
+fn start_uniform(text: &str) -> support::Harness {
+    use exact_core_plan::{native_tables::NativeTables, Links, StyleColumn};
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    let native = links.native.copied().unwrap_or(NativeTables::DYNAMIC);
+    let native = native.with_uniform_renderer(true);
+    let links = Links {
+        native: Some(Box::leak(Box::new(native))),
+        ..links
+    };
+    support::start_linked(contract::compile(text).unwrap(), links)
+}
+
+/// A build without the other rows of `exact_native` asks for these with `exact_box_paint`.
+#[cfg(any(exact_native, exact_box_paint))]
+#[test]
+fn a_drawing_holds_the_gradient_and_the_shadows_of_its_box() {
+    let page = start_uniform(
+        "component Page:\n  view:\n    column width=100 height=50 background-image=\"linear-gradient(90deg, #ff0000, #0000ff)\" box-shadow=\"0 2px 4px #00000080, inset 1px 0 3px 5px #00ff00\"\n",
+    );
+    let read = read(page.snapshot()).unwrap();
+    let decor = read.display.iter().find_map(|d| d.decor.as_deref());
+    let decor = decor.unwrap();
+    let [gradient] = &decor.gradients[..] else {
+        panic!("{:?}", decor.gradients);
+    };
+    let line = gradient.line.map(|at| (at * 1000.).round() / 1000.);
+    assert_eq!(line, [0., 0.5, 1., 0.5]);
+    let stops = vec![(0., 0xff00_00ff), (1., 0x0000_ffff)];
+    assert_eq!(gradient.stops, [stops.clone(), stops]);
+    let shadows = decor.shadows.iter();
+    let shadows: Vec<_> = shadows
+        .map(|s| (s.inset, s.offset, s.blur, s.spread, s.colours))
+        .collect();
+    assert_eq!(
+        shadows,
+        [
+            (false, [0., 2.], 4., 0., [0x0000_0080; 2]),
+            (true, [1., 0.], 3., 5., [0x00ff_00ff; 2]),
+        ]
+    );
+}
+
+/// The shadow of a text is beside its box's own, and that of a box's content is with all that is in it.
+#[cfg(exact_native)]
+#[test]
+fn a_drawing_holds_the_shadows_of_its_text_and_of_what_is_around_it() {
+    use exact_scene::shadow::{encode_base64_wire, ShadowLayer};
+    use exact_scene::{BoxShadow, Producer};
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      column opacity=0.5:\n        row testId=\"row\":\n          text \"In\" testId=\"in\"\n      text \"Out\"\n",
+    );
+    let layer = |offset_x, offset_y, blur, colour| ShadowLayer {
+        offset_x,
+        offset_y,
+        blur,
+        light_rgba: colour,
+        dark_rgba: colour,
+        ..ShadowLayer::default()
+    };
+    let glyph = ShadowLayer {
+        drop: true,
+        glyph: true,
+        ..layer(1., 0., 3., 0x0000_ffff)
+    };
+    let drop = ShadowLayer {
+        drop: true,
+        ..layer(0., 2., 4., 0xff00_00ff)
+    };
+    let around = layer(0., 1., 6., 0x00ff_00ff);
+    let mut tables = page.snapshot().tables();
+    for (name, layers) in [("in", vec![glyph]), ("row", vec![around, drop])] {
+        let node = page.find(name);
+        let row = BoxShadow {
+            node,
+            ..BoxShadow::default()
+        };
+        let wire = encode_base64_wire(&layers).unwrap();
+        tables.sides.shadows.insert(node.into(), (row, wire));
+    }
+    let mut scene = exact_scene::Snapshot::default();
+    let whole = Producer::new(1, 1).unwrap().walked(tables);
+    scene.apply(&whole.unwrap().unwrap()).unwrap();
+    let read = read(&scene).unwrap();
+    assert!(read.display.iter().all(|it| it.unread.is_none()));
+    let of = |text: &str| {
+        let mut drawings = read.display.iter();
+        drawings
+            .position(|d| d.text.as_deref() == Some(text))
+            .unwrap()
+    };
+    let (text, row) = (&read.display[of("In")], &read.display[of("In") - 1]);
+    let cast = |offset, deviation, colour| Cast {
+        offset,
+        deviation,
+        colours: [colour; 2],
+    };
+    let decor = text.decor.as_deref().unwrap();
+    assert_eq!(decor.text, Some(cast([1., 0.], 3., 0x0000_ffff)));
+    let box_shadows = &row.decor.as_deref().unwrap().shadows;
+    assert_eq!(box_shadows.len(), 1);
+    for drawing in [text, row] {
+        let faded = drawing.faded.as_deref().unwrap();
+        assert_eq!((faded.node, faded.opacity), (row.node, 1.));
+        assert_eq!(faded.casts, [cast([0., 2.], 4., 0xff00_00ff)]);
+        assert_eq!(faded.around.as_deref().unwrap().opacity, 0.5);
+    }
+    assert_eq!(read.display[of("Out")].faded, None);
+}
+
+/// A blur is with what a node shows by itself, and one of what is in it is named.
+#[cfg(exact_native)]
+#[test]
+fn a_drawing_holds_the_blur_of_a_node_with_nothing_in_it() {
+    use exact_scene::{ForegroundBlur, Producer};
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      text \"One\" testId=\"one\"\n      row testId=\"row\":\n        text \"Two\"\n",
+    );
+    let nodes = ["one", "row"].map(|name| page.find(name));
+    let mut tables = page.snapshot().tables();
+    for node in nodes {
+        let row = (ForegroundBlur::new(node, 4.), String::new());
+        tables.sides.foreground_blurs.insert(node.into(), row);
+    }
+    let mut scene = exact_scene::Snapshot::default();
+    let whole = Producer::new(1, 1).unwrap().walked(tables);
+    scene.apply(&whole.unwrap().unwrap()).unwrap();
+    let read = read(&scene).unwrap();
+    let of = |node| read.display.iter().find(|it| it.node == node).unwrap();
+    let blur = |node| of(node).decor.as_deref().unwrap().blur;
+    assert_eq!(nodes.map(blur), [4.; 2]);
+    let named = nodes.map(|node| of(node).unread);
+    assert_eq!(named, [None, Some("a blur of what is in a box")]);
 }
 
 /// An alert that a button opens. `style` can give the page an order of its own to paint in.
@@ -145,6 +318,86 @@ fn each_part_of_a_page_is_read_apart_from_the_others() {
     assert!(text.faded.is_none() && text.within.is_none());
 }
 
+/// UIKit's view of a navigation covers the whole outlet, also where the pages have no box.
+#[test]
+fn a_page_can_be_under_the_rest_of_its_outlet() {
+    let page = support::source(
+        r#"routes nav:
+  tab home "/" Home
+  tab more "/more" Home
+
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}`:
+      text "Behind" position="absolute" z-index=-1
+      column position="relative":
+        outlet
+        text "Beside"
+      row role="tablist":
+        button role="tab" aria-controls="panel-home" press=pick("home"):
+          text "Tabs"
+
+component Home:
+  view:
+    text "Page"
+"#,
+    );
+    let s = page.snapshot();
+    let mut entries = s.rows::<exact_scene::Entry>().values();
+    let apart = [entries.next().unwrap().0.node];
+    let faces = |pages_under| {
+        let part = Part {
+            apart: &apart,
+            pages_under,
+            ..Part::default()
+        };
+        let read = read_part(s, part).unwrap();
+        let face = |d: &Drawing| d.unread.or(d.text.as_deref()).map(str::to_owned);
+        read.display.iter().filter_map(face).collect::<Vec<_>>()
+    };
+    assert_eq!(faces(false), ["Behind", "Tabs", "Beside", APART]);
+    assert_eq!(faces(true), ["Behind", APART, "Beside", "Tabs"]);
+}
+
+/// The page around a turned box shows it, so it clips and fades it, and the box's own page does neither.
+#[test]
+fn a_turned_box_stands_in_its_place_with_its_opacity() {
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      text \"Under\"\n      column overflow=\"hidden\" height=20:\n        column:\n          text \"In\"\n      text \"Over\"\n",
+    );
+    let s = page.snapshot();
+    let whole = read(s).unwrap();
+    let of = |drawing: &&Drawing| drawing.text.as_deref() == Some("In");
+    let top = s.parent(whole.display.iter().find(of).unwrap().node);
+    let top = top.unwrap();
+    let (posed, faded) = ([top], [(top, 0.5)]);
+    let around = Part {
+        posed: &posed,
+        faded: &faded,
+        ..Part::default()
+    };
+    let shown = read_part(s, around).unwrap();
+    let stands = shown
+        .display
+        .iter()
+        .filter_map(|d| d.unread.or(d.text.as_deref()));
+    assert_eq!(stands.collect::<Vec<_>>(), ["Under", POSED, "Over"]);
+    let stands = shown.display.iter().find(|d| d.unread == Some(POSED));
+    let stands = stands.unwrap();
+    assert_eq!((stands.node, stands.within), (top, s.parent(top)));
+    assert_eq!(stands.faded.as_ref().map(|faded| faded.opacity), Some(0.5));
+    let own = Part {
+        top: Some(top),
+        ..around
+    };
+    let own = read_part(s, own).unwrap();
+    let text = own.display.iter().find(of).unwrap();
+    assert!(text.faded.is_none() && text.within.is_none());
+    assert!(own.display.iter().all(|d| d.unread.is_none()));
+}
+
 /// A host that paints its own controls has a scene without opacities.
 #[test]
 fn a_host_can_say_how_faint_a_node_is() {
@@ -202,6 +455,114 @@ fn the_view_of_a_part_moves_and_fades_it() {
         .all(|d| d.unread.is_none() && d.faded.is_none()));
 }
 
+/// The words of a run are in the glyph lines of its paragraph, whatever is behind them.
+#[cfg(exact_tier2_text)]
+#[test]
+fn a_run_with_a_background_is_named_and_its_words_stay_in_the_paragraph() {
+    use exact_scene::exgl::{encode_base64, encode_v3, ExglDocument};
+    use exact_scene::{GlyphLines, Producer};
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      text testId=\"whole\":\n        text \"Some \"\n        text \"marked\" background-color=\"#ffd60a\" testId=\"run\"\n        text \" words\"\n      text \"After\"\n",
+    );
+    let (whole, run) = (page.find("whole"), page.find("run"));
+    let mut tables = page.snapshot().tables();
+    let lines = encode_base64(&encode_v3(&ExglDocument {
+        source_text: "Some marked words".into(),
+        ..ExglDocument::default()
+    }));
+    let row = GlyphLines::new(whole, 0);
+    tables.sides.glyph_lines.insert(whole.into(), (row, lines));
+    let mut scene = exact_scene::Snapshot::default();
+    let all = Producer::new(1, 1).unwrap().walked(tables);
+    scene.apply(&all.unwrap().unwrap()).unwrap();
+    let read = read(&scene).unwrap();
+    let named = read.display.iter().filter(|d| d.unread.is_some());
+    let named: Vec<_> = named.map(|d| (d.node, d.unread.unwrap())).collect();
+    assert_eq!(named, [(run, exact_painted::RUN)]);
+    assert!(read.owned.contains(&(run, whole)));
+    let texts = read.display.iter().filter_map(|d| d.glyphs.as_deref());
+    let texts: Vec<_> = texts.map(|lines| lines.source_text.as_str()).collect();
+    assert_eq!(texts, ["Some marked words"]);
+    assert!(read
+        .display
+        .iter()
+        .any(|d| d.text.as_deref() == Some("After")));
+}
+
+/// Where no view has a material, the page has a colour for it, and never over one of the author's.
+#[cfg(exact_native)]
+#[test]
+fn a_material_is_a_translucent_colour_or_that_of_its_view() {
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      row testId=\"glass\" border-radius=4 box-shadow=\"0 2px 4px #000000\" backgroundMaterial=\"glass\":\n        text \"In\"\n      row testId=\"own\" background-color=\"#112233\" backgroundMaterial=\"thin\"\n",
+    );
+    let s = page.snapshot();
+    let [glass, own] = ["glass", "own"].map(|name| page.find(name));
+    let of = |read: &Read, node| {
+        read.display
+            .iter()
+            .find(|it| it.node == node)
+            .unwrap()
+            .clone()
+    };
+    let shadows = |it: &Drawing| it.decor.as_ref().map_or(0, |decor| decor.shadows.len());
+
+    let whole = read(s).unwrap();
+    let part = Part {
+        top: Some(glass),
+        ..Part::default()
+    };
+    for read in [&whole, &read_part(s, part).unwrap()] {
+        let drawn = of(read, glass);
+        let paint = drawn.paint.unwrap();
+        assert_eq!((drawn.unread, shadows(&drawn)), (None, 1));
+        assert_eq!(
+            [paint.background_light, paint.background_dark],
+            [0xffff_ffb3, 0x2626_29b3]
+        );
+        assert_eq!([paint.top, paint.left], [0.5; 2]);
+        assert_eq!(
+            [paint.top_light, paint.top_dark],
+            [0x0000_001f, 0xffff_ff2e]
+        );
+    }
+    let paint = of(&whole, own).paint.unwrap();
+    assert_eq!(
+        [paint.background_light, paint.top.to_bits()],
+        [0x1122_33ff, 0]
+    );
+
+    // A sheet or a box that moves keeps its shadow. The page has that of any other box, under its view.
+    for (stay, left) in [(&[][..], 1), (&[glass], 0)] {
+        let materials = Some(stay);
+        let drawn = of(&read_part(s, Part { materials, ..part }).unwrap(), glass);
+        assert_eq!((drawn.unread, shadows(&drawn)), (None, left));
+        let paint = drawn.paint.unwrap();
+        assert_eq!([paint.background_light, paint.top.to_bits()], [0; 2]);
+    }
+    let around = Part {
+        apart: &[glass],
+        materials: Some(&[glass]),
+        ..Part::default()
+    };
+    let around = read_part(s, around).unwrap();
+    let stands: Vec<_> = around
+        .display
+        .iter()
+        .filter(|it| it.node == glass)
+        .collect();
+    let [shadow, view] = stands[..] else {
+        panic!("{stands:?}")
+    };
+    assert_eq!((shadow.unread, shadows(shadow)), (None, 1));
+    let paint = shadow.paint.unwrap();
+    assert_eq!(
+        [paint.background_light, paint.top_left_x.to_bits()],
+        [0, 4f32.to_bits()]
+    );
+    assert_eq!(view.unread, Some(APART));
+}
+
 #[test]
 fn what_is_not_displayed_has_no_place_on_the_page() {
     for style in ["", " position=\"relative\" z-index=1"] {
@@ -217,6 +578,22 @@ fn what_is_not_displayed_has_no_place_on_the_page() {
         assert_eq!(faces, ["Shown"], "{style}");
         assert_eq!(read.hidden.len(), 2);
     }
+}
+
+/// AppKit shows the button in the menu bar.
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_button_of_the_menu_bar_is_not_on_the_page() {
+    let page = support::source(
+        "component Page:\n  state n = 0\n  action add:\n    n = n + 1\n  view:\n    column width=200 height=200:\n      button -exact-menu=\"status\" aria-label=\"Tools\" press=add:\n        text \"Up there\"\n      button -exact-menu=\"file\" press=add:\n        text \"In both\"\n",
+    );
+    let read = read(page.snapshot()).unwrap();
+    let faces: Vec<_> = read
+        .display
+        .iter()
+        .filter_map(|d| d.text.as_deref())
+        .collect();
+    assert_eq!(faces, ["In both"]);
 }
 
 /// A commanded dialog inside a covered page or native bar is omitted as a layer on the page walk,
@@ -320,4 +697,77 @@ fn a_commanded_dialog_over_a_covered_page_is_still_drawn() {
         .filter_map(|d| d.text.as_deref())
         .collect();
     assert_eq!(dialog_texts, ["Dialog text"]);
+}
+
+#[cfg(all(exact_tier2_text, not(exact_no_scene_colours)))]
+#[test]
+fn the_lines_of_a_text_have_the_looks_that_its_runs_say() {
+    use exact_scene::exgl::{encode_base64, encode_v3, ExglDocument};
+    use exact_scene::{GlyphLines, Producer};
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      text testId=\"whole\" text-decoration=\"underline\" text-decoration-color=\"#ff0000\":\n        text \"Some \"\n        text \"marked\" text-decoration=\"line-through\" text-decoration-color=\"#00ff00\"\n        text \"Gone\" display=\"none\"\n        text \" words\"\n      text \"After\" testId=\"after\" text-decoration=\"underline\"\n",
+    );
+    let mut tables = page.snapshot().tables();
+    for (name, words) in [("whole", "Some marked words"), ("after", "After")] {
+        let lines = encode_base64(&encode_v3(&ExglDocument {
+            source_text: words.into(),
+            ..ExglDocument::default()
+        }));
+        let node = page.find(name);
+        let row = GlyphLines::new(node, 0);
+        tables.sides.glyph_lines.insert(node.into(), (row, lines));
+    }
+    let mut scene = exact_scene::Snapshot::default();
+    let all = Producer::new(1, 1).unwrap().walked(tables);
+    scene.apply(&all.unwrap().unwrap()).unwrap();
+    let read = read(&scene).unwrap();
+    let drawings = read.display.iter().filter(|d| d.glyphs.is_some());
+    let lines: Vec<_> = drawings
+        .map(|d| d.decor.as_deref().map_or(&[][..], |decor| &decor.lines))
+        .collect();
+    let seen: Vec<_> = lines[0]
+        .iter()
+        .map(|ink| (ink.end, ink.under, ink.through, ink.offset))
+        .collect();
+    let (red, lime) = (Some([0xff00_00ff; 2]), Some([0x00ff_00ff; 2]));
+    let runs = [
+        (5, red, None, None),
+        (11, red, lime, None),
+        (17, red, None, None),
+        (u32::MAX, red, None, None),
+    ];
+    assert_eq!(seen, runs);
+    let whole = page.find("whole");
+    assert_eq!(lines[0].last().map(|ink| ink.node), Some(whole));
+    assert_eq!((lines.len(), lines[1]), (2, &[][..]));
+}
+
+#[cfg(exact_inset_clip)]
+#[test]
+fn an_inset_clips_its_own_box_and_what_is_in_it() {
+    use exact_painted::Clip;
+    use exact_scene::{InsetClip, Producer, Side};
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200 padding=10 overflow=\"hidden\":\n      column testId=\"cut\" width=100 height=40 padding=5:\n        column testId=\"inner\" width=50 height=20 background-color=\"#ff0000\"\n      column testId=\"after\" width=30 height=30 background-color=\"#ff0000\"\n",
+    );
+    let mut tables = page.snapshot().tables();
+    let [cut, inner, after] = ["cut", "inner", "after"].map(|name| page.find(name));
+    // The box is 110 by 50. Ten percent of it go at the top, 6 points below and 20 at the left.
+    let row = InsetClip::new(cut, 10., 0., 6., 20., 1);
+    InsetClip::of_mut(&mut tables.sides).insert(cut.into(), (row, String::new()));
+    let mut scene = exact_scene::Snapshot::default();
+    let all = Producer::new(1, 1).unwrap().walked(tables);
+    scene.apply(&all.unwrap().unwrap()).unwrap();
+    let read = read(&scene).unwrap();
+    let of = |node| read.display.iter().find(|d| d.node == node).unwrap();
+    let page = of(after).within;
+    assert!(page.is_some());
+    assert_eq!([cut, inner].map(|node| of(node).within), [Some(cut); 2]);
+    let (x, y, ..) = of(cut).rectangle;
+    let rest = (x + 20., y + 5., 90., 39.);
+    let clips = [cut, inner].map(|node| of(node).clip.clone());
+    assert_eq!(clips, [Clip::Rectangle(rest), Clip::Rectangle(rest)]);
+    let clippers: Vec<_> = read.clippers.iter().map(|c| (c.node, c.within)).collect();
+    assert_eq!(clippers, [(page.unwrap(), None), (cut, page)]);
+    assert_eq!(read.clippers[1].clip, rest);
 }

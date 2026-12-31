@@ -116,7 +116,19 @@ fn only_an_app_that_can_do_without_vulkan_installs_without_it() {
         let status = std::process::Command::new("python3")
             .args(["-c", edit, source])
             .arg(&out)
-            .args(["org.example", "Fog", drawn, "", "29", "", "", optional])
+            .args([
+                "org.example",
+                "Fog",
+                drawn,
+                "",
+                "29",
+                "",
+                "",
+                optional,
+                "0",
+                "0",
+                "0",
+            ])
             .status();
         assert!(status.unwrap().success());
         std::fs::read_to_string(&out).unwrap()
@@ -148,6 +160,10 @@ installed=1 has_background_playback=0 strip_bin=
 packed() {{ sound_session=$1; . "$2"; sound_library; ls "$stage/lib/arm64-v8a"; }}
 test -z "$(packed 0 "$1")"
 test "$(packed ambient "$1")" = libexact_sound.so
+grep -q 'FAST_SOUND = false' "$stage/SoundSession.kt"
+test "$(packed playback+fast "$1")" = libexact_sound.so
+grep -q 'FAST_SOUND = true' "$stage/SoundSession.kt"
+grep -q 'SOUND_SESSION = "playback"' "$stage/SoundSession.kt"
 cmp "$stage/lib/arm64-v8a/libexact_sound.so" "$stage/unstripped/libexact_sound.so"
 "#
     );
@@ -269,6 +285,7 @@ echo "app$rustflags""#
         "text_line_ink",
         "scroll_clip",
         "hover_look",
+        "key_routes",
     ] {
         let [plain, with] = [0, 1].map(|value| run(name, value));
         let flag = format!("--cfg exact_{name}");
@@ -1045,9 +1062,11 @@ has_text_language=0
 has_text_line_ink=0
 has_scroll_clip=0
 has_hover_look=0
+has_key_routes=0
 has_atoms=0
 has_atom_press=0
 has_field_decorations=0
+has_field_toolbar=0
 has_markdown_field=0
 has_video_poster=0
 has_scene_admission=0
@@ -1060,7 +1079,7 @@ has_markdown=0
 host_tool() {{ :; }}
 delivery_assets() {{ :; }}
 {queries}
-printf '%s\n' single_line_inputs=0 keyboard=0 child_order=0 image_data=0 tap_positions=0 field_length=0 viewport_scheme=0 shared_streams=0 lossless_changes=0 "$1" "$2" "$4" $bound > "$stage/providers.meta"
+printf '%s\n' single_line_inputs=0 keyboard=0 child_order=0 image_data=0 tap_positions=0 field_length=0 viewport_scheme=0 shared_streams=0 lossless_changes=0 has_data_actor=0 "$1" "$2" "$4" $bound > "$stage/providers.meta"
 {metadata}
 if [ "$3" = font ]; then
     mkdir -p "$stage/assets/fonts"
@@ -1424,5 +1443,52 @@ cat "$stage/jni.map"
                 );
             }
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gles_fallback_checks_the_second_bake_before_exporting_its_pin() {
+    let stage = tempfile::tempdir().unwrap();
+    std::fs::create_dir(stage.path().join("assets")).unwrap();
+    std::fs::write(
+        stage.path().join("world-table.meta"),
+        "world_baker=shaders\n",
+    )
+    .unwrap();
+    let script = r#"
+set -eu
+world_game=cup world_crate=cup vulkan_optional=1
+cargo() {
+    while [ "$1" != --contract ]; do shift; done
+    printf abc > "$3"
+    if [ "$2" = vulkan ]; then
+        printf 'renderer=baked\nbundle_sha256=abc\nmanifest_sha256=def\n' > "$5"
+    else
+        test "$2" = gles
+        printf '%s\n' "$meta" > "$5"
+    fi
+}
+. ./bake-world.sh
+sh -c 'test "$EXACT_GLES_BUNDLE_SHA256" = "$pin"'
+"#;
+    let pin = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let valid = format!("renderer=baked\nbundle_sha256={pin}\nmanifest_sha256={pin}");
+    for meta in [
+        valid.clone(),
+        valid.replace("baked", "none"),
+        valid.replace("manifest_sha256", "missing"),
+        valid.replace("bundle_sha256=b", "bundle_sha256=c"),
+    ] {
+        let output = std::process::Command::new("sh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["-c", script])
+            .env("stage", stage.path())
+            .env("pin", pin)
+            .env("meta", &meta)
+            .env_remove("EXACT_GLES_BUNDLE_SHA256")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), meta == valid, "{meta}: {output:?}");
     }
 }

@@ -51,7 +51,7 @@ const STEPS: f64 = 256.;
 const END: f64 = 4.;
 
 /// `e` to the power of `-x`, for `x` from 0 to 8.
-fn decay(x: f64) -> f64 {
+pub(crate) fn decay(x: f64) -> f64 {
     let part = -x / 1024.;
     let mut power = 1. + part * (1. + part / 2. * (1. + part / 3. * (1. + part / 4.)));
     for _ in 0..10 {
@@ -237,6 +237,41 @@ impl Shadow {
             inset: false,
             group,
             colour,
+        }
+    }
+
+    /// A whole box blurred, and not a shadow of it.
+    pub(crate) fn blurred(of: Shape, deviation: f64, group: u32, colour: [u8; 4]) -> Self {
+        let mut out = Self::new(of, 2. * deviation as f32, of, group, colour);
+        // It is cut out of a pixel of the first cell, where nothing shows.
+        let [x, y] = out.origin.map(|at| at as f32);
+        out.of = Shape {
+            edges: [x, y, x + 1., y + 1.],
+            ..Shape::default()
+        };
+        out
+    }
+
+    /// The deviation of its blur, in device pixels.
+    pub(crate) fn deviation(&self) -> f64 {
+        f64::from_bits(self.mask.deviation) * f64::from(self.cell)
+    }
+
+    /// What casts it.
+    pub(crate) fn caster(&self) -> Shape {
+        let cell = f64::from(self.cell);
+        let edge = |i: usize| {
+            let again = if i < 2 { 0 } else { self.again[i - 2] };
+            let cells = f64::from_bits(self.mask.edges[i]) + f64::from(again);
+            (cells * cell) as f32 + self.origin[i % 2] as f32
+        };
+        let radii = |radii: [u64; 4]| radii.map(|radius| (f64::from_bits(radius) * cell) as f32);
+        Shape {
+            edges: [0, 1, 2, 3].map(edge),
+            corners: Corners {
+                x: radii(self.mask.x),
+                y: radii(self.mask.y),
+            },
         }
     }
 

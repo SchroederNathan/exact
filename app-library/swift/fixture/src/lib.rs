@@ -6,6 +6,8 @@ use exact_library_abi as abi;
 extern "C" {
     /// The notes library in Swift.
     pub fn exact_library_notes_swift(platform: *const abi::Platform) -> *const abi::Library;
+    /// The notes library in Swift forced onto the macOS 14 / iOS 16–17 SerialExecutor fallback.
+    pub fn exact_library_notes_serial_swift(platform: *const abi::Platform) -> *const abi::Library;
     /// Test-only Swift app exercising executor, batch, and table limits.
     pub fn exact_library_careless_swift(platform: *const abi::Platform) -> *const abi::Library;
     /// Test-only Swift app verifying a reply resumes only its waiting call.

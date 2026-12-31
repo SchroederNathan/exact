@@ -127,16 +127,29 @@ keeps the scrollback. Contract passes settings in and hears events.
   `color-scheme` and `setScheme` count, and a changed result is a changed argument. On iOS and macOS the
   surface view supplies its appearance and system colours when the session reads the arguments.
   The host compares the resolved bytes before waking the drawer. On Android the
-  engine's scene gives the scheme and the palette gives the roles. On Linux both come from the
-  palette that paints a box in the canvas's place. On the web each colour is a
+  engine's scene gives the scheme and the palette gives the roles. On Linux and Windows both come from the
+  palette that paints a box in the canvas's place. In a Windows contrast theme each visible colour
+  takes the window background and a transparent colour stays transparent (LLP 1271.005 D4).
+  On the web each colour is a
   registered custom property in the style of the canvas. The browser resolves it, and its transition
   tells the page of a new value. `AccentColor` is the nearest `accent-color`, else the design's colour
-  for it, else the system's. On Linux a surface and a box take the
-  desktop's accent only inside `accent-color: auto`, and elsewhere show the fallback blue. An Android or Linux box whose design sets `AccentColor` does not follow the
-  nearest `accent-color` yet, so there the canvas can differ from it. A colour is no value of Contract, so it cannot travel through state as
+  for it, else the system's. On Linux and Windows a surface and a box take the desktop's accent there
+  and follow changes to it. On Android, Linux and
+  Windows a box keeps the design’s `AccentColor` inside an explicit `accent-color`. The surface
+  takes the explicit colour until an inner `accent-color: auto` restores the design’s colour. A colour is no value of Contract, so it cannot travel through state as
   text. A token that follows a mode or a dial has its value in the modes of the canvas: the engine reads
-  what a text there takes from the token, and the web page the variable of a box. Every colour is
-  refused on Windows, and a token with a `-exact-platform-color()` on every native host.
+  what a text there takes from the token, and the web page the variable of a box. A
+  `-exact-platform-color()` token supplies its `web` colour on the web. For a canvas on iOS or
+  macOS, keep the name in the theme and resolve it in the view’s current traits or appearance,
+  including changes of contrast and accent. A local scheme keeps the view’s contrast and
+  vibrancy. A local accent sets UIKit’s `tintColor` even at first binding. Under `auto`,
+  `AccentColor` reads the design again and `tintColor` reads the window’s tint. A missing
+  name or asset takes the fallback, as on Android, Linux and Windows. A native box still uses
+  the fallback on every host.
+  Forma checks each Apple class colour in a token or a mode variant against
+  the properties of `UIColor` or `NSColor` for the named platform. Contract uses the same table
+  for literal styles. Both suggest the closest spelling and leave asset names to the app.
+  On macOS a Forma test compares the table with both SDKs.
 - **Out:** `cx.send(text)` runs the action of `message=` for each text, in order. The queue holds 64
   messages and 64 KiB; a full one answers `Err(Full)`, since a frame thread that waited for the app
   would hold up its own drawing. `cx.publish(json)` keeps only the newest object, which
@@ -214,10 +227,18 @@ something with both has neither, on its press and its release. A browser gives t
 Option on a Mac counts as AltGr there.
 
 An input method hears the keys of a canvas only with `inputmode="text"`, so that a game keeps its
-keys. On every host except Windows it then sends `Input::Edit`. The drawer says where its cursor is
+keys. On every host it then sends `Input::Edit`. The drawer says where its cursor is
 with `Waker::set_text_cursor`, and the list of words opens there, except on Android. Linux and the web
 mark a draft as a whole.
 
+- On Windows the drawer owns the document and only shares a draft and a caret. The window uses
+  [IMM composition messages](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-composition)
+  for that exchange. A field needs a TSF text store for its surrounding text. The window associates
+  the input context only while a text canvas has focus. It consumes `VK_PROCESSKEY`, queues a result
+  before any remaining draft and marks the target clause in UTF-16 units. A change of focus retires
+  the queue entry's destination. `ImmSetCandidateWindow` excludes the caret in client pixels.
+  `ImmSetCompositionWindow` gives the same point to input methods that follow the draft.
+  Check `canvas_composition` and `clause_and_caret_follow_the_focused_mount`.
 - On Linux a `GtkIMMulticontext` hears every key before the canvas. A character that one key
   commits by itself, with no draft, stays a key and keeps its place and modifiers. An input method can
   clear its draft just before it commits, so an empty draft counts as cancelled only when the main

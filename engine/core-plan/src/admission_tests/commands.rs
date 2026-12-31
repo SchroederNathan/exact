@@ -84,3 +84,27 @@ component App:
         assert!(!accepts(links));
     }
 }
+
+#[test]
+fn a_caret_side_requires_an_apple_editor() {
+    use AdmissionHost::*;
+    let plan = contract::compile(
+        r#"component App:
+  action go:
+    setSelectionRange("note", 1, 1, affinity="upstream")
+  view:
+    column:
+      button "Go" press=go
+      textarea id="note" value="word" aria-label="Note"
+"#,
+    )
+    .unwrap();
+    for host in [UIKit, AppKit, Gtk, AndroidCanvas] {
+        let missing = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap().missing;
+        assert_eq!(
+            missing.contains_key("command.setSelectionRange.affinity"),
+            matches!(host, Gtk | AndroidCanvas),
+            "{missing:?}"
+        );
+    }
+}

@@ -119,6 +119,19 @@ pub(super) fn embed(
                 args.extend(path_args([
                     exact_apple_tool::root().join("apple/widget/WidgetRefresh.swift")
                 ]));
+                if declared.has_library_refresh() {
+                    let kinds = declared
+                        .library_refresh_kinds()
+                        .iter()
+                        .map(|k| format!("{k:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    swift.push_str(&format!(
+                        "import Foundation\nprivate let libraryWidgetKinds: Set<String> = [{kinds}]\n\
+                         func refreshWidget(_ kind: String, at date: Date) -> String? {{\n  \
+                         libraryWidgetKinds.contains(kind) ? refreshLibraryWidget(kind, at: date) : refreshScriptWidget(kind, at: date)\n}}\n"
+                    ));
+                }
             } else if !declared.has_library_refresh() {
                 swift.push_str("import Foundation\nfunc refreshWidget(_: String, at: Date) -> String? { nil }\n");
             }
@@ -137,7 +150,9 @@ pub(super) fn embed(
             if declared.has_library_refresh() {
                 let code =
                     app_code.ok_or("missing compiled app code build for Mac widget extension")?;
-                args.extend(path_args(code.objects(options.release)?));
+                let (objects, flags) = code.objects_with_flags(options.release)?;
+                args.extend(path_args(objects));
+                args.extend(flags);
             }
             args.extend(strings(&["-Xlinker", "-dead_strip"]));
             if group.is_some() {

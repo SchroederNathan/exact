@@ -57,6 +57,8 @@ mod frame_counts;
 mod kept_secrets;
 #[path = "jvm/library_http.rs"]
 mod library_http;
+#[path = "jvm/library_services.rs"]
+mod library_services;
 #[cfg(exact_orientationlock)]
 #[path = "jvm/orientation.rs"]
 mod orientation;
@@ -66,7 +68,9 @@ mod pan;
 mod quiet;
 #[path = "jvm/steps.rs"]
 mod steps;
-use steps::{collect_files, native_event_tags, repo_root, run_checked, TempDir};
+use steps::{
+    collect_files, names_no_settings_stub, native_event_tags, repo_root, run_checked, TempDir,
+};
 #[cfg(exact_window_requests)]
 #[path = "jvm/window_requests.rs"]
 mod window_requests;
@@ -166,10 +170,12 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
             && !p.ends_with("world/ExactSurfaceHost.kt")
             && !p.ends_with("world/SurfaceNative.kt")
     });
-    // A release uses AppCode.kt, an app without inline atoms no MarkdownLabels.kt.
+    // A release uses AppCode.kt, an app without inline atoms no MarkdownLabels.kt,
+    // an app that transfers files LibraryTransferService.kt.
     let left_out = [
         "appcode/AppCodeDev.kt",
         "appcode/AppCodeKotlinDev.kt",
+        "appcode/LibraryTransfersUnused.kt",
         "atoms/MarkdownLabels.kt",
     ];
     full_kt.retain(|p| !left_out.iter().any(|name| p.ends_with(name)));
@@ -252,9 +258,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     );
     let host = root.join("android/hybrid/app/src/main/java/exact/android");
     let surface_classes = stage.0.join("surface-classes");
-    assert!(!full_classes
-        .join("exact/android/QueryFolders.class")
-        .exists());
+    assert!(
+        !full_classes
+            .join("exact/android/QueryFolders.class")
+            .exists()
+    );
     let mut surfaces = full_kt
         .iter()
         .filter(|file| {
@@ -606,7 +614,8 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
                                 | "PlaybackServiceStub.kt"
                                 | "ImageDataStub.kt"
                                 | "SurfaceKeyboardStub.kt"
-                                // It needs the page of an iframe.
+                                // These need the page of an iframe.
+                                | "FrameFormsStub.kt"
                                 | "FrameTabsStub.kt"
                                 // It stands in for a part of EventStreams.kt.
                                 | "SocketStreamStub.kt"
@@ -653,9 +662,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     );
     let controller =
         fs::read(controller_classes.join("exact/android/GestureController.class")).unwrap();
-    assert!(!controller
-        .windows(b"motionTracks".len())
-        .any(|w| w == b"motionTracks"));
+    assert!(
+        !controller
+            .windows(b"motionTracks".len())
+            .any(|w| w == b"motionTracks")
+    );
     // The length before the name tells a class reference from the source map of an inlined call.
     let stub = b"\0\x1fexact/android/TileReorderStubKt";
     assert!(!controller.windows(stub.len()).any(|w| w == stub));
@@ -1208,7 +1219,10 @@ object PlainStubParityTest {
     ])
     .unwrap();
     let stub_video_stdout = run_checked(
-        jdk.command("java").arg("-cp").arg(&stub_video_run_cp).arg("exact.android.VideoCanvasTest"),
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&stub_video_run_cp)
+            .arg("exact.android.VideoCanvasTest"),
         "java VideoCanvasTest (plain-video stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(

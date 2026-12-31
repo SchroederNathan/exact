@@ -27,6 +27,7 @@ internal inline fun ExactThemeState.bootSession(handle: Long, first: IntArray?) 
 internal inline fun ExactThemeState.applyToSession(handle: Long, next: IntArray): Boolean = false
 internal inline fun ExactThemeState.takePalette(ready: Boolean): IntArray? = null
 internal inline fun ExactThemeState.present(next: IntArray) {}
+internal inline val ExactThemeState.roles: IntArray? get() = null
 
 // A local scheme can use the Material baseline without loading the dynamic palette.
 internal inline fun ExactThemeState.primaryArgb(dark: Boolean): Int =

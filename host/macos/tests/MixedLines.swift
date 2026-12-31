@@ -167,7 +167,7 @@ class MacGrowingBase: NSTextView {
       (area.textContainerInset, area.textContainer!.lineFragmentPadding) = (.zero, 0)
       (area.isVerticallyResizable, area.drawsBackground) = (false, false)
       let middle = box([font, NSFont(name: "AppleColorEmoji", size: size)!])
-      let extra = kind == "growing" ? middle.above + middle.below - line : 0
+      let extra = kind != "reader" ? middle.above + middle.below - line : 0
       area.frame.size.height += extra
       let text = kind == "reader" ? "H\nH\nH" : "H\n🧩H\nH"
       if kind == "reader" {
@@ -181,7 +181,16 @@ class MacGrowingBase: NSTextView {
         if room > 0 {
           (style.line_height_set, style.line_height) = (1, -Float(bitPattern: UInt32(room * 64)))
         }
+        if kind == "growing" { area.growingHeight = area.frame.height }
         area.applyGrowingEditor(style, grows: kind == "growing")
+        if kind == "fixed" {
+          let manager = area.textLayoutManager!
+          area.minSize.height = 0
+          manager.ensureLayout(for: manager.documentRange)
+          precondition(
+            manager.usageBoundsForTextContainer.height == 3 * line, "fixed editor raised at zero")
+          area.minSize.height = area.frame.height
+        }
       }
       let layout = area.textLayoutManager!
       layout.ensureLayout(for: layout.documentRange)
@@ -209,22 +218,161 @@ class MacGrowingBase: NSTextView {
               && $0.maxY >= expected[$1]
           },
         "\(kind) editor of \(size) selects \(selected)")
-      if kind == "growing" && room == 0 {
+      if kind == "fixed" {
+        area.minSize.height = line + 16
+        area.textContainerInset.height = 8
+        layout.ensureLayout(for: layout.documentRange)
+        precondition(
+          layout.usageBoundsForTextContainer.height == 3 * line,
+          "fixed editor ignored padding")
+        let content = layout.textContentManager as! NSTextContentStorage
+        let paragraph = content.delegate?.textContentStorage?(
+          content, textParagraphWith: NSRange(location: 2, length: 4))
+        precondition(paragraph == nil, "fixed editor copied an unchanged paragraph")
+        area.growingHeight = area.frame.height
+        layout.ensureLayout(for: layout.documentRange)
+        precondition(
+          layout.usageBoundsForTextContainer.height == 3 * line + extra,
+          "growing mode kept fixed limit")
+        area.growingHeight = nil
+        layout.ensureLayout(for: layout.documentRange)
+        precondition(
+          layout.usageBoundsForTextContainer.height == 3 * line, "fixed mode ignored padding")
+        area.textContainerInset = .zero
+        for height in [line, area.frame.height] {
+          area.minSize.height = height
+          layout.ensureLayout(for: layout.documentRange)
+          let expected = 3 * line + (height == line ? 0 : extra)
+          precondition(
+            layout.usageBoundsForTextContainer.height == expected,
+            "fixed editor of \(size) ignored a resize to \(height)")
+        }
+        var style = ExactSceneTextStyle()
+        style.line_height_set = 1
+        for height in [Float(line), -Float(bitPattern: 4 * 64)] {
+          style.line_height = height
+          area.applyGrowingEditor(style, grows: false)
+          let content = layout.textContentManager as! NSTextContentStorage
+          precondition(content.delegate == nil, "fixed editor overrode authored height")
+        }
+      }
+      if kind != "reader" && room == 0 {
         area.frame.size.width = size * 2.2
-        area.string = "H🧩 HH HH"
-        area.applyGrowingEditor(ExactSceneTextStyle())
+        area.string = "HH H🧩 HH"
+        area.applyGrowingEditor(ExactSceneTextStyle(), grows: kind == "growing")
         layout.ensureLayout(for: layout.documentRange)
         let wrapped = inkEdges(area)
         precondition(
-          wrapped.count == 3 && abs(wrapped[1] - line - own.above) <= 0.5
-            && abs(wrapped[2] - 2 * line - own.above) <= 0.5,
-          "wrapped editor of \(size) stands on \(wrapped), last expected \(2 * line + own.above)")
+          layout.usageBoundsForTextContainer.height == 3 * line + extra && wrapped.count == 3
+            && abs(wrapped[0] - own.above) <= 0.5
+            && abs(wrapped[2] - 2 * line - extra - own.above) <= 0.5,
+          "wrapped editor of \(size) stands on \(wrapped), not \(own.above) and "
+            + "\(2 * line + extra + own.above)")
         area.frame.size.width = 500
         layout.ensureLayout(for: layout.documentRange)
         precondition(
           layout.usageBoundsForTextContainer.height == line + extra,
           "widened editor of \(size) kept its wrapped height")
       }
+    }
+  }
+}
+
+@MainActor func checkFontLeading() {
+  _ = NSApplication.shared
+  let text = "HHHH HHHH HHHH"
+  let bytes = Array(text.utf8)
+  for (index, style, reference): (UInt32, NSFont.TextStyle, Font) in [
+    (8, .footnote, .footnote), (5, .body, .body), (1, .title1, .title),
+  ] {
+    let size = NSFont.preferredFont(forTextStyle: style).pointSize
+    let font = NSFont.systemFont(ofSize: size)
+    let width = 4 * size
+    let view = SceneTextView(frame: NSRect(x: 0, y: 0, width: width, height: 100))
+    let reader = NSTextView(usingTextLayoutManager: true)
+    reader.frame = view.bounds
+    reader.textContainer?.lineFragmentPadding = 0
+    reader.isVerticallyResizable = false
+    reader.drawsBackground = false
+    let scene = Snapshot()
+    scene.runs = [("HHHH ", font), ("HHHH HHHH", font)]
+    var fonts = MacUpdateFonts()
+    let inline = MacInlineRuns(SessionView(), scene, 0, "", &fonts)
+    for loose in [false, true] {
+      let height = Float(bitPattern: 0xa000_0000 | (index + 1) << 20 | (loose ? 0x8000 : 0))
+      var run = ExactSceneMeasureRun()
+      run.style.size = Float(size)
+      var paragraph = ExactSceneMeasureParagraph()
+      paragraph.strut = run.style
+      (paragraph.strut.line_height_set, paragraph.strut.line_height) = (1, height)
+      let chosen = reference.leading(loose ? .loose : .tight)
+      let single = systemLines("HHHH", chosen, width, 1)
+      var one = ExactSceneMetrics()
+      run.text_count = 4
+      measureStyledTextMac(&run, 1, &paragraph, bytes, bytes.count, Float(width), &one)
+      precondition(
+        CGFloat(one.height) == single.height && CGFloat(one.baseline) == single.baselines[0],
+        "single line measured \(one), expected \(single)")
+      run.text_count = UInt32(bytes.count)
+      for clamp in [1, 2, 0] {
+        let (_, expected) = systemLines(text, chosen, width, clamp)
+        let h = single.height + expected.last! - single.baselines[0]
+        let name = "leading at \(size) pt, loose \(loose), clamp \(clamp)"
+        var result = ExactSceneMetrics()
+        paragraph.clamp = UInt32(clamp)
+        measureStyledTextMac(&run, 1, &paragraph, bytes, bytes.count, Float(width), &result)
+        precondition(
+          CGFloat(result.baseline) == expected[0] && CGFloat(result.height) == h,
+          "\(name) expected \(expected) in \(h), measured \(result)")
+        for runs in [MacInlineRuns(), inline] {
+          view.configure(
+            text: text, font: font, lightInk: 0, darkInk: 0,
+            hasInk: false, alignment: .left, decoration: 0, spacing: 0, lineHeight: CGFloat(height),
+            clamp: clamp, ellipsis: false, whitespace: 0, runs: runs)
+          let label = view.label!
+          let content = view.readerText(label)
+          let positions = view.textLines(label, content).1.map(\.y)
+          reader.frame.size.height = CGFloat(result.height)
+          reader.textContainer?.maximumNumberOfLines = clamp
+          reader.textStorage!.setAttributedString(content)
+          reader.textLayoutManager!.ensureLayout(for: reader.textLayoutManager!.documentRange)
+          let selection = inkEdges(reader)
+          precondition(
+            positions == expected && selection == expected,
+            "\(name) inline \(runs.joined != nil) expected \(expected), drew \(positions) and selected \(selection)"
+          )
+        }
+        paragraph.trim = SceneKernelTextBoxTrim.trimend.rawValue
+        paragraph.edge = SceneKernelTextBoxEdge.textalphabetic.rawValue
+        measureStyledTextMac(&run, 1, &paragraph, bytes, bytes.count, Float(width), &result)
+        precondition(CGFloat(result.height) == expected.last!, "\(name) trimmed to \(result)")
+        paragraph.trim = 0
+      }
+      let editor = MacGrowingArea(usingTextLayoutManager: true)
+      editor.frame = view.bounds
+      editor.isVerticallyResizable = false
+      editor.drawsBackground = false
+      editor.textContainer!.lineFragmentPadding = 0
+      editor.font = font
+      editor.string = text
+      editor.authoredStyle = (font, .black)
+      editor.applyGrowingEditor(paragraph.strut)
+      editor.textLayoutManager!.ensureLayout(for: editor.textLayoutManager!.documentRange)
+      let style = editor.defaultParagraphStyle!
+      let (_, lines) = systemLines(text, chosen, width, 0)
+      precondition(
+        inkEdges(editor) == lines
+          && style.minimumLineHeight + style.lineSpacing == lines[1] - lines[0],
+        "editor leading \(inkEdges(editor)), expected \(lines)")
+      paragraph.direction = 4
+      var vertical = ExactSceneMetrics()
+      measureStyledTextMac(&run, 1, &paragraph, bytes, bytes.count, Float(width), &vertical)
+      let columns = macColumns(view.readerText(view.label!), font, CGFloat(height), width)
+      precondition(
+        columns.pitch == lines[1] - lines[0] && vertical.height == Float(columns.extent)
+          && vertical.baseline == Float(columns.pitch / 2),
+        "vertical leading measured \(vertical), drew \(columns.pitch)")
+      precondition(fixedLine(Optional(CGFloat(height))) == nil, "leading became a fixed line")
     }
   }
 }

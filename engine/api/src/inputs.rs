@@ -70,6 +70,9 @@ pub enum FieldAction {
     /// An element has another size, which the engine reads from its layout.
     #[cfg(feature = "intersect-input")]
     Resize,
+    /// A text is cut or whole again, which the engine reads from its layout.
+    #[cfg(feature = "intersect-input")]
+    Truncation,
 }
 
 /// The part of a paragraph that is selected. An empty one has no text and no lines.

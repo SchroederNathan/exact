@@ -1,0 +1,4 @@
+test "app life starts foreground and background finish task answers honestly":
+  expect text "status" == "foreground"
+  tap "probe"
+  expect text "bg-task" == "life-ok"

@@ -101,10 +101,15 @@ fn shared_canvas_and_game_hosts_refuse_intersect_at_check_and_build() {
             .find(|e| e.key.as_deref() == Some("handlers.event.intersect"))
             .unwrap();
         assert!(message.message.contains("standalone UIKit"));
+        let manifest = if canvas {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({"worlds": {"world": "exact-game-vector-swarm"}})
+        };
         let mut selected = Selected::of(&BuildAction::Link);
         selected.set_worlds(!canvas);
         let failure = selected
-            .configure_plan_providers(&plan, &serde_json::Value::Null, (canvas, false, false))
+            .configure_plan_providers(&plan, &manifest, (canvas, false, false))
             .unwrap_err();
         assert!(failure.to_string().contains(&message.message), "{failure}");
     }

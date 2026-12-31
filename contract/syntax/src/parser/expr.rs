@@ -368,7 +368,7 @@ impl Parser<'_> {
                 );
             }
             if self.eat_punct("?.") {
-                let (field, span) = self.field_name()?;
+                let (field, span) = self.record_field()?;
                 self.refuse_optional_call(&field, span)?;
                 self.built(self.last, span)?;
                 e = self.build_optional_member(e, field, span);
@@ -402,7 +402,7 @@ impl Parser<'_> {
     #[inline(never)]
     fn after_dot(&mut self, e: Expr) -> R<Expr> {
         self.bump(); // `.`
-        let (field, span) = self.field_name()?;
+        let (field, span) = self.record_field()?;
         // `xs.map(f)`: the web's method call, directly after the name.
         let next = self.peek().span;
         let called = self.at_punct("(")
@@ -694,7 +694,7 @@ impl Parser<'_> {
                 let sm = self.mark();
                 self.next(); // `/-`
                 let _ = self.discarding(|p| {
-                    let _ = p.field_name()?;
+                    let _ = p.record_field()?;
                     p.expect_punct(":")?;
                     let _ = p.expr()?;
                     Ok(())
@@ -706,7 +706,7 @@ impl Parser<'_> {
                 continue;
             }
             let field_start = self.pos;
-            let (name, field_span) = self.field_name()?;
+            let (name, field_span) = self.record_field()?;
             self.skip_newlines();
             if self.at_punct("=") {
                 return self.err(
@@ -786,6 +786,11 @@ impl Parser<'_> {
                 message: format!(
                     "`{word}` is reserved in Contract (it shapes an expression), so it is not a value"
                 ),
+                span,
+            }),
+            _ if word.starts_with('$') => Err(SyntaxError {
+                id: "syntax-expected-name",
+                message: super::names::dollar_message(&word),
                 span,
             }),
             _ if self.eat_punct("(") => self.call_expression(word.into_owned(), span),

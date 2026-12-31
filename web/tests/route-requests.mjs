@@ -947,9 +947,9 @@ async function heldReplies(browser, origin, profile, mode, reverse) {
         const path = new URL(url).pathname;
         const response = await nativeFetch(url, options);
         if (!${JSON.stringify(order)}.includes(path)) return response;
-        const text = await response.text();
-        response.text = () => Promise.resolve(text);
-        return new Promise(done => held.set(path, () => done(response)));
+        // Hold a fresh stream so the transport can take its own reader.
+        const ready = new Response(await response.arrayBuffer(), response);
+        return new Promise(done => held.set(path, () => done(ready)));
       };
     }`});
     await page.send('Page.navigate', {url:origin});
@@ -1093,6 +1093,11 @@ const server = Bun.serve({
         fetch('/__worker-release');
       }</script>`, {html:true});
     }}).on('body script', {element(element) {
+      // The release shell can put an input recorder before its launch and deferred activation.
+      if (scenario === 'startup-query' && html.includes('<script defer src=')) {
+        if (element.hasAttribute('defer')) element.before("<script>performance.mark('render-entry')</script>", {html:true});
+        return;
+      }
       if (tagged || element.getAttribute('type') || element.getAttribute('src') ||
           element.hasAttribute('data-exact-route-requests')) return;
       tagged = true;

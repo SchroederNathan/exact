@@ -22,6 +22,8 @@ extension Revision {
   var raw: Revision { self }
 }
 
+struct ExactScenePaint { let top, bottom: Float }
+
 struct ExactTextLineInk {
   let node: UInt32
   let lines: UInt32 = 3
@@ -44,11 +46,14 @@ func exact_snapshot_text_line_ink(_ scene: Snapshot, _ id: UInt32) -> LineRow? {
 }
 
 extension SceneFlag {
+  static let editable: UInt32 = 8
+  static let scrolls: UInt32 = 16
   static let pressable: UInt32 = 1
   static let authoredInert: UInt32 = 4
 }
 enum Role { case none, text }
 extension Snapshot {
+  func inert(_: UInt32) -> Bool { false }
   func displayNone(_: UInt32) -> Bool { false }
   func role(_: UInt32) -> Role { .text }
   func name(_: UInt32) -> String { "" }
@@ -62,6 +67,7 @@ extension SessionView {
   func refuse(_ message: String) { fatalError(message) }
 }
 typealias ExactSceneResolvedStyle = ExactSceneTextStyle
+typealias ExactSceneMarkdownRun = ExactSceneTextStyle
 struct StyledTextMeasurer {
   static let shared = StyledTextMeasurer()
   func font(_ style: ExactSceneResolvedStyle, _: UnsafeBufferPointer<UInt8>) -> UIFont {
@@ -71,7 +77,7 @@ struct StyledTextMeasurer {
 
 func readMarkdownRuns(
   _ snapshot: Snapshot, _ id: UInt32, _ text: String, _: (String) -> Void,
-  _ visit: (NSRange, ExactSceneTextStyle) -> Void
+  _ visit: (NSRange, ExactSceneMarkdownRun) -> Void
 ) -> Bool {
   guard id == 2 else { return false }
   var span = snapshot.styles[id]!
@@ -85,6 +91,46 @@ func readMarkdownRuns(
     let host = SessionView()
     let scene = Snapshot()
     host.snapshot = scene
+    let paragraph = InlineLabel(frame: CGRect(x: 0, y: 0, width: 250, height: 44))
+    paragraph.isUserInteractionEnabled = true
+    let target = InlineControl()
+    target.tag = 60
+    paragraph.addSubview(target)
+    host.addSubview(paragraph)
+    host.views[10] = paragraph
+    scene.nodesMap[10] = ExactSceneNode(node: 10)
+    scene.subtrees[10] = [11, 12, 60]
+    for (id, word, size) in [(UInt32(11), "Read ", Float(14)), (12, "the ", 18), (60, "terms", 16)]
+    {
+      scene.nodesMap[id] = ExactSceneNode(node: id, flags: id == 60 ? SceneFlag.pressable : 0)
+      scene.parents[id] = 10
+      scene.texts[id] = word
+      scene.styles[id] = ExactSceneTextStyle(size: size)
+    }
+    host.applyTypography(paragraph, 10, text: "Read ")
+    guard let runs = paragraph.attributedText, runs.string == "Read the terms" else {
+      print("Expected three runs, got", paragraph.text ?? "nil")
+      exit(1)
+    }
+    for (at, size) in [(0, CGFloat(14)), (5, 18), (9, 16)] {
+      precondition(
+        (runs.attribute(.font, at: at, effectiveRange: nil) as? UIFont)?.pointSize == size)
+    }
+    let link = runs.attributes(at: 9, effectiveRange: nil)
+    precondition(link[NSAttributedString.Key("ExactInlineTarget")] as? NSNumber == 60)
+    precondition(link[.foregroundColor] as? UIColor == .link)
+    #if SELECT_RUNS
+      scene.selected = 10
+      applyTextSelection(host, 10, paragraph, true)
+      precondition(showsSelection(paragraph))
+    #endif
+    paragraph.layoutIfNeeded()
+    precondition(!target.frame.isEmpty)
+    let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
+    precondition(paragraph.hitTest(point, with: nil) === target)
+    #if SELECT_RUNS
+      retireTextSelection(host, paragraph)
+    #endif
     let label = PlainTypographyLabel()
     let button = SceneButton()
     host.views[4] = button

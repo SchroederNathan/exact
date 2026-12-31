@@ -1,5 +1,5 @@
 //! A child's position in its parent's source order. The first child of each group
-//! holds the group's absolute position. The others hold offsets from that child.
+//! holds its index in the backing list. The others hold offsets from that child.
 use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -10,7 +10,7 @@ const GROUP: usize = 128;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Ordinal {
-    /// The absolute position for an anchor, or its tree slot for a follower.
+    /// The backing index for an anchor, or its tree slot for a follower.
     at: u32,
     length: u8,
     offset: u8,
@@ -26,9 +26,9 @@ impl SimpleTree {
     #[inline]
     pub fn child_index(&self, child: NodeKey) -> Option<usize> {
         let row = self.node(child);
-        row.parent?;
+        let first = self.node(row.parent?).first_child;
         let anchor = self.anchor(&row.ordinal);
-        Some(anchor.at as usize + usize::from(row.ordinal.offset))
+        Some((anchor.at - first) as usize + usize::from(row.ordinal.offset))
     }
 
     #[inline]
@@ -46,8 +46,9 @@ impl SimpleTree {
     }
 
     fn group(&self, child: NodeKey) -> Range<usize> {
-        let first = self.anchor(&self.node(child).ordinal);
-        let start = first.at as usize;
+        let row = self.node(child);
+        let first = self.anchor(&row.ordinal);
+        let start = (first.at - self.node(row.parent.unwrap()).first_child) as usize;
         start..start + usize::from(first.length)
     }
 
@@ -64,7 +65,7 @@ impl SimpleTree {
             self.ordinal_writes += range.len();
         }
         self.node_mut(first).ordinal = Ordinal {
-            at: range.start as u32,
+            at: self.node(parent).first_child + range.start as u32,
             length: range.len() as u8,
             offset: 0,
         };
@@ -90,11 +91,12 @@ impl SimpleTree {
     }
 
     fn shift_groups(&mut self, parent: NodeKey, mut at: usize, end: usize) {
+        let base = self.node(parent).first_child;
         while at < end {
             let first = self.children(parent)[at];
             let ordinal = &mut self.node_mut(first).ordinal;
             debug_assert_ne!(ordinal.length, 0);
-            ordinal.at = at as u32;
+            ordinal.at = base + at as u32;
             at += usize::from(ordinal.length);
             #[cfg(test)]
             {
@@ -138,11 +140,26 @@ impl SimpleTree {
         self.append_order(parent, child);
     }
 
+    // Compact only when the retired prefix pays for moving the live children.
+    fn make_room(&mut self, parent: NodeKey) {
+        let node = self.node_mut(parent);
+        let len = node.child_keys.len();
+        if (len == node.child_keys.capacity() && node.first_child as usize > len / 2)
+            || len == u32::MAX as usize
+        {
+            node.child_keys.drain(..node.first_child as usize);
+            node.first_child = 0;
+            let end = node.child_keys.len();
+            self.shift_groups(parent, 0, end);
+        }
+    }
+
     fn append_order(&mut self, parent: NodeKey, child: NodeKey) {
+        self.make_room(parent);
         let list = self.children(parent);
         let end = list.len();
         let tail = list.last().map(|&last| self.group(last));
-        self.node_mut(parent).children.push(child);
+        self.node_mut(parent).child_keys.push(child);
         if let Some(tail) = tail.filter(|group| group.len() < GROUP) {
             self.extend_group(parent, tail.start, end, child);
         } else {
@@ -160,13 +177,28 @@ impl SimpleTree {
         let i = self.child_index(child).unwrap();
         let group = self.group(child);
         let end = self.children(parent).len();
+        self.edit_bitmap(parent, BitmapOperation::Remove(i, end - 1), undo);
+        if i == 0 {
+            self.node_mut(parent).first_child += 1;
+            // A short leading group limits the work of the next removal.
+            // A new interior group must still be at least half full.
+            const FRONT: usize = GROUP / 8;
+            let stop = group.end - 1;
+            if stop > FRONT && (group.end == end || stop >= GROUP / 2 + FRONT) {
+                self.number_group(parent, 0..FRONT);
+                self.number_group(parent, FRONT..stop);
+            } else {
+                self.number_group(parent, 0..stop);
+            }
+            return;
+        }
         let next = if group.len() <= GROUP / 2 && group.end < end {
             Some(self.group(self.children(parent)[group.end]))
         } else {
             None
         };
-        self.edit_bitmap(parent, BitmapOperation::Remove(i, end - 1), undo);
-        let removed = self.node_mut(parent).children.remove(i);
+        let node = self.node_mut(parent);
+        let removed = node.child_keys.remove(node.first_child as usize + i);
         debug_assert_eq!(removed, child);
         let stop = next.as_ref().map_or(group.end, |next| next.end) - 1;
         if i != group.start && next.is_none() {
@@ -194,12 +226,25 @@ impl SimpleTree {
         let end = self.children(parent).len();
         let refused = self.unsupported_boxes(child) != 0;
         self.edit_bitmap(parent, BitmapOperation::Insert(i, refused), undo);
+        if i == 0 && self.node(parent).first_child > 0 {
+            let stop = self
+                .children(parent)
+                .first()
+                .map_or(0, |&c| self.group(c).end);
+            let node = self.node_mut(parent);
+            node.first_child -= 1;
+            node.child_keys[node.first_child as usize] = child;
+            self.split_group(parent, 0, stop + 1);
+            return;
+        }
         if i == end {
             self.append_order(parent, child);
             return;
         }
         let group = self.group(self.children(parent)[i]);
-        self.node_mut(parent).children.insert(i, child);
+        self.make_room(parent);
+        let node = self.node_mut(parent);
+        node.child_keys.insert(node.first_child as usize + i, child);
         if i != group.start && group.len() < GROUP {
             self.extend_group(parent, group.start, i, child);
             self.shift_offsets(parent, group.start, i + 1..group.end + 1);
@@ -225,7 +270,8 @@ impl SimpleTree {
         let target = self.group(self.children(parent)[to]);
         let (start, end) = (from.min(to), from.max(to) + 1);
         self.edit_bitmap(parent, BitmapOperation::Move(from, to), undo);
-        let items = &mut self.node_mut(parent).children[start..end];
+        let node = self.node_mut(parent);
+        let items = &mut node.child_keys[node.first_child as usize..][start..end];
         if from < to {
             items.rotate_left(1);
         } else {
@@ -257,7 +303,7 @@ impl SimpleTree {
         let node = self.node(parent);
         let flags = &node.refusing_children;
         let mut edit = match operation {
-            BitmapOperation::Insert(index, refused) if index == node.children.len() => {
+            BitmapOperation::Insert(index, refused) if index == node.children().len() => {
                 admission::BitmapEdit::setting(index, refused)
             }
             BitmapOperation::Insert(index, refused) => flags.inserting(index, refused),
@@ -368,6 +414,46 @@ mod tests {
     }
 
     #[test]
+    fn a_recycled_child_slot_is_not_part_of_its_old_parent() {
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(None, BoxStyle::default());
+        let first = tree.insert(Some(parent), BoxStyle::default());
+        let last = tree.insert(Some(parent), BoxStyle::default());
+        tree.remove(first);
+        let other = tree.insert(None, BoxStyle::default());
+        assert_eq!(first.index, other.index);
+        assert_eq!(tree.remove_one_local(parent, &mut Vec::new()), [last]);
+        assert_eq!(tree.parent(last), None);
+        assert!(tree.contains(other));
+    }
+
+    #[test]
+    fn removing_the_first_group_leaves_the_next_group_in_place() {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, BoxStyle::default());
+        let mut children: Vec<_> = (0..2 * GROUP)
+            .map(|_| tree.insert(Some(root), BoxStyle::default()))
+            .collect();
+        let second = tree.children(root)[GROUP..].as_ptr();
+        let before = tree.ordinal_writes;
+        for child in children.drain(..GROUP) {
+            tree.remove_one_local(child, &mut Vec::new());
+        }
+        assert!(tree.ordinal_writes - before <= GROUP * GROUP / 4);
+        assert_eq!(tree.children(root).as_ptr(), second);
+        // One more removal makes the retired prefix large enough to compact.
+        tree.remove(children.remove(0));
+        for _ in 0..=GROUP {
+            children.push(tree.insert(Some(root), BoxStyle::default()));
+        }
+        assert_eq!(tree.children(root), children);
+        assert!(children
+            .iter()
+            .enumerate()
+            .all(|(i, &child)| tree.child_index(child) == Some(i)));
+    }
+
+    #[test]
     fn deleting_first_child_renumbers_groups_and_the_rewritten_boundary() {
         for size in [8_192, 65_536] {
             let mut tree = SimpleTree::default();
@@ -379,8 +465,9 @@ mod tests {
             let before = tree.ordinal_writes;
             tree.remove_one_local(children[0], &mut Vec::new());
             let writes = tree.ordinal_writes - before;
+            let elapsed = start.elapsed();
             assert!(
-                writes <= 2 * GROUP + size / (GROUP / 2),
+                writes < GROUP,
                 "{writes} ordinal writes for {size} children"
             );
             assert_eq!(tree.children(root), &children[1..]);
@@ -388,10 +475,12 @@ mod tests {
                 .iter()
                 .enumerate()
                 .all(|(i, &child)| tree.child_index(child) == Some(i)));
-            println!(
-                "{size} children, {writes} ordinal writes in {:?}",
-                start.elapsed()
-            );
+            let before = tree.ordinal_writes;
+            tree.remove_one_local(children[2], &mut Vec::new());
+            assert!(tree.ordinal_writes - before <= 2 * GROUP + size / (GROUP / 2));
+            assert_eq!(tree.children(root)[0], children[1]);
+            assert_eq!(&tree.children(root)[1..], &children[3..]);
+            println!("{size} children, {writes} ordinal writes in {elapsed:?}");
         }
     }
 }

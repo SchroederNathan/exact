@@ -16,7 +16,13 @@ class Looper {
     }
 }
 
-object SystemClock { fun elapsedRealtime() = 0L }
+object SystemClock {
+    var delayMs = 0L
+    fun uptimeMillis() = System.nanoTime() / 1_000_000 + delayMs
+    fun elapsedRealtime() = 0L
+    var elapsedNs = 0L
+    fun elapsedRealtimeNanos() = elapsedNs
+}
 
 class HandlerThread(name: String) {
     val looper = Looper()
@@ -27,9 +33,11 @@ class HandlerThread(name: String) {
 class Handler(val looper: Looper) {
     companion object {
         val timers = mutableMapOf<Runnable, Long>()
+        var mainQueue: MutableList<Runnable>? = null
         var pending: MutableList<Runnable>? = null
     }
     fun post(task: Runnable): Boolean {
+        if (looper === Looper.getMainLooper()) mainQueue?.let { return it.add(task) }
         if (!looper.quit && looper !== Looper.getMainLooper()) pending?.let { return it.add(task) }
         if (!looper.quit) task.run()
         return !looper.quit

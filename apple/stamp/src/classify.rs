@@ -30,11 +30,13 @@ use std::path::Path;
 mod links;
 mod nodes;
 mod selection;
+mod standalone;
 pub use links::*;
 pub use nodes::*;
 pub use selection::classify_and_compile;
 pub use selection::classify_selection;
 pub(crate) use selection::compile_selection;
+pub use standalone::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeReason {
@@ -44,57 +46,6 @@ pub struct NativeReason {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-}
-
-pub const STANDALONE_BUILD: &str = "For a standalone build use `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned`. To sign a development build locally on macOS, use `exact build ios --sdk device --sign-identity ID --provisioning-profile FILE` with one profile per bundle.";
-
-pub fn standalone_sdk(sdk: Option<&str>, device_build: bool) -> Result<SdkTarget, String> {
-    let sdk = SdkTarget::parse(sdk.unwrap_or("simulator")).map_err(|e| e.message)?;
-    if (sdk == SdkTarget::Device) != device_build {
-        return Err(STANDALONE_BUILD.into());
-    }
-    Ok(sdk)
-}
-
-/// The standalone linker uses the manifest's identity.
-pub fn standalone_plan(
-    request: &exact_op::Request,
-) -> Result<(SdkTarget, exact_op::Outcome), String> {
-    let sdk = standalone_sdk(
-        request.string("sdk"),
-        request.flag("unsigned") || request.string("sign-identity").is_some(),
-    )?;
-    if [
-        "bundle-id",
-        "version",
-        "build-number",
-        "store-input",
-        "expect",
-        "notary-profile",
-    ]
-    .iter()
-    .any(|key| request.arg(key).is_some())
-        || request.flag("dmg")
-    {
-        return Err(format!(
-            "Standalone builds use the app.json identity. {STANDALONE_BUILD}"
-        ));
-    }
-    let release = request.flag("release");
-    let flavor = if release { "release" } else { "development" };
-    let mut result = serde_json::json!({
-        "target":"ios","release":release,"profile":"direct","flavor":flavor,"sdk":sdk.as_str(),
-        "build_mode":"local-xcode","stampable":false,"distributable":false,
-        "permits_native_code_ota":false,"privacy_manifest":null,"symbol_archive":null
-    });
-    if request.flag("plan") {
-        result["state"] = serde_json::json!("prepared");
-    }
-    let text = format!(
-        "Link a standalone {} {flavor} bundle locally with Xcode.",
-        sdk.as_str()
-    );
-    Ok((sdk, exact_op::Outcome::new(result, text)))
 }
 
 fn push(
@@ -314,7 +265,7 @@ fn classify_compiled(
             native_views,
             &mut reasons,
         );
-        if req.app_dir.join("delivery.json").is_file() {
+        if contract::delivery_file(&req.app_dir).is_file() {
             push(
                 &mut reasons,
                 "ota_store_requires_native_binary",
@@ -383,9 +334,15 @@ fn classify_compiled(
     );
     let signs = |grant: &str| grant == APPLE_SIGN_IN || local::signs_entitlements(grant);
     if local && strings(&manifest.json["grants"]).any(signs) {
-        for id in packages.values().filter(|id| local::slug(id).is_ok()) {
-            let schema = local::interface(req.app_dir, id)
-                .map_err(|e| StampError::new("stamp.compile-failed", e))?;
+        for id in packages.values() {
+            let schema = if local::provider_interface(id) == local::age_range::PACKAGE_ID {
+                local::age_range::schema()
+            } else if local::slug(id).is_ok() {
+                local::interface(req.app_dir, id)
+                    .map_err(|e| StampError::new("stamp.compile-failed", e))?
+            } else {
+                continue;
+            };
             for grant in schema.slices.iter().flat_map(|s| &s.grants) {
                 let GrantSpec::Capability { name } = grant else {
                     continue;
@@ -447,6 +404,12 @@ fn classify_compiled(
         entitlements.enable_passkeys(domain);
     }
     let mut needs_entitlements = false;
+    if !crate::plist::swift_code_dict(&manifest.json, "ios", "entitlements")
+        .map_err(|e| StampError::new("stamp.manifest-invalid", e))?
+        .is_empty()
+    {
+        needs_entitlements = true;
+    }
     if development && req.sdk == SdkTarget::Simulator {
         for (field, kind) in simulator_link_fields(&manifest) {
             needs_entitlements = true;
@@ -889,6 +852,7 @@ fn classify_native_key(
     let (kind, detail) = match key {
         "quiet_push_when_shown" if value == false => return,
         "frame_health" if !manifest.frame_health_core() => return,
+        "renderer" if value == "platform" => return,
         "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
         "color_scheme_dark" if value.get("icons").is_none() => return,
         "worlds" | "surfaces" if value.as_object().is_some_and(|m| m.is_empty()) => return,
@@ -960,10 +924,13 @@ fn scan_dir(
                 refuse("kotlin_app_code_unsupported", refusal);
                 continue;
             }
-            if matches!(s, "app.rs" | "app.c" | "app.swift") {
+            if matches!(
+                s,
+                "app.rs" | "app.c" | "app.cpp" | "app.zig" | "app.lsr" | "app.blood" | "app.swift"
+            ) {
                 refuse(
                     "rust_app_code_unsupported",
-                    format!("An app with {s} needs a standalone iOS build with the direct profile. Run `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` from source without a host pack, and add `--release` for a release."),
+                    format!("An app with {s} needs a standalone iOS build. Run `exact build ios --sdk simulator`, `exact build ios --sdk device --unsigned`, `--profile app-drop`, or `--profile app-store --release` from source without a host pack."),
                 );
                 continue;
             }
@@ -1058,18 +1025,12 @@ pub const TOUCH_ACTION_HINT: &str = r#"Use a literal `touch-action`. "auto" leav
 
 pub const WRAP_HINT: &str = "Write a literal `overflow-wrap=\"anywhere\"` or `\"break-word\"` on the outermost `text` of the paragraph. In a button, that is a `text` inside it.";
 
-pub fn style_binding(plan: &Plan, site: u32, name: &str) -> Option<BindingsId> {
-    let style = StyleId::from_name(name)?;
-    let ids = plan.node(NodesId(site)).bindings;
-    ids.iter().find(|&id| plan.binding(id).is_style(style))
-}
-
 fn uikit_carries(plan: &Plan, node: &NodesRow, binding: &BindingsRow) -> bool {
     if binding.is_style(StyleId::TouchAction) && binding.direct_text(plan) == Some("manipulation") {
         // A zoomable scroll uses this value to turn off double-tap zoom.
         return node_bindings(plan, node).any(|b| b.is_prop(exact_schema::PropId::MaxZoom));
     }
-    exact_core_plan::presentation::carries(plan, binding)
+    exact_core_plan::presentation::uikit_carries(plan, binding)
 }
 
 /// Keep the binding so a host refusal can replace the engine's generic computed-style error.
@@ -1189,6 +1150,7 @@ fn classify_plan(
         ("video_policy_unlinked", unlinked_video_policy(plan)),
         ("video_seek_unlinked", unlinked_video_seek(plan)),
         ("video_events_unlinked", unlinked_video_events(plan)),
+        ("video_cuts_unlinked", unlinked_video_cuts(plan)),
         ("video_start_unlinked", unlinked_video_start(plan)),
         ("video_poster_unlinked", unlinked_video_poster(plan)),
         ("video_part_unlinked", unlinked_video_part(plan)),
@@ -1200,7 +1162,9 @@ fn classify_plan(
             "split_reader_unlinked",
             unlinked_split_reader(plan).filter(|_| !template.split_presenter),
         ),
+        ("visible_visits_unlinked", unlinked_visible_visits(plan)),
         ("pane_choice_unlinked", unlinked_pane_choice(plan)),
+        ("inspector_width_unlinked", unlinked_inspector_width(plan)),
         ("sidebar_unlinked", unlinked_sidebar(plan)),
         ("decorations_unlinked", unlinked_field_decorations(plan)),
         ("atom_faces_unlinked", unlinked_atom_faces(plan)),
@@ -1209,7 +1173,10 @@ fn classify_plan(
         ("brightness_unlinked", unlinked_brightness(plan)),
         ("scene_capture_unlinked", unlinked_scene_capture(plan)),
         ("sounds_unlinked", unlinked_sounds(plan)),
-        ("reader_unlinked", unlinked_reader(plan)),
+        (
+            "reader_unlinked",
+            unlinked_reader(plan).or_else(|| unlinked_editor_find(plan)),
+        ),
     ] {
         if let Some((_, message)) = check {
             contract_reason(reasons, kind, message);
@@ -1346,6 +1313,7 @@ fn classify_plan(
     let column = template.parse_style_column()?;
     let mut links = exact_core_link::dynamic_window(column, template.has_image_reader())
         .with_clipboard_writer(template.clipboard_writer);
+    links.columns = Some(exact_core_link::apple_columns(false));
     links.native = Some(&const { NativeTables::DYNAMIC.with_vertical_text() });
     // Both templates use the UIKit player and the same style values.
     let relevant = |key: &str| core || key.starts_with("value.style.");

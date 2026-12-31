@@ -5,6 +5,7 @@ pub(super) mod clipboard;
 mod dialog;
 mod disclosure;
 mod double_click;
+mod drawn_pictures;
 mod exercise;
 mod file_drop;
 mod fonts;
@@ -824,7 +825,7 @@ fn list_selection_on_appkit() {
         )
         .replace(
             "virtualized=true",
-            r#"virtualized=true, bind=selected, contextPopover="actions""#,
+            r#"virtualized=true, bind=selected, press=archive, contextPopover="actions""#,
         )
         .replace(
             "for t in visible key=t.id",
@@ -1474,4 +1475,18 @@ fn focused_lists_paste_cards() {
             include_str!("ListPasteWindow.swift"),
         );
     }
+}
+
+#[test]
+#[ignore = "renders AppKit keyframes at three times on the session clock"]
+fn notes_cross_on_the_session_clock() {
+    exercise_list_fixture(
+        false,
+        "Take",
+        include_str!("take.contract"),
+        concat!(
+            include_str!("TakeWindow.swift"),
+            include_str!("DrawKeyframes.swift")
+        ),
+    );
 }

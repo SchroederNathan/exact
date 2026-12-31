@@ -146,7 +146,7 @@ internal class ExactNativeViewHost private constructor(
 
     fun hasVisibleNativeViewAt(xPx: Float, yPx: Float): Boolean {
         for (binding in bindings.values) {
-            if (binding.isHidden || binding.isInert || binding.isPointerNone) continue
+            if (binding.isHidden || binding.isCovered || binding.isInert || binding.isPointerNone) continue
             if (pointHitsNativeContainerBox(
                     xPx = xPx,
                     yPx = yPx,
@@ -494,7 +494,7 @@ internal class ExactNativeViewHost private constructor(
             return
         }
         // Step 1: Retire only bindings whose spec was removed, node disappeared, kind changed,
-        // or subtree moved out of this host. Offscreen/occluded/covered-route nodes stay alive.
+        // or subtree moved out of this host. Offscreen/covered-route nodes stay alive.
         var punchInvalidationNeeded = false
         val retireIt = bindings.entries.iterator()
         while (retireIt.hasNext()) {
@@ -516,6 +516,7 @@ internal class ExactNativeViewHost private constructor(
 
         val visibleIds = ArrayList<Int>(paintOrder.size)
         val visibleSet = HashSet<Int>(paintOrder.size)
+        var revealed = false
         occlusionCache.clear()
         occlusionCache.density = context.resources.displayMetrics.density
 
@@ -531,15 +532,12 @@ internal class ExactNativeViewHost private constructor(
             var projection = project(canvasView::gestureTransform) ?: continue
             val ownSurface = !projection.supportsSeparateSurface() && shared.resolveFactory(spec.tag).requiresSeparateSurface()
             if (ownSurface) projection = project(::surfaceTransform) ?: continue
-            if (scene.coveredByLaterSibling(
-                    id, projection.visLeft, projection.visTop, projection.visRight, projection.visBottom,
-                    canvasView::gestureTransform, viewHeightDp, rootOverride = rootOverride,
-                    hiddenReorderRowId = hiddenReorderRowId, strictOpaqueUnrounded = true,
-                    requirePointerOpaque = true, cache = occlusionCache,
-                )
-            ) {
-                continue
-            }
+            val covered = scene.coveredByLaterSibling(
+                id, projection.visLeft, projection.visTop, projection.visRight, projection.visBottom,
+                canvasView::gestureTransform, viewHeightDp, rootOverride = rootOverride,
+                hiddenReorderRowId = hiddenReorderRowId, strictOpaqueUnrounded = true,
+                requirePointerOpaque = true, cache = occlusionCache,
+            )
             val isAxOccluded = !projection.isAxHidden && scene.coveredByLaterSibling(
                 id, projection.visLeft, projection.visTop, projection.visRight, projection.visBottom,
                 canvasView::gestureTransform, viewHeightDp, rootOverride = rootOverride,
@@ -564,6 +562,7 @@ internal class ExactNativeViewHost private constructor(
                 if (wasHidden) {
                     binding.isHidden = false
                     punchInvalidationNeeded = true
+                    revealed = true
                 }
                 syncAccessibilityAndInert(
                     binding, node, projection.isInert, projection.isDisabled, effectiveAxHidden, force = wasHidden,
@@ -577,6 +576,12 @@ internal class ExactNativeViewHost private constructor(
                 }
             }
 
+            // An overlay lies in front of the canvas, so it would show over the box that covers it.
+            if (covered && binding.isOverlay) continue
+            if (binding.isCovered != covered) {
+                binding.isCovered = covered
+                punchInvalidationNeeded = true
+            }
             if (binding.instance != null) {
                 binding.mountedView?.let { mv ->
                     ensureRootAccessibilityDelegate(binding, mv)
@@ -639,7 +644,7 @@ internal class ExactNativeViewHost private constructor(
 
         if (NATIVE_SLOTS) for (binding in bindings.values.toList()) assignSlots(binding, failClosed)
         updateColours()
-        updateVisibleAncestors(visibleIds, rootOverride)
+        updateVisibleAncestors(visibleIds.filter { bindings[it]?.isCovered != true }, rootOverride)
         syncStackOrder(visibleIds, rootOverride)
         if (visibleIds.any(::showsThroughCanvas)) {
             ensureHardwareLayer()
@@ -647,6 +652,8 @@ internal class ExactNativeViewHost private constructor(
             releaseHardwareLayerIfHeld()
         }
         if (punchInvalidationNeeded) canvasView.invalidate()
+        // A scroll or the keyboard shows a view without a publication, which would publish its command target.
+        if (revealed && !failClosed) shared.onRetry?.invoke(captureCommandTargets())
         val stateChanged = lastSyncSpecsVersion != shared.specsVersion ||
             lastSyncRootOverride != rootOverride ||
             lastSyncLayoutSeq != layoutSeq

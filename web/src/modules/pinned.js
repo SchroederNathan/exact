@@ -8,8 +8,9 @@ export function pinned(url, integrity) {
     script.type = "module";
     /*split{*/script.async = false;
     /*}else{*//*}split*/script.integrity = integrity;
-    const asset = new URL(url, document.baseURI);
-    if (asset.origin !== location.origin || !/\/exact-pkg\/local\/[a-z0-9-]+\//*split{*/(?:[a-f0-9]{64}|[a-f0-9]{12}\/[a-z0-9-]+)/*}else{*/[a-f0-9]{64}/*}split*/\.mjs$/.test(asset.pathname))
+    // Beside this script, not the page.
+    const asset = new URL(url, import.meta.url);
+    if (!/\/exact-pkg\/local\/[a-z0-9-]+\//*split{*/(?:[a-f0-9]{64}|[a-f0-9]{12}\/[a-z0-9-]+)/*}else{*/[a-f0-9]{64}/*}split*/\.mjs$/.test(asset.pathname))
       return reject(new Error("invalid provider URL"));
     script.src = asset.href;
     script.onload = () => { script.remove(); resolve(import(script.src)); };

@@ -94,6 +94,29 @@ pub(super) fn mount_view_reader(
 }
 
 impl<const SELECT: u32> Sites<SELECT> {
+    /// A spinner in a button has the colour of the button's words. The host draws every spinner, and
+    /// has a colour of its own for any other.
+    #[cfg(all(exact_native, feature = "uniform"))]
+    pub(super) fn spinner_ink(
+        &self,
+        core: &exact_core::CoreSession,
+        sides: &mut exact_scene::Sides,
+        node: u32,
+        kind: Kind,
+        row: &TextNode,
+    ) {
+        let own = row.layout.filter(|_| kind == Kind::Progress);
+        let Some(own) = own.filter(|own| own.text.colour()) else {
+            return;
+        };
+        let around = core::iter::successors(own.parent, |&id| core.layout_output(id)?.parent);
+        let mut kinds = around.filter_map(|id| Some(self.site(core, id)?.0));
+        if kinds.any(|kind| matches!(kind, Kind::Button | Kind::Pressable)) {
+            let [light, dark] = own.text.ink(own.color, own.dark);
+            side(sides, exact_scene::TextColour::new(node, light, dark));
+        }
+    }
+
     #[cfg(all(exact_native, exact_list_selection))]
     pub(super) fn list_selection(&self, declaration: u32) -> Option<exact_plan::ActionsId> {
         let apple = self.uikit || cfg!(exact_host_appkit);
@@ -114,13 +137,53 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 
     #[cfg(all(exact_native, exact_list_selection))]
-    pub(crate) fn selection_row(&self, core: &exact_core::CoreSession, id: SlotId) -> bool {
+    pub(crate) fn row_list(&self, core: &exact_core::CoreSession, id: SlotId) -> Option<u32> {
         core.layout_output(id)
             .and_then(|row| row.parent)
             .filter(|&wrapper| core.declaration(wrapper) == Some(exact_core_plan::lists::VIEW))
             .and_then(|wrapper| core.layout_output(wrapper)?.parent)
             .and_then(|list| self.site(core, list).map(|(_, site)| site.declaration))
-            .is_some_and(|declaration| self.list_selection(declaration).is_some())
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn publish_href(
+        &self,
+        core: &exact_core::CoreSession,
+        id: SlotId,
+        sides: &mut exact_scene::Sides,
+        node: u32,
+        href: String,
+        springload: bool,
+    ) -> Result<(), String> {
+        let _ = (core, id);
+        let external = !href.starts_with('/') || href.starts_with("//");
+        if external && !exact_core_plan::valid_href_scheme(&href) {
+            return Err(format!(
+                "href `{href}` needs an absolute app path or URL; write a path starting / or include the URL scheme"
+            ));
+        }
+        let springload = !external && springload;
+        let link = exact_scene::Href::new(node, external.into(), springload.into());
+        // UIKit follows an href before delivering the press with its modifiers.
+        #[cfg(all(target_os = "ios", exact_list_selection, exact_list_primary))]
+        let primary = self
+            .row_list(core, id)
+            .is_some_and(|id| self.primary_list(id));
+        #[cfg(not(all(target_os = "ios", exact_list_selection, exact_list_primary)))]
+        let primary = false;
+        if !primary {
+            insert(sides, link, href);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(exact_native, exact_list_selection, exact_list_primary))]
+    pub(super) fn primary_list(&self, declaration: u32) -> bool {
+        self.plan
+            .node(exact_plan::NodesId(declaration))
+            .handlers
+            .iter()
+            .any(|h| self.plan.is_list_press(self.plan.handler(h)))
     }
 
     /// A pressed look owned by its own box follows the controls inside it.
@@ -190,7 +253,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 &self.plan,
                 Site::with_styles::<SELECT>(&self.plan, declared, None, self.clips, self.stacking),
                 None,
-                self.hidden_text,
+                self.hidden_text(),
             )
             .ok()
         };
@@ -222,10 +285,15 @@ pub(super) fn header_flags<const SELECT: u32>(
     site: exact_core_plan::Site,
     row: &TextNode,
 ) -> u32 {
-    if SELECT & exact_core_plan::PROPERTY_WORDS != 0
+    let android = cfg!(exact_android_canvas);
+    if (android || SELECT & exact_core_plan::PROPERTY_WORDS != 0)
         && row.layout.is_some_and(|layout| layout.sticky_top_edge())
-        && site.declaration != exact_core_plan::lists::VIEW
-        && exact_core_plan::Site::section_header(plan, exact_plan::NodesId(site.declaration))
+        && (android
+            || site.declaration != exact_core_plan::lists::VIEW
+                && exact_core_plan::Site::section_header(
+                    plan,
+                    exact_plan::NodesId(site.declaration),
+                ))
     {
         exact_scene::flag::STICKYTOPHEADER
     } else {
@@ -279,7 +347,10 @@ pub(super) fn editor_flags(kind: Kind, row: &TextNode) -> u32 {
         };
     }
     if kind != Kind::Field {
-        return 0;
+        // The Android canvas draws a select with `appearance="none"` without its fill and arrow.
+        let plain = cfg!(all(exact_android_canvas, exact_select_control)) && kind == Kind::Select;
+        return u32::from(plain && row.layout.is_some_and(|l| l.appearance & 11 == 10))
+            * exact_scene::flag::FIELDBARE;
     }
     let multiline = row
         .properties

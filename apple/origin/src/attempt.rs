@@ -1,10 +1,10 @@
 //! The UIKit owner pumps a nonjoining shared start and transfers its certified session.
-use super::{exact_apple_origin_start, OriginEngine};
+use super::{exact_apple_origin_start, Boot};
 use crate::presentation::Presentation;
 #[cfg(feature = "startup-probe")]
 use crate::probe::{Probe, ProbeWake};
 use exact_apple_session::{PlatformStyledMeasure, StyledMeasure};
-use exact_origin_start::{Progress, Retry, StartRefused, Started, Starting, Why};
+use exact_origin_start::{Progress, Retry, StartRefused, Starting, Why};
 use exact_partition_writer::Refused;
 use exact_store_api::Refusal;
 #[cfg(feature = "startup-probe")]
@@ -52,7 +52,7 @@ pub struct Attempt {
 }
 
 enum Phase {
-    Waiting(Starting<OriginEngine>),
+    Waiting(Starting<Boot>),
     Refused(CString, RetryAt),
     Transferred,
 }
@@ -152,7 +152,12 @@ pub unsafe extern "C" fn exact_origin_begin(
         Ok(envelope) => exact_apple_origin_start(
             envelope,
             path,
-            1,
+            // The Mac window starting a shared collection uses its session id as the wake token.
+            if cfg!(all(feature = "windows", not(feature = "startup-probe"))) {
+                attempt as u64
+            } else {
+                1
+            },
             Box::new(PlatformStyledMeasure(measure)),
             exact_apple_session::host_viewport(width, height, font),
             Duration::from_secs(2),
@@ -219,7 +224,7 @@ pub unsafe extern "C" fn exact_origin_pump(raw: *mut Attempt, ready: *mut *mut c
 }
 
 impl Attempt {
-    fn waiting(&self) -> Option<&Starting<OriginEngine>> {
+    fn waiting(&self) -> Option<&Starting<Boot>> {
         match &self.phase {
             Phase::Waiting(starting) => Some(starting),
             _ => None,
@@ -280,4 +285,7 @@ pub unsafe extern "C" fn exact_origin_post_released(raw: *mut c_void) {
     (*raw.cast::<Presentation>()).post_released();
 }
 
-pub(super) type Certified = Started<OriginEngine>;
+#[cfg(any(not(feature = "windows"), feature = "startup-probe"))]
+pub(super) type Certified = exact_origin_start::Started<Boot>;
+#[cfg(all(feature = "windows", not(feature = "startup-probe")))]
+pub(super) use crate::windows::Certified;

@@ -183,6 +183,32 @@ fn the_link_reads_the_assets_and_modules_but_the_compiled_sources() {
 }
 
 #[test]
+fn a_provider_for_another_platform_is_no_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let read = [
+        "modules/apple/Hatches.swift",
+        "modules/meter/apple/Meter.swift",
+        "modules/meter/ios/Resources/web/page.html",
+        "modules/web/ios/Page.swift",
+    ];
+    let other = [
+        "modules/meter/android/Meter.kt",
+        "modules/meter/linux/lib.rs",
+        "modules/meter/macos/Meter.swift",
+        "modules/meter/web/index.mjs",
+        "modules/meter/windows/lib.rs",
+    ];
+    for file in read.iter().chain(&other) {
+        fs::create_dir_all(app.join(file).parent().unwrap()).unwrap();
+        fs::write(app.join(file), "first").unwrap();
+    }
+    let mut inputs = Digests::new();
+    app_files(app, &mut inputs).unwrap();
+    assert_eq!(inputs, digests(&read.map(|file| (file, "first"))));
+}
+
+#[test]
 fn an_icon_in_a_skipped_folder_is_an_input() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path();

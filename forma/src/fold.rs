@@ -507,17 +507,12 @@ fn platform(args: &[Vec<Item>], text: &str, names: &mut dyn Names) -> Result<Fol
     let Some((fallback, parts)) = args.split_last().filter(|(_, p)| !p.is_empty()) else {
         return fail("forma-syntax", format!("`{text}`: {shape}"));
     };
-    // The platform names as written, which the kernel reads as text.
-    let inner = &text[text.find('(').map_or(0, |o| o + 1)..text.len().saturating_sub(1)];
-    let mut written = Vec::new();
-    let mut rest = inner;
-    while let Some((part, tail)) = crate::lex::split_top(rest, ',') {
-        written.push(part.trim());
-        rest = tail;
-    }
     let mut out = String::from("-exact-platform-color(");
     let mut seen = Vec::new();
-    for part in written.iter().take(parts.len()) {
+    for part in parts {
+        let [Item::Str(part)] = part.as_slice() else {
+            return fail("forma-syntax", format!("`{text}`: {shape}"));
+        };
         let (p, name) = part.split_once(char::is_whitespace).unwrap_or((part, ""));
         let name = name.trim();
         let ok = match p {
@@ -530,6 +525,9 @@ fn platform(args: &[Vec<Item>], text: &str, names: &mut dyn Names) -> Result<Fol
                 "forma-syntax",
                 format!("`{text}`: {shape}, each platform once; an iOS or macOS name is a documented UIColor/NSColor class colour (`systemTealColor`) or `named:<asset>`"),
             );
+        }
+        if let Some(why) = crate::apple_colours::refusal(p, name) {
+            return fail("forma-syntax", why);
         }
         seen.push(p);
         out.push_str(&format!("{p} {name}, "));
@@ -549,6 +547,26 @@ fn platform(args: &[Vec<Item>], text: &str, names: &mut dyn Names) -> Result<Fol
     out.push_str(&fallback.css());
     out.push(')');
     Ok(Folded::Host(Host::Platform(out, pair)))
+}
+
+/// Check Apple class colours in a literal style, including gradient stops.
+/// Leave malformed calls to the row parser.
+pub fn platform_colour_refusal(mut text: &str) -> Option<String> {
+    while let Some((_, rest)) = text.split_once("-exact-platform-color(") {
+        let (mut args, tail) = crate::lex::split_top(rest, ')')?;
+        text = tail;
+        while let Some((part, rest)) = crate::lex::split_top(args, ',') {
+            args = rest;
+            let (host, name) = part.trim().split_once(char::is_whitespace)?;
+            let name = name.trim();
+            if native_name_ok(name) {
+                if let Some(why) = crate::apple_colours::refusal(host, name) {
+                    return Some(why);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The kernel's rule for an iOS or macOS colour name (`roles::native_name_ok`):

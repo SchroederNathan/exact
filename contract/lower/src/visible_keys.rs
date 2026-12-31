@@ -3,7 +3,7 @@
 //! list's `for`.
 
 use super::{collection, err, LowerError, Lowerer};
-use contract_syntax::{Expr, IdCarrier, Node, ResourceDecl, Span};
+use contract_syntax::{Attr, Expr, IdCarrier, Node, ResourceDecl, Span};
 use contract_types::Ty;
 
 const FIELD: &str = "visibleKeys";
@@ -76,20 +76,40 @@ impl Lowerer<'_> {
     /// Compare the key of a virtualized list's `for` with what the resources that read it say.
     pub(crate) fn check_visible_keys(
         &self,
-        id: &Expr,
+        id: &Attr,
         children: &[Node],
         scope: &contract_types::Scope,
     ) -> Result<(), LowerError> {
-        let reads = |r: &&Reader| crate::routes::matches_id(id, &r.target) == Some(true);
-        let mut readers = self.visible_readers.iter().filter(reads).peekable();
-        if readers.peek().is_none() {
+        if self.visible_readers.is_empty() {
             return Ok(());
         }
         let Some(key) = self.row_key(children, scope) else {
             return Ok(());
         };
         let keyed = kind(&key);
-        match readers.find(|r| keyed != Some(r.kind)) {
+        let reads = |r: &&Reader| {
+            if let Some(found) = crate::routes::matches_id(&id.value, &r.target) {
+                return found;
+            }
+            // Expansion keeps the attribute span and substitutes each caller's id.
+            self.components.active_def.is_some()
+                && Node::walk(self.reveal_view).any(|node| {
+                    let Node::Element { attrs, .. } = node else {
+                        return false;
+                    };
+                    attrs.iter().any(|a| {
+                        a.name == "id"
+                            && a.span == id.span
+                            && crate::routes::matches_id(&a.value, &r.target) == Some(true)
+                    })
+                })
+        };
+        match self
+            .visible_readers
+            .iter()
+            .filter(|r| keyed != Some(r.kind))
+            .find(reads)
+        {
             Some(r) => {
                 let remedy = match keyed {
                     Some(keyed) => format!("Declare `visibleKeys: {keyed}[]`"),

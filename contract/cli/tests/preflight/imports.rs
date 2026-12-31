@@ -245,6 +245,25 @@ fn watch_pages_require_the_route_sources_grant_and_permission() {
     }
 }
 
+#[test]
+fn the_page_and_the_shell_of_a_route_require_what_they_call() {
+    let app = App::new();
+    app.manifest(&json!({"app": {"id": "example.hello", "name": "Hello"},
+        "host": {"ios": {}}, "packages": ["@exact/photos"]}));
+    let calls = "  resource library = queryLibrary(first=10, after=\"\") as shape PhotoLibrary\n  view:\n    column:\n      text (failed(library) ? \"No photos\" : \"Photos\")\n";
+    let plain = "  view:\n    column:\n      text \"Plain\"\n";
+    let source = |page: &str, shell: &str| {
+        format!("use queryLibrary, PhotoLibrary from \"@exact/photos\"\n\nroutes nav shell=Shell:\n  home \"/\" Home\n  photos \"/photos\" Photos\n\ncomponent App:\n  view:\n    column:\n      outlet\n\ncomponent Home:\n{plain}\ncomponent Photos:\n{page}\ncomponent Shell:\n{shell}      outlet\n")
+    };
+    for (page, shell) in [(calls, plain), (plain, calls)] {
+        app.write("app.contract", &source(page, shell));
+        let errors = app.run(PREFLIGHT, 1);
+        for name in ["photos.library", "NSPhotoLibraryUsageDescription"] {
+            assert!(errors.iter().any(|r| r["name"] == name), "{errors:?}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_reached_imported_component_can_place_a_workspace_view() {

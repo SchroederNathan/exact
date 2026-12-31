@@ -1,10 +1,16 @@
 use super::*;
+#[cfg(exact_functions)]
+use crate::FunctionForm;
 
 impl PlanBuilder {
     /// A compiled-once Contract `fn`, run by `Opcode::CallFn` with its arguments as locals.
     #[cfg(exact_functions)]
-    pub fn function(&mut self, arity: u16, body: Code) -> FunctionsId {
-        self.plan.functions.push(FunctionsRow { arity, body });
+    pub fn function(&mut self, form: FunctionForm, arity: u16, body: Code) -> FunctionsId {
+        self.plan.functions.push(FunctionsRow {
+            form: form as u8,
+            arity,
+            body,
+        });
         FunctionsId(self.plan.functions.len() as u32 - 1)
     }
 

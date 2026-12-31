@@ -1389,3 +1389,75 @@ fn seeded_a_cancel_without_its_sample_reaches_the_game_at_the_old_points() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "jvm/activity.rs"]
 mod activity;
+
+#[cfg(all(target_os = "android", feature = "gles-fallback"))]
+#[test]
+fn gles_surface_forgets_a_failed_resize_and_releases_the_next_window() {
+    use exact_game_android::{GlesSurface, Owner, Pump, SURFACE};
+    use exact_gpu_gles::GlesDevice;
+    use exact_gpu_vulkan::AndroidWindow;
+    use std::ffi::c_void;
+    use std::ptr::{null_mut, NonNull};
+
+    #[link(name = "mediandk")]
+    unsafe extern "C" {
+        fn AImageReader_new(
+            w: i32,
+            h: i32,
+            format: i32,
+            count: i32,
+            reader: *mut *mut c_void,
+        ) -> i32;
+        fn AImageReader_getWindow(reader: *mut c_void, window: *mut *mut c_void) -> i32;
+        fn AImageReader_delete(reader: *mut c_void);
+    }
+    fn retain(owner: &Owner) -> AndroidWindow {
+        let owned = std::mem::ManuallyDrop::new(owner.clone());
+        // SAFETY: the clone transfers its reference to the executor.
+        unsafe { AndroidWindow::from_owned_raw(owned.ptr().cast()) }
+    }
+    let (mut reader, mut raw) = (null_mut(), null_mut());
+    // SAFETY: the reader owns the borrowed window. The lease takes its own reference.
+    let owner = unsafe {
+        assert_eq!(AImageReader_new(16, 16, 1, 2, &mut reader), 0);
+        assert_eq!(AImageReader_getWindow(reader, &mut raw), 0);
+        Owner::clone_from_ptr(NonNull::new(raw).unwrap().cast())
+    };
+    let (main, mut frame) = ShellCrossing::new().split();
+    let bars = Insets([0; 4]);
+    main.open_window(
+        owner,
+        RawViewFacts {
+            width_px: 16,
+            height_px: 16,
+            density: 1.0,
+            status: bars,
+            navigation: bars,
+            caption: bars,
+            cutout: bars,
+        },
+        0,
+        0,
+    )
+    .unwrap();
+    let mut pump = Pump::new(30);
+    let (window, ..) = pump.opening(&mut frame.drain()).unwrap().unwrap();
+    let mut device = GlesDevice::open().unwrap();
+    let mut surface = GlesSurface::new(retain);
+    let pixels = [16, 16];
+    surface.attach(&mut device, &window, pixels).unwrap();
+    surface.resize(&mut device, [32, 16]).unwrap();
+    assert!(surface.fits(&mut device, [32, 16]));
+    // Take the window away before the reconnect and refuse the stale attachment.
+    device.detach_android_surface(SURFACE).unwrap();
+    assert!(surface.resize(&mut device, pixels).is_err());
+    assert!(!surface.fits(&mut device, pixels));
+    assert_eq!(surface.detach(&mut device).unwrap(), Closure::Released);
+    surface.attach(&mut device, &window, pixels).unwrap();
+    surface.close_lost(&mut device);
+    assert!(!surface.fits(&mut device, pixels));
+    surface.attach(&mut device, &window, pixels).unwrap();
+    assert_eq!(surface.detach(&mut device).unwrap(), Closure::Released);
+    // SAFETY: EGL has detached and no buffer is outstanding.
+    unsafe { AImageReader_delete(reader) };
+}

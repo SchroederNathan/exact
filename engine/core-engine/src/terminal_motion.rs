@@ -199,6 +199,12 @@ pub(super) fn pose<const DATA: bool, const SELECT: u32>(
     if !view.moves {
         return None;
     }
+    #[cfg(feature = "painted-motion")]
+    if let Some(poses) = view.measured.as_ref().and_then(|m| m.target_poses.as_ref()) {
+        if let Some(pose) = poses.get(&(node.node, node.generation)) {
+            return Some(*pose);
+        }
+    }
     let (_, site) = view.sites.site(session.core(), row.id)?;
     let size = [node.width, node.height];
     let reader = session.style_reader();

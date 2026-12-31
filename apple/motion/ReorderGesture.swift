@@ -65,7 +65,17 @@ private func reorderViewport(
 
 @MainActor
 class ReorderGrip: UIGestureRecognizer {
-  fileprivate var activeTouch: UITouch?
+  fileprivate var hold: Timer?
+  fileprivate var activeTouch: UITouch? {
+    didSet {
+      if activeTouch == nil { cancelHold() }
+    }
+  }
+
+  fileprivate func cancelHold() {
+    hold?.invalidate()
+    hold = nil
+  }
 
   func interruptReorder() {
     activeTouch = nil
@@ -353,6 +363,7 @@ final class ExactReorderRecognizer: UIGestureRecognizer {
 @MainActor
 final class ReorderTouches: ReorderGrip, UIGestureRecognizerDelegate {
   private let list: UInt32
+  private var start = CGPoint.zero
   fileprivate var handleNode: UInt32 = 0
   private unowned let hostSession: GestureSessionHost
 
@@ -369,7 +380,38 @@ final class ReorderTouches: ReorderGrip, UIGestureRecognizerDelegate {
     return id.flatMap { hostSession.reorder.grips[$0]?.list == list ? $0 : nil }
   }
 
-  private func feed(_ touches: Set<UITouch>, phase: UInt32) {
+  private func allowsScroll(_ touch: UITouch, in host: SessionView) -> Bool {
+    let point = touch.location(in: nil)
+    let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
+    let axis: UInt32 = abs(delta.x) > abs(delta.y) ? 1 : 2
+    var hit = touch.view
+    while let view = hit {
+      let id = UInt32(clamping: view.tag)
+      if host.views[id] === view, let row: ExactSceneTransform = host.snapshot?.row(id, .transform),
+        row.touch_action.blocksScroll(delta)
+      {
+        return false
+      }
+      if let scroll = view as? UIScrollView, gestureScrollAxes(scroll) & axis != 0 { break }
+      hit = view.superview
+    }
+    return true
+  }
+
+  private func waitForHold(_ pointer: UInt32) {
+    let timer = Timer(timeInterval: 0.5, repeats: false) { [weak self, weak hostSession] _ in
+      MainActor.assumeIsolated {
+        guard let self, let hostSession, self.state == .possible, let touch = self.activeTouch,
+          hostSession.reorder.contact.pointer(for: self, begin: false) == pointer
+        else { return }
+        self.feed([touch], phase: 1, held: true)
+      }
+    }
+    hold = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  private func feed(_ touches: Set<UITouch>, phase: UInt32, held: Bool = false) {
     guard hostSession.raw != nil, let sv = hostSession.sessionView else { return }
     guard let touch = phase == 0 ? (activeTouch == nil ? touches.first : nil) : activeTouch,
       touches.contains(touch)
@@ -380,9 +422,23 @@ final class ReorderTouches: ReorderGrip, UIGestureRecognizerDelegate {
       state = .failed
       return
     }
-    (handleNode, activeTouch) = (grip, touch)
+    if phase == 0 {
+      (handleNode, activeTouch) = (grip, touch)
+      start = touch.location(in: nil)
+    }
+    let now = held ? CACurrentMediaTime() : touch.timestamp
+    let input: UInt32
+    if held {
+      input = 7
+    } else if phase == 1 && state == .possible && touch.type != .indirectPointer
+      && allowsScroll(touch, in: sv)
+    {
+      input = 6
+    } else {
+      input = phase
+    }
     let bits = hostSession.feedReorder(
-      UInt64(handleNode), phase, touch.location(in: sv.reorderView(view?.layer)), touch.timestamp,
+      UInt64(handleNode), input, touch.location(in: sv.reorderView(view?.layer)), now,
       pointer: pointerId)
     if phase >= 2 {
       activeTouch = nil
@@ -390,6 +446,7 @@ final class ReorderTouches: ReorderGrip, UIGestureRecognizerDelegate {
     }
     let (active, dragging) = ((bits & 2) != 0, (bits & 4) != 0)
     if dragging {
+      if state == .possible { cancelHold() }
       state =
         state == .possible ? .began : (state == .began || state == .changed ? .changed : state)
     } else if phase >= 2 {
@@ -397,8 +454,10 @@ final class ReorderTouches: ReorderGrip, UIGestureRecognizerDelegate {
     } else if !active {
       hostSession.reorder.contact.release(self)
       interruptReorder()
+    } else if phase == 0 && touch.type != .indirectPointer {
+      waitForHold(pointerId)
     }
-    hostSession.finishReorder(touch.timestamp, active: active)
+    hostSession.finishReorder(now, active: active)
   }
 
   override func touchesBegan(_ t: Set<UITouch>, with e: UIEvent) { feed(t, phase: 0) }

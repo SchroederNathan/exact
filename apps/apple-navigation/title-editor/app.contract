@@ -7,6 +7,9 @@ component App:
   state saving = ""
   state pending = ""
   state writes = 0
+  state command = ""
+  action choose(value: string):
+    command = value
   action rename(id: string, value: string):
     saving = id
     pending = value
@@ -26,14 +29,20 @@ component App:
           column navigationKey=`${e.id}` position="absolute" inset=0:
             header:
               h2 "Decks"
+              button "Export" toolbarPlacement="title-menu" press=choose("All decks")
+            text command
             link href="/deck/a":
               text "First deck"
             link href="/deck/b":
               text "Second deck"
         if e.name == "deck":
           column navigationKey=`${e.id}` position="absolute" inset=0:
-            header:
-              input type="text" toolbarPlacement="title" value=(e.params.id == "a" ? alpine : coastal) change=rename(e.params.id) aria-label="Deck name" disabled=(saving != "")
+            header toolbarPlacement="editor":
+              input type="text" toolbarPlacement="title" value=(e.params.id == "a" ? alpine : coastal) change=rename(e.params.id) aria-label="Deck name" readonly=(saving != "")
+              button "Details" toolbarPlacement="center" press=choose("Details")
+              button "Duplicate" toolbarPlacement="title-menu" press=choose("Copy " + e.params.id)
+              button "Export" toolbarPlacement="title-menu" press=choose("Export " + e.params.id)
+            text command
             text `Writes ${writes}`
             if saving != "":
               button "Finish save" press=finish

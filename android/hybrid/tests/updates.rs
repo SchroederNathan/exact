@@ -128,8 +128,8 @@ fn staged_for(bootstrap: &str, set: &str) -> (String, String) {
     std::fs::write(app.path().join("delivery.json"), bootstrap).unwrap();
     let build = r#"set -eu
 app_dir=$1; stage=$1; nv_stage=$1; installed=0; use_core=1
-allow_cleartext=0; has_open_url=0; has_live_updates=0; drawn=; back_to_first_tab=0; has_fonts=0; has_tier2=0
-printf 'keyboard=1\nmin_sdk=29\nstaged_native_views=2\ntext_root=0\nviewport_scheme=1\nshared_streams=1\nlossless_changes=1\nbound_shapes=1\nbound_dashes=1\nbound_outlines=1\nvector_loops=1\n' > "$stage/providers.meta"
+allow_cleartext=0; has_app_code=0; has_open_url=0; has_live_updates=0; drawn=; back_to_first_tab=0; has_fonts=0; has_tier2=0
+printf 'keyboard=1\nmin_sdk=29\nstaged_native_views=2\ntext_root=0\nviewport_scheme=1\nshared_streams=1\nlossless_changes=1\nhas_data_actor=0\nbound_shapes=1\nbound_dashes=1\nbound_outlines=1\nvector_loops=1\n' > "$stage/providers.meta"
 host_tool() { if [ "$1" = exact-core-link ]; then echo "1 1 1 1 1 0 14,16 0"; else sort "$5"; fi; }
 "#;
     let asked = r#". "$2"
@@ -152,15 +152,16 @@ delivery_assets
 #[cfg(unix)]
 #[test]
 fn the_build_hands_over_every_host_feature_it_links() {
-    let plain = "back-to-first-tab=off\nbound_dashes=1\nbound_shapes=1\ncleartext=0\nclipboard-writer=1\ndrawn=\nfonts=0\nfonts=0\nimages=1\n\
+    let plain = "app-code=0\nback-to-first-tab=off\nbound_dashes=1\nbound_shapes=1\ncleartext=0\nclipboard-writer=1\ndrawn=\nfonts=0\nfonts=0\nimages=1\n\
                  keyboard=1\nlive-updates=0\nmaterial-sp=14,16\nnatural-orientation=off\nopen-url=0\ntier2-text=0\ntier2-text=0\nvector_loops=1\n";
     assert_eq!(staged(""), (plain.into(), String::new()));
     let (facts, _) = staged(
-        "has_fonts=1; has_tier2=1; back_to_first_tab=1; drawn=\"the app's surfaces\"; \
+        "has_app_code=1; has_fonts=1; has_tier2=1; back_to_first_tab=1; drawn=\"the app's surfaces\"; \
          mkdir \"$stage/src\"; touch \"$stage/src/natural-orientation\"",
     );
     for fact in [
         "drawn=the app's surfaces",
+        "app-code=1",
         "fonts=1",
         "tier2-text=1",
         "back-to-first-tab=on",

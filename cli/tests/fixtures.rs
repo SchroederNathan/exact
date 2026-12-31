@@ -290,6 +290,7 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
             ("modules/probe/module.contract", b"module:\n  requires notifications.push\n  view probe-view:\n    prop title: string = \"APNs\"\n"),
             ("modules/probe/macos/Probe.swift", b""),
         ]),
+        run("exact swift macos --out host", &[("app.contract", b"component App:\n  view:\n    text \"Hi\"\n")]),
     ]);
     // These verbs start a session, which is a process of the built binary.
     if name == "check.finding" {

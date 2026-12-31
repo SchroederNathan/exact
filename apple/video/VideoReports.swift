@@ -60,7 +60,7 @@ private final class PlayerObservers {
 
   /// Changing `loop` replaces the queued items on the same player. Keep the reports for that source.
   func watch(_ player: AVPlayer?, _ source: String, _ looper: AVPlayerLooper?) {
-    if !self.source.utf8.elementsEqual(source.utf8) {
+    if self.player !== player || !self.source.utf8.elementsEqual(source.utf8) {
       (running, ended, failed, length, time, speed) = (false, false, false, 0, 0, nil)
     }
     (self.player, self.source, self.looper) = (player, source, looper)
@@ -165,9 +165,20 @@ private final class PlayerObservers {
 
   fileprivate func reachedEnd(goesOn: Bool = false) {
     guard looper == nil, !ended else { return }
-    if !goesOn { (running, ended) = (false, true) }
+    if !goesOn {
+      finishCuts(player)
+      (running, ended) = (false, true)
+    }
     // The decoder stops just short of the exclusive end. Report the boundary before a seek.
     reportTime(atEnd: true)
+    send(.ended)
+  }
+
+  func cutEnded(_ seconds: Double) {
+    if MediaPlayback.videoTicks && time != seconds {
+      time = seconds
+      send(.timeupdate, time)
+    }
     send(.ended)
   }
 
@@ -176,10 +187,11 @@ private final class PlayerObservers {
     if looper?.status == .failed || item?.status == .failed { return fail() }
     guard let item, item.status == .readyToPlay else { return }
     statusChanged()
-    let seconds = item.duration.seconds
+    let seconds = cutDuration(player, item.duration.seconds)
     guard seconds.isFinite, seconds > 0, seconds != length else { return }
     length = seconds
     send(.durationchange, seconds)
+    cutReady(player)
   }
 
   private func speedChanged() {
@@ -192,7 +204,7 @@ private final class PlayerObservers {
     send(.ratechange, Double(rate.description) ?? Double(rate))
   }
 
-  private func fail() {
+  func fail() {
     guard !failed else { return }
     failed = true
     send(.mediaerror)
@@ -209,7 +221,7 @@ private final class PlayerObservers {
     guard !isMoving, let item = player?.currentItem else { return nil }
     let seconds =
       atEnd && item.duration.isNumeric ? item.duration.seconds : item.currentTime().seconds
-    return seconds.isFinite ? max(0, partTime(view, seconds)) : nil
+    return seconds.isFinite ? max(0, partTime(view, cutTime(player, seconds))) : nil
   }
 
   /// After Play, a wait for data or a move, on arrival.
@@ -263,3 +275,8 @@ func watchVideo(
 @MainActor func videoMoves(_ view: SceneVideoView, arrived: Bool, seeked: Bool) {
   VideoReports.of(view)?.moves(arrived: arrived, seeked: seeked)
 }
+
+@MainActor private func cutTime<T>(_: T, _ time: Double) -> Double { time }
+@MainActor private func cutDuration<T>(_: T, _ time: Double) -> Double { time }
+@MainActor private func cutReady<T>(_: T) {}
+@MainActor private func finishCuts<T>(_: T) {}

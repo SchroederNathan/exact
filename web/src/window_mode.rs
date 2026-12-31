@@ -100,6 +100,15 @@ fn literal_tuple(plan: &Plan, axis: &str, value: &str) -> Option<u32> {
         .flatten()
 }
 
+/// The element that carries the window's mode.
+fn root(census: &Census) -> &'static str {
+    crate::control_emission::choose(
+        census.fragment.is_some(),
+        crate::embed_build::FRAGMENT_HOST,
+        "r",
+    )
+}
+
 pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -> String {
     if !enabled(plan) {
         return String::new();
@@ -108,6 +117,7 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
     let floating = pins && floating_pins(plan);
     let final_write = final_write(plan);
     let fragment = census.fragment.is_some();
+    let root = root(census);
     let mut js = String::new();
     if validate || floating || fragment {
         let words = crate::resource::comma(
@@ -118,13 +128,12 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
     if fragment {
         let initial = quote(initial);
         js.push_str(&format!(
-            "if(!modeWords.includes(r.dataset.exactMode))r.dataset.exactMode={initial};"
+            "if(!modeWords.includes({root}.dataset.exactMode)){root}.dataset.exactMode={initial};"
         ));
     }
-    js.push_str(pick(
-        !final_write,
-        "let modeTuple=r.dataset.exactMode,modeTurn;",
-    ));
+    if !final_write {
+        js.push_str(&format!("let modeTuple={root}.dataset.exactMode,modeTurn;"));
+    }
     if validate {
         let message = "console.warn('setMode requires a declared axis and value:',axis,value);";
         let warn = pick(census.development, message);
@@ -136,7 +145,7 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
         js.push_str(&format!("function setMode(mode,axis,value){{if(typeof axis==='string'&&typeof value==='string'){{const word=axis+'='+value;{check}}}{warn}}}"));
     }
     if final_write {
-        return js + "function writeMode(word){if(r.dataset.exactMode!==word)r.setAttribute('data-exact-mode',word);}";
+        return js + &format!("function writeMode(word){{if({root}.dataset.exactMode!==word){root}.setAttribute('data-exact-mode',word);}}");
     }
     js.push_str("const overlayMode=(tuple,words)=>tuple.split(' ').map((word,i)=>words[i]??word).join(' ');");
     if pins {
@@ -167,7 +176,7 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
     let keep = "if(p.present&&mode.present)p.present=mode.present;";
     let latest = pick(census.development, keep);
     let present = pick(census.development, "mode.present?.(committed);");
-    js + &format!("function writeMode(word,dirty){{const changed=modeTuple!==word;modeTuple=word;if(changed&&r.dataset.exactMode!==word)r.setAttribute('data-exact-mode',word);{pin_writes}}}
+    js + &format!("function writeMode(word,dirty){{const changed=modeTuple!==word;modeTuple=word;if(changed&&{root}.dataset.exactMode!==word){root}.setAttribute('data-exact-mode',word);{pin_writes}}}
 function publishMode(mode){{if(mode.word)mode.undo=modeTuple;writeMode(mode.word?overlayMode(modeTuple,mode.word):modeTuple,mode.dirty);}}
 function acceptMode(mode){{
   let committed=modeTuple;
@@ -182,7 +191,12 @@ function acceptMode(mode){{
 }}")
 }
 
-pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String, String> {
+pub(crate) fn turn(
+    plan: &Plan,
+    mut source: String,
+    pins: bool,
+    census: &Census,
+) -> Result<String, String> {
     source = crate::dial::turn(plan, source)?;
     let repair =
         "if(mode.dirty||mode.innerWrites&&mode.edits.length){prepared=view();commitView();}";
@@ -196,7 +210,8 @@ pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String
     let refuse = format!("{repair}}}finally{{modeTurn=mode.parent;{prune}if(mode.undo!==undefined||mode.dirty)writeMode(mode.undo??modeTuple,mode.dirty);}}");
     let local = final_write(plan);
     let begin = "const mode={parent:modeTurn,saved:saved.slots};modeTurn=mode;";
-    let publish = "if(mode.word){undo=r.dataset.exactMode;writeMode(mode.word);}";
+    let root = root(census);
+    let publish = format!("if(mode.word){{undo={root}.dataset.exactMode;writeMode(mode.word);}}");
     let body = "body(mode);mode.edits=edits;";
     let (publish_mode, accept_mode) = if plan.facts.route_blur.get() {
         (
@@ -209,7 +224,7 @@ pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String
     for (anchor, compact, full) in [
         ("/*mode.begin*/", "const mode={};let undo;", begin),
         ("/*mode.body*/", "body(mode);", body),
-        ("/*mode.publish*/", publish, publish_mode),
+        ("/*mode.publish*/", &publish, publish_mode),
         ("/*mode.accept*/", "", accept_mode),
         ("/*mode.restore*/", "", "try{"),
         ("/*mode.refuse*/", "if(undo)writeMode(undo);", &refuse),

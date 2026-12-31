@@ -1,5 +1,34 @@
 use super::*;
 
+pub(super) fn paint_surface(
+    view: &View<'_>,
+    surface: Option<Surface>,
+    native: &mut impl Native,
+) -> Painted {
+    let palette = Palette {
+        dark: surface.is_some_and(|s| s.dark),
+        ..Palette::default()
+    };
+    paint_with::<false>(
+        view,
+        #[cfg(feature = "smooth-view-pictures")]
+        crate::frame::Sampling::Smooth,
+        #[cfg(not(feature = "smooth-view-pictures"))]
+        Default::default(),
+        &Navigation::read(view.snapshot, view.companion, palette),
+        palette,
+        None,
+        Vec::new(),
+        native,
+        None,
+        &|_| Effect::default(),
+        #[cfg(feature = "motion-ends")]
+        &[],
+        None,
+        surface,
+    )
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Facts<'a> {
     pub meta: Option<&'a TerminalNodeMeta>,
@@ -78,6 +107,26 @@ fn lift<const HARDWARE: bool>(
 }
 
 impl Painted {
+    pub(crate) fn menu_anchor(
+        &self,
+        companion: &TerminalCompanion,
+        menu: &exact_core_engine::terminal_menus::Binding,
+    ) -> Option<Rect> {
+        if let Some([x, y, w, h]) = menu.anchor {
+            return Some(Rect::new(x, y, w, h));
+        }
+        let panel = companion.panel(menu.root.node);
+        let named = companion.anchor(menu.root.node);
+        let named = named.and_then(|id| self.anchors.iter().find(|b| b.0 == id && !b.2.is_empty()));
+        if named.is_some() || panel.is_some_and(|p| p.anchored) {
+            return named.map(|b| b.1);
+        }
+        let button = self.controls.iter().find(|c| {
+            c.node == menu.opener.node && (panel.is_none() || !c.rect.intersect(c.clip).is_empty())
+        });
+        button.map(|c| c.rect)
+    }
+
     fn empty(frame: Frame) -> Self {
         Self {
             frame,
@@ -118,6 +167,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     native: &mut impl Native,
     mut batch: Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
+    #[cfg(feature = "motion-ends")] exits: &[crate::host::motion::exits::Leaving],
     previous: Option<&Painted>,
     presentation: Option<Surface>,
 ) -> Painted {
@@ -152,7 +202,12 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     }
     let spare = previous.and_then(|old| old.rows.as_ref());
     let controls = spare.map(|run| std::mem::take(&mut *run.spare.lock().unwrap()));
-    let menus = || view.menus.into_iter().flat_map(|m| m.layers());
+    let menus = || {
+        view.menus
+            .into_iter()
+            .flat_map(|m| m.layers())
+            .filter(|b| !cfg!(feature = "status-item") || !view.companion.system_menu(b.root.node))
+    };
     let named = menus().filter_map(|m| view.companion.anchor(m.root.node));
     let mut out = Painted::empty(frame);
     out.controls = controls.unwrap_or_default();
@@ -226,7 +281,18 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     lift::<HARDWARE>(&mut out.frame, &[], &mut batch, native);
     for &root in scene.roots() {
         node::<HARDWARE>(
-            view, &mut out, root, main_from, false, navigation, native, &mut batch, &index, sample,
+            view,
+            &mut out,
+            root,
+            main_from,
+            false,
+            navigation,
+            native,
+            &mut batch,
+            &index,
+            sample,
+            #[cfg(feature = "motion-ends")]
+            exits,
             previous,
         );
     }
@@ -273,6 +339,8 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                     &mut batch,
                     &index,
                     sample,
+                    #[cfg(feature = "motion-ends")]
+                    exits,
                     None,
                 );
             } else if native.separates_sidebar() {
@@ -297,6 +365,8 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                     &mut None,
                     &index,
                     sample,
+                    #[cfg(feature = "motion-ends")]
+                    exits,
                     None,
                 );
                 native.set_sidebar(false);
@@ -316,13 +386,9 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         let record = item.node;
         let (x, y) = if let Some(menu) = menu {
             let opener = menu.opener.node;
-            let button = || out.controls.iter().find(|c| c.node == opener);
-            let asked = menu.anchor.map(|[x, y, w, h]| Rect::new(x, y, w, h));
-            let named = view.companion.anchor(id);
-            let named = named.and_then(|named| out.anchors.iter().find(|b| b.0 == named));
-            let asked = asked.or(named.filter(|b| !b.2.is_empty()).map(|b| b.1));
-            let r = match asked.or_else(|| Some(button()?.rect)) {
+            let r = match out.menu_anchor(view.companion, menu) {
                 Some(anchor) => anchor,
+                None if view.companion.panel(id).is_some() => continue,
                 // A menu lifted above a folded pane keeps its projected anchor.
                 None if scene.parent(id).is_none() && scene.navigation_covered(opener) => {
                     let Some((x, y, w, h)) = scene.window_frame(opener) else {
@@ -377,8 +443,19 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                         ..whole
                     };
                     node::<HARDWARE>(
-                        view, &mut out, id, from, true, navigation, native, &mut batch, &index,
-                        sample, None,
+                        view,
+                        &mut out,
+                        id,
+                        from,
+                        true,
+                        navigation,
+                        native,
+                        &mut batch,
+                        &index,
+                        sample,
+                        #[cfg(feature = "motion-ends")]
+                        exits,
+                        None,
                     );
                 }
                 continue;
@@ -393,6 +470,19 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                 )
             }
         };
+        #[cfg(feature = "dialogs")]
+        if view.companion.panel(id).is_some_and(|p| p.default_surface) && !scene.display_none(id) {
+            finish::<HARDWARE>(&mut out.frame, &mut batch, native);
+            let rect = Rect::snap(x, y, record.width, record.height);
+            #[cfg(any(feature = "native-fields", feature = "desktop-video"))]
+            out.cover_native(rect);
+            card::surface(
+                &mut out.frame,
+                native.grid(),
+                rect,
+                palette.at(scene, view.companion, Some(id)),
+            );
+        }
         lift::<HARDWARE>(&mut out.frame, &[(id, (x, y))], &mut batch, native);
         let from = Inherited {
             palette: palette.at(scene, view.companion, scene.parent(id)),
@@ -400,7 +490,19 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             ..whole
         };
         node::<HARDWARE>(
-            view, &mut out, id, from, true, navigation, native, &mut batch, &index, sample, None,
+            view,
+            &mut out,
+            id,
+            from,
+            true,
+            navigation,
+            native,
+            &mut batch,
+            &index,
+            sample,
+            #[cfg(feature = "motion-ends")]
+            exits,
+            None,
         );
     }
     if native.records() {
@@ -419,4 +521,79 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         out.frame.materialize();
     }
     out
+}
+
+#[cfg(feature = "motion-ends")]
+pub(super) fn draw_exit<const HARDWARE: bool>(
+    view: &View<'_>,
+    out: &mut Painted,
+    l: &crate::host::motion::exits::Leaving,
+    below: Inherited,
+    native: &mut impl Native,
+    batch: &mut Option<&mut Vec<Quad>>,
+) {
+    let picture = &l.picture;
+    let old = View {
+        snapshot: &picture.scene,
+        companion: &picture.companion,
+        pictures: &picture.pictures,
+        #[cfg(feature = "artwork")]
+        artwork: view.artwork.map(|(art, _)| (art, &picture.drawings)),
+        focus: None,
+        caret: None,
+        menus: None,
+        ..*view
+    };
+    let mut sample = |node| {
+        let effect = if node == l.id {
+            l.effect
+        } else {
+            picture.effects.get(&node).copied().unwrap_or_default()
+        };
+        (effect, old.snapshot.row::<Paint>(node).map(|r| &r.0))
+    };
+    // Paint over the live frame and its native windows, but keep every target local.
+    let mut swap_output = |scratch: &mut Painted| {
+        std::mem::swap(&mut out.frame, &mut scratch.frame);
+        #[cfg(feature = "native-fields")]
+        std::mem::swap(&mut out.covers, &mut scratch.covers);
+        #[cfg(feature = "pages")]
+        std::mem::swap(&mut out.pages, &mut scratch.pages);
+        #[cfg(feature = "desktop-video")]
+        std::mem::swap(&mut out.video, &mut scratch.video);
+    };
+    let mut scratch = Painted::empty(Frame::new(0, 0, 0));
+    swap_output(&mut scratch);
+    #[cfg(feature = "drawn-elsewhere")]
+    native.leaves(Some(l));
+    node::<HARDWARE>(
+        &old,
+        &mut scratch,
+        l.id,
+        below,
+        false,
+        &picture.navigation,
+        native,
+        batch,
+        &Default::default(),
+        &mut sample,
+        &[],
+        None,
+    );
+    #[cfg(feature = "drawn-elsewhere")]
+    native.leaves(None);
+    swap_output(&mut scratch);
+}
+
+/// The picture that a node shows. A video shows its poster, and `image_source` names the movie.
+pub(crate) fn still<'a>(
+    _page: &'a TerminalCompanion,
+    _id: &u32,
+    meta: &'a TerminalNodeMeta,
+) -> Option<&'a str> {
+    #[cfg(feature = "video-feed")]
+    if let Some(video) = _page.videos.get(_id) {
+        return video.poster.as_deref();
+    }
+    meta.image_source.as_deref()
 }

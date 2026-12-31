@@ -64,7 +64,7 @@ Extend the route `pages=` clause on a single-parameter route (`:param`) to admit
   - Each output path belongs to one route. A collision with a literal route, a literal redirect, or another enumerated page is refused with `route-pages-collision`.
   - All static `pages=` lists share a budget of 32,768 entries per app. Each entry adds one document regardless of how the author groups the routes. One route can use the full budget, which fits `range(32768).map(...)` within the evaluator's 65,536 list steps. Literal routes do not count. The compiler reports `route-pages-limit` on the first list that takes the total over the limit. From there it checks each list that fits on its own for invalid segments, type errors and duplicates.
 
-Open route patterns in the same app must remain disjoint under their declared parameter types, including when an enumerated route emits zero pages. A conflict identifies the later open route.
+Each listed URL must open the route that lists it. If an earlier capture takes even one listed URL, report the URL and both route names. Open routes follow the same ownership rules (LLP 1172.011 §1) whether or not the table includes enumerated pages.
 
 ### D2. Zero-break Plan representation, true closed-domain matching, and `--previous` URL continuity (`P9`, `P10`, `P11`, `P15`)
 

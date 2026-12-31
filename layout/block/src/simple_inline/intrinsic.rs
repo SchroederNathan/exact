@@ -111,7 +111,7 @@ pub(super) fn try_answer_cold_block_intrinsic(
             || cs.size[0].is_intrinsic_keyword()
                 && (cinfo.children.is_empty() || !cs.fits_content())
             || cs.leaf_sizing.is_replaced() && !cs.has_given_sizes()
-            || cinfo.has_text
+            || cold.declines_text(&cinfo)
             || cinfo.deps.nan_lengths != 0
         {
             return None;
@@ -120,7 +120,7 @@ pub(super) fn try_answer_cold_block_intrinsic(
         let margins = m.left + m.right;
         let enough = enough - metrics.edges[0] - margins;
         let cm = Metrics::new(cs, &child_max_sp, calc).ok()?;
-        let contribution = if cinfo.children.is_empty() {
+        let contribution = if cinfo.children.is_empty() && !cinfo.has_text {
             if cinfo.has_leaf {
                 if !allow_leaf
                     || cs.uses_ratio()
@@ -195,7 +195,7 @@ pub(super) fn try_answer_cold_block_intrinsic(
                 ..child_ask_sp.intrinsic_input(cinfo.epoch, inp.height_known.inside(s, calc))
             };
             let mut find = |cold: &mut ColdContext<'_>| match cs.display {
-                Display::Block => try_answer_cold_block_intrinsic(
+                Display::Block if !cinfo.has_text => try_answer_cold_block_intrinsic(
                     ch,
                     &child_inp,
                     enough,
@@ -204,14 +204,15 @@ pub(super) fn try_answer_cold_block_intrinsic(
                     budget,
                     depth + 1,
                 ),
-                Display::Flex | Display::Grid | Display::GridLanes => cold.try_widths(
-                    cs.display,
-                    child_inp,
-                    enough,
-                    &ctx.cold_child(ch),
-                    depth,
-                    budget,
-                ),
+                Display::Block | Display::Flex | Display::Grid | Display::GridLanes => cold
+                    .try_widths(
+                        cs.display,
+                        child_inp,
+                        enough,
+                        &ctx.cold_child(ch),
+                        depth,
+                        budget,
+                    ),
                 _ => None,
             };
             let v = if child_inp.percent_basis == [None; 2] && cold.edits() {

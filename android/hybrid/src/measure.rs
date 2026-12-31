@@ -200,7 +200,11 @@ impl<M: AndroidMeasure> CachedMeasure<M> {
                 && r.runs.iter().any(|run| run.text.starts_with('\u{FFFC}'));
         let (mut combined, style) =
             if cfg!(any(feature = "inline-text", not(exact_native))) && styled {
-                let mut combined = String::new();
+                let bytes = r.runs.iter().map(|run| run.text.len()).sum();
+                let mut combined = String::with_capacity(bytes);
+                // A run carries its UTF-16 end and style, plus an optional 11-byte language tag.
+                let stride = if LANGUAGE { 29 } else { 18 };
+                runs = Vec::with_capacity(r.runs.len() * stride);
                 let mut end = 0u32;
                 for run in r.runs {
                     combined.push_str(&run.text);

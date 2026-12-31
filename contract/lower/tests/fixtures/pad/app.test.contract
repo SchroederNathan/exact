@@ -1,0 +1,7 @@
+test "each pad uses its gain":
+  tap "left"
+  expect text "left" == "6"
+  expect text "right" == "0"
+  tap "right"
+  expect text "right" == "15"
+  expect text "left" == "6"

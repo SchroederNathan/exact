@@ -119,26 +119,45 @@ fn popovers<'a>(nodes: &'a [Node], out: &mut BTreeMap<&'a str, Kind>) {
 /// `commandfor` with a showing `command` before `popovertarget` without
 /// `hide`; none for a hide, a value the source doesn't settle, or neither.
 fn opens(attrs: &[Attr]) -> Option<&str> {
-    let word = |name: &str| {
-        let value = &attrs.iter().rfind(|a| a.name == name)?.value;
-        match untyped(value) {
-            Expr::Str(s, _) => Some(s.as_str()),
-            _ => None,
+    match opener(attrs, false)? {
+        Expr::Str(id, _) => Some(id),
+        _ => None,
+    }
+}
+
+/// Notes describe definite openings. A list must also check each possible
+/// opening when the command or its target depends on a condition.
+pub(super) fn opener(attrs: &[Attr], possible: bool) -> Option<&Expr> {
+    let value = |name: &str| {
+        attrs
+            .iter()
+            .rfind(|a| a.name == name)
+            .map(|a| untyped(&a.value))
+    };
+    let shows = |e: &Expr, command: bool| {
+        let opens = |e: &Expr| match e {
+            Expr::Str(v, _) if command => {
+                v.eq_ignore_ascii_case("show-popover") || v.eq_ignore_ascii_case("toggle-popover")
+            }
+            Expr::Str(v, _) => !v.eq_ignore_ascii_case("hide"),
+            _ => possible,
+        };
+        if possible {
+            crate::roles::results(e).any(opens)
+        } else {
+            opens(e)
         }
     };
     // An empty `commandfor` names nothing, and HTML falls back to `popovertarget`.
-    if has(attrs, "commandfor") && word("commandfor") != Some("") {
-        let command = word("command")?.to_ascii_lowercase();
-        return matches!(command.as_str(), "show-popover" | "toggle-popover")
-            .then(|| word("commandfor"))
-            .flatten();
+    if let Some(target) = value("commandfor") {
+        if !matches!(target, Expr::Str(s, _) if s.is_empty()) {
+            return shows(value("command")?, true).then_some(target);
+        }
     }
-    if has(attrs, "popovertargetaction")
-        && word("popovertargetaction")?.eq_ignore_ascii_case("hide")
-    {
-        return None;
-    }
-    word("popovertarget")
+    let target = value("popovertarget")?;
+    value("popovertargetaction")
+        .is_none_or(|e| shows(e, false))
+        .then_some(target)
 }
 
 /// The notes for `nodes`, the root's view.

@@ -190,6 +190,7 @@ export async function open(canvas, options = {}) {
     const changed = down ? !buttons.has(name) && buttons.add(name) : buttons.delete(name);
     return !changed || [...held].some(c => keys[c] === name) ? Promise.resolve() : request('input', { kind: { name: down ? 'Pressed' : 'Released', 0: name }, at: performance.now() });
   });
+  const turns = GLB && new Map(); // The latest GLB of each place.
   const game = {
     ...(BRIDGE ? {
       press: name => action(name, true), release: name => action(name, false),
@@ -216,11 +217,19 @@ export async function open(canvas, options = {}) {
     } : {}),
     ...(MODELS ? {
       async loadModel(place, upload) {
-        if (typeof place !== 'string' || !(upload instanceof ArrayBuffer || ArrayBuffer.isView(upload))) fail('invalid upload; fix: pass the name of a place and the bytes that Converted::bundle wrote');
-        const bytes = (ArrayBuffer.isView(upload) ? new Uint8Array(upload.buffer, upload.byteOffset, upload.byteLength) : new Uint8Array(upload)).slice().buffer;
-        return request('loadModel', { place, bytes }, [bytes]);
+        if (typeof place !== 'string' || !(upload instanceof ArrayBuffer || ArrayBuffer.isView(upload))) fail('invalid upload; fix: pass a place and the bytes of a model');
+        const file = new Uint8Array(upload.buffer ?? upload, upload.byteOffset, upload.byteLength).slice();
+        const send = bytes => request('loadModel', { place, bytes }, [bytes]);
+        if (GLB) turns.get(place)?.abort();
+        // Only a GLB waits, so other requests keep the order of their calls.
+        if (GLB && String.fromCharCode(...file.subarray(0, 8)) !== 'EXASBND1') {
+          const turn = new AbortController();
+          turns.set(place, turn);
+          return import('./convert.mjs').then(m => m.convert(file.buffer, turn.signal, abort.signal, send));
+        }
+        return send(file.buffer);
       },
-      unloadModel: async place => request('unloadModel', { place }),
+      unloadModel: async place => { if (GLB) turns.get(place)?.abort(); return request('unloadModel', { place }); },
     } : {}),
     ...(LOOKS ? { looks: bytes => request('looks', { bytes: [...bytes] }) } : {}),
     ...(FRAME_RATE ? { onFrame(listener) {

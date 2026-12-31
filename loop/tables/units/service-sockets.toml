@@ -1,0 +1,10 @@
+check = "cargo test -p exact-service-sockets"
+measured_ms = 233
+budget_ms = 500
+readings_ms = [233, 206, 191, 183, 197]
+
+gate = true
+
+package = "exact-service-sockets"
+
+reason = "Engine-free WebSocket carrier rules, origin grants, RFC 6455 framing, header validation, backpressure, and close semantics (LLP 1279.000 D4)."

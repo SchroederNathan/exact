@@ -1107,13 +1107,14 @@ fn publication_supplies_version_and_build_beside_a_live_viewport() {
     fs::write(
         app.join("app.contract"),
         r#"type Window = { width: number }
-type Delivery = { buildNumber: string, version: string, production: bool }
+type Delivery = { buildNumber: string, version: string, production: bool, staged: bool }
 component App:
   resource viewport = exactViewport() as shape Window
   resource installed = exactDelivery() as shape Delivery
   view:
     column:
       text `${installed.version} (${installed.buildNumber})`
+      text (installed.staged ? "Restart" : "Current")
       text (installed.production ? "Released" : "Testing")
       text `Width ${viewport.width}`
 "#,
@@ -1136,6 +1137,8 @@ component App:
             html.contains(&format!("{version} ({build_number})")),
             "{html}"
         );
+        assert!(html.contains(">Current<"));
+        assert!(!html.contains(">Restart<"));
         assert!(html.contains(if development {
             ">Testing<"
         } else {

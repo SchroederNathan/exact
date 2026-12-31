@@ -130,10 +130,13 @@ unsafe extern "system" {
     fn CertFreeCertificateContext(cert_context: *const c_void) -> Bool;
 }
 
+const MAX_VERIFIED_CACHE: usize = 512;
+
 pub(super) struct ExclusiveRoot {
     store: *mut c_void,
     engine: *mut c_void,
     verified: Mutex<HashSet<(Vec<u8>, Vec<u16>)>>,
+    verified_hosts: Mutex<HashSet<(Vec<u16>, u16)>>,
 }
 
 // SAFETY: CryptoAPI `HCERTSTORE` and `HCERTCHAINENGINE` are thread-safe read-only after init.
@@ -149,12 +152,14 @@ impl ExclusiveRoot {
                 io::Error::last_os_error()
             ));
         }
+        let ca_len = u32::try_from(ca_der.len())
+            .map_err(|_| "CA certificate exceeds u32 length".to_owned())?;
         let added = unsafe {
             CertAddEncodedCertificateToStore(
                 store,
                 X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
                 ca_der.as_ptr(),
-                ca_der.len() as u32,
+                ca_len,
                 CERT_STORE_ADD_ALWAYS,
                 ptr::null_mut(),
             )
@@ -190,13 +195,22 @@ impl ExclusiveRoot {
             store,
             engine,
             verified: Mutex::new(HashSet::new()),
+            verified_hosts: Mutex::new(HashSet::new()),
         })
+    }
+
+    pub(super) fn host_verified(&self, host_wide: &[u16], port: u16) -> bool {
+        self.verified_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(host_wide.to_vec(), port))
     }
 
     pub(super) fn verify_request_cert(
         &self,
         h_request: Hinternet,
         host_wide: &[u16],
+        port: u16,
     ) -> Result<(), String> {
         let mut cert_ctx: *const c_void = ptr::null();
         let mut len = std::mem::size_of::<*const c_void>() as u32;
@@ -213,6 +227,10 @@ impl ExclusiveRoot {
         }
         let cert_der = unsafe {
             let ctx = &*cert_ctx.cast::<CertContext>();
+            if ctx.encoded.is_null() || ctx.encoded_len == 0 {
+                CertFreeCertificateContext(cert_ctx);
+                return Err("TLS certificate unavailable".into());
+            }
             std::slice::from_raw_parts(ctx.encoded, ctx.encoded_len as usize).to_vec()
         };
         let cache_key = (cert_der, host_wide.to_vec());
@@ -223,6 +241,14 @@ impl ExclusiveRoot {
             .contains(&cache_key)
         {
             unsafe { CertFreeCertificateContext(cert_ctx) };
+            let mut vh = self
+                .verified_hosts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if vh.len() >= MAX_VERIFIED_CACHE {
+                vh.clear();
+            }
+            vh.insert((host_wide.to_vec(), port));
             return Ok(());
         }
         let para = CertChainPara {
@@ -283,10 +309,23 @@ impl ExclusiveRoot {
                 status.dw_error
             ));
         }
-        self.verified
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cache_key);
+        {
+            let mut verified = self.verified.lock().unwrap_or_else(|e| e.into_inner());
+            if verified.len() >= MAX_VERIFIED_CACHE {
+                verified.clear();
+            }
+            verified.insert(cache_key);
+        }
+        {
+            let mut vh = self
+                .verified_hosts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if vh.len() >= MAX_VERIFIED_CACHE {
+                vh.clear();
+            }
+            vh.insert((host_wide.to_vec(), port));
+        }
         Ok(())
     }
 }

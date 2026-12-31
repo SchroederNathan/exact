@@ -2,7 +2,7 @@
 //! lowers, one past and far past its table, traps as malformed at its own
 //! position when a body lowered without a plan runs against another plan.
 use exact_core_eval::{lower, run, supported_opcode, write_linked_body, Frame, Scope, Step, Trap};
-use exact_plan::{Opcode, Operand, Plan, SlotsId, Value};
+use exact_plan::{FunctionForm, Opcode, Operand, Plan, SlotsId, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The wire an opcode needs before it. Exhaustive, so an opcode added to the
@@ -139,7 +139,7 @@ fn a_function_call_takes_no_operand_from_outside_its_callback() {
     let mut body = exact_plan::asm::Asm::new();
     body.load_local(0).load_local(1).simple(Opcode::Add);
     let code = b.code(body);
-    b.function(2, code);
+    b.function(FunctionForm::Arithmetic, 2, code);
     let p = b.finish().unwrap();
     let number = |n: f64| [&[Opcode::Number as u8][..], &n.to_le_bytes()].concat();
     let op = |o: Opcode, arg: &[u8]| [&[o as u8][..], arg].concat();
@@ -781,7 +781,7 @@ fn function_bodies_are_checked_when_a_plan_is_built_or_decoded() {
     let mut code = Asm::new();
     code.load_local(0).simple(Opcode::Neg);
     let valid = b.code(code);
-    b.function(1, valid);
+    b.function(FunctionForm::Arithmetic, 1, valid);
     let mut p = b.finish().unwrap();
     Plan::decode(&p.encode()).unwrap();
     let mut accepted = Vec::new();
@@ -819,6 +819,221 @@ fn function_bodies_are_checked_when_a_plan_is_built_or_decoded() {
         p.code_mut().truncate(body.offset as usize);
     }
     assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn a_general_function_reads_its_parameters_and_the_rows_before_it() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, FunctionsId};
+    let mut b = PlanBuilder::from_plan(plan());
+    let mut code = Asm::new();
+    let (other, end) = (code.label(), code.label());
+    code.load_local(0).jump_if_false(other).number(1.).jump(end);
+    code.place(other).load_local(1).place(end);
+    let code = b.code(code);
+    b.function(FunctionForm::Number, 2, code);
+    b.function(FunctionForm::Number, 1, code);
+    let p = b.finish().unwrap();
+    Plan::decode(&p.encode()).unwrap();
+    for (name, seed) in [
+        ("state", Asm::new().load_slot(SlotsId(0))),
+        ("derive", Asm::new().load_derive(exact_plan::DerivesId(0))),
+        ("action parameter", Asm::new().load_param(0)),
+        ("write", Asm::new().number(1.).store_slot(SlotsId(0))),
+        ("itself", Asm::new().load_local(0).call_fn(FunctionsId(1))),
+        ("clock", Asm::new().call(exact_plan::Stdlib::PerformanceNow)),
+        ("route", Asm::new().call(exact_plan::Stdlib::Depth)),
+        ("sort", Asm::new().call(exact_plan::Stdlib::SortBy)),
+    ] {
+        let bytes = std::mem::take(seed).finish();
+        let mut p = p.clone();
+        p.functions[1].body = exact_plan::Code {
+            offset: p.code_len() as u32,
+            len: bytes.len() as u32,
+        };
+        p.code_mut().extend(bytes);
+        let refused = Err(exact_plan::PlanError::BadReference {
+            table: "functions",
+            row: 1,
+            field: "body",
+        });
+        assert_eq!(p.validate_semantics(), refused, "{name}");
+    }
+}
+
+/// Admission reads the instructions of a style, an attribute and a start value, and sees none
+/// of what a call of a general body runs.
+#[test]
+fn a_general_function_is_called_only_where_no_admission_reads_the_instructions() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, FunctionsId, PlanError};
+    let source = "component App:\n  state n = 1\n  derive d = n + 1\n  action go:\n    n = n + 2\n  view:\n    column width=n filter=(n > 2 ? \"blur(2px)\" : \"none\") rotate=(n > 1 ? \"15deg\" : \"none\") aria-hidden=(n > 3):\n      text `${d}`\n";
+    let plan = contract::compile(source).unwrap();
+    let mut places = [0; 3];
+    for form in [FunctionForm::Arithmetic, FunctionForm::Number] {
+        let mut b = PlanBuilder::from_plan(plan.clone());
+        let mut body = Asm::new();
+        body.load_local(0);
+        let body = b.code(body);
+        b.function(form, 1, body);
+        let mut call = Asm::new();
+        call.number(1.).call_fn(FunctionsId(0));
+        let call = b.code(call);
+        let p = b.finish().unwrap();
+        let check = |change: &dyn Fn(&mut Plan), table, row, field, taken: bool| {
+            let mut p = p.clone();
+            change(&mut p);
+            let refused = PlanError::BadReference { table, row, field };
+            let taken = taken || form == FunctionForm::Arithmetic;
+            let answer = if taken { Ok(()) } else { Err(refused) };
+            assert_eq!(p.validate_semantics(), answer, "{form:?} {table} {row}");
+        };
+        for row in 0..plan.bindings.len() {
+            let binding = plan.bindings.get(row).unwrap();
+            let text = binding.kind == BindingKind::Prop && binding.id == 0;
+            places[usize::from(binding.kind == BindingKind::Prop) + usize::from(text)] += 1;
+            check(
+                &|p| p.bindings.to_mut()[row].expr = call,
+                "bindings",
+                row as u32,
+                "expr",
+                text,
+            );
+        }
+        check(&|p| p.slots[0].init = call, "slots", 0, "init", false);
+        check(&|p| p.derives[0].body = call, "derives", 0, "body", true);
+    }
+    assert!(places.iter().all(|n| *n > 0), "{places:?}");
+}
+
+/// Rows of one number, each calling the one before it `calls` times and adding the results.
+fn chain(rows: u32, calls: usize) -> Result<Plan, exact_plan::PlanError> {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, FunctionsId};
+    let mut b = PlanBuilder::from_plan(plan());
+    for row in 0..rows {
+        let mut code = Asm::new();
+        code.load_local(0);
+        if let Some(callee) = row.checked_sub(1).map(FunctionsId) {
+            code.call_fn(callee);
+            for _ in 1..calls {
+                code.load_local(0).call_fn(callee).simple(Opcode::Add);
+            }
+        }
+        let code = b.code(code);
+        b.function(FunctionForm::Number, 1, code);
+    }
+    b.finish()
+}
+
+fn refused(row: u32) -> Option<exact_plan::PlanError> {
+    Some(exact_plan::PlanError::BadReference {
+        table: "functions",
+        row,
+        field: "body",
+    })
+}
+
+/// 32 rows that double would run 2^32 bodies.
+#[test]
+fn general_functions_expand_to_no_more_calls_than_the_compiler_allows() {
+    // Row 11 makes 4,094 calls and row 12 makes 8,190.
+    chain(12, 2).unwrap();
+    assert_eq!(chain(32, 2).err(), refused(12));
+}
+
+/// Answers the bodies of a plan's functions.
+struct Bodies<'a>(&'a Plan);
+impl Scope for Bodies<'_> {
+    fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>> {
+        let body = exact_core_eval::executable_code(self.0, id)?;
+        lower(self.0.code(body)).ok().map(Into::into)
+    }
+    fn cut(&self, _: Option<u32>) -> Option<u16> {
+        None
+    }
+    fn slot(&mut self, _: SlotsId, pc: usize) -> Result<Value, Trap> {
+        Err(Trap::Malformed { pc })
+    }
+    fn derive(&mut self, _: u32, pc: usize) -> Result<Value, Trap> {
+        Err(Trap::Malformed { pc })
+    }
+}
+
+/// A derive at the greatest depth can call the longest chain that a plan can hold.
+#[test]
+fn a_chain_of_functions_fits_below_the_deepest_derive() {
+    use exact_core_eval::{run_at_depth, MAX_CALL_DEPTH};
+    use exact_plan::{asm::Asm, FunctionsId, MAX_FUNCTION_DEPTH};
+    let longest = MAX_FUNCTION_DEPTH as u32;
+    assert_eq!(chain(longest + 1, 1).err(), refused(longest));
+    let p = chain(longest, 1).unwrap();
+    let mut call = Asm::new();
+    call.number(7.).call_fn(FunctionsId(longest - 1));
+    let steps = lower(&call.finish()).unwrap();
+    let at = |depth| run_at_depth(&steps, &p, &mut Bodies(&p), depth);
+    assert_eq!(at(MAX_CALL_DEPTH), Ok(Value::Number(7.)));
+    assert!(matches!(
+        at(MAX_CALL_DEPTH + 1),
+        Err(Trap::CallDepth { .. })
+    ));
+}
+
+/// The calls that each item makes count towards the limit of the evaluation.
+#[test]
+fn calls_of_general_functions_spend_the_call_budget() {
+    use exact_plan::{asm::Asm, FunctionsId, Stdlib};
+    let p = chain(12, 2).unwrap();
+    // One call of row 11 runs 4,095 bodies, and 16 run 65,520.
+    for (items, stops) in [(16., false), (17., true)] {
+        let mut map = Asm::new();
+        let end = map.label();
+        map.number(items)
+            .call(Stdlib::Range)
+            .each_item(Opcode::Map, end);
+        map.load_local(0).call_fn(FunctionsId(11)).place(end);
+        map.call(Stdlib::Length);
+        let got = run(&lower(&map.finish()).unwrap(), &p, &mut Bodies(&p));
+        if stops {
+            assert!(matches!(got, Err(Trap::CallLimit { .. })), "{got:?}");
+        } else {
+            assert_eq!(got, Ok(Value::Number(items)));
+        }
+    }
+}
+
+/// Style admission takes the kind of a call from its row.
+#[test]
+fn a_general_function_leaves_the_kind_its_row_names() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, FunctionsId};
+    for (form, value, leaves) in [
+        (FunctionForm::Number, Value::Number(1.), true),
+        (FunctionForm::Bool, Value::Bool(true), true),
+        (FunctionForm::Number, Value::Bool(true), false),
+        (FunctionForm::Bool, Value::Number(1.), false),
+        (FunctionForm::Bool, Value::Unit, false),
+    ] {
+        let mut b = PlanBuilder::from_plan(plan());
+        let mut code = Asm::new();
+        code.load_local(0);
+        let code = b.code(code);
+        b.function(form, 1, code);
+        let p = b.finish().unwrap();
+        let mut call = Asm::new();
+        match &value {
+            Value::Number(n) => call.number(*n),
+            Value::Bool(b) => call.bool(*b),
+            _ => call.simple(Opcode::Unit),
+        };
+        call.call_fn(FunctionsId(0));
+        let steps = lower(&call.finish()).unwrap();
+        let got = run(&steps, &p, &mut Bodies(&p));
+        if leaves {
+            assert_eq!(got, Ok(value), "{form:?}");
+        } else {
+            assert!(
+                matches!(got, Err(Trap::TypeMismatch { .. })),
+                "{form:?} {got:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -8,9 +8,10 @@ use exact_library_carrier::{
 };
 use exact_library_fixtures::{Best, BestFunction, SOURCES, TYPES};
 use exact_library_swift_fixture::{
-    exact_library_careless_swift, exact_library_notes_swift, exact_library_waiting_swift,
-    swift_careless_bg_status, swift_careless_deinit_count, swift_careless_reset_close_probes,
-    swift_careless_take_read_at_close, swift_value_encode_sample, swift_value_roundtrip,
+    exact_library_careless_swift, exact_library_notes_serial_swift, exact_library_notes_swift,
+    exact_library_waiting_swift, swift_careless_bg_status, swift_careless_deinit_count,
+    swift_careless_reset_close_probes, swift_careless_take_read_at_close,
+    swift_value_encode_sample, swift_value_roundtrip,
 };
 use exact_plan::Value;
 use std::{
@@ -794,4 +795,92 @@ fn many_calls_at_once_can_each_send_several_requests() {
         assert_eq!(value(call), Ok(Value::Number(5.0)));
     }
     session.carrier.close();
+}
+
+#[test]
+fn swift_platform_main_thread_borrows_host_handles_on_main_thread() {
+    use exact_library_carrier::{ServiceOp, ServiceReply};
+    struct MainServices {
+        replies: Replies,
+    }
+    impl Services for MainServices {
+        fn send(&mut self, token: Token, _: Request) {
+            self.replies.give(token, ok(200, ""));
+        }
+        fn stop(&mut self, _: Token) {}
+        fn close_opening(&mut self, _: u64) {}
+        fn clock(&mut self) -> Option<exact_library_carrier::ClockSample> {
+            None
+        }
+        fn service(&mut self, op: ServiceOp) {
+            if let ServiceOp::PlatformMain { token, closure } = op {
+                let replies = self.replies.clone();
+                std::thread::spawn(move || {
+                    let mut handles = abi::PlatformHandles::empty(abi::platform_kind::MACOS);
+                    handles.macos_window = 0x4242usize as *mut c_void;
+                    handles.ios_view_controller = 0x5151usize as *mut c_void;
+                    closure.run_with(&handles);
+                    replies.give_service(token, ServiceReply::PlatformMain(Ok(())));
+                });
+            }
+        }
+    }
+    let library =
+        unsafe { Library::new(exact_library_careless_swift(&abi::Platform::NONE)) }.unwrap();
+    let carrier = Carrier::start(library, |replies| MainServices { replies });
+    let (tx, rx) = channel();
+    carrier.ask(
+        "platform main",
+        Value::list(vec![]).to_bytes(),
+        vec![],
+        move |ans| {
+            let _ = tx.send(ans);
+        },
+    );
+    let bytes = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert_eq!(
+        Value::from_bytes(bytes.bytes()).unwrap(),
+        Value::record(vec![
+            Value::Bool(true),
+            Value::Number(2.0),
+            Value::Number(0x4242u32 as f64),
+            Value::Number(0x5151u32 as f64),
+        ])
+    );
+    close_bounded(carrier);
+}
+
+#[test]
+fn serial_executor_fallback_runs_concurrent_fanout_and_keeps_tables() {
+    let library =
+        unsafe { Library::new(exact_library_notes_serial_swift(&abi::Platform::NONE)) }.unwrap();
+    let session = Session::new(library);
+
+    // Concurrent HTTP fan-out through withThrowingTaskGroup + TurnActor hop on macOS 14 / iOS 16–17.
+    let fan = session.ask("fanOut", vec![Value::Number(24.0)]);
+    let mut tokens = Vec::with_capacity(24);
+    for _ in 0..24 {
+        tokens.push(session.sent().0);
+    }
+    for tok in tokens {
+        session.replies.give(tok, ok(200, "ok"));
+    }
+    assert_eq!(value(&fan), Ok(Value::Number(24.0)));
+
+    // Keep table across HTTP wait on serial fallback.
+    let raw = [7u8; 64];
+    let (_, echoed) = session.ask_with(
+        "echoTable",
+        vec![Value::Number(1.0)],
+        vec![Table::new(&raw)],
+    );
+    session.replies.give(session.sent().0, ok(200, "ok"));
+    match echoed.recv().unwrap() {
+        Ok(exact_library_carrier::AnswerValue::Table(got)) => {
+            assert_eq!(got.bytes(), &raw);
+        }
+        other => panic!("expected AnswerValue::Table, got {:?}", other.err()),
+    }
+
+    close_bounded(session.carrier);
 }

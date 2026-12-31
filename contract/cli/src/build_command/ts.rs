@@ -93,6 +93,30 @@ fn encode_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// What `exact-ts-build` prints when it holds another declaration of a package.
+const OTHER_DECLARATION: &str = "another declaration of";
+
+/// A hash of the declaration of each package in the app that has calls. `exact-ts-build` checks
+/// `app.ts` against the declarations it was built with, so it must hold the same ones.
+fn package_hashes(manifest: &crate::Manifest) -> Option<Value> {
+    use sha2::{Digest, Sha256};
+    let declarations = std::fs::read_dir(crate::resolve::pinned_declarations()).ok()?;
+    let hashes: serde_json::Map<String, Value> = declarations
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let id = format!("@exact/{}", path.file_stem()?.to_str()?);
+            if !manifest.lists_package(&id) {
+                return None;
+            }
+            let bytes = std::fs::read(path).ok()?;
+            let declaration: Value = serde_json::from_slice(&bytes).ok()?;
+            let calls = !declaration["operations"].as_array()?.is_empty();
+            calls.then(|| (id, format!("{:x}", Sha256::digest(&bytes)).into()))
+        })
+        .collect();
+    (!hashes.is_empty()).then(|| hashes.into())
+}
+
 pub(super) fn build(
     options: &Options<'_>,
     plan: &exact_plan::Plan,
@@ -105,20 +129,32 @@ pub(super) fn build(
     let manifest = map.admitted_manifest().map(|(manifest, _)| manifest);
     if let Some(manifest) = manifest {
         manifest
-            .admit_data_actor(true, options.dev || options.target == Some("web"))
+            .admit_data_actor(
+                true,
+                options.dev || matches!(options.target, Some("linux" | "macos" | "web")),
+            )
+            .map_err(|why| error("contract-module-target-unsupported", why, module.to_str()))?;
+    }
+    let actor = manifest.is_some_and(|m| !m.data_actor().is_empty());
+    if actor && options.target == Some("macos") && !options.dev {
+        crate::Manifest::admit_release_sockets(module, Vec::new())
             .map_err(|why| error("contract-module-target-unsupported", why, module.to_str()))?;
     }
     let driver = crate::ts_driver()
         .map_err(|missing| error(&missing.id, missing.message, module.to_str()))?;
-    let actor = manifest.is_some_and(|m| !m.data_actor().is_empty());
     let actor_native =
-        actor && matches!(options.target, Some("ios" | "macos")) && options.map.is_none();
+        actor && matches!(options.target, Some("ios" | "linux" | "macos")) && options.map.is_none();
     let stateless_native = matches!(options.target, Some("ios" | "android" | "macos"))
         && options.map.is_none()
         && !actor;
-    // Android links its secret store into the app this build compiles, so the bytecode keeps the
-    // `secret.keep` lines that the account door and the request headers leave free.
-    let reserved = if stateless_native && options.target == Some("android") {
+    // These builds have a secret store, so the bytecode keeps the `secret.keep` lines that the
+    // account door and the request headers leave free.
+    let keeps = match options.target {
+        Some("android") => stateless_native,
+        Some("linux") => actor_native,
+        _ => false,
+    };
+    let reserved = if keeps {
         let auth = map
             .admitted_manifest()
             .map(|(m, _)| m.auth())
@@ -143,7 +179,8 @@ pub(super) fn build(
     } else {
         None
     };
-    let request = json!({
+    let direct = direct_hex.is_some();
+    let mut request = json!({
         "stateless_native": stateless_native,
         "actor": actor,
         "actor_native": actor_native,
@@ -162,7 +199,13 @@ pub(super) fn build(
         "source_map": options.map.is_some(),
         "reserved": reserved,
         "direct_hex": direct_hex,
+        "packages": manifest.and_then(package_hashes),
     });
+    // The program refuses a field that it does not know, so it gets only those that this app needs.
+    request
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
     let io_error = |message| error("contract-ts-driver", message, module.to_str());
     let request = serde_json::to_vec(&request).map_err(|e| io_error(e.to_string()))?;
     let mut child = Command::new(driver)
@@ -176,12 +219,26 @@ pub(super) fn build(
         .wait_with_output()
         .map_err(|e| io_error(e.to_string()))?;
     if !response.status.success() {
-        return Err(io_error(String::from_utf8_lossy(&response.stderr).into()));
+        let message = String::from_utf8_lossy(&response.stderr);
+        let mismatch = message.contains("unknown field") || message.contains(OTHER_DECLARATION);
+        return Err(io_error(if mismatch {
+            crate::ts_driver::outdated()
+        } else {
+            message.into()
+        }));
     }
     written.map_err(|e| io_error(e.to_string()))?;
     let response: Result<Vec<Option<String>>, Value> = serde_json::from_slice(&response.stdout)
         .map_err(|e| io_error(format!("invalid TypeScript driver result: {e}")))?;
     let parts = response.map_err(|refusal| {
+        // A program from before `exact:app` ignores the declarations that it was sent.
+        if direct
+            && refusal["message"]
+                .as_str()
+                .is_some_and(|why| why.contains("Cannot find module 'exact:app'"))
+        {
+            return io_error(crate::ts_driver::outdated());
+        }
         let mut diagnostic = error(
             refusal["code"].as_str().unwrap_or("contract-ts-driver"),
             refusal["message"]
@@ -218,7 +275,7 @@ pub(super) fn build(
             let ibc = if bundle.is_none() || CompiledModule::has_profile(&bytes) {
                 if bytes.starts_with(CompiledModule::ACTOR_PROFILE) {
                     if !actor_native || bundle.is_some() {
-                        return Err(io_error("A confined dataActor needs bytecode alone for iOS or macOS. Rebuild without --map.".into()));
+                        return Err(io_error("A confined dataActor needs bytecode alone for iOS, Linux or macOS. Rebuild without --map.".into()));
                     }
                 } else if !stateless_native || !bytes.starts_with(CompiledModule::STATELESS_PROFILE)
                 {

@@ -225,6 +225,8 @@ const NOT_DIAGNOSTICS: &[&str] = &[
     "module-schema",
     "padding-left",
     "padding-right",
+    "position-area",
+    "position-try-fallbacks",
     "scroll-snap-type",
     "text-entry",
     "text-transform",

@@ -175,7 +175,7 @@ fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance
         &HashMap::new(),
         Pictures {
             palette: paint::Palette {
-                system_accent: Some(0x5384d1ff),
+                default_accent: Some([0x5384d1ff; 2]),
                 ..Default::default()
             },
             ..Default::default()

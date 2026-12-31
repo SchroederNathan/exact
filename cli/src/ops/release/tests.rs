@@ -258,7 +258,7 @@ fn windows_hello_build_output_is_ignored() {
     let status = std::process::Command::new("git")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/hello"))
         .args(["check-ignore", "--no-index", "--quiet"])
-        .arg(Path::new(windows::DEFAULT_OUT).join("Hello.exe"))
+        .arg(Path::new(".exact/build/windows").join("Hello.exe"))
         .status()
         .unwrap();
     assert!(

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.database.MatrixCursor;
 import exact.modules.exact_share.SharedPngs;
+import exact.modules.exact_share.ShownFiles;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.nio.file.Files;
@@ -96,6 +97,64 @@ public final class ShareTest {
         assert row.values.equals(List.of(read.file().getName(), read.file().length()));
     }
 
+    /** What one share of files sends, or null when it is refused. */
+    private static Intent sent(ExactActivity app, String fields) throws Exception {
+        int before = app.launches.size();
+        ShareKt.share(app, "\0" + fields, () -> true);
+        app.runNext();
+        assert !app.getPreparing$main();
+        return app.launches.size() == before ? null : app.launches.get(before);
+    }
+
+    private static List<String> names(ExactActivity app, String folder) {
+        String[] names = new File(app.getCacheDir(), folder).list();
+        return names == null ? List.of() : List.of(names);
+    }
+
+    private static void files(ExactActivity app) throws Exception {
+        var provider = new ShownFiles();
+        provider.context = app;
+        app.files = provider;
+        var papers = app.getFilesDir().toPath().resolve("data/papers");
+        Files.createDirectories(papers);
+        var plan = Files.writeString(papers.resolve("floor plan.pdf"), "first");
+        Files.writeString(papers.resolve("words.csv"), "word,count");
+        Files.writeString(papers.resolve("two.pdf"), "second");
+
+        var one = sent(app, "\u00010 app:/data/papers/floor plan.pdf\0Plans\0Here");
+        assert one.action.equals("android.intent.action.SEND") && one.type.equals("application/pdf");
+        assert one.flags == 1 && "Here".equals(one.extras.get("android.intent.extra.TEXT"));
+        var uri = one.clip.items.get(0).uri();
+        assert uri.equals(one.extras.get("android.intent.extra.STREAM"));
+        assert uri.getAuthority().equals("dev.exact.test.exact-show");
+        assert uri.getLastPathSegment().equals("floor plan.pdf");
+        Files.writeString(plan, "a later edit");
+        assert Files.readString(provider.openFile(uri, "r").file().toPath()).equals("first");
+
+        var pair = sent(app, "\u00010 app:/data/papers/two.pdf\u00010 app:/data/papers/floor plan.pdf\0\0");
+        assert pair.action.equals("android.intent.action.SEND_MULTIPLE") && pair.type.equals("application/pdf");
+        var mixed = sent(app, "7,3,4\u00010 app:/data/papers/two.pdf\u00011 app:/data/papers/words.csv\0\0");
+        assert mixed.type.equals("*/*") && mixed.clip.items.size() == 4;
+        var order = mixed.clip.items.stream().map(item -> item.uri().getLastPathSegment()).toList();
+        assert order.get(0).equals("two.pdf") && order.get(1).endsWith(".png") : order;
+        assert order.get(2).equals("words.csv") && order.get(3).endsWith(".png") : order;
+
+        var copies = names(app, "exact-show");
+        var pictures = names(app, "exact-share");
+        Files.write(papers.resolve("half.pdf"), new byte[9 << 20]);
+        Files.createSymbolicLink(papers.resolve("link.pdf"), plan);
+        for (String refused : List.of(
+            "\u00010 app:/data/papers/missing.pdf", "\u00010 app:/data/papers/link.pdf",
+            "\u00010 app:/data/other.pdf", "\u00010 app:/data/papers/../other.pdf",
+            "\u00010 app:/data/papers/half.pdf\u00010 app:/data/papers/half.pdf",
+            "7,3\u00011 app:/data/papers/missing.pdf"
+        )) {
+            assert sent(app, refused + "\0Title\0private") == null : "shared " + refused;
+            assert names(app, "exact-show").equals(copies) && names(app, "exact-share").equals(pictures) : refused;
+        }
+        assert SharePicturesKt.commonType(java.util.Set.of("image/png", "image/jpeg")).equals("image/*");
+    }
+
     public static void main(String[] args) throws Exception {
         var app = new ExactActivity();
         app.storage = new File(args[0]);
@@ -156,11 +215,13 @@ public final class ShareTest {
         var expired = (MatrixCursor) provider.query(uri, null, null, null, null);
         assert expired.count == 0;
 
+        files(app);
+        int launched = app.launches.size();
         SharePicturesKt.sharePictures(app, "7,3", new Intent("retired"), () -> false);
         app.inLaunchOrder$main(() -> { throw new AssertionError("ran a waiting launch after destruction"); });
         app.onDestroy();
         app.runNext();
         app.runNext();
-        assert !app.getPreparing$main() && app.launches.size() == 3;
+        assert !app.getPreparing$main() && app.launches.size() == launched;
     }
 }

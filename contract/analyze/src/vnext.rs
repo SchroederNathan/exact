@@ -43,6 +43,7 @@ fn command_capability(name: &str) -> Option<&'static str> {
         | "setWindowOpacity"
         | "setWindowAlwaysOnTop"
         | "setWindowIgnoreMouseEvents"
+        | "cancelClose"
         | "hideWindow"
         | "requestFullscreen"
         | "exitFullscreen"

@@ -284,6 +284,7 @@ fn seeded_tx_plain_patch_tx_split_supports_cold_patch_keep_and_wake() {
             "      if top(nav).name == \"pricing\"\n",
             "        column\n",
             "          column\n            text \"Pricing Header\"\n",
+            "          scroll height=30 scrollTop=45\n            text \"Prices\" height=200\n",
             "          button press=toggle\n",
             "            text (annual ? \"$39/mo\" : \"$49/mo\")\n",
             "      if top(nav).name == \"notfound\"\n",
@@ -307,6 +308,10 @@ fn seeded_tx_plain_patch_tx_split_supports_cold_patch_keep_and_wake() {
     assert!(
         pricing.contains("coldPatch=true") && pricing.contains("if(row.keep)"),
         "plain patch() on tx_split must wire coldPatch and row.keep handling"
+    );
+    assert!(
+        pricing.contains(",offsets:1"),
+        "adoption must place a static scroller"
     );
     assert!(
         !pricing.contains("function deliver(")
@@ -732,7 +737,7 @@ fn each_split_route_publishes_what_its_view_uses() {
         "  resource viewport = exactViewport() as shape Window\n",
         "        text \"Pointer\" color=(viewport.pointer == \"coarse\" ? \"red\" : \"blue\")\n        button \"Tool\" appearance=\"none\" class=Tool\n",
     ));
-    assert!(hover.contains("'data-exact-control'"));
+    assert!(hover.contains("'data-exact-control-"));
     assert!(hover.contains("'data-exact-pointer'"));
     // Restoration and focus both require complete rows.
     template(&two_pages(

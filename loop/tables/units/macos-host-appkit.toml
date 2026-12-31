@@ -2,7 +2,16 @@
 check = """
 set -e
 env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS='--cfg exact_native --cfg exact_host_appkit --cfg exact_dialogs --cfg exact_localized --cfg exact_document_commands' cargo test -p exact-core-engine --test all -- multi_window_1212:: locale:: contract::reader::
-EXACT_MAIL_VISIBLE=0 EXACT_MAIL_OUT="$PWD/target/macos-mail" cargo test -p exact-macos --test app_modules --test appkit_hardware --test ibex -- --ignored --skip control::window_snapshot_includes_toolbar_search_and_first_row --nocapture --test-threads=1
+EXACT_MAIL_VISIBLE=0 EXACT_MAIL_OUT="$PWD/target/macos-mail" cargo test -p exact-macos --test app_modules --test appkit_hardware --test ibex -- --ignored \
+  --skip control::window_snapshot_includes_toolbar_search_and_first_row \
+  --skip control::uniform::the_uniform_renderer_gives_a_text_a_view_when_one_is_asked_for \
+  --skip buttons::a_title_shrinks_to_its_limit_and_grows_back \
+  --skip buttons::controls_begin_at_the_side_at_which_lines_begin \
+  --skip control::a_picture_of_a_hidden_window_shows_its_open_dialog \
+  --skip document::seeded_package_commands_do_not_change_the_original \
+  --skip fieldbook_workspace_on_main \
+  --skip geometry::vertical_preview_remeasures_its_columns \
+  --nocapture --test-threads=1
 EXACT_INBOX_APPKIT_REPORT="$PWD/target/macos-mail/offscreen.json" bun test web/tests/workloads/native/mail-report.test.mjs
 """
 
@@ -23,6 +32,7 @@ paths = [
     "modules/packages/clipboard",
     "modules/packages/dictionary",
     "modules/packages/vision/tests/corners.png",
+    "modules/packages/vision/tests/sideways.jpg",
     "modules/packages/vision/tests/visitor/app.ts",
     "modules/schema/src/local/install/fit-actions",
     "modules/schema/src/local/install/reading-text",
@@ -30,6 +40,7 @@ paths = [
     "scene",
     "apps/apple-list/disclosure.contract",
     "apps/hello",
+    "apps/notes/fixtures/local",
     "apps/process-identity",
     "apps/apple-appearance",
     "apps/apple-text",

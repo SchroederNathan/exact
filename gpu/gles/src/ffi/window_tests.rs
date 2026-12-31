@@ -365,8 +365,12 @@ fn game_clock_draws_on_a_display_update_and_reopens_after_loss() {
     clock.updates(true).unwrap();
     for generation in 1..=2 {
         assert_eq!(device.generation(), generation);
-        // SAFETY: recovery drops the previous EGL surface before reattachment.
-        unsafe { device.attach_android_surface(surface, window).unwrap() };
+        // SAFETY: the reader still owns the window.
+        let owned = unsafe { retain(window) };
+        device.attach_window(surface, owned).unwrap();
+        assert!(!device.is_lost());
+        assert!(device.resize_window(SurfaceId(8)).is_err());
+        device.resize_window(surface).unwrap();
         let hz = NonZeroU32::new(30).unwrap();
         assert!(
             clock
@@ -396,6 +400,7 @@ fn game_clock_draws_on_a_display_update_and_reopens_after_loss() {
                     r.submission == SubmissionId(id) && matches!(r.body, ReplyBody::Fault { .. })
                 })
             };
+            assert!(device.is_lost());
             assert!(fault(1) && fault(2), "{replies:?}");
             assert!(
                 replies
@@ -613,4 +618,83 @@ fn a_lost_context_while_mapping_a_readback_ends_the_generation() {
         if reason.contains("GL_CONTEXT_LOST")));
     assert_eq!(replies[2].body, ReplyBody::DeviceLost { generation: 1 });
     assert!(device.poll().is_empty());
+}
+
+#[cfg(feature = "frame-pacing")]
+unsafe fn retain(window: Ptr) -> exact_gpu_vulkan::AndroidWindow {
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn ANativeWindow_acquire(window: Ptr);
+    }
+    // SAFETY: the caller holds a live window. Transfer one more reference.
+    unsafe {
+        ANativeWindow_acquire(window);
+        exact_gpu_vulkan::AndroidWindow::from_owned_raw(std::ptr::NonNull::new(window).unwrap())
+    }
+}
+
+#[cfg(feature = "frame-pacing")]
+#[test]
+fn losing_the_context_while_reconnecting_a_window_wakes_recovery() {
+    unsafe extern "C" fn create_once(
+        display: super::Ptr,
+        config: super::Ptr,
+        window: super::Ptr,
+        attrs: *const i32,
+    ) -> super::Ptr {
+        let egl = Egl::open().unwrap();
+        // SAFETY: forward the first create. The reconnect runs with the pbuffer current.
+        unsafe {
+            if (egl.eglGetCurrentContext)().is_null() {
+                (egl.eglCreateWindowSurface)(display, config, window, attrs)
+            } else {
+                null_mut()
+            }
+        }
+    }
+    let mut clock = crate::GlesFrameExecutor::default();
+    let mut device = clock.recover(None, 1).unwrap();
+    let (mut reader, mut window) = (null_mut(), null_mut());
+    let id = SurfaceId(1);
+    let egl = &mut Rc::get_mut(&mut device.cx).unwrap().egl;
+    egl.eglCreateWindowSurface = create_once;
+    egl.eglGetError = context_lost;
+    // SAFETY: the reader owns the window until the replacement detaches.
+    unsafe {
+        assert_eq!(AImageReader_new(16, 16, 1, 2, &mut reader), 0);
+        assert_eq!(AImageReader_getWindow(reader, &mut window), 0);
+        let cx = &device.cx;
+        assert_ne!(
+            (cx.egl.eglMakeCurrent)(cx.display, super::null(), super::null(), super::null()),
+            0
+        );
+        device.attach_window(id, retain(window)).unwrap();
+    }
+    assert!(
+        device
+            .resize_window(id)
+            .unwrap_err()
+            .contains("eglCreateWindowSurface")
+    );
+    assert!(device.window.is_none());
+    assert_eq!(clock.poll_by(&device), Some(0));
+    clock.visible(&mut device, false).unwrap();
+    assert!(
+        device
+            .poll()
+            .iter()
+            .any(|r| r.body == ReplyBody::DeviceLost { generation: 1 })
+    );
+    let mut next = clock.recover(Some(device), 2).unwrap();
+    // SAFETY: the reader still owns the same live window.
+    next.attach_window(id, unsafe { retain(window) }).unwrap();
+    next.submit(SubmissionId(1), &picture_at(id, 2));
+    assert!(
+        next.poll()
+            .iter()
+            .any(|r| matches!(r.body, ReplyBody::Presentation(Presentation::NotReported)))
+    );
+    next.detach_android_surface(id).unwrap();
+    // SAFETY: no surface remains attached.
+    unsafe { AImageReader_delete(reader) };
 }

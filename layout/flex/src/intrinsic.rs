@@ -92,6 +92,8 @@ impl Intrinsic {
         if c.main == 0 {
             item.supply_content(s, sizes.min_content, sizes.max_content);
         }
+        // The narrowest width of a table's cells.
+        let cells = contribution.min_content;
         let sizes = item.column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
         let gap = if self.count == 0 { ZERO } else { c.gap[0] };
@@ -127,7 +129,7 @@ impl Intrinsic {
                     }
                 }
             } else if s.display == Display::Table {
-                border = border.max(sizes.min_content);
+                border = border.max(cells);
             }
             let outer = i64::from(border.raw()) + item.margin_sum(c, 0);
             self.sums[i] = LayoutSum::from_raw(if sum {
@@ -461,7 +463,7 @@ pub(crate) fn content_width_over(
     {
         return None;
     }
-    let empty = info.children.is_empty();
+    let empty = info.children.is_empty() && !info.has_text;
     let bounded = s.has_intrinsic_bounds(0);
     // The width of the content alone answers for a container of automatic width.
     let plain = |l: LengthValue| matches!(l, LengthValue::Auto | LengthValue::Px(_));
@@ -667,9 +669,9 @@ fn bounded_item_widths(
     ])
 }
 
-/// Whether the ratio of an item can count for its content width. That of an empty item without a
-/// size does not in a row without a height, where its width is that of its edges, unless the edges
-/// above and below it make it wider.
+/// Whether the ratio of an item can count for its content width. That of an item without children or
+/// a size does not in a row without a height, where its width is that of its text and edges, unless
+/// the edges above and below it make it wider.
 #[cold]
 #[inline(never)]
 fn reads_ratio(tree: &dyn LayoutTree, container: NodeKey, item: NodeKey) -> bool {
@@ -842,7 +844,7 @@ fn simple_flex_intrinsic(
             || cs.flex_item_keywords != FlexItemKeywords::default()
             || cs.leaf_sizing.is_replaced() && !image_width_is_simple(cs, s)
             || cs.gutter_extent(0) != ZERO
-            || cinfo.has_text
+            || cold.declines_text(&cinfo)
             || cinfo.deps.nan_lengths != 0
             || (bounds_height && holds_wrapping_column(tree, ctx.arena, ch))
             || (!is_row
@@ -930,7 +932,7 @@ fn simple_flex_intrinsic(
         };
         let child_sizes = if can_skip {
             MinMaxSizes::default()
-        } else if cinfo.children.is_empty() {
+        } else if cinfo.children.is_empty() && !cinfo.has_text {
             if cinfo.has_leaf {
                 if cs.display == Display::Grid
                     || !allow_leaf

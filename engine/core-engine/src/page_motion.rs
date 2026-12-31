@@ -48,7 +48,7 @@ pub(super) fn resolve(
                     animations: [&[], list.entries()],
                     ..Default::default()
                 };
-                let (_, wire) = carried::keyframe_anim_row(node, Some(&paint)).ok()??;
+                let (_, wire) = carried::keyframe_anim_row(node, || None, Some(&paint)).ok()??;
                 Some(((end * 1000.) as f32, wire))
             }
             _ => Some(Default::default()),

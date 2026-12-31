@@ -19,6 +19,9 @@ fn a_symbol_takes_its_own_scale_and_a_box_cannot_set_one() {
     column:
       button appearance="auto" press=toggle aria-label="Toggle" testId="toggle":
         image "symbol:star" testId="bound" -exact-symbol-scale=(big ? "large" : "small")
+      image "symbol:sf/heart" testId="modes" -exact-symbol-value=0.5
+        -exact-symbol-variable-value-mode=(big ? "draw" : "color")
+        -exact-symbol-color-rendering-mode=(big ? "flat" : "gradient")
       image "symbol:star" testId="medium" -exact-symbol-scale="medium"
       image "symbol:star" testId="auto" -exact-symbol-scale="auto"
       image "symbol:star" testId="omitted"
@@ -27,8 +30,13 @@ fn a_symbol_takes_its_own_scale_and_a_box_cannot_set_one() {
     .unwrap();
     app.open("/").unwrap();
     let toggle = node_id(&mut app, "toggle");
+    let modes = node_id(&mut app, "modes");
     for bound in [1, 3, 1] {
         let (images, _) = app.image_and_vector_rows().unwrap();
+        let row = images.iter().find(|i| i.node == modes).unwrap();
+        assert_eq!(row.symbol_value, 0.5f32.to_bits() + 1);
+        let (variable, color) = if bound == 3 { (2, 1) } else { (1, 2) };
+        assert_eq!(row.symbol_rendering, variable << 5 | color << 7);
         for (name, scale) in [("bound", bound), ("medium", 2), ("auto", 0), ("omitted", 0)] {
             let id = node_id(&mut app, name);
             let row = images.iter().find(|i| i.node == id).unwrap();

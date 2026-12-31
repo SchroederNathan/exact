@@ -16,13 +16,74 @@ pub enum Button {
     Down,
     /// Down, and the pointer has been more than [`DRAG`] away from the press.
     Dragged,
+    /// Other buttons held during the move, including the primary button if down.
+    Chord {
+        buttons: u8,
+        dragged: bool,
+    },
+}
+
+impl Button {
+    pub fn with_buttons(self, other: u8) -> Self {
+        if other == 0 {
+            return self;
+        }
+        Self::Chord {
+            buttons: self.buttons() | other,
+            dragged: self.dragged(),
+        }
+    }
+
+    fn buttons(self) -> u8 {
+        match self {
+            Self::Up => 0,
+            Self::Down | Self::Dragged => 1,
+            Self::Chord { buttons, .. } => buttons,
+        }
+    }
+
+    fn dragged(self) -> bool {
+        matches!(self, Self::Dragged | Self::Chord { dragged: true, .. })
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Mouse {
-    held: Option<Hold>,
+    tracking: Tracking,
     /// Where the last move was. Windows repeats a move when a window under the pointer changes.
     last: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Tracking {
+    #[default]
+    Outside,
+    Over(u32, u32),
+    Held(Hold),
+}
+
+impl Mouse {
+    pub(super) fn exit(&mut self) {
+        if !matches!(self.tracking, Tracking::Held(_)) {
+            self.tracking = Tracking::Outside;
+            self.last = None;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Motion {
+    moved: [f32; 2],
+    captured: bool,
+}
+
+impl Motion {
+    fn since(at: (f32, f32), last: (f32, f32), captured: bool) -> Self {
+        Self {
+            moved: [at.0 - last.0, at.1 - last.1],
+            captured,
+        }
+    }
 }
 
 /// A press of the primary button on an element that handles pointer events.
@@ -33,8 +94,17 @@ struct Hold {
     /// The corner painted last. An element can leave the frame during a drag.
     corner: Corner,
     at: (f32, f32),
-    keys: Held,
-    dragged: bool,
+    modifiers: u8,
+    drag: Drag,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    None,
+    // The window saw a drag and a return to the same point in one batch.
+    // Suppress the click, but wait for a distinct move before taking capture.
+    Returned,
+    Captured,
 }
 
 impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u32>
@@ -58,7 +128,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         // A press on a slider is the slider's alone.
         let slider = self.slider_position().map(|(node, _)| node);
         if let Some((node, corner)) = self
-            .pointer_target(x, y, PointerHandlers::takes_pointer)
+            .pointer_target(x, y, PointerHandlers::any)
             .filter(|(node, _)| slider.is_none_or(|s| s == *node))
         {
             self.hold(node, corner, at, keys)?;
@@ -78,15 +148,23 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             return Ok(());
         };
         self.mouse.last = Some(at);
-        self.mouse.held = Some(Hold {
+        self.mouse.tracking = Tracking::Held(Hold {
             node,
             generation,
             corner,
             at,
-            keys,
-            dragged: false,
+            modifiers: keys.bits(),
+            drag: Drag::None,
         });
-        self.point_at(node, corner, EventKind::Pointerdown, at, keys, true)
+        self.point_at(
+            node,
+            corner,
+            EventKind::Pointerdown,
+            at,
+            keys.bits(),
+            true,
+            Motion::default(),
+        )
     }
 
     /// The pointer moved. The window follows `button`, because it sees every move.
@@ -98,7 +176,13 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         button: Button,
     ) -> Result<(), String> {
         self.end_lost()?;
-        self.pointer_move(x, y)?;
+        self.move_over(
+            (x, y),
+            exact_engine_api::Crossing {
+                at: keys.release([at.0, at.1], None, 1),
+                buttons: button.buttons(),
+            },
+        )?;
         self.tell_move((x, y), at, keys, button)?;
         self.offer_slider()?;
         self.end_lost()
@@ -119,28 +203,64 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         keys: Held,
         button: Button,
     ) -> Result<(), String> {
-        if let Some(hold) = &mut self.mouse.held {
-            hold.dragged |= button == Button::Dragged;
-        }
-        if self.mouse.last.replace(at) == Some(at) || self.gripping() {
-            return Ok(());
-        }
-        if self.mouse.held.is_some() {
-            return match self.follow_hold(at, keys) {
-                Some(c) => self.point_at(c.node, c.corner, EventKind::Pointermove, at, keys, true),
-                None => Ok(()),
-            };
-        }
-        // A press that began elsewhere keeps its moves from the elements it crosses.
-        if button != Button::Up {
-            return Ok(());
-        }
-        match self.pointer_target(hit.0, hit.1, |p| p.moves) {
-            Some((node, corner)) => {
-                self.point_at(node, corner, EventKind::Pointermove, at, keys, false)
+        let before = self.mouse.tracking;
+        let last = self.mouse.last.replace(at);
+        if last == Some(at) || self.gripping() {
+            if let Tracking::Held(hold) = &mut self.mouse.tracking {
+                if button.dragged() && hold.drag == Drag::None {
+                    hold.drag = Drag::Returned;
+                }
             }
-            None => Ok(()),
+            return Ok(());
         }
+        if let Tracking::Held(mut c) = before {
+            // The first move past the threshold still names the box under the pointer.
+            let motion = Motion::since(at, c.at, c.drag == Drag::Captured);
+            if button.dragged() || c.drag == Drag::Returned {
+                c.drag = Drag::Captured;
+            }
+            self.follow_hold(&mut c, at, keys);
+            self.mouse.tracking = Tracking::Held(c);
+            if self.lives(&c) {
+                self.point_at(
+                    c.node,
+                    c.corner,
+                    EventKind::Pointermove,
+                    at,
+                    c.modifiers,
+                    true,
+                    motion,
+                )?;
+            }
+            return Ok(());
+        }
+        self.mouse.tracking = Tracking::Outside;
+        // A press that began elsewhere keeps its moves from the elements it crosses.
+        if button.buttons() & 1 != 0 {
+            return Ok(());
+        }
+        let Some((node, corner)) = self.pointer_target(hit.0, hit.1, |p| p.moves) else {
+            return Ok(());
+        };
+        let Some(generation) = self.snapshot.item(node).map(|item| item.node.generation) else {
+            return Ok(());
+        };
+        self.mouse.tracking = Tracking::Over(node, generation);
+        let motion = match (before, last) {
+            (Tracking::Over(n, g), Some(last)) if (n, g) == (node, generation) => {
+                Motion::since(at, last, false)
+            }
+            _ => Motion::default(),
+        };
+        self.point_at(
+            node,
+            corner,
+            EventKind::Pointermove,
+            at,
+            keys.bits(),
+            false,
+            motion,
+        )
     }
 
     /// The primary button came up. The element hears it before its `press`, and a drag has none.
@@ -176,37 +296,35 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
     /// End the press once, by a release or, without `end`, by an interruption. Say whether it
     /// was a drag.
     fn end_hold(&mut self, end: Option<((f32, f32), Held)>) -> Result<bool, String> {
-        if let Some((at, keys)) = end {
-            self.follow_hold(at, keys);
-        }
-        let Some(c) = self.mouse.held.take() else {
+        let Tracking::Held(mut c) = self.mouse.tracking else {
             return Ok(false);
         };
+        self.mouse.tracking = Tracking::Outside;
+        let previous = c.at;
+        if let Some((at, keys)) = end {
+            self.follow_hold(&mut c, at, keys);
+        }
         let hears = self.handlers(c.node);
-        let drags = hears.moves && c.dragged;
+        let drags = hears.moves && c.drag != Drag::None;
         let event = match end {
             None if hears.cancel => EventKind::Pointercancel,
             _ => EventKind::Pointerup,
         };
         if self.lives(&c) {
-            self.point_at(c.node, c.corner, event, c.at, c.keys, false)?;
+            let motion = Motion::since(c.at, previous, hears.moves && c.drag == Drag::Captured);
+            self.point_at(c.node, c.corner, event, c.at, c.modifiers, false, motion)?;
         }
         Ok(drags)
     }
 
-    /// Take the pointer's new place, and give the press if its element is still on the page.
-    fn follow_hold(&mut self, at: (f32, f32), keys: Held) -> Option<Hold> {
-        let mut c = self.mouse.held?;
-        let live = self.lives(&c);
+    fn follow_hold(&self, c: &mut Hold, at: (f32, f32), keys: Held) {
         let painted = self.presented().and_then(|f| {
             let mut shown = f.pointers.iter().enumerate();
             let (at, (target, _)) = shown.find(|(_, (p, _))| p.node == c.node)?;
             Some(f.corner(Target::Pointer(at), target.rect))
         });
         c.corner = painted.unwrap_or(c.corner);
-        (c.at, c.keys) = (at, keys);
-        self.mouse.held = Some(c);
-        live.then_some(c)
+        (c.at, c.modifiers) = (at, keys.bits());
     }
 
     fn lives(&self, c: &Hold) -> bool {
@@ -214,10 +332,10 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         item.is_some_and(|n| n.node.generation == c.generation)
     }
 
-    /// Cursor-only regions cannot change the destination of a queued press.
+    /// Cursor and hover regions alone cannot change the destination of a queued press.
     #[cfg(feature = "windows-cursor")]
     pub fn takes_pointer(&self, node: u32) -> bool {
-        self.handlers(node).takes_pointer()
+        self.handlers(node).any()
     }
 
     pub(super) fn handlers(&self, node: u32) -> PointerHandlers {
@@ -259,8 +377,9 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         corner: Corner,
         event: EventKind,
         (x, y): (f32, f32),
-        keys: Held,
+        modifiers: u8,
         pressed: bool,
+        motion: Motion,
     ) -> Result<(), String> {
         let hears = self.handlers(node);
         let heard = match event {
@@ -276,9 +395,10 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             border: corner.offset(x, y),
             client: [x, y],
             pressed,
-            modifiers: keys.bits(),
+            modifiers,
         };
-        self.engine.terminal_pointer(node, event, sample)?;
+        self.engine
+            .terminal_pointer(node, event, sample, motion.moved, motion.captured)?;
         self.settle()
     }
 }

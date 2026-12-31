@@ -1,0 +1,29 @@
+use startProcessListening, stopProcessListening, processTranscript, ProcessTranscript from "local/process-speech"
+use startListening, stopListening, microphoneTranscript, MicrophoneTranscript from "local/speech"
+
+component App:
+  resource remote = processTranscript() as shape ProcessTranscript
+  resource me = microphoneTranscript() as shape MicrophoneTranscript
+  mutation listening as shape bool
+  mutation speaking as shape bool
+  mutation heard as shape ProcessTranscript
+  mutation words as shape string
+  action listen:
+    send listening = startProcessListening(pid=123, locale="en-US")
+  action finish:
+    send heard = stopProcessListening()
+  action talk:
+    send speaking = startListening(locale="en-US")
+  action mute:
+    send words = stopListening()
+  view:
+    column:
+      button "Caption call" press=listen
+      button "End call captions" press=finish
+      text remote.source
+      text remote.text testId="remoteWords"
+      text remote.state testId="callState"
+      button "Caption me" press=talk
+      button "Mute" press=mute
+      text me.source
+      text me.text testId="localWords"

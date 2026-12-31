@@ -23,6 +23,7 @@ use ibex_vm::Vm;
 use std::fmt::Display;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub(crate) type Mint = Arc<dyn Fn(&mut Vm, &str) -> Result<JsValue, JsValue> + Send + Sync>;
 
@@ -656,10 +657,12 @@ fn mint_app_binding(vm: &mut Vm, functions: &[BoundDirectFn]) -> Result<JsValue,
                     }
                     // 64 words = 512 bytes: covers the maximum 64-field `f64` return struct and `abi::View`.
                     let mut out_words = [core::mem::MaybeUninit::<u64>::uninit(); 64];
+                    let began = Instant::now();
                     // SAFETY: `raw_args` views/strings stay live until after the call and
                     // `out_words` is 8-byte-aligned with at least `ret_layout.size` bytes.
                     let status =
                         unsafe { (fn_ptr)(raw_args.as_ptr(), out_words.as_mut_ptr().cast()) };
+                    crate::capsec::exclude_wait(vm, began);
                     drop(owned_strings);
                     if status != 0 {
                         return Err(direct_call_error(vm, &name, status));

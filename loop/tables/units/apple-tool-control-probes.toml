@@ -8,6 +8,7 @@ check = """cargo test -p exact-apple-tool --test button_metrics --test clipboard
     empty_day_is_unselected_until_chosen read_only_pickers_keep_their_values \
     show_picker_only_opens_a_live_enabled_control multiple_dates_keep_selection_across_months \
     file_picker_reports_a_swipe_and_an_empty_album wheel_select_tracks_the_bound_value_through_an_insertion \
+    wheel_select_turns_from_the_selected_row_in_a_sheet \
     a_reminder_past_midnight_stays_in_its_limits a_time_wheel_offers_only_its_steps \
     reuse::image_loader_confines_app_files_and_reads_replacements reuse::image_arrival_belongs_to_the_requested_row \
     ios_simulator_motion_host_runtime_probe ios_pull_to_refresh_runtime_probe \

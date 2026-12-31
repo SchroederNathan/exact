@@ -1,5 +1,25 @@
 import UIKit
 
+private func inspectorWidth(_: some UIView, _: UInt32) -> (
+  width: CGFloat, min: CGFloat, max: CGFloat
+)? {
+  nil
+}
+
+@MainActor
+private final class InspectorWidths {
+  var widths: [UInt32: CGFloat] = [:]
+
+  // Folding can replace every split in the window.
+  static func forHost(_ host: SessionView) -> InspectorWidths {
+    let key = unsafeBitCast(InspectorWidths.self, to: UnsafeRawPointer.self)
+    if let saved = objc_getAssociatedObject(host, key) as? InspectorWidths { return saved }
+    let saved = InspectorWidths()
+    objc_setAssociatedObject(host, key, saved, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    return saved
+  }
+}
+
 // UIKit can make room for an inspector by hiding an adjacent sidebar.
 // A physical gap confines the split to the detail's own region.
 @available(iOS 26.0, *)
@@ -8,6 +28,7 @@ class DetailSplit: UISplitViewController, UISplitViewControllerDelegate {
   weak var host: SessionView?
   var entry: ExactSceneEntry?
   private var generation: UInt32 = 0
+  private var attached = false
   lazy var panel = UINavigationController()
   private var sheetBackground: (content: UIView, color: UIColor?, opaque: Bool)?
 
@@ -133,6 +154,12 @@ class DetailSplit: UISplitViewController, UISplitViewControllerDelegate {
 
   func clear() {
     guard let current = entry else { return }
+    if attached, let host, let spec = inspectorWidth(host, current.route),
+      let width = panel.viewIfLoaded?.bounds.width, width >= spec.min, width <= spec.max
+    {
+      InspectorWidths.forHost(host).widths[current.route] = width
+    }
+    attached = false
     entry = nil
     if host?.entryByNode[current.node]?.visit == current.visit {
       keepEditor(current.visit, panel)
@@ -192,10 +219,19 @@ class DetailSplit: UISplitViewController, UISplitViewControllerDelegate {
     content.backgroundColor = .clear
     content.isOpaque = false
     panel.setViewControllers([controller], animated: false)
+    if let spec = inspectorWidth(host, next.route) {
+      minimumInspectorColumnWidth = spec.min
+      maximumInspectorColumnWidth = spec.max
+      preferredInspectorColumnWidth = InspectorWidths.forHost(host).widths[next.route] ?? spec.width
+    } else if preferredInspectorColumnWidth != UISplitViewController.automaticDimension {
+      minimumInspectorColumnWidth = UISplitViewController.automaticDimension
+      maximumInspectorColumnWidth = UISplitViewController.automaticDimension
+      preferredInspectorColumnWidth = UISplitViewController.automaticDimension
+    }
     setViewController(panel, for: .inspector)
     show(.inspector)
     view.layoutIfNeeded()
-    let attached = isShowing(.inspector)
+    attached = isShowing(.inspector)
     if attached {
       refreshInspectorPaint(host, panel, next)
     } else {

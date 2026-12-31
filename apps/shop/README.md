@@ -1,8 +1,11 @@
 # Alder & Spindle
 
-A shop with a home page, paginated collections, search, product pages and a
-cart over declared sources with invented replies in `data/`. The published
-guide is `docs/site/pages/shop.md` (`/docs/examples/shop`).
+For Exact’s official e-commerce showcase, [run Softwear](../softwear).
+
+Alder & Spindle is a benchmark for paginated collections, search, product
+pages and cart updates. The tests answer requests to the fictional storefront
+with replies in `data/`. Opening this app without those replies shows a retry
+screen. See the [Shop guide](../../docs/site/pages/shop.md).
 
 ## Check the example
 

@@ -345,8 +345,10 @@ component Pad(id: string, listen: action(string)):
     assert_eq!(plan.component_uses.len(), 2);
     let mut live = boot_components(&plan);
     let target = live.target("two").unwrap();
-    live.dispatch_terminal_key(target, "Control+c", || panic!("unused keyboard record"))
-        .unwrap();
+    live.dispatch_terminal_key(target, EventKind::Key, "Control+c", || {
+        panic!("unused keyboard record")
+    })
+    .unwrap();
     assert_eq!(
         live.slot_by_name("last"),
         Some(&Value::str("second Control+c"))

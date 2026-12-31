@@ -76,6 +76,11 @@ impl<S: UpdateSource> FrameExecutor<GlesDevice> for Executor<S> {
     }
 
     fn visible(&mut self, d: &mut GlesDevice, shown: bool) -> Result<(), String> {
+        // A visibility notice can follow the resize that lost the context
+        // in the same batch. Leave recovery to the pending DeviceLost reply.
+        if d.window.is_none() && d.is_lost() {
+            return Ok(());
+        }
         d.set_android_visible(shown)
     }
 

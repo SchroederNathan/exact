@@ -102,7 +102,7 @@ export const unreachable = ['fixtures/greybox example:baths', 'fixtures/greybox 
 // Chronobounce and Vector Swarm bake their own bundles with their `bake_shaders` examples,
 // so they are here with the pages and the Linux host that run them.
 export const engine = ['../android/shell', '../apple/world', '../apps/surface-meter', '../apps/surface-terminal', 'fixtures/chronobounce', 'fixtures/model-preview', 'fixtures/plant-life-contract-web', 'fixtures/storm', 'fixtures/vector-swarm', 'fixtures/vector-swarm-contract-web', '2d', '3d', 'android', 'android/surface', 'android/surface-ffi', 'asset', 'asset-bake', 'audio', 'audio/web', 'bake', 'bench', 'camera',
-  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foliage', 'foresight', 'fx', 'glb', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
+  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foliage', 'foresight', 'fx', 'glb', 'glb/web', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
   'mesh', 'mesh-gen', 'mount', 'music', 'native/pictures', 'os-text', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'render-core', 'replay',
   'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sky', 'sound', 'spatial',
   'steer', 'store', 'surface', 'surface/linux', 'terrain', 'tiles', 'tools/gpu-census', 'trials/linux', 'web/pictures', 'web/sound', 'web/store'];

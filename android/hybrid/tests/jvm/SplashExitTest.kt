@@ -35,9 +35,8 @@ internal fun testSplashExit() {
         }
         val frame = checkNotNull(exit.afterApply(scene)) { "$label missed the first frame" }
         check(exit.afterApply(scene) == null && exit.hasPage) { "$label armed twice" }
-        check(removed == alreadyGone && cleared == 0 && !exit.backgroundCleared) {
-            "$label changed the window during apply"
-        }
+        check(removed == 1 && timeout == null) { "$label kept the splash over the page" }
+        check(cleared == 0 && !exit.backgroundCleared) { "$label lost its background before the page" }
         frame.run()
         check(removed == 1 && cleared == 1 && timeout == null && exit.backgroundCleared) {
             "$label did not release on draw"
@@ -67,6 +66,15 @@ internal fun testSplashExit() {
     warm.afterApply(content)!!.run()
     warm.handoff { removed++ }
     check(removed == 1 && clears == 1)
+
+    var hidden = 0
+    val covered = exit()
+    covered.attached { hidden++ }
+    check(hidden == 0) { "hid the splash before the page" }
+    covered.afterApply(content)
+    check(hidden == 1) { "kept a splash over the page that Android has not handed over" }
+    covered.attached { hidden++ }
+    check(hidden == 2) { "covered the page again" }
 
     val refused = exit()
     refused.finish()

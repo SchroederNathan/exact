@@ -9,35 +9,23 @@ final class FaceTrackingModule: ExactModule {
   private(set) var capture: ARSession?
   private(set) var latest: (time: Double, values: SIMD64<Float>)?
   private var generation = 0
-  private var waiters: [CheckedContinuation<Bool, Error>]?
+  private var waiters: [Waiter] = []
+  private var opening: Task<Void, Never>?
   private var closed = false
 
   func startFaceTracking(
     context call: CallContext, args: LocalFaceTracking_StartFaceTrackingArgs
   ) async throws -> Bool {
+    guard !closed, ARFaceTrackingConfiguration.isSupported else { return false }
     if capture != nil { return true }
-    if waiters != nil {
-      return try await withCheckedThrowingContinuation { waiters?.append($0) }
-    }
-    guard !closed, ARFaceTrackingConfiguration.isSupported,
+    return try await join(call)
+  }
+
+  private func beginCapture() async throws -> Bool {
+    guard
       let format = ARFaceTrackingConfiguration.supportedVideoFormats
         .filter({ $0.framesPerSecond <= 60 }).max(by: { $0.framesPerSecond < $1.framesPerSecond })
     else { return false }
-    waiters = []
-    let ticket = generation
-    do {
-      let allowed = try await context.request(.camera, for: call)
-      guard ticket == generation else { return false }
-      guard allowed else {
-        finishStart(.success(false))
-        return false
-      }
-      try Task.checkCancellation()
-    } catch {
-      guard ticket == generation else { return false }
-      finishStart(.failure(error))
-      throw error
-    }
     let config = ARFaceTrackingConfiguration()
     config.videoFormat = format
     let session = ARSession()
@@ -46,14 +34,7 @@ final class FaceTrackingModule: ExactModule {
     session.delegateQueue = .main
     session.delegate = reader
     session.run(config)
-    finishStart(.success(true))
     return true
-  }
-
-  private func finishStart(_ result: Result<Bool, Error>) {
-    let pending = waiters
-    waiters = nil
-    for caller in pending ?? [] { caller.resume(with: result) }
   }
 
   func stopFaceTracking(context: CallContext, args: LocalFaceTracking_StopFaceTrackingArgs)
@@ -69,7 +50,7 @@ final class FaceTrackingModule: ExactModule {
 
   fileprivate func stop() {
     generation += 1
-    finishStart(.success(false))
+    finish(.success(false))
     guard let session = capture else { return }
     capture = nil
     session.delegate = nil

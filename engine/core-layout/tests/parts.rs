@@ -6,7 +6,7 @@ use exact_core::{
         literal::{value, Literal},
         CalcExpr, Selector, StyleIr, StyleOperand, StylePropId, StyleRule, StyleSite, StyleValue,
     },
-    CoreSession,
+    CoreFault, CoreSession, SlotId, Turn,
 };
 use LayoutKind::*;
 use StylePropId as P;
@@ -89,6 +89,121 @@ fn a_canvas_keeps_its_ratio() {
     assert_eq!(row(&[(P::WIDTH, "120px")]), [120., 60.]);
     assert_eq!(row(&[(P::MAX_WIDTH, "50px")]), [50., 25.]);
     assert_eq!(row(&[(P::FLEX_BASIS, "0px")]), [300., 150.]);
+}
+
+const COLUMN: [(P, &str); 2] = [ROW, (P::FLEX_DIRECTION, "column")];
+
+/// A canvas is a replaced element of 300 by 150 (CSS 2.2 §10.4, CSS Flexbox 1 §4.5 and §9.4). The
+/// sizes are those of Chromium and Firefox.
+#[test]
+fn a_canvas_is_sized_as_a_picture_is() {
+    fn with<'a>(style: &[(P, &'a str)], more: (P, &'a str)) -> Vec<(P, &'a str)> {
+        [style, &[more]].concat()
+    }
+    let start = with(&COLUMN, (P::ALIGN, "flex-start"));
+    let short = with(&COLUMN, (P::HEIGHT, "100px"));
+    let [low, tall] = ["100px", "200px"].map(|height| with(&[ROW], (P::HEIGHT, height)));
+    let cap = (P::MAX_HEIGHT, "30px");
+    let sides = [P::PAD_TOP, P::PAD_RIGHT, P::PAD_BOTTOM, P::PAD_LEFT];
+    let padded = |side, sizing| with(&sides.map(|to| (to, side)), (P::BOX_SIZING, sizing));
+    let cases: [(i32, Style<'_>, Style<'_>, [f32; 2]); 27] = [
+        (240, &[], &[cap], [60., 30.]),
+        (240, &[ROW], &[cap], [60., 30.]),
+        (240, &[], &[cap, (P::MIN_WIDTH, "100px")], [100., 30.]),
+        (240, &[], &[cap, (P::ASPECT_RATIO, "1")], [30., 30.]),
+        (240, &[], &padded("5px", "content-box"), [310., 160.]),
+        (240, &[], &padded("5px", "border-box"), [310., 160.]),
+        (90, &[], &padded("10%", "border-box"), [318., 168.]),
+        (240, &[], &[(P::MIN_HEIGHT, "200px")], [400., 200.]),
+        (240, &[ROW], &[(P::WIDTH, "min-content")], [300., 150.]),
+        (240, &[], &[(P::MAX_WIDTH, "min-content")], [300., 150.]),
+        (240, &tall, &[(P::MIN_WIDTH, "max-content")], [400., 200.]),
+        (240, &low, &[(P::WIDTH, "fit-content")], [200., 100.]),
+        (240, &low, &[], [200., 100.]),
+        (
+            240,
+            &[],
+            &[(P::MAX_WIDTH, "min-content"), (P::HEIGHT, "200px")],
+            [400., 200.],
+        ),
+        (600, &COLUMN, &[], [600., 300.]),
+        (600, &short, &[], [600., 300.]),
+        (600, &COLUMN, &[cap], [600., 30.]),
+        (600, &COLUMN, &[(P::MAX_WIDTH, "200px")], [200., 100.]),
+        (600, &COLUMN, &[(P::MARGIN_LEFT, "auto")], [300., 150.]),
+        (600, &COLUMN, &[(P::ALIGN_SELF, "center")], [300., 150.]),
+        (600, &COLUMN, &[(P::ALIGN_SELF, "normal")], [600., 300.]),
+        (600, &start, &[(P::ALIGN_SELF, "stretch")], [600., 300.]),
+        (
+            600,
+            &COLUMN,
+            &[(P::FLEX_BASIS, "0px"), (P::FLEX_GROW, "1")],
+            [600., 300.],
+        ),
+        (360, &COLUMN, &[(P::FLEX_BASIS, "40px")], [360., 180.]),
+        (
+            600,
+            &short,
+            &[(P::FLEX_BASIS, "0px"), (P::FLEX_GROW, "1")],
+            [600., 300.],
+        ),
+        (240, &COLUMN, &[(P::FLEX_BASIS, "0px"), cap], [240., 30.]),
+        (240, &[ROW], &[(P::HEIGHT, "50%")], [300., 150.]),
+    ];
+    for (width, parent, style, expected) in cases {
+        let got = size(width, &[parent], (Canvas, style), "");
+        assert_eq!(got, expected, "{style:?} in {parent:?}");
+    }
+}
+
+/// The solvers have no boxes in a leaf, so a canvas is one only while there are none in it: with
+/// one it is 300 by 150 and no column stretches it.
+#[test]
+fn a_canvas_takes_boxes_and_loses_them() {
+    let mut s = CoreSession::new(1);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let space = Constraints::new(600 * 64, 400 * 64);
+    let add =
+        |t: &mut Turn<'_>, parent, kind, style| t.layout_node("", parent, kind, space, site(style));
+    let canvas = s
+        .turn(|t| {
+            let column = add(t, None, Container, &COLUMN)?;
+            add(t, Some(column), Canvas, &[])
+        })
+        .unwrap();
+    let small: Style<'_> = &[(P::WIDTH, "20px"), (P::HEIGHT, "10px")];
+    let size = |s: &mut CoreSession, id: SlotId| {
+        let rect = s.reader().get(id).unwrap().layout.unwrap().rect;
+        [rect.width, rect.height].map(|v| v / 64)
+    };
+    let fail = |t: &mut Turn<'_>| -> Result<(), CoreFault> {
+        t.layout_rect(canvas)?;
+        Err(CoreFault::BudgetExceeded)
+    };
+    let (empty, held) = ([600, 300], [300, 150]);
+    for covered in [false, true] {
+        assert_eq!(size(&mut s, canvas), empty);
+        assert!(s
+            .turn(|t| add(t, Some(canvas), Container, small).and_then(|_| fail(t)))
+            .is_err());
+        assert_eq!(size(&mut s, canvas), empty, "after a turn that failed");
+        if covered {
+            s.turn(|t| t.set_covered(canvas, true)).unwrap();
+        }
+        let child = s.turn(|t| add(t, Some(canvas), Container, small)).unwrap();
+        s.turn(|t| t.set_covered(canvas, false)).unwrap();
+        assert_eq!(size(&mut s, canvas), held);
+        assert_eq!(size(&mut s, child), [20, 10]);
+        // A dialog is in no box of the page.
+        s.turn(|t| t.dialog_block(child, true)).unwrap();
+        assert_eq!(size(&mut s, canvas), empty);
+        s.turn(|t| t.dialog_block(child, false)).unwrap();
+        assert_eq!(size(&mut s, canvas), held);
+        assert!(s.turn(|t| t.remove(child).and_then(|_| fail(t))).is_err());
+        assert_eq!(size(&mut s, canvas), held, "after a turn that failed");
+        s.turn(|t| t.remove(child)).unwrap();
+    }
+    assert_eq!(size(&mut s, canvas), empty);
 }
 
 /// A percentage width makes a control's least contribution zero, as it does an image's

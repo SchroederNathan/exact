@@ -1335,3 +1335,16 @@ fn only_games_link_core_motion() {
         );
     }
 }
+
+#[test]
+fn only_the_world_library_with_models_exports_the_worker_calls() {
+    let built = r#"{"reason":"compiler-artifact","target":{"name":"exact_apple_world"},"features":["rendered","models"]}"#;
+    assert!(model_header(&built.replace("models", "fixture")).is_none());
+    assert!(model_header(&built.replace("exact_apple_world", "exact_apple_world_table")).is_none());
+    let declared = [header(), model_header(built).unwrap()].concat();
+    let exports = world_audit::expected_world_exports(&declared).unwrap();
+    let base = world_audit::expected_world_exports(header()).unwrap();
+    assert_eq!(exports.difference(&base).count(), 4);
+    assert!(world_audit::verify_isolated_exports(&exports, &base).is_err());
+    assert!(world_audit::verify_isolated_exports(&base, &exports).is_err());
+}

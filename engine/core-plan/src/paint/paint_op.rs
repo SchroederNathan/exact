@@ -18,8 +18,21 @@ impl PaintOp {
     scalar!(layout_duration, Transition, Points, optional_float);
     scalar!(fit => object_fit, ObjectFit, Fit, identity);
     scalar!(symbol_rendering, SymbolRendering, Fit, identity);
-    scalar!(symbol_scale, SymbolScale, Fit, identity);
+    scalar!(symbol_scale, SymbolScale, Fit, |n| n as u8);
+    scalar!(
+        symbol_color_rendering_mode,
+        SymbolColorRenderingMode,
+        Fit,
+        |n| n as u8
+    );
+    scalar!(
+        symbol_variable_value_mode,
+        SymbolVariableValueMode,
+        Fit,
+        |n| n as u8
+    );
     scalar!(symbol_value, SymbolValue, Fit, identity);
+    scalar!(animation_start, AnimationStart, Fit, Some);
     scalar!(symbol_replace, SymbolEffect, Fit, |n| n != 0);
     scalar!(press_haptic, PressHaptic, Fit, identity);
     #[cfg(any(not(exact_core_product), exact_popover_side, exact_core_dynamic))]

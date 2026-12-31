@@ -113,6 +113,15 @@ final class MacWakeHost {
     fireArmed(host, now: now)
   }
 
+  func advanceDuringQuit(_ host: SessionView) {
+    guard let at = armedAt else { return }
+    let now = macHostNowMs()
+    guard now >= at else { return }
+    // A queued dispatch timer must not fire again after the quit is cancelled.
+    stopTimer()
+    fireArmed(host, now: now)
+  }
+
   private func fireArmed(_ host: SessionView, now: Double) {
     guard let session = host.session else { return cancel() }
     let tok = disarm(keepTimer: true)

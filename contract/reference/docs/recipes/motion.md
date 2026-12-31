@@ -50,6 +50,9 @@ component App:
   numeric `height`, `font-weight`, `font-stretch`, `font-variation-settings`. Other layout
   properties are refused; use `-exact-layout-transition`. A native `button` animates
   only opacity and transforms.
+- On iOS, macOS, Android and the web, `-exact-animation-start-time=(start + note.atMs)` starts the element's
+  animations at that time of `performanceNow()`, so notes keep time with a sound. A start in the past
+  begins part way through. Other hosts refuse it.
 - On the web, use `transition="filter 200ms ease"` to animate a change from
   `blur(2px)` to `blur(6px)`. For a list, keep the functions in the same order
   at both ends. Native hosts do not animate filters.

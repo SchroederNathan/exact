@@ -159,4 +159,13 @@ For `apps/hello`, `cargo test -p contract --test all pages::plain_plans_keep_the
 
 Build `apps/hello` with the same toolchain on both sides of the pagination change. Compare `index.html` and `404.html` from the static Web build byte for byte. For Apple, compare `executable_bytes` from `cargo run --locked -p exact-apple-tool -- build device core`. The Web files must match exactly and the Apple executable must not grow. Verify that the generated links omit data and fetch handlers. Use the link map to account for changes in segment alignment.
 
-In `apps/shop`, two 16-page resources replace eight slots, two pagination mutations and eight action bodies. Four event handlers issue `more` or `retry`. Shop uses ordinary derives to read first-page metadata and transform the full card list. Its loading indicator sits outside the keyed rows so an append retains the previous last key. An empty page or a card that fills the previous row adds no key to trigger the next reach. If the page carries a continuation, a Load more button lets the reader advance. A collection with no products shows an empty state when the server runs out of pages. Both feeds also show an empty state after 16 empty pages. The Shop tests check these cases and traverse four catalogue pages per feed, including recovery from a failed tail.
+In `apps/shop`, each of two feeds admits 16 pages of 24 products. Shop reads
+first-page metadata and indexes the cards in the combined list. A missing
+collection offers a retry. A collection with no products shows an empty state
+when the server runs out of pages or the feed reaches its limit.
+
+The loading indicator sits outside the keyed rows so an append retains the
+previous last key. An empty page or a card that fills the previous row adds no
+key to trigger the next reach. If the page carries a continuation, a Load more
+button lets the reader advance. The Shop tests check these cases and traverse
+four catalogue pages per feed, including recovery from a failed tail.

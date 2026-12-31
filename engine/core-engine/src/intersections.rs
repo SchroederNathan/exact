@@ -15,10 +15,11 @@ pub struct Observer {
 
 impl Observer {
     /// Asks whether an element is at most `across` pixels beside its viewport and `down` pixels
-    /// above or below it.
-    pub fn near(node: u32, generation: u32, [across, down]: [f32; 2]) -> Self {
+    /// above or below it, once that has scrolled by `moved` more.
+    pub fn near(node: u32, generation: u32, past: [f32; 2], moved: [f32; 2]) -> Self {
+        let ([across, down], [x, y]) = (past, moved);
         let margin = RootMargin {
-            sides: [down, across, down, across],
+            sides: [down - y, across + x, down + y, across - x],
             percent: 0,
         };
         Self {
@@ -166,6 +167,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let (session, slot) = self.mounted_node(at)?;
         let [_, down] = Self::travel(session, &self.view.numbers, slot);
         Some((down - top).clamp(0., room))
+    }
+
+    /// How far the content of the scroller `node` has travelled across and down, as far as the
+    /// engine knows.
+    pub fn travelled(&self, node: u32) -> Option<[f64; 2]> {
+        let (session, slot) = self.mounted_node(node)?;
+        Some(Self::travel(session, &self.view.numbers, slot))
     }
 
     /// Where `observer` is at the current scroll offsets. `window` is the left, top, width and

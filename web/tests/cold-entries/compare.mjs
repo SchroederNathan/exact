@@ -276,7 +276,8 @@ try {
   assert.deepEqual(rootReload.flatMap(row => row.fields), [], 'Both publications initialize the root count on reload');
   const shallowPair = cases[shallow].publications[0];
   if (!process.env.EXACT_COLD_ENTRY_OBSERVE) {
-    const focusWalk = [['link/back', scripts['link/back']]];
+    // A pointer click need not focus a link. Give the departure a focus to capture.
+    const focusWalk = [['link/back', ['focus-link', 'enter-link', 'back']]];
     const capture = seedChunk(shallowPair.cold.site, shallowPair.cold.regions.press, source =>
       once(source, 'const path=routePath(document.activeElement),fields=', 'const path=[],fields='));
     const losingFocus = (path, bytes) => path === capture.path ? capture.body : bytes;

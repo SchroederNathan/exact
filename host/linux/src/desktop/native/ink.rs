@@ -7,6 +7,9 @@ use exact_schema::{decorations::Edit, Language};
 use gtk4::{TextBuffer, TextIter, TextTag};
 use std::collections::BTreeSet;
 
+#[cfg(all(test, feature = "context-menus"))]
+pub(in crate::desktop) mod pair_tests;
+
 /// What the ranges over a character give it together.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Ink {

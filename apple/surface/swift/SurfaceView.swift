@@ -103,10 +103,10 @@ class SurfaceView: SessionView.SurfaceBase {
       var length = 0
       let context = Unmanaged.passUnretained(self).toOpaque()
       let bytes = exact_session_surface_args(session, node, generation, &length, &pans, context) {
-        raw, role in
+        raw, role, name, count in
         MainActor.assumeIsolated {
           let view = Unmanaged<SurfaceView>.fromOpaque(raw!).takeUnretainedValue()
-          return view.host!.surfaceColour(view, view.node, role)
+          return view.host!.surfaceColour(view, view.node, role, name, count)
         }
       }
       if let args = bytes {

@@ -94,3 +94,29 @@ fn an_automatic_ratio_only_replaces_a_missing_natural_one() {
         assert_eq!(image(&wide, None), in_px(0, 0, 60, 40));
     }
 }
+
+/// An `svg` clips on each axis whose `overflow` is not written, so it shrinks below its content
+/// until both are. Writing or removing the second one is an edit although `visible` is the
+/// initial value. Chromium and Firefox give the same heights.
+#[test]
+fn an_svg_keeps_its_height_in_a_short_column_once_both_axes_are_visible() {
+    let visible = StyleValue::Keyword(0);
+    let [x, y] = [StylePropId::OVERFLOW_X, StylePropId::OVERFLOW_Y].map(|p| (p, visible));
+    let styles = [(&[][..], 100), (&[x], 100), (&[y], 100), (&[x, y], 150)];
+    for (first, before) in styles {
+        for (then, after) in styles {
+            let mut s = session();
+            let svg = s
+                .turn(|t| {
+                    let space = Constraints::new(400 * 64, 400 * 64);
+                    let column = site(&[FLEX, COLUMN, (StylePropId::HEIGHT, px(100))]);
+                    let column = t.layout_node("", None, LayoutKind::Container, space, column)?;
+                    t.layout_node("", Some(column), LayoutKind::Svg, NONE, site(first))
+                })
+                .unwrap();
+            assert_eq!(rect(&s, svg), in_px(0, 0, 400, before), "{first:?}");
+            s.turn(|t| t.set_layout_style(svg, site(then))).unwrap();
+            assert_eq!(rect(&s, svg), in_px(0, 0, 400, after), "{first:?} {then:?}");
+        }
+    }
+}

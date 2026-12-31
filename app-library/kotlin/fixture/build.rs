@@ -87,17 +87,55 @@ fn main() {
         println!("cargo::rerun-if-changed={}", src.display());
     }
 
+    // 0. Compile tiny compile-only Android handle stubs for `exact.app.PlatformHandles`.
+    let stubs_jar = out_dir.join("android-stubs.jar");
+    let stubs_src = out_dir.join("android-stubs-src/android/app");
+    let stubs_cls = out_dir.join("android-stubs-cls");
+    fs::create_dir_all(&stubs_src).unwrap();
+    fs::create_dir_all(&stubs_cls).unwrap();
+    let app_java = stubs_src.join("Application.java");
+    let act_java = stubs_src.join("Activity.java");
+    fs::write(
+        &app_java,
+        "package android.app;\npublic class Application {}\n",
+    )
+    .unwrap();
+    fs::write(
+        &act_java,
+        "package android.app;\npublic class Activity {}\n",
+    )
+    .unwrap();
+    let mut javac = Command::new(java_home.join("bin/javac"));
+    javac
+        .args(["--release", "17", "-d"])
+        .arg(&stubs_cls)
+        .arg(&app_java)
+        .arg(&act_java);
+    run(javac, "compile Android handle stubs");
+    let mut jar = Command::new(java_home.join("bin/jar"));
+    jar.args(["cf"])
+        .arg(&stubs_jar)
+        .arg("-C")
+        .arg(&stubs_cls)
+        .arg(".");
+    run(jar, "archive Android handle stubs");
+
     // 1. Compile the `exact.app` JVM library.
     let sdk_jar = out_dir.join("exact-app.jar");
     let mut cmd = kotlinc_cmd(&kotlinc, &java_home);
-    cmd.args(["-Werror", "-d"]).arg(&sdk_jar).args(&sdk_sources);
+    cmd.args(["-Werror", "-cp"])
+        .arg(&stubs_jar)
+        .arg("-d")
+        .arg(&sdk_jar)
+        .args(&sdk_sources);
     run(cmd, "compile exact.app (JVM)");
 
     // 2. Compile the Notes fixture against `exact-app.jar`.
     let notes_jar = out_dir.join("exact-notes.jar");
+    let notes_cp = join_classpath(&[&sdk_jar, &stubs_jar]);
     let mut cmd = kotlinc_cmd(&kotlinc, &java_home);
     cmd.args(["-Werror", "-cp"])
-        .arg(&sdk_jar)
+        .arg(&notes_cp)
         .arg("-d")
         .arg(&notes_jar)
         .args(&notes_sources);
@@ -105,7 +143,7 @@ fn main() {
 
     // 3. Compile test-only apps (`Careless`, `Waiting`, `TestProbes`, `NotesUnsafeBest`).
     let test_jar = out_dir.join("exact-test-apps.jar");
-    let test_cp = join_classpath(&[&sdk_jar, &notes_jar]);
+    let test_cp = join_classpath(&[&sdk_jar, &notes_jar, &stubs_jar]);
     let mut cmd = kotlinc_cmd(&kotlinc, &java_home);
     cmd.args(["-Werror", "-cp"])
         .arg(&test_cp)
@@ -132,7 +170,7 @@ fn main() {
     println!("cargo::rustc-link-lib=dylib=jvm");
     println!("cargo::rustc-link-arg=-Wl,-rpath,{}", jvm_lib_dir.display());
 
-    let full_cp = join_classpath(&[&sdk_jar, &notes_jar, &test_jar, &stdlib_jar]);
+    let full_cp = join_classpath(&[&sdk_jar, &notes_jar, &test_jar, &stubs_jar, &stdlib_jar]);
     println!("cargo::rustc-env=EXACT_KOTLIN_CLASSPATH={full_cp}");
     println!(
         "cargo::rustc-env=EXACT_KOTLIN_SDK_JAR={}",

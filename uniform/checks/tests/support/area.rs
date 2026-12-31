@@ -1,7 +1,9 @@
 //! Items drawn on the CPU by the exact area each covers of a pixel, in f64: what the
 //! shader approximates. Nothing here is shared with the shader or the atlas.
-use exact_uniform::{Corners, Fade, Glyph, Item, Outlined, Page, Picture, Shape};
-use exact_uniform_text::rasterize;
+use exact_uniform::{
+    Border, BorderPart, Corners, Fade, Glyph, Image, Item, Outlined, Page, Picture, Quad, Shape,
+};
+use exact_uniform_text::{Mask, rasterize};
 
 /// Rows a pixel is cut into. Across a row the area is exact.
 const ROWS: u32 = 256;
@@ -66,6 +68,11 @@ enum Cut {
     Rounded(Shape, [f64; 2]),
 }
 
+/// How much of each pixel is covered.
+type Covers = Vec<((u32, u32), f64)>;
+/// What is added to each pixel, premultiplied.
+type Inks = Vec<((u32, u32), [f64; 4])>;
+
 /// A page at a scroll position.
 pub struct Seen<'a> {
     pub page: &'a Page,
@@ -94,27 +101,68 @@ impl Seen<'_> {
         ([x + right, y + down], clips)
     }
 
+    /// What is covered of each pixel in a box of a group, inside its clips.
+    fn part(
+        &self,
+        group: u32,
+        edges: [f64; 4],
+        [width, height]: [u32; 2],
+        ink: &dyn Fn([f64; 2], u32, u32) -> f64,
+    ) -> Covers {
+        let (moved, clips) = self.placed(group);
+        let [left, top, right, bottom] = std::array::from_fn(|i| edges[i] + moved[i % 2]);
+        let across = left.max(0.) as u32..(right.ceil().max(0.) as u32).min(width);
+        let down = top.max(0.) as u32..(bottom.ceil().max(0.) as u32).min(height);
+        down.flat_map(|y| across.clone().map(move |x| (x, y)))
+            .map(|(x, y)| ((x, y), ink(moved, x, y) * inside(&clips, x, y)))
+            .collect()
+    }
+
+    fn quad(&self, quad: &Quad, size: [u32; 2]) -> Covers {
+        let edges = quad.outer.edges.map(f64::from);
+        self.part(quad.group, edges, size, &|moved, x, y| {
+            covered(&quad.outer, moved, x, y) - covered(&quad.hole, moved, x, y)
+        })
+    }
+
+    fn mask(&self, mask: Option<Mask>, origin: [i32; 2], group: u32, size: [u32; 2]) -> Covers {
+        let mask = mask.unwrap_or_default();
+        let [left, top] = [origin[0] + mask.left, origin[1] + mask.top];
+        let edges = [
+            left,
+            top,
+            left + mask.width as i32,
+            top + mask.height as i32,
+        ];
+        self.part(group, edges.map(f64::from), size, &|[right, down], x, y| {
+            let x = (f64::from(x) - right) as i32 - left;
+            let y = (f64::from(y) - down) as i32 - top;
+            f64::from(mask.coverage[(y as u32 * mask.width + x as u32) as usize]) / 255.
+        })
+    }
+
+    /// The colours of a border, each with what it covers. A later one is over the ones before.
+    fn border(&self, border: &Border, size: [u32; 2]) -> Vec<([u8; 4], Covers)> {
+        let parts = border.parts().into_iter().map(|part| match part {
+            BorderPart::Box(quad) => (quad.colour, self.quad(&quad, size)),
+            BorderPart::Mask(origin, colour, covering) => {
+                let mask = self.mask(covering.mask(), origin, border.group, size);
+                (colour, mask)
+            }
+        });
+        parts.collect()
+    }
+
     /// What an item covers of each pixel it reaches, inside its clips.
-    fn covers(&self, item: &Item, [width, height]: [u32; 2]) -> Vec<((u32, u32), f64)> {
-        let part = |group: u32, edges: [f64; 4], ink: &dyn Fn([f64; 2], u32, u32) -> f64| {
-            let (moved, clips) = self.placed(group);
-            let [left, top, right, bottom] = std::array::from_fn(|i| edges[i] + moved[i % 2]);
-            let across = left.max(0.) as u32..(right.ceil().max(0.) as u32).min(width);
-            let down = top.max(0.) as u32..(bottom.ceil().max(0.) as u32).min(height);
-            down.flat_map(|y| across.clone().map(move |x| (x, y)))
-                .map(|(x, y)| ((x, y), ink(moved, x, y) * inside(&clips, x, y)))
-                .collect()
+    fn covers(&self, item: &Item, size: [u32; 2]) -> Covers {
+        let part = |group, edges, ink: &dyn Fn([f64; 2], u32, u32) -> f64| {
+            self.part(group, edges, size, ink)
         };
         match item {
-            Item::Quad(index) => {
-                let quad = &self.page.quads[*index as usize];
-                part(
-                    quad.group,
-                    quad.outer.edges.map(f64::from),
-                    &|moved, x, y| {
-                        covered(&quad.outer, moved, x, y) - covered(&quad.hole, moved, x, y)
-                    },
-                )
+            Item::Quad(index) => self.quad(&self.page.quads[*index as usize], size),
+            Item::Border(index) => {
+                let border = self.border(&self.page.borders[*index as usize], size);
+                border.into_iter().flat_map(|(_, covers)| covers).collect()
             }
             Item::Shadow(index) if self.page.shadows[*index as usize].inset => {
                 let shadow = &self.page.shadows[*index as usize];
@@ -170,95 +218,116 @@ impl Seen<'_> {
                     Item::Outlined(outlined) => outlined.outline.rasterize(),
                     _ => None,
                 };
-                let mask = mask.unwrap_or_default();
-                let [left, top] = [origin[0] + mask.left, origin[1] + mask.top];
-                let edges = [
-                    left,
-                    top,
-                    left + mask.width as i32,
-                    top + mask.height as i32,
-                ];
-                part(*group, edges.map(f64::from), &|[right, down], x, y| {
-                    let x = (f64::from(x) - right) as i32 - left;
-                    let y = (f64::from(y) - down) as i32 - top;
-                    f64::from(mask.coverage[(y as u32 * mask.width + x as u32) as usize]) / 255.
-                })
+                self.mask(mask, *origin, *group, size)
+            }
+            Item::Letters(_) => unreachable!("`lower` gives each letter by itself"),
+            Item::Shade(index) => {
+                let shade = &self.page.shades[*index as usize];
+                let from = |mask| Mask {
+                    left: 0,
+                    top: 0,
+                    ..mask
+                };
+                let masks = shade.masks();
+                masks
+                    .flat_map(|(at, mask)| self.mask(Some(from(mask)), at, shade.group, size))
+                    .collect()
             }
         }
     }
 
+    /// The colour that a picture adds to each pixel it reaches.
+    fn picture(&self, image: &Image, size: [u32; 2]) -> Inks {
+        let mut washes = self.page.washes.iter();
+        let raster = match washes.find(|wash| wash.key == image.key) {
+            Some(wash) => wash.pixels(),
+            None => image
+                .key
+                .resample(&self.pictures[image.key.picture as usize]),
+        };
+        let texel = |x: u32, y: u32| {
+            let at = (y * image.key.size[0] + x) as usize;
+            let Some([red, green, blue, alpha]) = image.tint else {
+                return std::array::from_fn(|channel| f64::from(raster[at * 4 + channel]));
+            };
+            let shown = (1. - f64::from(raster[at]) / 255.) * f64::from(alpha);
+            let part = |channel: u8| f64::from(channel) * shown / 255.;
+            [part(red), part(green), part(blue), shown]
+        };
+        self.shown(image.group, &image.shape, size, &|x, y| {
+            let [x, y] = [x as u32, y as u32];
+            let Some(enlarged) = image.enlarged else {
+                return texel(x, y);
+            };
+            let [(columns, right), (rows, down)] = [enlarged.at(0, x), enlarged.at(1, y)];
+            let [right, down] = [right, down].map(|part| f64::from(part) / 2048.);
+            let mix = |a: [f64; 4], b: [f64; 4], part: f64| {
+                std::array::from_fn(|i| a[i] * (1. - part) + b[i] * part)
+            };
+            let row = |y| mix(texel(columns[0], y), texel(columns[1], y), right);
+            mix(row(rows[0]), row(rows[1]), down)
+        })
+    }
+
+    /// What a box adds whose pixels have colours of their own, by their place in it.
+    fn shown(
+        &self,
+        group: u32,
+        shape: &Shape,
+        size: [u32; 2],
+        ink: &dyn Fn(i32, i32) -> [f64; 4],
+    ) -> Inks {
+        let (moved, _) = self.placed(group);
+        let [left, top] =
+            [0, 1].map(|axis| (f64::from(shape.edges[axis]) + moved[axis]).floor() as i32);
+        let covers = self.part(group, shape.edges.map(f64::from), size, &|moved, x, y| {
+            covered(shape, moved, x, y)
+        });
+        let ink = |x: u32, y: u32| ink(x as i32 - left, y as i32 - top);
+        covers
+            .into_iter()
+            .map(|((x, y), part)| ((x, y), ink(x, y).map(|channel| channel * part)))
+            .collect()
+    }
+
     /// The colour that an item adds to each pixel it reaches, multiplied by how much it covers.
-    fn inks(&self, item: &Item, size: [u32; 2]) -> Vec<((u32, u32), [f64; 4])> {
+    fn inks(&self, item: &Item, size: [u32; 2]) -> Inks {
+        let inks = |([red, green, blue, alpha], covers): ([u8; 4], Covers)| {
+            let part = |channel: u8| f64::from(channel) * f64::from(alpha) / 255.;
+            let ink = [part(red), part(green), part(blue), alpha.into()];
+            let covers = covers.into_iter();
+            covers.map(move |(at, part)| (at, ink.map(|channel| channel * part)))
+        };
         let colour = match item {
             Item::Quad(index) => self.page.quads[*index as usize].colour,
             Item::Glyph(glyph) => glyph.colour,
             Item::Outlined(outlined) => outlined.colour,
+            Item::Letters(_) => unreachable!("`lower` gives each letter by itself"),
             Item::Shadow(index) => self.page.shadows[*index as usize].colour,
-            Item::Image(_) | Item::Gradient(_) => [0; 4],
-        };
-        let alpha = f64::from(colour[3]);
-        let [red, green, blue, _] = colour.map(|channel| f64::from(channel) * alpha / 255.);
-        let raster = match item {
-            Item::Image(index) => {
-                let image = &self.page.images[*index as usize];
-                image
-                    .key
-                    .resample(&self.pictures[image.key.picture as usize])
+            Item::Border(index) => {
+                let border = self.border(&self.page.borders[*index as usize], size);
+                return border.into_iter().flat_map(inks).collect();
             }
-            _ => vec![].into(),
-        };
-        let ramp = match item {
-            Item::Gradient(index) => self.page.gradients[*index as usize].ramp.mask().coverage,
-            _ => vec![],
-        };
-        let start = |group: u32, shape: &Shape| {
-            let (moved, _) = self.placed(group);
-            [0, 1].map(|axis| (f64::from(shape.edges[axis]) + moved[axis]).floor() as i32)
-        };
-        let start = match item {
+            Item::Shade(index) => {
+                let shade = &self.page.shades[*index as usize];
+                let images = shade.images.iter();
+                let images = images.flat_map(|image| self.picture(image, size));
+                let masks = inks((shade.colour, self.covers(item, size)));
+                return masks.chain(images).collect();
+            }
             Item::Image(index) => {
-                let image = &self.page.images[*index as usize];
-                start(image.group, &image.shape)
+                return self.picture(&self.page.images[*index as usize], size);
             }
             Item::Gradient(index) => {
                 let gradient = &self.page.gradients[*index as usize];
-                start(gradient.group, &gradient.shape)
-            }
-            _ => [0; 2],
-        };
-        let ink = |x: u32, y: u32| {
-            let [x, y] = [x as i32 - start[0], y as i32 - start[1]];
-            match item {
-                Item::Image(index) => {
-                    let image = &self.page.images[*index as usize];
-                    let texel = |x: u32, y: u32| {
-                        let at = (y * image.key.size[0] + x) as usize * 4;
-                        std::array::from_fn(|channel| f64::from(raster[at + channel]))
-                    };
-                    let [x, y] = [x as u32, y as u32];
-                    let Some(enlarged) = image.enlarged else {
-                        return texel(x, y);
-                    };
-                    let [(columns, right), (rows, down)] = [enlarged.at(0, x), enlarged.at(1, y)];
-                    let [right, down] = [right, down].map(|part| f64::from(part) / 2048.);
-                    let mix = |a: [f64; 4], b: [f64; 4], part: f64| {
-                        std::array::from_fn(|i| a[i] * (1. - part) + b[i] * part)
-                    };
-                    let row = |y| mix(texel(columns[0], y), texel(columns[1], y), right);
-                    mix(row(rows[0]), row(rows[1]), down)
-                }
-                Item::Gradient(index) => {
-                    let gradient = &self.page.gradients[*index as usize];
+                let ramp = gradient.ramp.mask().coverage;
+                return self.shown(gradient.group, &gradient.shape, size, &|x, y| {
                     let entry = |row| row * gradient.ramp.length + gradient.entry(x, y);
                     [0, 1, 2, 3].map(|row| f64::from(ramp[entry(row) as usize]))
-                }
-                _ => [red, green, blue, alpha],
+                });
             }
         };
-        let covers = self.covers(item, size).into_iter();
-        covers
-            .map(|((x, y), part)| ((x, y), ink(x, y).map(|channel| channel * part)))
-            .collect()
+        inks((colour, self.covers(item, size))).collect()
     }
 
     /// The page, blended an item at a time into 8-bit channels, as a GPU's target holds it.

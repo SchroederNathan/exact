@@ -225,7 +225,6 @@ impl Pages {
         let current = prior.map_or(&self.state, |change| &change.state);
         let answered = prior.is_some_and(|change| change.answered);
         let open = match &resource.gate {
-            _ if demand == Demand::Close => false,
             None => true,
             Some(gate) => match run(gate, plan, scope).map_err(|t| t.asking(QuestionSite::Gate))? {
                 Value::Bool(open) => open,
@@ -242,7 +241,8 @@ impl Pages {
             None
         };
         // Record a closed gate on boot so reopening bypasses the HTTP cache.
-        let reset = current.generation == 0
+        let reset = demand == Demand::Restart
+            || current.generation == 0
             || match (&current.query, &key) {
                 (Some(old), Some(new)) => !exact_core_eval::equivalent(old, new),
                 (None, None) => false,
@@ -319,7 +319,8 @@ impl Pages {
             run,
             &mut Parameters(scope, core::slice::from_ref(&request.cursor)),
         )?;
-        let forced = resource.held.closed || retry || matches!(demand, Demand::Refresh);
+        let forced =
+            resource.held.closed || retry || matches!(demand, Demand::Refresh | Demand::Restart);
         let mut draft = self.stage(state, delta, answered);
         // Even an identical HTTP request belongs to a new generation.
         let ask = resource.request(plan, args, None, forced, seal);

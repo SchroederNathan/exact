@@ -10,7 +10,9 @@ enum RouteChange {
     ReplaceCovered,
     #[cfg(exact_confirm_leave)]
     Confirmed,
-    Reset,
+    Reset {
+        fenced: bool,
+    },
     #[cfg(not(exact_core_no_std))]
     Restore,
 }
@@ -35,6 +37,29 @@ struct VisitPlacement {
     visit: u64,
     source: u64,
     slot: SlotId,
+}
+
+/// Visit orders can span columns or restart in each column. Prefer the
+/// nearest earlier page in this column. Only a named source at the root
+/// can reach the top page of the preceding column.
+#[cfg(any(test, exact_native))]
+pub(super) fn source_page(key: u64, entries: &Rows<Entry>, named_source: bool) -> Option<&Entry> {
+    let page = &entries.get(&key)?.0;
+    let adjacent = named_source && matches!(page.column, 1 | 2);
+    entries
+        .values()
+        .map(|(entry, _)| entry)
+        .filter(|entry| {
+            entry.outlet == page.outlet
+                && entry.modal_group == page.modal_group
+                && entry.presented_stack == page.presented_stack
+                && if entry.column == page.column {
+                    entry.stack_order() < page.stack_order()
+                } else {
+                    adjacent && entry.column == page.column - 1
+                }
+        })
+        .max_by_key(|entry| (entry.column, entry.stack_order()))
 }
 
 impl Entries {
@@ -644,7 +669,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 exact_route::reset(&routes.table, router, &routes.resolve_redirect(location)).0
             },
             &mut writes,
-            RouteChange::Reset,
+            RouteChange::Reset { fenced: !broadcast },
         );
         if verdict == Verdict::Accepted
             && self.session.as_mut().unwrap().take_did_reset()
@@ -1066,7 +1091,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let result = match change {
             #[cfg(exact_confirm_leave)]
             RouteChange::Confirmed => session.set_route(value, sample),
-            RouteChange::Reset => session.reset_route(value, sample),
+            RouteChange::Reset { fenced } => session.reset_route(value, sample, fenced),
             #[cfg(exact_confirm_leave)]
             RouteChange::Move | RouteChange::ReplaceCovered => session.move_route(value, sample),
             #[cfg(not(exact_core_no_std))]

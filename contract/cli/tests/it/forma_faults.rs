@@ -52,6 +52,14 @@ fn a_fault_in_the_design_is_named_first_and_alone() {
     let types = "app.contract:8 type-assign";
     for (line, fault) in [
         ("  track.0 = #e06c48", "forma-syntax"),
+        (
+            "  ink = -exact-platform-color(ios bogus, #000)",
+            "forma-syntax",
+        ),
+        (
+            "  ink = -exact-platform-color(ios systemTelColor, #000)",
+            "forma-syntax",
+        ),
         ("  ink = nosuch", "forma-unknown-token"),
     ] {
         let fault = format!("app.forma:10 {fault}");
@@ -62,4 +70,25 @@ fn a_fault_in_the_design_is_named_first_and_alone() {
     }
     let sound = design(axis, "  track.a = #e06c48");
     assert_eq!(refused(&sound, "1"), [typo]);
+}
+
+#[test]
+fn a_bad_platform_colour_in_an_inline_theme_is_refused_once_at_its_declaration() {
+    for name in ["bogus", "systemTelColor"] {
+        let src = format!(
+            r#"theme:
+  dot = "-exact-platform-color(ios {name}, #fff)"
+component App:
+  view:
+    text "hello" color="dot"
+"#
+        );
+        let report = contract::check_path_source(std::path::Path::new("app.contract"), &src);
+        let errors: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.error.id.as_str(), d.error.span.line))
+            .collect();
+        assert_eq!(errors, [("forma-syntax", 2)], "{name}");
+    }
 }

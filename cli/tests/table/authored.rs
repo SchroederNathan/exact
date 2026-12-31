@@ -937,6 +937,13 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
         assert_ne!(refused.exit_code, 0);
         let findings = format!("{:?}", refused.findings);
         assert!(findings.contains("has no context menus"), "{findings}");
+        let uniform = app.replacen('{', "{\"renderer\":\"uniform\",", 1);
+        let mut drawn = files.clone();
+        drawn.iter_mut().find(|(p, _)| *p == "app.json").unwrap().1 = uniform.as_bytes();
+        let (refused, _) = run(command, &drawn);
+        assert_ne!(refused.exit_code, 0);
+        let findings = format!("{:?}", refused.findings);
+        assert!(findings.contains("uniform renderer draws no"), "{findings}");
         for (field, kind) in [
             ("orientationType", "string"),
             ("orientationAngle", "number"),

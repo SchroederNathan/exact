@@ -95,7 +95,7 @@ component App:
     nav = push(nav, path("detail", "{id}"))
   view:
     column:
-      outlet(nav)
+      outlet
       button("Open", press=open, testId="open")
 component Home:
   view:

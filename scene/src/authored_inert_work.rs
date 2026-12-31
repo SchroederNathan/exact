@@ -181,6 +181,13 @@ fn name_and_walk_handle_wide_fanout_and_single_or_multi_text() {
     assert_eq!(scene.name(1).as_deref(), Some("Only"));
     scene.sides.texts.insert(22, (Text::new(22), "Tail".into()));
     assert_eq!(scene.name(1).as_deref(), Some("Only Tail"));
+    let mut joined = String::new();
+    assert_eq!(scene.name_with(1, &mut joined), Some("Only Tail"));
+    scene.sides.texts.insert(2, (Text::new(2), "New".into()));
+    assert_eq!(scene.name_with(1, &mut joined), Some("New Tail"));
+    let capacity = joined.capacity();
+    assert_eq!(scene.name_with(2, &mut joined), Some("New"));
+    assert_eq!(joined.capacity(), capacity);
     assert_eq!(scene.reading_order(), (1..=22).collect::<Vec<_>>());
 }
 

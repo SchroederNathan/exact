@@ -1,0 +1,10 @@
+component Tint:
+  view:
+    column width=200 padding=10 gap=7.25 background-color="#ffffff":
+      row gap=8 color="#8a1c5a":
+        image "clear" width=44 height=30 alt="" -exact-tint-color="#0a62d6"
+        image "clear" width=60.5 height=40.25 object-fit="contain" alt="" -exact-tint-color="currentColor" background-color="#f4f1ec"
+        image "photo" width=40 height=40 object-fit="contain" border-radius=12 alt="" -exact-tint-color="#1c7a3dc0"
+      row gap=8:
+        image "clear" width=60 height=40 object-fit="cover" border-radius=20 border-width=2.5 border-style="solid" border-color="#1c3d5a" alt="" -exact-tint-color="#ffb000"
+        image "clear" width=60 height=40 object-fit="none" alt="" opacity=0.5 background-color="#0a62d6" -exact-tint-color="#ffffff"

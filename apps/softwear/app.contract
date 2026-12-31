@@ -1,0 +1,1466 @@
+use zoom-image from "local/zoom-image"
+use {
+  Product,
+  Stock,
+  Joined,
+  Account,
+  Order,
+  Placed,
+  Promo,
+  LineStock,
+  Notified,
+  Viewport,
+  Host,
+  money,
+  plural,
+  BagLine,
+  decodeLine,
+  encodeLine,
+  keyOf,
+  withQty,
+  merged,
+  clampQty,
+  qtyFor,
+  demandFor,
+  afterPurchase,
+  productOf,
+  priceOf,
+  nameOf,
+  ownPhoto,
+  photoIn,
+  photoOf,
+  thumbOf,
+  colorOr,
+  colorOf,
+  countOf,
+  hasStock,
+  sizeOr,
+  soldOut,
+  leftOf,
+  pairsWith,
+  hasTag,
+  lineTotal,
+  subtotalOf,
+  countAll,
+  shippingFor,
+  matches,
+  q,
+  withQuery,
+  shopUrlZ,
+  shopUrl,
+  ownTab,
+  catLabel,
+  categories,
+  shipLabel,
+  catalog,
+} from "./catalog.contract"
+use {
+  Wrap,
+  Eyebrow,
+  Title,
+  Pill,
+  Ghost,
+  Chip,
+  IconLink,
+  Field,
+  Filter,
+  Rail,
+  Frame,
+} from "./styles.contract"
+use {
+  SiteHeader,
+  SiteFooter,
+  RouteToast,
+  ToastSlot,
+  JoinBlock,
+  ProductCard,
+  Photo,
+  Storefront,
+  Story,
+} from "./components.contract"
+use EmptyState from "exact:content"
+
+routes nav:
+  tab shop "/" render=build:
+    catalog "/shop" render=build
+    product "/p/:slug" render=request
+    photo "/p/:slug/photo"
+    story "/story" render=build
+  tab search "/search"
+  tab bag "/bag":
+    checkout "/checkout"
+    order "/order/:id"
+  tab account "/account"
+  notfound render=build
+
+api store:
+  url "{env:API_BASE_URL}"
+  refusal "error"
+  source stock(slug: string) -> Stock:
+    get "/api/stock/{slug}"
+  source availability(keys: string[]) -> LineStock[50]:
+    post "/api/stock/check"
+    body json
+  source promo(code: string) -> Promo:
+    get "/api/promo/{code}"
+  source notify(email: string, slug: string) -> Notified:
+    post "/api/notify"
+    body json
+  source subscribe(email: string) -> Joined:
+    post "/api/subscribe"
+    body json
+  source signIn(email: string) -> Account:
+    post "/api/signin"
+    body json
+  source account(email: string) -> Account:
+    get "/api/account?email={email}"
+  source rename(email: string, name: string) -> Account:
+    patch "/api/account"
+    body json
+  source orders(email: string) -> Order[50]:
+    get "/api/orders?email={email}"
+  source order(id: string) -> Order:
+    get "/api/orders/{id}"
+  source checkout(email: string, name: string, address: string, city: string, zip: string, shipping: string, lines: string[], promo: string) -> Placed:
+    post "/api/orders"
+    body json
+
+fn why(problem: Failure?) -> string = match problem {
+  case some(f) => f.reason == "" ? "We couldn’t reach the store. Please try again." : f.reason,
+  case none => "",
+}
+
+component App:
+  state bag: string[50] = [] persist
+  state saved: string[46] = [] persist
+  state member = ""
+  state promo = "" persist
+  state scheme = "system" persist
+  state pickedColor = ""
+  state pickedSize = "" persist
+  state qty = "1"
+  state needSize = false
+  state notifyDraft = ""
+  state joinDraft = ""
+  state promoDraft = ""
+  state signinDraft = ""
+  state nameDraft = ""
+  state nameEdited = false
+  state coEmail = ""
+  state coName = ""
+  state coAddress = ""
+  state coCity = ""
+  state coZip = ""
+  state coShip = "standard" persist
+  state submittedBag: BagLine[50] = []
+  state submittedEmail = ""
+  state submittedMember = ""
+  state submittedPromo = ""
+  state toast = ""
+  state toastN = 0
+
+  resource host = exactPage() as shape Host
+  resource viewport = exactViewport() as shape Viewport
+  derive inApp = host.platform != "web"
+  derive book = viewport.horizontalViewportSegments == 2
+  // Keep the current page and two predecessors mounted for back navigation.
+  derive activeRoutes = stack(nav).slice(-3)
+
+  derive bagLines = bag.slice(0, 50).map(l => decodeLine(l))
+  derive bagCount = countAll(bagLines)
+  derive subtotal = subtotalOf(catalog, bagLines)
+  resource promoInfo = store.promo(promo) when promo != "" else empty()
+  derive promoPct = promoInfo.code == promo ? promoInfo.pct : 0
+  derive discount = round(subtotal * promoPct / 100)
+  derive afterDiscount = subtotal - discount
+  derive shippingCents = shippingFor(coShip, afterDiscount)
+  derive total = afterDiscount + shippingCents
+  derive promoNote = promo == "" ? "" : promoPct > 0 ? `${promo} applied: ${promoPct}% off.` : pending(promoInfo) ? `Checking ${promo}…` : failed(promoInfo) ? `Couldn’t check ${promo}. Retry or remove the code.` : `${promo} isn't a code we know.`
+  resource bagStock = store.availability(bagLines.map(l => keyOf(l))) when bagLines.length > 0 else empty()
+  derive bagShort = bagLines.filter(l => leftOf(bagStock, keyOf(l)) < demandFor(bagLines, l)).length
+
+  derive catEntry = match activeRoutes.filter(e => e.name == "catalog").at(-1) { case some(e) => e, case none => top(nav) }
+  derive cat = searchParam(catEntry, "c")
+  derive gender = searchParam(catEntry, "g")
+  derive sort = searchParam(catEntry, "s")
+  derive sizeFilter = searchParam(catEntry, "z")
+  derive byCat = cat == "" ? catalog : cat == "sale" ? catalog.filter(p => p.compareCents > 0) : catalog.filter(p => p.category == cat)
+  derive byGender = gender == "" ? byCat : gender == "kids" ? byCat.filter(p => p.gender == "kids") : byCat.filter(p => p.gender == gender || p.gender == "unisex")
+  derive bySize = sizeFilter == "" ? byGender : byGender.filter(p => p.sizes.includes(sizeFilter))
+  derive shopShown = sort == "price-asc" ? sortBy(bySize, p => p.priceCents) : sort == "price-desc" ? sortBy(bySize, p => p.priceCents, "desc") : sort == "new" ? sortBy(bySize, p => hasTag(p, "new") ? 0 : 1) : bySize
+
+  derive productSlug = match activeRoutes.filter(e => e.name == "product").at(-1) { case some(e) => e.params.slug, case none => "" }
+  resource stock = store.stock(productSlug) when nameOf(catalog, productSlug) != "" else empty()
+  mutation notified as shape Notified
+  derive notifiedSlug = match notified { case some(r) => r.ok ? r.slug : "", case none => "" }
+  derive notifyError = failed(notified) ? why(failure(notified)) : match notified { case some(r) => r.error, case none => "" }
+
+  derive searchEntry = match activeRoutes.filter(e => e.name == "search").at(-1) { case some(e) => e, case none => top(nav) }
+  derive query = searchParam(searchEntry, "q")
+  derive needle = query.trim().toLowerCase()
+  derive results = catalog.filter(p => needle != "" && matches(p, needle))
+
+  resource account = store.account(member) when member != "" else empty()
+  resource orders = store.orders(member) when member != "" else empty()
+  derive orderId = match activeRoutes.filter(e => e.name == "order").at(-1) { case some(e) => e.params.id, case none => "" }
+  resource order = store.order(orderId) when orderId != "" else empty()
+
+  mutation joined as shape Joined refreshes account
+  mutation signedIn as shape Account then afterSignIn
+  mutation renamed as shape Account refreshes account
+  mutation placed as shape Placed refreshes orders, account, stock, bagStock then afterOrder
+  derive nameValue = nameEdited ? nameDraft : account.name
+  derive nameError = failed(renamed) ? why(failure(renamed)) : match renamed { case some(r) => r.error, case none => "" }
+  derive orderError = why(failure(order))
+  derive joinNote = failed(joined) ? why(failure(joined)) : match joined { case some(r) => r.ok ? (r.returning ? `You're already on the list, and ${r.code} still works.` : `You're in. ${r.code} takes 15% off your first order.`) : r.error, case none => "" }
+  derive joinOk = match joined { case some(r) => r.ok, case none => false }
+  derive joinCode = match joined { case some(r) => r.ok ? r.code : "", case none => "" }
+  derive signinError = failed(signedIn) ? why(failure(signedIn)) : match signedIn { case some(r) => r.error, case none => "" }
+  derive signedOk = match signedIn { case some(r) => r.ok, case none => false }
+  derive signedEmail = match signedIn { case some(r) => r.email, case none => "" }
+  derive placeError = failed(placed) ? why(failure(placed)) : match placed { case some(r) => r.error, case none => "" }
+  derive placedOk = match placed { case some(r) => r.ok, case none => false }
+  derive placedId = match placed { case some(r) => r.id, case none => "" }
+  derive checkoutHint = bagLines.length == 0 ? "Your bag is empty." : failed(bagStock) ? "We couldn’t check stock." : pending(bagStock) ? "Checking stock…" : bagShort > 0 ? "Change the quantities in your bag to continue." : promo != "" && promoPct == 0 ? "Check or clear your promo code in the bag." : coEmail.trim() == "" ? "Enter an email for the receipt." : coName.trim() == "" ? "Enter the name it ships to." : (coAddress.trim() == "" || coCity.trim() == "" || coZip.trim() == "") ? "Enter the shipping address." : ""
+
+  action pick(name: string):
+    toast = ""
+    nav = select(nav, name)
+  action follow(url: string):
+    toast = ""
+    if top(nav).name == "catalog" && url.startsWith("/shop"):
+      nav = replace(nav, url)
+    elif top(nav).name == "search" && url.startsWith("/search"):
+      nav = replace(nav, url)
+    elif inApp && ownTab(url):
+      nav = open(nav, url)
+    else:
+      nav = go(nav, url)
+  action back:
+    toast = ""
+    nav = back(nav)
+  action setGender(v: string):
+    nav = replace(nav, shopUrlZ(cat, v, sort, sizeFilter))
+  action setSort(v: string):
+    nav = replace(nav, shopUrlZ(cat, gender, v, sizeFilter))
+  action setSize(v: string):
+    nav = replace(nav, shopUrlZ(cat, gender, sort, v))
+  action search(v: string):
+    if top(nav).name == "search":
+      nav = replace(nav, withQuery("/search", q("q", v)))
+    else:
+      nav = go(nav, withQuery("/search", q("q", v)))
+
+  action pickColor(name: string):
+    pickedColor = name
+  action pickSize(s: string):
+    pickedSize = s
+    needSize = false
+  action editQty(v: string):
+    qty = v
+  action stepQty(d: number):
+    let n = match parseNumber(qty) { case some(x) => x, case none => 1 }
+    qty = `${clampQty(n + d)}`
+  action addToBag(p: Product):
+    let size = sizeOr(p, pickedSize, stock)
+    let color = colorOr(p, pickedColor)
+    let n = match parseNumber(qty) { case some(x) => x, case none => 1 }
+    let line = BagLine(slug=p.slug, color=color, size=size, qty=clampQty(n))
+    let already = qtyFor(bagLines, keyOf(line))
+    if size == "":
+      needSize = true
+    elif bagLines.length >= 50 && already == 0:
+      toast = "Your bag holds up to 50 styles. Remove a line to add another."
+      toastN = toastN + 1
+    else:
+      let capped = already + line.qty > 10
+      bag = merged(bagLines, line).slice(0, 50).map(l => encodeLine(l))
+      qty = "1"
+      toast = capped ? "Limit of 10 per colour and size." : `Added to bag: ${p.name}`
+      toastN = toastN + 1
+      haptic("success")
+  action editNotify(v: string):
+    notifyDraft = v
+  action notifyMe(slug: string):
+    let addr = notifyDraft.trim() == "" ? member : notifyDraft.trim()
+    if addr != "" && !pending(notified):
+      send notified = store.notify(addr, slug)
+  action hideToast:
+    toast = ""
+  task dismiss when toast != "" key=toastN:
+    after(5000, hideToast)
+  action setLineQty(key: string, v: string):
+    let n = match parseNumber(v) { case some(x) => x, case none => 1 }
+    bag = bagLines.map(l => encodeLine(keyOf(l) == key ? withQty(l, clampQty(n)) : l))
+    if pending(placed):
+      submittedBag = submittedBag.map(l => keyOf(l) == key ? withQty(l, min(l.qty, clampQty(n))) : l)
+  action stepLineQty(key: string, d: number):
+    setLineQty(key, `${qtyFor(bagLines, key) + d}`)
+  action removeLine(key: string):
+    bag = bagLines.filter(l => keyOf(l) != key).map(l => encodeLine(l))
+    if pending(placed):
+      submittedBag = submittedBag.filter(l => keyOf(l) != key)
+  action toggleSaved(slug: string):
+    saved = saved.includes(slug) ? saved.filter(s => s != slug) : saved.concat([slug])
+    haptic("selection")
+
+  action editJoin(v: string):
+    joinDraft = v
+  action joinList:
+    if joinDraft.trim() != "" && !pending(joined):
+      send joined = store.subscribe(joinDraft.trim())
+  action editPromo(v: string):
+    promoDraft = v
+  action applyPromo:
+    promo = promoDraft.trim().toUpperCase()
+  action applyCode(code: string):
+    promo = code
+    promoDraft = code
+    toast = `${code} applied to your bag`
+    toastN = toastN + 1
+  action retryPromo:
+    refresh promoInfo
+  action clearPromo:
+    promo = ""
+    promoDraft = ""
+
+  action editSignin(v: string):
+    signinDraft = v
+  action signIn:
+    if signinDraft.trim() != "" && !pending(signedIn):
+      send signedIn = store.signIn(signinDraft.trim())
+  action afterSignIn:
+    if signedOk:
+      member = signedEmail
+      signinDraft = ""
+      nameEdited = false
+      renamed = none
+  action signOut:
+    member = ""
+    coEmail = ""
+    coName = ""
+    coAddress = ""
+    coCity = ""
+    coZip = ""
+    notifyDraft = ""
+    joinDraft = ""
+    signedIn = none
+    joined = none
+    notified = none
+    nameDraft = ""
+    nameEdited = false
+    renamed = none
+  action editName(v: string):
+    nameDraft = v
+    nameEdited = true
+  action saveName:
+    if nameEdited && !pending(renamed):
+      send renamed = store.rename(member, nameValue.trim())
+  action retryStock:
+    refresh stock
+  action retryBag:
+    refresh bagStock
+  action retryAccount:
+    refresh account
+    refresh orders
+  action retryOrder:
+    refresh order
+
+  action openCheckout:
+    if coEmail == "":
+      coEmail = member
+    if coName == "":
+      coName = account.name
+    toast = ""
+    nav = go(nav, path("checkout"))
+  action editCoEmail(v: string):
+    coEmail = v
+  action editCoName(v: string):
+    coName = v
+  action editCoAddress(v: string):
+    coAddress = v
+  action editCoCity(v: string):
+    coCity = v
+  action editCoZip(v: string):
+    coZip = v
+  action setShip(v: string):
+    coShip = v
+  action fillDemo:
+    coEmail = member == "" ? "shopper@example.com" : member
+    coName = "Demo Shopper"
+    coAddress = "100 Example Street"
+    coCity = "Portland"
+    coZip = "97205"
+  action placeOrder:
+    if checkoutHint == "" && current(bagStock) && !pending(placed):
+      let email = coEmail.trim().toLowerCase()
+      submittedEmail = email
+      submittedMember = member
+      submittedPromo = promo
+      submittedBag = bagLines
+      send placed = store.checkout(email, coName.trim(), coAddress.trim(), coCity.trim(), coZip.trim(), coShip, bagLines.map(l => encodeLine(l)), promo)
+  action afterOrder:
+    if placedOk:
+      if member == submittedMember:
+        member = submittedEmail
+      bag = afterPurchase(bagLines, submittedBag).slice(0, 50).map(l => encodeLine(l))
+      if promo == submittedPromo:
+        promo = ""
+        promoDraft = ""
+      nav = go(nav, path("order", placedId))
+    submittedBag = []
+
+  action chooseScheme(v: string):
+    scheme = v
+    if v == "dark":
+      setScheme("dark")
+    elif v == "light":
+      setScheme("light")
+    else:
+      setScheme("system")
+  action applyScheme:
+    chooseScheme(scheme)
+  task restoreScheme mount:
+    after(1, applyScheme)
+
+  view:
+    view navigationKey=`${top(nav).id}`
+      navigationBack="back"
+      navigate=follow
+      viewport-fit="cover"
+      testId="app"
+      width="100%"
+      height="100%"
+      display="flex"
+      flex-direction="column"
+      color="ink"
+      background-color="page"
+      head title="Softwear"
+        description="Alternative Apparel's hoodies, tees and joggers, sold direct. Eco-Fleece, garment-washed, low-impact dyes."
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0 flex=1:
+            for e in t.stack.slice(-3) key=e.id:
+
+              if e.name == "shop":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Softwear" role="heading" aria-level=1
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="home", count=bagCount, signedIn=(member != ""))
+                      head title="Softwear · The Eco-Fleece collection"
+                      main flex=1 display="flex" flex-direction="column":
+                        Storefront(saved=saved)
+                        section aria-label="Join the mailing list" class=Wrap padding-top=56 padding-bottom=56:
+                          JoinBlock(
+                            draft=joinDraft,
+                            edit=editJoin,
+                            join=joinList,
+                            note=joinNote,
+                            ok=joinOk,
+                            busy=pending(joined),
+                            prefix="home",
+                            code=joinCode,
+                            applied=(joinCode != "" && promo == joinCode),
+                            apply=applyCode
+                          )
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "catalog":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text catLabel(cat) role="heading" aria-level=1
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="shop", count=bagCount, signedIn=(member != ""))
+                      head title=`${catLabel(cat)} · Softwear`
+                        description="Every hoodie, sweatshirt, tee and jogger in the catalog, by category, fit and price."
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=20 padding-top=28 padding-bottom=56:
+                        if !inApp:
+                          text catLabel(cat) role="heading"
+                            aria-level=1
+                            class=Title
+                            testId="shop-title"
+                        row role="group" aria-label="Categories" flex-wrap="nowrap" overflow-x="auto" scrollbar-width="none" gap=8 padding-bottom=4:
+                          link href=shopUrlZ("", gender, sort, sizeFilter) class=Chip aria-current=(cat == "" ? "page" : "false") background-color=(cat == "" ? "ink" : "page") color=(cat == "" ? "page" : "ink") testId="chip-all":
+                            text "All"
+                          for c in categories() key=c.key:
+                            link href=shopUrlZ(c.key, gender, sort, sizeFilter) class=Chip aria-current=(cat == c.key ? "page" : "false") background-color=(cat == c.key ? "ink" : "page") color=(cat == c.key ? "page" : "ink") testId=`chip-${c.key}`:
+                              text c.label
+                          link href=shopUrlZ("sale", gender, sort, sizeFilter) class=Chip aria-current=(cat == "sale" ? "page" : "false") background-color=(cat == "sale" ? "ink" : "page") color=(cat == "sale" ? "page" : "brand") testId="chip-sale":
+                            text "Sale"
+                        row flex-wrap="wrap" align-items="center" justify-content="space-between" gap="8px 16px":
+                          text plural(shopShown.length, "style", "styles") color="muted"
+                            testId="shop-count"
+                          row flex-wrap="wrap" gap=8 flex="1 1 22rem" max-width="36rem":
+                            column gap=4 flex="1 1 7rem" min-width=0:
+                              text "For" font-size="0.75rem" color="muted"
+                              select class=Filter value=gender change=setGender width="100%" aria-label="For" testId="gender":
+                                option "Everyone" value=""
+                                option "Women" value="women"
+                                option "Men" value="men"
+                                option "Kids" value="kids"
+                            column gap=4 flex="1 1 7rem" min-width=0:
+                              text "Size" font-size="0.75rem" color="muted"
+                              select class=Filter value=sizeFilter change=setSize width="100%" aria-label="Size" testId="size":
+                                option "Any" value=""
+                                option "XS" value="XS"
+                                option "S" value="S"
+                                option "M" value="M"
+                                option "L" value="L"
+                                option "XL" value="XL"
+                                option "2XL" value="2XL"
+                                option "3XL" value="3XL"
+                                option "YXS" value="YXS"
+                                option "YS" value="YS"
+                                option "YM" value="YM"
+                                option "YL" value="YL"
+                                option "YXL" value="YXL"
+                                option "S/M" value="S/M"
+                                option "L/XL" value="L/XL"
+                                option "One Size" value="One Size"
+                            column gap=4 flex="1 1 7rem" min-width=0:
+                              text "Sort" font-size="0.75rem" color="muted"
+                              select class=Filter value=sort change=setSort width="100%" aria-label="Sort" testId="sort":
+                                option "Featured" value=""
+                                option "Price: low to high" value="price-asc"
+                                option "Price: high to low" value="price-desc"
+                                option "New first" value="new"
+                        if shopShown.length == 0:
+                          EmptyState(
+                            symbol="symbol:search",
+                            title="Nothing here yet",
+                            message="Try another category or clear the filters."
+                          ):
+                            link href="/shop" testId="shop-clear":
+                              text "Show everything"
+                        else:
+                          column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 13rem), 1fr))" gap=16 testId="shop-grid":
+                            for p in shopShown key=p.slug:
+                              ProductCard(
+                                p=p,
+                                width="auto",
+                                saved=saved.includes(p.slug)
+                              )
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "product":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` navigationSource=`zoom-photo-${e.params.slug}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text nameOf(catalog, e.params.slug) role="heading" aria-level=2
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="shop", count=bagCount, signedIn=(member != ""))
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=32 padding-top=24 padding-bottom=56:
+                        if nameOf(catalog, e.params.slug) == "":
+                          head title="Not Found" status=404
+                          EmptyState(
+                            symbol="symbol:alert",
+                            title="No such product",
+                            message="Its link may be out of date."
+                          ):
+                            link href="/shop" testId="missing-shop":
+                              text "Shop everything"
+                        else:
+                          for p in productOf(catalog, e.params.slug) key=p.slug:
+                            head title=`${p.name} · Softwear` description=p.description
+                            row flex-wrap="wrap" gap=32 align-items="flex-start":
+                              column flex="1 1 340px" min-width=0 max-width="34rem" gap=12:
+                                column border-radius=24 aspect-ratio="4 / 5" position="relative" class=Frame min-width=0 min-height=0 testId="gallery":
+                                  Photo(
+                                    file=photoIn(p, colorOr(p, pickedColor)),
+                                    alt=`${p.name} in ${colorOr(p, pickedColor)}`,
+                                    zoom=`zoom-photo-${p.slug}`
+                                  )
+                                  if photoIn(p, colorOr(p, pickedColor)) != "":
+                                    link href=path("photo", p.slug)
+                                      position="absolute"
+                                      inset=0
+                                      cursor="zoom-in"
+                                      aria-label="See the photo larger"
+                                      testId="zoom-open"
+                                  if p.compareCents > 0:
+                                    view position="absolute" top=16 left=16 padding="4px 10px" border-radius=999 background-color="brand":
+                                      text "Sale" color="onbrand"
+                                        font-size="0.8125rem"
+                                        font-weight=600
+                                  button press=toggleSaved(p.slug) aria-label=(saved.includes(p.slug) ? "Remove from saved" : "Save for later") aria-pressed=saved.includes(p.slug) appearance="none" class=IconLink background-color="page" position="absolute" font-size="1.25rem" top=12 right=12 testId="save":
+                                    image (saved.includes(p.slug) ? "symbol:heart-fill" : "symbol:heart")
+                                text (ownPhoto(p, colorOr(p, pickedColor)) != "" || p.photo == "" ? `Shown in ${colorOr(p, pickedColor)}` : `${colorOr(p, pickedColor)} · pictured in a sample colour`) font-size="0.8125rem"
+                                  color="muted"
+                                  text-align="center"
+                                  testId="shown-color"
+                              column flex="1 1 320px" gap=20 min-width=0:
+                                column gap=6:
+                                  text (p.style == "" ? p.category.toUpperCase() : `Style ${p.style}`) class=Eyebrow
+                                  text p.name role="heading"
+                                    aria-level=1
+                                    class=Title
+                                    testId="product-name"
+                                  row gap=10 align-items="baseline" flex-wrap="wrap":
+                                    text money(p.priceCents) font-size="1.25rem"
+                                      font-weight=600
+                                      testId="product-price"
+                                    if p.compareCents > 0:
+                                      text money(p.compareCents) color="muted"
+                                        text-decoration="line-through"
+                                      text `Save ${round((1 - p.priceCents / p.compareCents) * 100)}%` color="brand"
+                                        font-size="0.875rem"
+                                        font-weight=600
+                                text p.description line-height=1.55
+                                column gap=10:
+                                  text `Colour: ${colorOr(p, pickedColor)}` font-size="0.875rem"
+                                    font-weight=600
+                                    id="color-label"
+                                  row role="radiogroup" aria-labelledby="color-label" gap=10 flex-wrap="wrap":
+                                    for c, i in p.colors key=c.name:
+                                      button role="radio" aria-checked=(colorOr(p, pickedColor) == c.name) aria-label=c.name press=pickColor(c.name) appearance="none" display="flex" align-items="center" justify-content="center" box-sizing="border-box" padding=0 width=44 height=44 min-width=44 min-height=44 flex-shrink=0 border-radius=999 border=(colorOr(p, pickedColor) == c.name ? "2px solid var(--ink)" : "2px solid transparent") testId=`color-${i}`:
+                                        view width=28
+                                          height=28
+                                          border-radius=999
+                                          background-color=c.hex
+                                          border="1px solid var(--swatchline)"
+                                column gap=10:
+                                  row align-items="baseline" justify-content="space-between" flex-wrap="wrap":
+                                    text (sizeOr(p, pickedSize, stock) == "" ? "Size" : `Size: ${sizeOr(p, pickedSize, stock)}`) font-size="0.875rem"
+                                      font-weight=600
+                                      id="size-label"
+                                      testId="size-label"
+                                    link href=path("story") + "#sizing" min-height=44 display="flex" align-items="center" font-size="0.8125rem" color="muted":
+                                      text "Size guide"
+                                  row role="radiogroup" aria-labelledby="size-label" gap=8 flex-wrap="wrap":
+                                    for s in p.sizes key=s:
+                                      button role="radio" aria-checked=(sizeOr(p, pickedSize, stock) == s) disabled=(hasStock(p, stock) && countOf(stock, s) <= 0) press=pickSize(s) aria-label=(hasStock(p, stock) && countOf(stock, s) <= 0 ? `${s}, sold out` : hasStock(p, stock) && countOf(stock, s) <= 3 ? `${s}, only ${countOf(stock, s)} left` : s) appearance="none" position="relative" min-width=52 min-height=44 box-sizing="border-box" padding="8px 12px" border-radius=10 border="1px solid var(--line)" background-color=(sizeOr(p, pickedSize, stock) == s ? "ink" : "page") color=(sizeOr(p, pickedSize, stock) == s ? "page" : "ink") text-decoration=(hasStock(p, stock) && countOf(stock, s) <= 0 ? "line-through" : "none") font-weight=600 testId=`size-${s}`:
+                                        text s
+                                        if hasStock(p, stock) && countOf(stock, s) > 0 && countOf(stock, s) <= 3:
+                                          view position="absolute"
+                                            top=5
+                                            right=5
+                                            width=6
+                                            height=6
+                                            border-radius=999
+                                            background-color="brand"
+                                            aria-hidden=true
+                                            testId=`low-${s}`
+                                  if failed(stock):
+                                    button "Couldn’t load sizes. Retry" press=retryStock appearance="none" class=Ghost testId="stock-retry"
+                                  if needSize && sizeOr(p, pickedSize, stock) == "":
+                                    text "Pick a size first." font-size="0.8125rem"
+                                      color="brand"
+                                      font-weight=600
+                                      testId="size-hint"
+                                  if hasStock(p, stock) && sizeOr(p, pickedSize, stock) != "" && countOf(stock, sizeOr(p, pickedSize, stock)) <= 3:
+                                    text `Only ${countOf(stock, sizeOr(p, pickedSize, stock))} left in ${sizeOr(p, pickedSize, stock)}` font-size="0.8125rem"
+                                      color="brand"
+                                      font-weight=600
+                                      testId="stock-note"
+                                  elif soldOut(p, stock).length > 0:
+                                    text `Sold out in ${soldOut(p, stock).join(", ")}` font-size="0.8125rem"
+                                      color="muted"
+                                      testId="stock-note"
+                                  elif failed(stock):
+                                    text "Stock isn't available right now; we'll check when you order." font-size="0.8125rem"
+                                      color="muted"
+                                      testId="stock-note"
+                                  if soldOut(p, stock).length > 0:
+                                    if notifiedSlug == p.slug:
+                                      row gap=8 align-items="center" font-size="0.8125rem" color="muted" testId="notify-note":
+                                        image "symbol:checkmark" aria-hidden=true
+                                        text "We'll email you when it's back in stock."
+                                    else:
+                                      row gap=8 align-items="center" flex-wrap="wrap":
+                                        input value=(notifyDraft == "" ? member : notifyDraft)
+                                          input=editNotify
+                                          submit=notifyMe(p.slug)
+                                          type="email"
+                                          placeholder="you@example.com"
+                                          aria-label="Email for a restock note"
+                                          autocomplete="email"
+                                          inputmode="email"
+                                          class=Field
+                                          flex="1 1 160px"
+                                          min-width=0
+                                          min-height=40
+                                          padding="8px 12px"
+                                          font-size="0.875rem"
+                                          testId="notify-email"
+                                        button press=notifyMe(p.slug) disabled=((notifyDraft.trim() == "" && member == "") || pending(notified)) appearance="none" class=Ghost testId="notify":
+                                          text "Tell me when it's back"
+                                      if notifyError != "" && !pending(notified):
+                                        text notifyError font-size="0.8125rem"
+                                          color="error"
+                                          testId="notify-error"
+                                row gap=12 align-items="center" flex-wrap="wrap":
+                                  row align-items="center" border="1px solid var(--line)" border-radius=10 overflow="hidden":
+                                    button press=stepQty(-1)
+                                      disabled=(clampQty(match parseNumber(qty) { case some(n) => n, case none => 1 }) <= 1)
+                                      aria-label="One fewer"
+                                      appearance="none"
+                                      color="ink"
+                                      min-width=44
+                                      min-height=44
+                                      testId="qty-less"
+                                      image "symbol:minus"
+                                    input value=qty
+                                      input=editQty
+                                      inputmode="numeric"
+                                      aria-label="Quantity"
+                                      width="2.75rem"
+                                      min-height=44
+                                      text-align="center"
+                                      border="none"
+                                      background-color="page"
+                                      color="ink"
+                                      font-variant-numeric="tabular-nums"
+                                      testId="qty"
+                                    button press=stepQty(1)
+                                      disabled=(clampQty(match parseNumber(qty) { case some(n) => n, case none => 1 }) >= 10)
+                                      aria-label="One more"
+                                      appearance="none"
+                                      color="ink"
+                                      min-width=44
+                                      min-height=44
+                                      testId="qty-more"
+                                      image "symbol:add"
+                                  button press=addToBag(p) appearance="none" class=Pill flex="1 1 200px" testId="add-to-bag":
+                                    text (sizeOr(p, pickedSize, stock) == "" ? "Choose a size" : `Add to bag · ${money(p.priceCents * clampQty(match parseNumber(qty) { case some(n) => n, case none => 1 }))}`)
+                                text "Free shipping from $75 · Free 30-day returns · No payment is taken on this demo store" font-size="0.8125rem"
+                                  color="muted"
+                                dl display="grid" grid-template-columns="minmax(0, 1fr)" gap="8px 16px" margin=0 padding-top=8 border-top="1px solid var(--line)":
+                                  dt:
+                                    text "Fabric" font-weight=600 font-size="0.875rem"
+                                  dd margin=0:
+                                    text p.fabric font-size="0.875rem" color="muted"
+                                  if p.weight != "":
+                                    dt:
+                                      text "Weight" font-weight=600 font-size="0.875rem"
+                                    dd margin=0:
+                                      text p.weight font-size="0.875rem" color="muted"
+                                  dt:
+                                    text "Fit" font-weight=600 font-size="0.875rem"
+                                  dd margin=0:
+                                    text p.fit font-size="0.875rem" color="muted"
+                                column gap=6:
+                                  text "Details" font-weight=600 font-size="0.875rem"
+                                  for d in p.details key=d:
+                                    row gap=8:
+                                      text "•" color="muted"
+                                      text d font-size="0.875rem" color="muted"
+                            if catalog.filter(x => pairsWith(p.category).includes(x.category) && x.slug != p.slug).length > 0:
+                              section aria-labelledby="pairs-title" display="flex" flex-direction="column" gap=16:
+                                text "Goes with it" id="pairs-title"
+                                  role="heading"
+                                  aria-level=2
+                                  class=Title
+                                row class=Rail testId="pairs":
+                                  for r in catalog.filter(x => pairsWith(p.category).includes(x.category) && x.slug != p.slug).slice(0, 6) key=r.slug:
+                                    ProductCard(
+                                      p=r,
+                                      width="12.5rem",
+                                      saved=saved.includes(r.slug)
+                                    )
+                            if catalog.filter(x => x.category == p.category && x.slug != p.slug).length > 0:
+                              section aria-labelledby="related-title" display="flex" flex-direction="column" gap=16:
+                                text `More ${catLabel(p.category).toLowerCase()}` id="related-title"
+                                  role="heading"
+                                  aria-level=2
+                                  class=Title
+                                row class=Rail testId="related":
+                                  for r in catalog.filter(x => x.category == p.category && x.slug != p.slug).slice(0, 6) key=r.slug:
+                                    ProductCard(
+                                      p=r,
+                                      width="12.5rem",
+                                      saved=saved.includes(r.slug)
+                                    )
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "photo":
+                column navigationKey=`${e.id}` navigationPresentation="fullscreen" navigationSource=`zoom-photo-${e.params.slug}` position="absolute" inset=0 display="flex" flex-direction="column" background-color="band" color="onband" padding-top="env(safe-area-inset-top)" testId="lightbox":
+                  if inApp || e.id == top(nav).id:
+                    header appearance="none" display="flex" align-items="center" justify-content="space-between" gap=12 padding-top=8 padding-bottom=4 padding-left="max(20px, env(-exact-safe-area-corners-inset-left))" padding-right="max(8px, env(-exact-safe-area-corners-inset-right))":
+                      text `${nameOf(catalog, e.params.slug)} in ${colorOf(catalog, e.params.slug, pickedColor)}` role="heading"
+                        aria-level=2
+                        flex=1
+                        min-width=0
+                        font-size="0.9375rem"
+                        font-weight=500
+                        white-space="nowrap"
+                        overflow="hidden"
+                        text-overflow="ellipsis"
+                      button id="back" press=back aria-label="Close" appearance="none" class=IconLink color="onband" testId="zoom-close":
+                        image "symbol:close"
+                    zoom-image source=photoOf(catalog, e.params.slug, colorOf(catalog, e.params.slug, pickedColor))
+                      flex=1
+                      min-height=0
+                      width="100%"
+                      dismissed=back
+                      aria-label=`${nameOf(catalog, e.params.slug)} in ${colorOf(catalog, e.params.slug, pickedColor)}. Pinch or double-tap to zoom. Pull down to close.`
+                      testId="zoom"
+                    text "Pinch or double-tap to zoom" text-align="center"
+                      font-size="0.8125rem"
+                      color="onbandmuted"
+                      padding-top=8
+                      padding-bottom="calc(env(safe-area-inset-bottom) + 12px)"
+                      padding-left="max(16px, env(-exact-safe-area-corners-inset-left))"
+                      padding-right="max(16px, env(-exact-safe-area-corners-inset-right))"
+
+              if e.name == "story":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Our story" role="heading" aria-level=2
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="story", count=bagCount, signedIn=(member != ""))
+                      head title="Our story · Softwear"
+                        description="Why we sell Alternative Apparel direct, what Eco-Fleece is, and how our sizes run."
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=28 padding-top=32 padding-bottom=56 max-width="44rem":
+                        Story()
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "search":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px":
+                      text "Search" role="heading" aria-level=1 flex=1
+                      input type="search"
+                        value=query
+                        input=search
+                        placeholder="Hoodies, joggers, kids…"
+                        aria-label="Search the catalog"
+                        width="100%"
+                        position="sticky"
+                        top=0
+                        testId="search-app"
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="search", count=bagCount, signedIn=(member != ""))
+                      head title=(query == "" ? "Search · Softwear" : `${query} · Search · Softwear`)
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=20 padding-top=28 padding-bottom=56:
+                        if !inApp:
+                          text "Search" role="heading" aria-level=1 class=Title
+                          input type="search"
+                            value=query
+                            input=search
+                            placeholder="Hoodies, joggers, kids…"
+                            aria-label="Search the catalog"
+                            autofocus=true
+                            class=Field
+                            font-size="1.125rem"
+                            testId="search"
+                        if needle == "":
+                          column gap=12:
+                            text "Popular right now" font-size="0.875rem" color="muted"
+                            row gap=8 flex-wrap="wrap":
+                              for s in ["Eco-Fleece", "Hoodie", "Joggers", "Kids", "Slub", "Tank"] key=s:
+                                link href=`/search?q=${encodeURIComponent(s)}` class=Chip color="ink" testId=`popular-${s}`:
+                                  text s
+                        elif results.length == 0:
+                          EmptyState(
+                            symbol="symbol:search",
+                            title=`Nothing for “${query.trim()}”`,
+                            message="Try a fabric, a category or a style name."
+                          ):
+                            link href="/shop" testId="search-shop":
+                              text "Shop everything"
+                        else:
+                          text plural(results.length, "match", "matches") color="muted"
+                            testId="result-count"
+                          column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 13rem), 1fr))" gap=16:
+                            for p in results key=p.slug:
+                              ProductCard(
+                                p=p,
+                                width="auto",
+                                saved=saved.includes(p.slug)
+                              )
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "bag":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Bag" role="heading" aria-level=1
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="bag", count=bagCount, signedIn=(member != ""))
+                      head title="Your bag · Softwear"
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=24 padding-top=28 padding-bottom=56:
+                        if !inApp:
+                          text (bagLines.length == 0 ? "Your bag" : `Your bag · ${plural(bagCount, "item", "items")}`) role="heading"
+                            aria-level=1
+                            class=Title
+                            testId="bag-title"
+                        if bagLines.length == 0:
+                          EmptyState(
+                            symbol="symbol:cart",
+                            title="Your bag is empty",
+                            message="Everything you add is kept on this device until you check out."
+                          ):
+                            link href=shopUrl("", "", "") testId="bag-shop":
+                              text "Shop bestsellers"
+                        else:
+                          row flex-wrap="wrap" gap=32 align-items="flex-start":
+                            column role="list" flex="2 1 22rem" min-width=0 gap=0 testId="bag-lines":
+                              for l, i in bagLines key=keyOf(l):
+                                row role="listitem" flex-wrap="wrap" gap=16 padding="16px 0" border-bottom="1px solid var(--line)" align-items="flex-start" testId=`line-${i}`:
+                                  column width=88 height=104 border-radius=12 class=Frame flex-shrink=0:
+                                    Photo(
+                                      file=thumbOf(catalog, l.slug, l.color),
+                                      alt="",
+                                      zoom=""
+                                    )
+                                  column flex="1 1 12rem" min-width=0 gap=6:
+                                    row flex-wrap="wrap" gap=12 justify-content="space-between" align-items="flex-start":
+                                      link href=path("product", l.slug) color="ink" text-decoration="none" font-weight=600 flex="1 1 10rem" min-width=0 padding="18px 0 6px" margin="-18px 0 -6px" testId=`line-name-${i}`:
+                                        text nameOf(catalog, l.slug)
+                                      text money(lineTotal(catalog, l)) font-weight=600
+                                        font-variant-numeric="tabular-nums"
+                                        white-space="nowrap"
+                                        testId=`line-total-${i}`
+                                    text (l.qty > 1 ? `${l.color} · Size ${l.size} · ${money(priceOf(catalog, l.slug))} each` : `${l.color} · Size ${l.size}`) font-size="0.875rem"
+                                      color="muted"
+                                    if leftOf(bagStock, keyOf(l)) < demandFor(bagLines, l):
+                                      text (leftOf(bagStock, keyOf(l)) == 0 ? "Sold out in this size. Remove it to check out." : `Only ${leftOf(bagStock, keyOf(l))} left in this size.`) font-size="0.8125rem"
+                                        color="brand"
+                                        font-weight=600
+                                        testId=`line-stock-${i}`
+                                    row gap=12 align-items="center" flex-wrap="wrap" padding-top=4:
+                                      row align-items="center" border="1px solid var(--line)" border-radius=10 overflow="hidden":
+                                        button press=stepLineQty(keyOf(l), -1) disabled=(l.qty <= 1) aria-label=`One fewer ${nameOf(catalog, l.slug)}` appearance="none" color="ink" min-width=44 min-height=44 testId=`qty-less-${i}`:
+                                          image "symbol:minus"
+                                        input value=`${l.qty}`
+                                          input=setLineQty(keyOf(l))
+                                          inputmode="numeric"
+                                          aria-label=`Quantity of ${nameOf(catalog, l.slug)}`
+                                          width="2.75rem"
+                                          min-height=44
+                                          text-align="center"
+                                          border="none"
+                                          background-color="page"
+                                          color="ink"
+                                          font-variant-numeric="tabular-nums"
+                                          testId=`qty-${i}`
+                                        button press=stepLineQty(keyOf(l), 1) disabled=(l.qty >= 10) aria-label=`One more ${nameOf(catalog, l.slug)}` appearance="none" color="ink" min-width=44 min-height=44 testId=`qty-more-${i}`:
+                                          image "symbol:add"
+                                      button press=removeLine(keyOf(l)) appearance="none" color="muted" aria-label=`Remove ${nameOf(catalog, l.slug)}` testId=`remove-${i}`:
+                                        image "symbol:delete"
+                                        text "Remove"
+                            column flex="1 1 16rem" min-width=0 gap=16 background-color="card" border-radius=20 padding=24 testId="summary":
+                              text "Summary" role="heading"
+                                aria-level=2
+                                font-size="1.125rem"
+                                font-weight=700
+                              column gap=8:
+                                row gap=8 align-items="center":
+                                  input value=promoDraft
+                                    input=editPromo
+                                    submit=applyPromo
+                                    placeholder="Promo code"
+                                    aria-label="Promo code"
+                                    autocapitalize="characters"
+                                    flex=1
+                                    min-width=0
+                                    testId="promo"
+                                  button press=applyPromo disabled=(promoDraft.trim() == "") appearance="none" class=Ghost testId="apply-promo":
+                                    text "Apply"
+                                if promoNote != "":
+                                  row gap=8 align-items="center" flex-wrap="wrap":
+                                    text promoNote font-size="0.8125rem"
+                                      color=(discount > 0 ? "brand" : "muted")
+                                      flex="1 1 10rem"
+                                      min-width=0
+                                      testId="promo-note"
+                                    if failed(promoInfo):
+                                      button "Retry" press=retryPromo appearance="none" class=Ghost testId="promo-retry"
+                                    button press=clearPromo appearance="none" font-size="0.8125rem" testId="clear-promo":
+                                      text "Clear"
+                              column gap=8 font-variant-numeric="tabular-nums":
+                                row justify-content="space-between" flex-wrap="wrap" gap=8:
+                                  text "Subtotal"
+                                  text money(subtotal) testId="subtotal"
+                                if discount > 0:
+                                  row justify-content="space-between" color="brand" flex-wrap="wrap" gap=8:
+                                    text `Discount (${promo})` min-width=0
+                                      overflow-wrap="break-word"
+                                    text `−${money(discount)}` testId="discount"
+                                row justify-content="space-between" flex-wrap="wrap" gap=8:
+                                  text "Shipping"
+                                  text (shippingFor("standard", afterDiscount) == 0 ? "Free" : money(shippingFor("standard", afterDiscount))) testId="shipping"
+                                if shippingFor("standard", afterDiscount) > 0:
+                                  text `Add ${money(7500 - afterDiscount)} more for free shipping.` font-size="0.8125rem"
+                                    color="muted"
+                                    testId="free-shipping-hint"
+                                row justify-content="space-between" padding-top=8 border-top="1px solid var(--line)" font-weight=700 font-size="1.125rem" flex-wrap="wrap" gap=8:
+                                  text "Total"
+                                  text money(afterDiscount + shippingFor("standard", afterDiscount)) testId="total"
+                              if failed(bagStock):
+                                button "Couldn’t check stock. Retry" press=retryBag appearance="none" class=Ghost testId="bag-retry"
+                              button press=openCheckout disabled=(bagShort > 0 || !current(bagStock) || pending(bagStock)) appearance="none" class=Pill testId="checkout":
+                                text "Check out"
+                              if bagShort > 0:
+                                text (bagShort == 1 ? "One line asks for more than we have: change it to check out." : `${bagShort} lines ask for more than we have: change them to check out.`) font-size="0.8125rem"
+                                  color="brand"
+                                  text-align="center"
+                                  testId="bag-short"
+                              text "This demo takes no payment." font-size="0.8125rem"
+                                color="muted"
+                                text-align="center"
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "checkout":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Checkout" role="heading" aria-level=2
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="bag", count=bagCount, signedIn=(member != ""))
+                      head title="Checkout · Softwear"
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=24 padding-top=28 padding-bottom=56:
+                        if !inApp:
+                          text "Checkout" role="heading" aria-level=1 class=Title
+                        row gap=12 flex-wrap="wrap" align-items="center" background-color="card" padding=16 border-radius=16:
+                          text "Try a demo order with fictional details. Nothing will ship." flex="1 1 16rem"
+                          button "Use demo details" press=fillDemo disabled=pending(placed) appearance="none" class=Ghost testId="demo-details"
+                        row flex-wrap="wrap" gap=32 align-items="flex-start":
+                          column flex="2 1 20rem" min-width=0 gap=24:
+                            column gap=10:
+                              text "Contact" role="heading"
+                                aria-level=2
+                                font-size="1.125rem"
+                                font-weight=700
+                              input value=coEmail
+                                input=editCoEmail
+                                type="email"
+                                placeholder="Email for the receipt"
+                                aria-label="Email"
+                                autocomplete="email"
+                                inputmode="email"
+                                class=Field
+                                testId="co-email"
+                            column gap=10:
+                              text "Ships to" role="heading"
+                                aria-level=2
+                                font-size="1.125rem"
+                                font-weight=700
+                              input value=coName
+                                input=editCoName
+                                placeholder="Full name"
+                                aria-label="Full name"
+                                autocomplete="name"
+                                autocapitalize="words"
+                                class=Field
+                                testId="co-name"
+                              input value=coAddress
+                                input=editCoAddress
+                                placeholder="Street address"
+                                aria-label="Street address"
+                                autocomplete="street-address"
+                                class=Field
+                                testId="co-address"
+                              row gap=10 flex-wrap="wrap":
+                                input value=coCity
+                                  input=editCoCity
+                                  placeholder="City"
+                                  aria-label="City"
+                                  autocomplete="address-level2"
+                                  class=Field
+                                  flex="2 1 10rem"
+                                  min-width=0
+                                  overflow="hidden"
+                                  testId="co-city"
+                                input value=coZip
+                                  input=editCoZip
+                                  placeholder="ZIP"
+                                  aria-label="ZIP code"
+                                  autocomplete="postal-code"
+                                  inputmode="numeric"
+                                  class=Field
+                                  flex="1 1 6rem"
+                                  min-width=0
+                                  overflow="hidden"
+                                  testId="co-zip"
+                            column gap=10:
+                              text "Shipping" role="heading"
+                                aria-level=2
+                                font-size="1.125rem"
+                                font-weight=700
+                                id="ship-label"
+                              column role="radiogroup" aria-labelledby="ship-label" gap=8:
+                                for m in ["standard", "express"] key=m:
+                                  button role="radio" aria-checked=(coShip == m) press=setShip(m) appearance="none" display="flex" flex-wrap="wrap" align-items="center" gap=12 padding="14px 16px" border-radius=12 border=(coShip == m ? "1px solid var(--ink)" : "1px solid var(--line)") background-color=(coShip == m ? "card" : "page") color="ink" testId=`ship-${m}`:
+                                    view width=18
+                                      height=18
+                                      border-radius=999
+                                      box-sizing="border-box"
+                                      border=(coShip == m ? "6px solid var(--ink)" : "2px solid var(--line)")
+                                      flex-shrink=0
+                                      aria-hidden=true
+                                    text shipLabel(m) font-weight=600 flex=1 text-align="left"
+                                    text (shippingFor(m, afterDiscount) == 0 ? "Free" : money(shippingFor(m, afterDiscount))) font-variant-numeric="tabular-nums"
+                          column flex="1 1 16rem" min-width=0 gap=16 background-color="card" border-radius=20 padding=24:
+                            text "Your order" role="heading"
+                              aria-level=2
+                              font-size="1.125rem"
+                              font-weight=700
+                            column role="list" gap=10:
+                              for l, i in bagLines key=keyOf(l):
+                                row role="listitem" flex-wrap="wrap" gap=10 align-items="center" font-size="0.875rem":
+                                  view width=32 height=40 border-radius=6 class=Frame flex-shrink=0:
+                                    Photo(
+                                      file=thumbOf(catalog, l.slug, l.color),
+                                      alt="",
+                                      zoom=""
+                                    )
+                                  column flex="1 1 10rem" min-width=0:
+                                    text nameOf(catalog, l.slug) font-weight=600
+                                    text `${l.color} · ${l.size} · ×${l.qty}` color="muted"
+                                  text money(lineTotal(catalog, l)) font-variant-numeric="tabular-nums"
+                            column gap=6 font-variant-numeric="tabular-nums" padding-top=8 border-top="1px solid var(--line)":
+                              row justify-content="space-between" flex-wrap="wrap" gap=8:
+                                text "Subtotal"
+                                text money(subtotal)
+                              if discount > 0:
+                                row justify-content="space-between" color="brand" flex-wrap="wrap" gap=8:
+                                  text `Discount (${promo})` min-width=0 overflow-wrap="break-word"
+                                  text `−${money(discount)}`
+                              row justify-content="space-between" flex-wrap="wrap" gap=8:
+                                text "Shipping"
+                                text (shippingCents == 0 ? "Free" : money(shippingCents))
+                              row justify-content="space-between" font-weight=700 font-size="1.125rem" padding-top=6 flex-wrap="wrap" gap=8:
+                                text "Total"
+                                text money(total) testId="co-total"
+                            button press=placeOrder disabled=(checkoutHint != "" || pending(placed)) appearance="none" class=Pill testId="place-order":
+                              text (pending(placed) ? "Placing…" : "Place order")
+                            if failed(bagStock):
+                              button "Check stock again" press=retryBag appearance="none" class=Ghost testId="checkout-retry"
+                            if checkoutHint != "":
+                              text checkoutHint font-size="0.8125rem" color="muted" testId="co-hint"
+                            if bagLines.length == 0:
+                              link href="/shop" font-size="0.875rem" font-weight=600 color="ink" testId="co-shop":
+                                text "Shop everything"
+                            if placeError != "" && !pending(placed):
+                              row gap=8 align-items="baseline" flex-wrap="wrap":
+                                text placeError font-size="0.8125rem"
+                                  color="error"
+                                  flex="1 1 10rem"
+                                  testId="co-error"
+                                link href="/bag" font-size="0.8125rem" font-weight=600 color="ink" testId="co-edit-bag":
+                                  text "Edit bag"
+                            text "Demo orders are free and never ship." font-size="0.8125rem"
+                              color="muted"
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "order":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Order" role="heading" aria-level=2
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="bag", count=bagCount, signedIn=(member != ""))
+                      head title=`Order ${e.params.id} · Softwear`
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=20 padding-top=32 padding-bottom=56 max-width="40rem":
+                        if failed(order) && !pending(order):
+                          EmptyState(
+                            symbol="symbol:alert",
+                            title="Couldn't load your order",
+                            message=orderError
+                          ):
+                            button press=retryOrder appearance="none" class=Ghost testId="order-retry":
+                              text "Try again"
+                        elif order.found && order.id == e.params.id:
+                          text "Thank you" class=Eyebrow
+                          text `Your order is in, ${order.name}.` role="heading"
+                            aria-level=1
+                            class=Title
+                            testId="order-title"
+                          text `Order ${order.id}. A receipt would go to ${order.email}. Nothing ships.` color="muted"
+                            line-height=1.5
+                            testId="order-id"
+                          if member != "" && member == order.email:
+                            row gap=8 align-items="center" font-size="0.875rem" color="muted" testId="order-signed-in":
+                              image "symbol:person-fill" aria-hidden=true
+                              text `You're signed in as ${member}. This order is kept in your account.`
+                          column role="list" gap=10 padding="16px 0" border-top="1px solid var(--line)" border-bottom="1px solid var(--line)":
+                            for l, i in order.lines key=`${l.slug}|${l.color}|${l.size}`:
+                              row role="listitem" flex-wrap="wrap" gap=12 align-items="center":
+                                view width=40 height=50 border-radius=8 class=Frame flex-shrink=0:
+                                  Photo(
+                                    file=thumbOf(catalog, l.slug, l.color),
+                                    alt="",
+                                    zoom=""
+                                  )
+                                column flex="1 1 10rem" min-width=0:
+                                  text l.name font-weight=600
+                                  text `${l.color} · ${l.size} · ×${l.qty}` font-size="0.875rem"
+                                    color="muted"
+                                text money(l.priceCents * l.qty) font-variant-numeric="tabular-nums"
+                          column gap=6 font-variant-numeric="tabular-nums":
+                            row justify-content="space-between" flex-wrap="wrap" gap=8:
+                              text "Subtotal"
+                              text money(order.subtotalCents)
+                            if order.discountCents > 0:
+                              row justify-content="space-between" color="brand" flex-wrap="wrap" gap=8:
+                                text "Discount"
+                                text `−${money(order.discountCents)}`
+                            row justify-content="space-between" flex-wrap="wrap" gap=8:
+                              text shipLabel(order.shipping)
+                              text (order.shippingCents == 0 ? "Free" : money(order.shippingCents))
+                            row justify-content="space-between" font-weight=700 font-size="1.125rem" padding-top=6 flex-wrap="wrap" gap=8:
+                              text "Total"
+                              text money(order.totalCents) testId="order-total"
+                          row gap=12 flex-wrap="wrap" padding-top=8:
+                            link href="/shop" class=Pill testId="order-shop":
+                              text "Keep shopping"
+                            link href="/account" class=Ghost testId="order-account":
+                              text "Your orders"
+                        elif pending(order):
+                          progress aria-label="Loading" testId="order-loading"
+                        else:
+                          head title="Not Found" status=404
+                          EmptyState(
+                            symbol="symbol:alert",
+                            title="No such order",
+                            message="Its link may be out of date."
+                          ):
+                            link href="/account" testId="order-missing-account":
+                              text "Your account"
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "account":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Account" role="heading" aria-level=1
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="account", count=bagCount, signedIn=(member != ""))
+                      head title="Account · Softwear"
+                      main class=Wrap flex=1 display="flex" flex-direction="column" gap=24 padding-top=28 padding-bottom=56 max-width="44rem":
+                        if member == "":
+                          column gap=12:
+                            text "Sign in" role="heading" aria-level=1 class=Title
+                            text "Your orders, your saved styles and your member code. No password: this demo store signs you in with an email alone." color="muted"
+                              line-height=1.5
+                            row gap=8 flex-wrap="wrap":
+                              input value=signinDraft
+                                input=editSignin
+                                submit=signIn
+                                type="email"
+                                placeholder="you@example.com"
+                                aria-label="Email"
+                                autocomplete="email"
+                                inputmode="email"
+                                class=Field
+                                flex="1 1 240px"
+                                min-width=0
+                                testId="signin-email"
+                              button press=signIn disabled=(signinDraft.trim() == "" || pending(signedIn)) appearance="none" class=Pill testId="signin":
+                                text "Continue"
+                            if signinError != "" && !pending(signedIn):
+                              text signinError font-size="0.8125rem"
+                                color="error"
+                                testId="signin-error"
+                        else:
+                          column gap=6:
+                            if failed(account):
+                              button "Couldn’t load your profile. Retry" press=retryAccount appearance="none" class=Ghost testId="profile-retry"
+                            text "Signed in as" class=Eyebrow
+                            text member overflow-wrap="break-word"
+                              role="heading"
+                              aria-level=1
+                              class=Title
+                              font-size="1.375rem"
+                              testId="member"
+                          row flex-wrap="wrap" gap=16:
+                            column flex="1 1 220px" gap=8 background-color="card" border-radius=16 padding=20 min-width=0:
+                              text "Your member code" font-size="0.875rem" color="muted"
+                              text account.code overflow-wrap="break-word"
+                                font-size="1.5rem"
+                                font-weight=700
+                                letter-spacing="0.06em"
+                                testId="account-code"
+                              text "10% off any order, as often as you like." font-size="0.8125rem"
+                                color="muted"
+                              if account.code != "" && promo != account.code:
+                                button press=applyCode(account.code) appearance="none" class=Ghost align-self="flex-start" testId="account-code-apply":
+                                  text "Apply to your bag"
+                              elif account.code != "":
+                                text "Applied to your bag." aria-live="polite"
+                                  font-size="0.8125rem"
+                                  color="brand"
+                                  testId="account-code-applied"
+                            column flex="1 1 220px" gap=8 background-color="card" border-radius=16 padding=20 min-width=0:
+                              text "The list" font-size="0.875rem" color="muted"
+                              text (account.subscribed ? "You're on it" : "Not yet") font-size="1.5rem"
+                                font-weight=700
+                                testId="account-list"
+                              if !account.subscribed:
+                                text "Join below for 15% off your first order." font-size="0.8125rem"
+                                  color="muted"
+                          column gap=10:
+                            text "Name" role="heading"
+                              aria-level=2
+                              font-size="1.125rem"
+                              font-weight=700
+                            row gap=8 flex-wrap="wrap":
+                              input value=nameValue
+                                input=editName
+                                submit=saveName
+                                placeholder="Your name"
+                                aria-label="Your name"
+                                autocomplete="name"
+                                autocapitalize="words"
+                                class=Field
+                                flex="1 1 240px"
+                                min-width=0
+                                testId="name"
+                              button press=saveName disabled=(!nameEdited || pending(renamed)) appearance="none" class=Ghost testId="save-name":
+                                text "Save"
+                            if nameError != "" && !pending(renamed):
+                              text nameError color="ink" font-size="0.875rem" testId="name-error"
+                          column gap=10:
+                            text "Orders" role="heading"
+                              aria-level=2
+                              font-size="1.125rem"
+                              font-weight=700
+                            if failed(orders):
+                              button "Couldn’t load orders. Retry" press=retryAccount appearance="none" class=Ghost testId="orders-retry"
+                            elif !current(orders) || orders.length == 0:
+                              text (pending(orders) ? "Loading your orders…" : "No orders yet.") color="muted"
+                                testId="no-orders"
+                            else:
+                              column gap=8:
+                                for o in orders key=o.id:
+                                  link href=path("order", o.id) aria-label=`Order ${o.id}, ${o.status}, ${money(o.totalCents)}` display="flex" flex-wrap="wrap" justify-content="space-between" gap=12 padding="12px 16px" background-color="card" border-radius=12 color="ink" text-decoration="none" testId=`order-${o.id}`:
+                                    column gap=2:
+                                      text o.id font-weight=600
+                                      text `${plural(sum(o.lines.map(l => l.qty)), "item", "items")} · ${o.status}` font-size="0.875rem"
+                                        color="muted"
+                                    text money(o.totalCents) font-variant-numeric="tabular-nums"
+                          button press=signOut appearance="none" class=Ghost align-self="flex-start" testId="signout":
+                            text "Sign out"
+                        column gap=10:
+                          text "Saved styles" role="heading"
+                            aria-level=2
+                            font-size="1.125rem"
+                            font-weight=700
+                            testId="saved-title"
+                          if saved.length == 0:
+                            text "Tap the heart on a product to keep it here." color="muted"
+                          else:
+                            column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 11rem), 1fr))" gap=12:
+                              for p in catalog.filter(x => saved.includes(x.slug)) key=p.slug:
+                                ProductCard(p=p, width="auto", saved=true)
+                        if member == "" || !account.subscribed:
+                          JoinBlock(
+                            draft=joinDraft,
+                            edit=editJoin,
+                            join=joinList,
+                            note=joinNote,
+                            ok=joinOk,
+                            busy=pending(joined),
+                            prefix="account",
+                            code=joinCode,
+                            applied=(joinCode != "" && promo == joinCode),
+                            apply=applyCode
+                          )
+                        column gap=10:
+                          text "Appearance" role="heading"
+                            aria-level=2
+                            font-size="1.125rem"
+                            font-weight=700
+                            id="scheme-label"
+                          row role="radiogroup" aria-labelledby="scheme-label" flex-wrap="wrap" gap=8:
+                            for s in ["system", "light", "dark"] key=s:
+                              button role="radio" aria-checked=(scheme == s) press=chooseScheme(s) appearance="none" class=Chip background-color=(scheme == s ? "ink" : "page") color=(scheme == s ? "page" : "ink") flex="1 1 6rem" min-width=0 testId=`scheme-${s}`:
+                                text (s == "system" ? "System" : s == "light" ? "Light" : "Dark")
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+              if e.name == "notfound":
+                column navigationKey=`${e.id}` navigationScroll=`doc-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column":
+                  if inApp || e.id == top(nav).id:
+                    header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+                      text "Not found" role="heading" aria-level=2
+                    scroll id=`doc-${e.id}` flex=1 min-height=0 display="flex" flex-direction="column":
+                      if !inApp:
+                        SiteHeader(wide=(viewport.width >= 960), current="", count=bagCount, signedIn=(member != ""))
+                      head title="Not Found"
+                      main class=Wrap flex=1 padding-top=48 padding-bottom=56:
+                        EmptyState(
+                          symbol="symbol:alert",
+                          title="No such page",
+                          message="Its link may be out of date."
+                        ):
+                          link href="/" min-height=44 display="flex" align-items="center" testId="notfound-home":
+                            text "Go home"
+                        if !inApp:
+                          ToastSlot(message=toast, hide=hideToast)
+                      if !inApp:
+                        SiteFooter()
+                    if inApp && e.id == top(nav).id:
+                      RouteToast(message=toast, hide=hideToast, book=book)
+
+      row role="tablist" display=(inApp && top(nav).name != "photo" ? "flex" : "none"):
+        button role="tab" aria-controls="panel-shop" aria-selected=(nav.tab == "shop") press=pick("shop") flex=1 testId="tab-shop":
+          image "symbol:home"
+          text "Shop"
+        button role="tab" aria-controls="panel-search" aria-selected=(nav.tab == "search") press=pick("search") flex=1 testId="tab-search":
+          image "symbol:search"
+          text "Search"
+        button role="tab" aria-controls="panel-bag" aria-selected=(nav.tab == "bag") press=pick("bag") flex=1 testId="tab-bag":
+          image "symbol:cart"
+          text (bagCount == 0 ? "Bag" : `Bag (${bagCount})`)
+        button role="tab" aria-controls="panel-account" aria-selected=(nav.tab == "account") press=pick("account") flex=1 testId="tab-account":
+          image "symbol:person"
+          text "Account"

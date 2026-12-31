@@ -32,6 +32,7 @@ fn an_ios_picture_update_needs_no_installed_drag_grants() {
                 bundle.path(),
                 &contract::Manifest::default(),
                 false,
+                None,
             )
             .unwrap();
         }
@@ -108,6 +109,7 @@ fn check_read_update(mac: bool, share: bool) {
                 root,
                 &contract::Manifest::default(),
                 false,
+                None,
             )
             .unwrap()
             .unwrap()
@@ -221,5 +223,105 @@ fn an_ios_update_needs_the_share_template_renderer() {
         matches!(staged, Err(exact_delivery::Error::Envelope(ref reason))
         if reason == "capability host.ios.v1.share_template"),
         "{staged:?}"
+    );
+}
+
+#[test]
+fn ios_delivery_keeps_compiled_app_code_digest_on_ui_ts_edits_and_refuses_code_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.ios.upd","name":"Upd"}}"#,
+    )
+    .unwrap();
+    let write_app = |label: &str, rs_body: &str, ts_body: &str| {
+        fs::write(
+            app.join("app.contract"),
+            format!(
+                "component App:\n  resource r = fromRs() as shape string\n  resource t = fromTs() as shape string\n  view:\n    column:\n      text \"{label}\"\n      text r\n      text t\n"
+            ),
+        )
+        .unwrap();
+        fs::write(app.join("app.rs"), rs_body).unwrap();
+        fs::write(app.join("app.ts"), ts_body).unwrap();
+        contract::compile_path(&app.join("app.contract")).unwrap()
+    };
+    let rs_v1 = r#"use exact_app::Error;
+#[derive(Default)]
+struct App;
+exact_app::export!(App: fromRs);
+impl App {
+    async fn from_rs(&self) -> Result<String, Error> { Ok("v1".into()) }
+}
+"#;
+    let plan1 = write_app(
+        "Hello v1",
+        rs_v1,
+        "export function fromTs() { return 'ts1'; }\n",
+    );
+    let config = serde_json::to_vec(&bootstrap(&signed_root())).unwrap();
+    let bundle = tempfile::tempdir().unwrap();
+    let manifest = contract::Manifest::read(app).unwrap();
+    let record = |plan: &exact_plan::Plan, digest: &str| {
+        let bytes = record_ios_needs(
+            bundle.path(),
+            Some(config.clone()),
+            plan,
+            app,
+            &manifest,
+            false,
+            Some(digest),
+        )
+        .unwrap()
+        .unwrap();
+        let cfg: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes).unwrap();
+        cfg.linked_capabilities
+    };
+    let stage = |installed: &std::collections::BTreeSet<String>,
+                 listed: std::collections::BTreeSet<String>| {
+        let mut fixture = signed::Fixture::new();
+        fixture.envelope.linked_capabilities = installed.clone();
+        let mut update = fixture.manifest(&[("hello.plan", b"plan")]);
+        update.linked_capabilities = listed;
+        let signed = fixture.signed(1, &update);
+        fixture
+            .open()
+            .stage_update(signed.input(), signed::SCHEMA)
+            .map_or_else(|e| e.to_string(), |_| "staged".into())
+    };
+    let digest1 = exact_library_build::delivery_digest(app, &plan1, &manifest.json)
+        .unwrap()
+        .unwrap();
+    let installed = record(&plan1, &digest1);
+    assert!(installed.contains(&format!("{}{digest1}", exact_delivery::IOS_APP_CODE)));
+
+    // Editing Contract UI and app.ts keeps the identical compiled app-code digest -> accepted.
+    let plan2 = write_app(
+        "Hello v2",
+        rs_v1,
+        "export function fromTs() { return 'ts2'; }\n",
+    );
+    let digest2 = exact_library_build::delivery_digest(app, &plan2, &manifest.json)
+        .unwrap()
+        .unwrap();
+    assert_eq!(digest1, digest2);
+    assert_eq!(stage(&installed, record(&plan2, &digest2)), "staged");
+
+    // Editing app.rs changes the digest -> refused by exact-delivery (LLP 1172.014 E7).
+    let rs_v2 = rs_v1.replace("\"v1\"", "\"v2\"");
+    let plan3 = write_app(
+        "Hello v2",
+        &rs_v2,
+        "export function fromTs() { return 'ts2'; }\n",
+    );
+    let digest3 = exact_library_build::delivery_digest(app, &plan3, &manifest.json)
+        .unwrap()
+        .unwrap();
+    assert_ne!(digest1, digest3);
+    let err = stage(&installed, record(&plan3, &digest3));
+    assert!(
+        err.contains("compiled app code, which only a new binary can change"),
+        "{err}"
     );
 }

@@ -133,6 +133,7 @@ struct MacProjectionIndex<Value: Equatable> {
     self.inheritedChangesIncluded = inheritedChangesIncluded
   }
 
+  subscript(id: UInt32) -> Value? { records[id] }
   var values: [Value] { order.compactMap { records[$0] } }
 
   mutating func update<Roots: RandomAccessCollection>(

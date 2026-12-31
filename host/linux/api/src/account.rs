@@ -78,7 +78,7 @@ pub struct Linking {
 }
 
 pub fn links(plan: &Plan) -> exact_core_plan::Links {
-    // A prebuilt presenter links no clipboard, and `plan` has refused one there.
+    // A prebuilt presenter links no package, and `plan` has refused one there.
     #[cfg(feature = "providers")]
     let window = providers::links(plan);
     #[cfg(not(feature = "providers"))]
@@ -90,7 +90,7 @@ pub fn links(plan: &Plan) -> exact_core_plan::Links {
 }
 
 impl Account {
-    /// Whether the app builds the presenter, which then links the clipboard.
+    /// Whether the app builds the presenter, which then links its packages.
     pub(super) fn is_linked(&self) -> bool {
         #[cfg(feature = "providers")]
         return self.linked.is_some();
@@ -138,7 +138,11 @@ impl Account {
     }
 
     /// `streams` holds the declared streams, a line for each.
-    fn plan(&self, streams: &str) -> Result<Plan, String> {
+    fn plan(
+        &self,
+        streams: &str,
+        #[cfg(feature = "app-code")] app_code: Option<&app_code::AppCode>,
+    ) -> Result<Plan, String> {
         let envelope = CollectionPlan::decode_with_account(
             &self.envelope,
             Admission::Open,
@@ -215,10 +219,24 @@ impl Account {
             {
                 return Err("Use declared application calls without native modules for Linux account scripts.".into());
             }
+            #[cfg(feature = "app-code")]
+            if let Some(code) = app_code {
+                app_code::verify_script(plan, module, &code.sources)?;
+            } else {
+                script::verify(plan, module, &[])?;
+            }
+            #[cfg(not(feature = "app-code"))]
             script::verify(plan, module, &[])?;
         }
         for (i, source) in plan.sources.iter().enumerate() {
             let name = plan.str(source.name);
+            #[cfg(feature = "app-code")]
+            if app_code.is_some_and(|code| code.sources.iter().any(|s| s == name))
+                && !exact_plan::host_owned_source(name)
+                && plan.fetch_named(name).is_none()
+            {
+                continue;
+            }
             #[cfg(feature = "script")]
             if self.module.is_some()
                 && !exact_plan::host_owned_source(name)
@@ -310,6 +328,56 @@ pub fn prepare(
     #[cfg(feature = "providers")] linked: Option<[u8; 32]>,
     streams: &str,
 ) -> Result<(App, Plan), Refusals> {
+    prepare_inner(
+        root,
+        envelope,
+        auth,
+        dev,
+        #[cfg(feature = "script")]
+        module,
+        #[cfg(feature = "providers")]
+        linked,
+        streams,
+        #[cfg(feature = "app-code")]
+        None,
+    )
+}
+
+#[cfg(feature = "app-code")]
+pub fn prepare_with_app_code(
+    root: &Path,
+    envelope: Vec<u8>,
+    auth: AuthConfig,
+    dev: bool,
+    #[cfg(feature = "script")] module: Option<Vec<u8>>,
+    #[cfg(feature = "providers")] linked: Option<[u8; 32]>,
+    streams: &str,
+    code: app_code::AppCode,
+) -> Result<(App, Plan), Refusals> {
+    prepare_inner(
+        root,
+        envelope,
+        auth,
+        dev,
+        #[cfg(feature = "script")]
+        module,
+        #[cfg(feature = "providers")]
+        linked,
+        streams,
+        Some(code),
+    )
+}
+
+fn prepare_inner(
+    root: &Path,
+    envelope: Vec<u8>,
+    auth: AuthConfig,
+    dev: bool,
+    #[cfg(feature = "script")] module: Option<Vec<u8>>,
+    #[cfg(feature = "providers")] linked: Option<[u8; 32]>,
+    streams: &str,
+    #[cfg(feature = "app-code")] app_code: Option<app_code::AppCode>,
+) -> Result<(App, Plan), Refusals> {
     let project = if dev {
         let path = root.canonicalize().map_err(|e| e.to_string())?;
         Some(format!(
@@ -334,7 +402,20 @@ pub fn prepare(
         #[cfg(feature = "script")]
         module,
     };
-    let plan = account.plan(streams)?;
+    let plan = account.plan(
+        streams,
+        #[cfg(feature = "app-code")]
+        app_code.as_ref(),
+    )?;
+    #[cfg(feature = "app-code")]
+    let mut app = describe_with_app_code(
+        root,
+        &plan,
+        dev,
+        Some(Payload::Account(Box::new(account))),
+        app_code,
+    )?;
+    #[cfg(not(feature = "app-code"))]
     let mut app = describe_inner(root, &plan, dev, Some(Payload::Account(Box::new(account))))?;
     app.streams = streams.into();
     check(&app, get(&app)?.project.as_deref())?;
@@ -376,7 +457,11 @@ pub fn decode_with_plan(bytes: &[u8]) -> Result<(App, Plan), String> {
         bytes
     };
     account.envelope = bytes.to_vec();
-    let plan = account.plan(&header.app.streams)?;
+    let plan = account.plan(
+        &header.app.streams,
+        #[cfg(feature = "app-code")]
+        header.app.app_code.as_ref(),
+    )?;
     check(&header.app, account.project.as_deref())?;
     header.app.payload = Some(Payload::Account(Box::new(account)));
     let app = validate_header::<false, false>(header, &plan)?;

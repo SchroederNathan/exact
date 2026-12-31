@@ -15,14 +15,21 @@ fn accessibility_actions() -> bool {
     opens_any_plan() || env::var_os("CARGO_CFG_EXACT_ACCESSIBILITY_ACTIONS").is_some()
 }
 
+fn writing_suggestions() -> bool {
+    env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_WRITING_SUGGESTIONS").is_some()
+}
+
 fn properties(confirm_leave: bool) -> impl Iterator<Item = PropId> {
     let interest = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
         || env::var_os("CARGO_CFG_EXACT_INTEREST").is_some();
     let window = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
         || env::var_os("CARGO_CFG_EXACT_WINDOW_REQUESTS").is_some();
     let invokers = opens_invokers() || env::var_os("CARGO_CFG_EXACT_INVOKERS").is_some();
+    let writing = writing_suggestions();
     PropId::ALL
         .into_iter()
+        .filter(move |&id| writing || id != PropId::WritingTools)
         .filter(move |&id| confirm_leave || id != PropId::ConfirmLeave)
         .filter(|&id| {
             id != PropId::ListRotor
@@ -104,7 +111,7 @@ macro_rules! admission {
         field_events { $($field:literal,)* }
     ) => {
         fn styles() -> Vec<StyleId> {
-            let [inline, grid_rows, order, text_fit, face_options, text_limit, numerals, decoration_ink] = product::style_readers();
+            let [inline, grid_rows, order, text_fit, face_options, text_limit, numerals, decoration_ink, fits] = product::style_readers();
             let views = product::marked("exact_view_timelines", product::code_links::VIEW_TIMELINES);
             StyleId::ALL.into_iter()
                 .filter(|id| views || !matches!(id, StyleId::ViewTimelineName | StyleId::ViewTimelineAxis | StyleId::ViewTimelineInset))
@@ -115,6 +122,7 @@ macro_rules! admission {
                 .filter(|id| text_limit || *id != StyleId::MaxTextSize)
                 .filter(|id| numerals || *id != StyleId::ContentTransition)
                 .filter(|id| decoration_ink || !matches!(id, StyleId::TextDecorationColor | StyleId::TextUnderlineOffset))
+                .filter(|id| fits || *id != StyleId::ViewThatFits)
                 .filter(|id| inline || ![$(StyleId::$side),*].contains(id))
                 .collect()
         }
@@ -213,6 +221,7 @@ macro_rules! admission {
                 && (text_limit || $key != "style.max_text_size")
                 && (styles.contains(&StyleId::ContentTransition) || $key != "style.content_transition")
                 && (decoration_ink || !matches!($key, "style.text_decoration_color" | "style.text_underline_offset"))
+                && (styles.contains(&StyleId::ViewThatFits) || $key != "style.view_that_fits")
                 && (image_nodes || $key != "node.Image")
                 && (vectors && !lists || $key != "style.transform")
                 && (clips || !matches!($key, "node.SvgClipPath" | "node.SvgMask" | "style.svg_mask"))
@@ -244,14 +253,13 @@ macro_rules! admission {
                 || env::var_os("CARGO_CFG_EXACT_FIELD_LENGTH").is_some();
             let accessory = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
                 || env::var_os("CARGO_CFG_EXACT_KEYBOARD_ACCESSORY").is_some();
-            let writing = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
-                || env::var_os("CARGO_CFG_EXACT_WRITING_SUGGESTIONS").is_some();
+            let writing = writing_suggestions();
             let readers = |out: &mut String| {
                 $($(if match PropId::$reader {
                     PropId::Maxlength => field_length,
                     PropId::KeyboardContext => env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none() || env::var_os("CARGO_CFG_EXACT_KEYBOARD_CONTEXT").is_some(),
                     PropId::KeyboardAccessory => accessory,
-                    PropId::WritingSuggestions => writing,
+                    PropId::WritingSuggestions | PropId::WritingTools => writing,
                     _ => true,
                 } {
                     writeln!(out, "{} => {},", PropId::$reader as u16, $bit).unwrap();
@@ -345,6 +353,7 @@ fn update_kinds() {
 }
 
 fn main() {
+    product::marked("exact_font_leading", product::code_links::FONT_LEADING);
     product::marked("exact_action_calls", product::code_links::ACTION_CALLS);
     product::marked("exact_swipe_groups", product::code_links::SWIPE_GROUPS);
     product::marked("exact_layout_reads", product::code_links::LAYOUT_READS);
@@ -372,6 +381,14 @@ fn main() {
     product::marked("exact_visit_visible", product::code_links::VISIT_VISIBLE);
     product::fixed_boxes();
     product::marked("exact_format_hours", product::code_links::FORMAT_HOURS);
+    product::marked(
+        "exact_visibility_motion",
+        product::code_links::VISIBILITY_MOTION,
+    );
+    product::marked(
+        "exact_visibility_keyframes",
+        product::code_links::VISIBILITY_KEYFRAMES,
+    );
     product::marked("exact_live_time", product::code_links::LIVE_TIME);
     product::marked("exact_transitions", product::code_links::TRANSITIONS);
     product::marked("exact_first_day", product::code_links::FIRST_DAY);
@@ -477,6 +494,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_page_scroll)");
     println!("cargo:rustc-check-cfg=cfg(exact_range_frames)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_before_unload)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_text_export)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_meter)");
     println!("cargo:rustc-check-cfg=cfg(exact_document_commands)");
@@ -515,8 +533,10 @@ fn main() {
         println!("cargo:rustc-cfg=exact_window_rotors");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_list_selection)");
+    println!("cargo:rustc-check-cfg=cfg(exact_list_primary)");
     if opens_any_plan() {
         println!("cargo:rustc-cfg=exact_list_selection");
+        println!("cargo:rustc-cfg=exact_list_primary");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");

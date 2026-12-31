@@ -1,25 +1,28 @@
 //! One view: the scene it is given, and what is drawn of it.
 use crate::{
     bitmap::Bitmap,
+    colours,
+    controls::{Controls, is_control},
     fields::Fields,
-    letters::{Drawn, Font},
+    first::{Ahead, First, Look, symbols},
+    letters::{Drawn, Font, form},
+    looks::Looks,
     pace::Due,
     screen::Screen,
-    surface::{Gpu, Look, Surface, ends, hurry},
+    surface::{Gpu, Surface, ends},
 };
 use exact_gpu_device::Size;
 use exact_gpu_vulkan::LayerMemory;
-use exact_painted::{APART, Part, Read};
-use exact_scene::{KeyframeAnim, Kind, Placed, Revision, Snapshot, Transform, exgl};
+use exact_painted::{APART, Part, Read, movers};
+use exact_scene::{Kind, Placed, Revision, Snapshot};
 use exact_uniform::{
-    Again, Bytes, Encoded, Face, Letter, LetterKey, Manner, Picture, Pictures, Port, Pull,
-    QuickMap, QuickSet, RasterKey, Scheme, Stand, Stood, Texts, Vectors, Whole, Workers, again,
-    lower_rest,
+    Again, Bytes, Encoded, Face, Letter, LetterKey, Picture, Pictures, Port, Pull, QuickMap,
+    QuickSet, RasterKey, Said, Scheme, Stand, Stood, Texts, Tiles, Vectors, Whole, Workers, again,
 };
 use exact_vector::shapes;
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::{CString, c_char, c_int},
     path::PathBuf,
     sync::Arc,
@@ -29,8 +32,9 @@ use std::{
 const PAGE: u32 = 0;
 /// How many boxes can move at once.
 const MOST: usize = 1000;
-/// What the host shows with a view of its own beneath the canvas.
-const BENEATH: [u32; 3] = [
+/// What the host shows with a view of its own: beneath the canvas, and for an app's canvas in its place.
+const VIEWS: [u32; 4] = [
+    Kind::Canvas as u32,
     Kind::Video as u32,
     Kind::WebView as u32,
     Kind::NativeView as u32,
@@ -58,10 +62,15 @@ enum Kept {
 }
 
 impl Encoded for Kept {
+    fn is_read(&self) -> bool {
+        matches!(self, Self::Bitmap(bitmap) if bitmap.is_read())
+    }
+
     fn decode(&self) -> Picture {
         match self {
             Self::Bitmap(bitmap) => {
-                Picture::from_premultiplied(bitmap.size, bitmap.pixels().into())
+                let pixels = bitmap.lend().unwrap_or_else(|| bitmap.pixels().into());
+                Picture::from_premultiplied(bitmap.size, pixels)
             }
             Self::Png(size, file) => Picture {
                 size: *size,
@@ -113,39 +122,36 @@ pub struct Moved {
     pub fill: u32,
 }
 
-/// A whole scene and what the page shows of it, which a thread reads while the host takes the scene.
-pub struct First {
-    scene: Snapshot,
-    texts: Texts,
-    page: Read,
-}
-
-impl First {
-    pub fn read(revision: &Revision) -> Option<Self> {
-        hurry();
-        let (mut scene, mut texts) = (Snapshot::default(), Texts::default());
-        scene.apply(revision).ok()?;
-        let page = texts.read(&scene, Part::default()).ok()?;
-        Some(Self { scene, texts, page })
-    }
-}
-
 pub struct View {
     scene: Snapshot,
     /// What a thread has read of this scene for the page, if no box in it moves.
     first: Option<Read>,
+    /// What it has made for that.
+    ahead: Option<Ahead>,
+    /// The host's palette, if the app has a colour of it.
+    palette: Option<colours::Words>,
     vectors: Vectors,
+    /// The time on the host's clock, in seconds, and whether a drawing that changes is at its end at once.
+    /// None in an app whose drawings have no transition.
+    clock: Option<(f64, bool)>,
+    /// Whether the last refresh showed a drawing on its way.
+    moves: bool,
     pictures: Pictures,
     texts: Texts,
     workers: Workers<Kept>,
     /// The sources of the pictures that the host can give again, by their numbers.
     given: QuickMap<u32, String>,
     fields: Fields,
+    controls: Controls,
     /// The engine's faces of Android's fonts, by their index, and those that were opened.
     faces: Vec<String>,
     fonts: QuickMap<u32, Option<Font>>,
     /// The app's own fonts by the names of their faces, and those that it does not have.
     own: HashMap<String, Option<Font>>,
+    /// The letters whose fonts the host is to give.
+    waits: Vec<LetterKey>,
+    /// Whether the host draws every letter.
+    by_host: bool,
     /// The letters that the host is to draw, and the one that it draws.
     wanted: Vec<LetterKey>,
     drawing: Option<LetterKey>,
@@ -158,12 +164,13 @@ pub struct View {
     ended: Vec<(u32, Surface)>,
     /// The page and each dialog or sheet, with the boxes that the host moves in it.
     roots: QuickMap<u32, Vec<Moved>>,
-    /// The translucent boxes around those that move. What fades together is one picture, so what
-    /// moves in it needs one of its own too.
+    /// The translucent boxes around those that move, for as long as they do. What fades together is one
+    /// picture, so what moves in it needs one of its own too.
     faded: QuickSet<u32>,
-    /// The videos, web pages and native views, which are beneath the canvas. The host cuts a hole for
-    /// each in its place among what is drawn, as it moves a box in its place.
-    beneath: QuickSet<u32>,
+    /// The canvases, videos, web pages and native views. The host draws each, or cuts a hole for it, in its
+    /// place among what is drawn, as it moves a box in its place.
+    views: QuickSet<u32>,
+    looks: Looks,
     /// How many whole frames were drawn since the last refresh of the page in tiles, and the reverse.
     wholes: u32,
     tiled: u32,
@@ -174,7 +181,7 @@ pub struct View {
     /// The scroller that it stretched.
     pulled: Option<u32>,
     /// What the view has said that it does not draw.
-    said: HashSet<String>,
+    said: Said,
 }
 
 impl View {
@@ -188,15 +195,22 @@ impl View {
         Ok(Self {
             scene: Snapshot::default(),
             first: None,
+            ahead: None,
+            palette: None,
             vectors: Vectors::default(),
+            clock: None,
+            moves: false,
             pictures: Pictures::default(),
             texts: Texts::default(),
             workers: Workers::start(|| ()),
             given: QuickMap::default(),
             fields: Fields::default(),
+            controls: Controls::default(),
             faces: vec![],
             fonts: QuickMap::default(),
             own: HashMap::new(),
+            waits: vec![],
+            by_host: false,
             wanted: vec![],
             drawing: None,
             scrolled: QuickMap::default(),
@@ -205,28 +219,41 @@ impl View {
             ended: vec![],
             roots: QuickMap::default(),
             faded: QuickSet::default(),
-            beneath: QuickSet::default(),
+            views: QuickSet::default(),
+            looks: Looks::default(),
             wholes: 0,
             tiled: 0,
             stands: vec![],
             ground: [0; 3],
             pulled: None,
-            said: HashSet::new(),
+            said: Said::default(),
         })
     }
 
-    /// The first of these faces that is in the app and that the host has not given.
-    pub fn face<'a>(&self, faces: impl IntoIterator<Item = &'a String>) -> Option<&'a String> {
-        let lacks = |face: &&String| Font::is_app(face) && !self.own.contains_key(*face);
-        faces.into_iter().find(lacks)
+    /// The face of a letter that waits for its font, which is in the app.
+    pub fn face(&self) -> Option<&String> {
+        let key = self.waits.first()?;
+        self.faces.get(Face::of(key.face).platform()? as usize)
     }
 
-    /// Gives a font of the app, by the name of its face: its file, its number in it and its axes.
-    pub fn font(&mut self, face: String, file: Option<Vec<u8>>, index: u32, axes: &str) {
-        let font = file.map(|file| Font::of(Arc::new(file), index, axes));
-        let font = font.unwrap_or_else(|| Err("the app has no such file".into()));
-        let font = font.map_err(|why| self.say(format!("the font {face}: {why}")));
-        self.own.insert(face, font.ok());
+    /// Tiles for a page that is not shown yet.
+    pub fn tiles(&mut self) -> Tiles {
+        self.gpu.surface().tiles
+    }
+
+    /// Gives a font of the app, by the name of its face: its file, its number in it and its axes. Without a
+    /// number the host draws each letter of it.
+    pub fn font(&mut self, face: String, file: Option<Vec<u8>>, index: Option<u32>, axes: &str) {
+        self.by_host = index.is_none();
+        let font = index.and_then(|index| {
+            let font = file.map(|file| Font::of(Arc::new(file), index, axes));
+            let font = font.unwrap_or_else(|| Err("the app has no such file".into()));
+            font.map_err(|why| self.say(format!("the font {face}: {why}")))
+                .ok()
+        });
+        self.own.insert(face, font);
+        let waits = std::mem::take(&mut self.waits);
+        self.letters(waits);
     }
 
     /// Takes the engine's faces from now on.
@@ -235,35 +262,14 @@ impl View {
             self.fonts.clear();
             self.pictures.forget_letters();
             self.wanted.clear();
+            self.waits.clear();
         }
         self.faces = faces;
     }
 
-    /// Takes what the revision's new lines have in Android's fonts.
-    fn letters(&mut self, revision: &Revision) {
-        let mut wanted = vec![];
-        for row in &revision.glyph_lines {
-            let start = row.wire_offset as usize;
-            let wire = revision.utf8.get(start..start + row.wire_count as usize);
-            let wire = wire.and_then(|wire| std::str::from_utf8(wire).ok());
-            let Some(wire) = wire.filter(|wire| !wire.is_empty()) else {
-                continue;
-            };
-            let lent = |face| Face::of(face).platform().is_some();
-            let mut any = false;
-            // Applying the scene reports lines that cannot be read.
-            let _ = exgl::visit_run_fonts_base64(wire, |face, _| any |= lent(face));
-            let Some(text) = any.then(|| exgl::decode_base64(wire).ok()).flatten() else {
-                continue;
-            };
-            let runs = text.lines.iter().flat_map(|line| &line.runs);
-            for run in runs.filter(|run| lent(run.face_index)) {
-                let (face, size) = (run.face_index, run.size_bits);
-                let glyphs = run.glyphs.iter().map(|glyph| glyph.gid);
-                wanted.extend(glyphs.map(|glyph| LetterKey { face, size, glyph }));
-            }
-        }
-        for key in wanted {
+    /// Takes letters in Android's fonts and the app's.
+    fn letters(&mut self, letters: Vec<LetterKey>) {
+        for key in letters {
             if self.pictures.find_letter(&key).is_none() {
                 self.letter(key);
             }
@@ -276,6 +282,7 @@ impl View {
             let name = self.faces.get(face as usize);
             let font = match name.map(|name| (name, self.own.get(name))) {
                 Some((_, Some(own))) => own.clone(),
+                Some((name, None)) if Font::is_app(name) => return self.waits.push(key),
                 Some((name, None)) => Font::open(name).map_err(|why| self.say(why)).ok(),
                 None => {
                     self.say("a font without a name".into());
@@ -285,6 +292,11 @@ impl View {
             self.fonts.insert(face, font);
         }
         let Some(Some(font)) = self.fonts.get(&face) else {
+            if self.by_host {
+                self.wanted.push(key);
+                // Nothing, until the host gives it.
+                self.pictures.letter(key, Letter::Form([].into()));
+            }
             return;
         };
         let letter = match font.draw(key.glyph, f32::from_bits(key.size)) {
@@ -324,21 +336,38 @@ impl View {
         self.again();
     }
 
-    pub fn apply(&mut self, revision: &Revision, first: Option<First>) {
-        self.letters(revision);
-        self.first = None;
-        if let Some(First { scene, texts, page }) = first {
-            (self.scene, self.texts, self.first) = (scene, texts, Some(page));
-        } else if let Err(why) = self.scene.apply(revision) {
+    /// Gives the edges of that letter in the place of a picture.
+    pub fn edges(&mut self, edges: &[f32]) {
+        if let Some(key) = self.drawing.take() {
+            self.pictures.letter(key, Letter::Form(form(edges).into()));
+            self.again();
+        }
+    }
+
+    /// Takes a revision, and the letters of its new lines that [`lent`] gives.
+    pub fn apply(&mut self, revision: &Revision, first: Option<First>, letters: Vec<LetterKey>) {
+        self.letters(letters);
+        (self.first, self.ahead) = (None, None);
+        let course = self.vectors.course.get_mut();
+        let drawn: HashMap<_, _> = course
+            .nodes()
+            .map(|node| (node, element(&self.scene, node)))
+            .collect();
+        if let Some(first) = first {
+            (self.scene, self.texts) = (first.scene, first.texts);
+            (self.first, self.ahead) = (Some(first.page), first.ahead);
+        } else if let Err(why) = self.texts.apply(&mut self.scene, revision) {
             self.scene = Snapshot::default();
             self.faded.clear();
             log(&format!(
                 "The uniform renderer cannot read the scene: {why}"
             ));
         }
+        course.retain(|node| drawn[&node] == element(&self.scene, node));
         let items = (0..self.scene.node_count()).filter_map(|at| self.scene.item_at(at));
-        let beneath = items.filter(|item| BENEATH.contains(&item.node.kind));
-        self.beneath = beneath.map(|item| item.node.node).collect();
+        let views = items.filter(|item| VIEWS.contains(&item.node.kind));
+        self.views = views.map(|item| item.node.node).collect();
+        symbols(&self.scene, &mut self.vectors);
         self.changed();
     }
 
@@ -350,9 +379,21 @@ impl View {
             moved |= self.scene.place(placed);
         }
         if moved {
-            self.first = None;
+            (self.first, self.ahead) = (None, None);
             self.changed();
         }
+    }
+
+    /// Says before a refresh what time it is on the host's clock, in seconds, in an app whose drawings can
+    /// have a transition. With `still`, one that changes is at its end at once.
+    pub fn course(&mut self, now: f64, still: bool) {
+        self.clock = Some((now, still));
+    }
+
+    /// Gives the palette that the platform's colours are from.
+    pub fn colours(&mut self, palette: Option<colours::Words>) {
+        self.palette = palette;
+        self.again();
     }
 
     /// Gives the app's vector drawings, as the build encodes them for Android.
@@ -388,6 +429,12 @@ impl View {
         self.workers.insert(number, Kept::Bitmap(bitmap));
     }
 
+    /// Takes what a pointer changes from now on.
+    pub fn set_looks(&mut self, looks: Looks) {
+        self.looks = looks;
+        self.again();
+    }
+
     /// Takes the nodes of all text fields in scrollers.
     pub fn set_fields(&mut self, nodes: &[u32]) {
         if self.fields.set(nodes, &mut self.pictures) {
@@ -403,15 +450,22 @@ impl View {
         })
     }
 
-    /// Takes a picture of a text field in a scroller.
+    /// Takes a picture of a text field in a scroller, or of what is in a control.
     pub fn draw_field(&mut self, node: u32, bitmap: &Bitmap) {
-        let pixels = bitmap.pixels();
-        if self
-            .fields
-            .draw(node, bitmap.size, pixels, &mut self.pictures)
-        {
+        let (size, pixels) = (bitmap.size, bitmap.pixels());
+        let pictures = &mut self.pictures;
+        if match self.controls.holds(node) {
+            true => self.controls.draw(node, size, pixels, pictures),
+            false => self.fields.draw(node, size, pixels, pictures),
+        } {
             self.again();
         }
+    }
+
+    /// Gives the nodes of the controls that show and that the host is to draw. Then the page is to be drawn
+    /// once more.
+    pub fn wanted_controls(&mut self) -> Vec<u32> {
+        self.controls.take_wanted()
     }
 
     /// Lets go of what only the next scroll could use, once nothing was drawn for a while. Says whether
@@ -488,8 +542,25 @@ impl View {
     }
 
     /// Whether [`Self::missing`] gives a picture now, and whether [`Self::gone`] gives textures.
-    pub fn asks(&self) -> [bool; 2] {
-        [self.workers.misses(), self.gpu.has_gone()]
+    /// The last says whether [`Self::wanted_controls`] does.
+    pub fn asks(&self) -> [bool; 3] {
+        [
+            self.workers.misses(),
+            self.gpu.has_gone(),
+            self.controls.wants(),
+        ]
+    }
+
+    /// Ends the pictures of the text fields and controls that are gone or look different.
+    fn end_drawn(&mut self) {
+        let mut ended = self.fields.take_ended();
+        if !self.controls.is_empty() {
+            let stays = |node| self.scene.item(node).is_some();
+            ended.extend(self.controls.end(stays, &mut self.pictures));
+        }
+        if !ended.is_empty() {
+            self.end_pictures(&ended);
+        }
     }
 
     /// Shows the page for 0, or the dialog or sheet `top`, over `ground` or over what is behind it.
@@ -508,6 +579,7 @@ impl View {
         if self.scene.header.revision == 0 {
             return false;
         }
+        self.moves = false;
         if self.roots.insert(top, moves).is_none() {
             self.begin(top);
             self.changed();
@@ -518,6 +590,8 @@ impl View {
                 self.gpu.end_ring();
             }
         }
+        self.end_drawn();
+        self.controls.was_asked();
         self.split();
         self.take();
         let by = match self.scene.window_frame(top) {
@@ -535,7 +609,7 @@ impl View {
             let busy = self.show(top, [0; 2], size, ground, look);
             // Drawing can find a translucent box around one that moves.
             if !self.split() {
-                return busy || !self.wanted.is_empty();
+                return busy || self.moves || !self.wanted.is_empty();
             }
         }
     }
@@ -564,12 +638,12 @@ impl View {
         if due.from != 0 && self.gpu.is_behind() {
             return Some(true);
         }
+        self.moves = false;
         if self.roots.insert(PAGE, moves).is_none() {
             self.begin(PAGE);
             self.changed();
         }
-        let ended = self.fields.take_ended();
-        self.end_pictures(&ended);
+        self.end_drawn();
         self.split();
         self.take();
         let look = Look {
@@ -580,6 +654,9 @@ impl View {
             fields: !self.fields.is_empty(),
         };
         let screen = [0, 0, size.width as i32, size.height as i32];
+        // A page that changed is made in the memory of the frame.
+        let page = self.surfaces.get_mut(&PAGE).expect("the page's surface");
+        self.gpu.reuse(page);
         let mut stands = vec![];
         loop {
             stands.clear();
@@ -591,12 +668,9 @@ impl View {
                 break;
             }
         }
-        self.fields.give(|surface, key, pixels| {
-            let surface = self.surfaces.get_mut(&surface);
-            if let Some(surface) = surface.filter(|surface| !surface.tiles.has(&key)) {
-                surface.tiles.give(key, pixels);
-            }
-        });
+        if self.controls.waits() {
+            return Some(true);
+        }
         let port = pulled.and_then(|(node, _)| self.port(node, PAGE, [0; 2], screen, scale));
         if port.is_some_and(|port| port.round.is_some()) {
             return None;
@@ -609,7 +683,6 @@ impl View {
         let before = std::mem::replace(&mut self.pulled, pull.map(|pull| pull.node));
         (self.stands, self.ground) = (stands, ground);
         let page = self.surfaces.get_mut(&PAGE).expect("the page's surface");
-        self.gpu.reuse(page);
         let mut whole = Whole::new(size, ground, &mut page.tiles);
         match (pull, copy) {
             (Some(pull), copy) => {
@@ -627,7 +700,7 @@ impl View {
         if self.wholes == SETTLED {
             self.drop_tiles();
         }
-        Some(busy || !self.wanted.is_empty())
+        Some(busy || self.moves || !self.wanted.is_empty())
     }
 
     /// What of the last whole frame is shown again by one that has the surfaces at `stands`.
@@ -662,8 +735,15 @@ impl View {
             return true;
         };
         self.update(node, &mut surface, look, size, at);
+        self.fields.give(node, to(&mut surface));
         let scrolled = self.scrolled(look.scale);
         let shows = node == PAGE || meets(surface.extent, at, clip);
+        if shows && !self.controls.is_empty() {
+            let wanted = surface.tiles.wanted(size, at, clip, &scrolled);
+            wanted.iter().for_each(|key| {
+                self.controls.want(key);
+            });
+        }
         let places = shows.then(|| surface.tiles.places(at, clip, &scrolled));
         if shows {
             let stand = surface.tiles.stand(size, at, clip, &scrolled);
@@ -797,26 +877,31 @@ impl View {
     }
 
     /// Draws a box as the scene has it now, though the host may be about to take it away. Then
-    /// [`Self::shown`] has it until the next refresh.
-    pub fn still(&mut self, node: u32, size: Size) {
+    /// [`Self::shown`] has it until the next refresh. Whether [`Self::wanted_controls`] gives some of those in
+    /// it, for which this is to be called once more.
+    pub fn still(&mut self, node: u32, size: Size) -> bool {
         let looks = self.surfaces.values().find_map(|surface| surface.lowered);
         let (Some(look), Some((x, y, ..))) = (looks, self.scene.window_frame(node)) else {
-            return;
+            return false;
         };
-        if self.surfaces.contains_key(&node) {
-            return;
+        let has = self.surfaces.contains_key(&node);
+        if has && !self.controls.was_asked() {
+            return false;
         }
-        self.begin(node);
+        if !has {
+            self.begin(node);
+        }
         let at = [x + look.by[0], y + look.by[1]].map(|at| -(at * look.scale) as i32);
         let look = Look { fill: None, ..look };
         // The pictures in it are at most this far away.
         for _ in 0..30 {
             self.take();
-            if !self.show(node, at, size, None, look) {
+            if !self.show(node, at, size, None, look) || self.controls.wants() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        self.controls.wants()
     }
 
     /// Takes the pictures that the workers have made.
@@ -833,16 +918,19 @@ impl View {
 
     /// Gives a surface of its own to each box that moves, and to no other. Whether that changed any.
     fn split(&mut self) -> bool {
-        let moved = self.scene.rows::<Transform>().values();
-        let animated = self.scene.rows::<KeyframeAnim>().values();
         let hosts = self.roots.values().flatten().map(|moved| moved.node);
-        let mut parts: QuickSet<u32> = moved
-            .map(|(row, _)| row.node)
-            .chain(animated.map(|(row, _)| row.node))
+        let mut parts: QuickSet<u32> = movers(&self.scene)
             .chain(hosts)
-            .chain(self.faded.iter().copied())
-            .chain(self.beneath.iter().copied())
+            .chain(self.views.iter().copied())
             .collect();
+        let around =
+            |part| std::iter::successors(self.scene.parent(part), |at| self.scene.parent(*at));
+        self.faded.retain(|faded| {
+            parts
+                .iter()
+                .any(|part| around(*part).any(|at| at == *faded))
+        });
+        parts.extend(&self.faded);
         parts.retain(|node| {
             !self.roots.contains_key(node) && self.scene.window_frame(*node).is_some()
         });
@@ -899,10 +987,15 @@ impl View {
         self.update(node, &mut surface, look, size, at);
         let scrolled = self.scrolled(look.scale);
         let mut busy = false;
-        if self.roots.contains_key(&node) || reaches(surface.extent, at, size) {
-            if !self.roots.contains_key(&node) {
-                surface.tiles.look_at(window(surface.extent, at, size));
-            }
+        let root = self.roots.contains_key(&node);
+        if root || reaches(surface.extent, at, size) {
+            // The surface of a dialog can have been that of a box that moved, which looks elsewhere.
+            let corner = if root {
+                [0; 2]
+            } else {
+                window(surface.extent, at, size)
+            };
+            surface.tiles.look_at(corner);
             let (wanted, more) = surface.draw(&mut self.gpu, size, ground, scrolled);
             self.ask(&mut surface, wanted);
             busy = more || !surface.asked.is_empty();
@@ -933,7 +1026,9 @@ impl View {
     /// Asks for pictures. The host gives again what is missing, and has this drawn then.
     fn ask(&mut self, surface: &mut Surface, wanted: Vec<RasterKey>) {
         // The host draws a field when it shows.
-        let wanted = wanted.into_iter().filter(|key| !self.fields.has(key));
+        let wanted = wanted
+            .into_iter()
+            .filter(|key| self.fields.of(key).is_none() && !self.controls.want(key));
         let wanted: Vec<RasterKey> = wanted.collect();
         let there = wanted.iter().filter(|key| self.workers.has(key));
         surface.asked.extend(there);
@@ -950,22 +1045,36 @@ impl View {
                 apart: &others,
                 ..Part::default()
             };
-            let first = self.first.take();
-            let first = first.filter(|_| node == PAGE && others.is_empty());
+            let whole = node == PAGE && others.is_empty();
+            let first = self.first.take().filter(|_| whole);
             match first.map_or_else(|| self.texts.read(&self.scene, part), Ok) {
                 Ok(read) => surface.read = Some(read),
                 Err(why) => self.say(why),
             }
             (surface.changed, surface.lowered) = (false, None);
+            let ahead = self.ahead.take();
+            if let Some(ahead) = ahead.filter(|it| {
+                whole
+                    && self.looks.all().is_empty()
+                    && (it.look, it.palette) == (look, self.palette)
+            }) {
+                (surface.tiles, surface.lowered) = (ahead.tiles, Some(look));
+                surface.extent = surface.tiles.extent();
+            }
         }
         let scrolled = |node: u32| {
             let by = self.scrolled.get(&node).copied().unwrap_or_default();
             by.map(|by| -(by * look.scale).round() as i32)
         };
-        if surface.lowered != Some(look) || surface.tiles.lacks(size, at, &self.pictures, scrolled)
+        let is_past = surface.moved.is_some() && surface.moved != self.clock.map(|(now, _)| now);
+        if is_past
+            || surface.lowered != Some(look)
+            || surface.tiles.lacks(size, at, &self.pictures, scrolled)
         {
             self.lower(node, surface, look);
         }
+        self.moves |= surface.moved.is_some();
+        self.controls.give(node, to(surface));
     }
 
     fn lower(&mut self, node: u32, surface: &mut Surface, look: Look) {
@@ -994,6 +1103,12 @@ impl View {
             let display = display.to_mut().iter_mut();
             self.fields.show(display, look.scale, &mut self.pictures);
         }
+        let has_controls = display.iter().any(is_control);
+        if has_controls {
+            let at = (look.scale, look.by);
+            self.controls
+                .show(display.to_mut(), node, at, &mut self.pictures);
+        }
         let (pictures, vectors) = (&self.pictures, &self.vectors);
         if let Some(fill) = look.fill {
             let own = display.to_mut().iter_mut().filter(|it| it.node == node);
@@ -1002,26 +1117,31 @@ impl View {
                 (paint.background_light, paint.background_dark) = (fill, fill);
             }
         }
-        let (page, refused) = lower_rest(
-            &display,
-            &clippers,
-            pictures,
-            vectors,
-            Manner {
-                scheme: look.scheme,
-                scale: look.scale,
-                by: look.by,
-                looks: &[],
-            },
-        );
+        let given = (self.palette.as_ref(), &self.looks);
+        if let Some((now, still)) = self.clock {
+            vectors.course.borrow_mut().seek(now, still);
+        }
+        let (page, refused) =
+            look.lower(&self.scene, given, &display, &clippers, pictures, vectors);
+        let moves = vectors.course.borrow().moves();
+        surface.moved = self.clock.map(|(now, _)| now).filter(|_| moves);
         refused.into_iter().for_each(|why| self.say(why));
         if look.fields {
             self.fields.place(node, &page.images);
+        }
+        if has_controls {
+            self.controls.place(node, &page.images);
         }
         if let Err(why) = surface.tiles.show(&page) {
             self.say(why);
         }
         surface.extent = surface.tiles.extent();
+        let apart = read.display.iter().filter(|it| it.unread == Some(APART));
+        for (x, y, width, height) in apart.filter_map(|it| self.scene.window_frame(it.node)) {
+            let [left, top] = [x + look.by[0], y + look.by[1]];
+            let edges = [left, top, left + width, top + height].map(|edge| edge * look.scale);
+            surface.extent = around(surface.extent, edges);
+        }
     }
 
     /// What the last refresh shows of the page for 0, of a dialog, or of a box that moves in one, as
@@ -1069,11 +1189,36 @@ impl View {
     }
 
     fn say(&mut self, why: String) {
-        if !self.said.contains(&why) {
+        if self.said.is_new(&why) {
             log(&format!("The uniform renderer leaves this out: {why}"));
-            self.said.insert(why);
         }
     }
+}
+
+/// Gives a surface the pixels of pictures that it does not have.
+fn to(surface: &mut Surface) -> impl FnMut(RasterKey, Bytes) {
+    |key, pixels| {
+        if !surface.tiles.has(&key) {
+            surface.tiles.give(key, pixels);
+        }
+    }
+}
+
+/// The edges, in whole pixels, around those of what a surface shows and of a box in it that moves.
+fn around(extent: [i32; 4], [left, top, right, bottom]: [f32; 4]) -> [i32; 4] {
+    let edges = [left.floor(), top.floor(), right.ceil(), bottom.ceil()].map(|edge| edge as i32);
+    match extent[0] < extent[2] && extent[1] < extent[3] {
+        true => std::array::from_fn(|i| match i {
+            0 | 1 => extent[i].min(edges[i]),
+            _ => extent[i].max(edges[i]),
+        }),
+        false => edges,
+    }
+}
+
+/// Which element has an id, which a new one can take over.
+fn element(scene: &Snapshot, node: u32) -> Option<u32> {
+    scene.item(node).map(|item| item.node.generation)
 }
 
 /// Whether a box that is moved by `at` has a pixel in `clip`.

@@ -662,6 +662,7 @@ fn catalogue_and_resident_keys_include_reached_workspace_membership() {
             );
             let resident = prebuilt::input_key(
                 &fixture.workspace,
+                &manifest,
                 &["reached"],
                 "iphonesimulator",
                 "fixture",

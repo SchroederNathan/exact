@@ -1,5 +1,6 @@
 check = "cargo test -p exact-apple-tool --test nested_paging -- --ignored --nocapture --test-threads=1"
-exclusive = ["simulator"]
+builds = "Compile the generated core links of each app in its product directory."
+exclusive = ["simulator", "build:apple-session"]
 simulator_slots = 1
 prebuilt = ["cache:apple-simulator"]
 gate = false

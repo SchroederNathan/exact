@@ -3,11 +3,17 @@ routes nav:
     compose "/compose" modal
 component App:
   state note = "needle\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nrow\nneedle"
+  state other = "needle"
+  action findNote:
+    openFind("body")
   state collection = ""
   state searches = 0
   action search:
     searches = searches + 1
     focus("collection")
+  action returnFind:
+    nav = back(nav)
+    openFind("body")
   action compose:
     nav = push(nav, "/compose")
   view:
@@ -18,7 +24,9 @@ component App:
             input id="collection" bind=collection placeholder="Collection" aria-label="Collection" testId="collection"
             button "Search" -exact-menu="edit" aria-keyshortcuts="Meta+F" press=search
             text `Searches ${searches}` testId="count"
-            textarea bind=note -exact-find=true aria-label="Note" testId="note" height=120 width=300
+            textarea bind=other -exact-find=true aria-label="Other" testId="other" height=44
+            button "Find note" press=findNote testId="find"
+            textarea id="body" bind=note -exact-find=true aria-label="Note" testId="note" height=120 width=300
             button "Next" -exact-menu="edit" aria-keyshortcuts="Meta+G" press=search
             button "Previous" -exact-menu="edit" aria-keyshortcuts="Meta+Shift+G" press=search
             button "Compose" press=compose testId="route"
@@ -30,3 +38,4 @@ component App:
         if e.name == "compose":
           column navigationKey=`${e.id}` position="absolute" inset=0:
             textarea bind=note -exact-find=true aria-label="Draft" testId="sheet" height=120 width=300
+            button "Return and find" press=returnFind testId="return"

@@ -7,7 +7,7 @@ fn long_space_runs_yield_and_keep_the_full_source_range() {
     for n in [512, 4096] {
         let text = format!("é{}語", " ".repeat(n));
         let mut work = crate::work::Work::scheduled(Default::default());
-        let mut job = core::pin::pin!(Flow::from_collapsed_spaces_steps(&text, 6, &mut work));
+        let mut job = core::pin::pin!(Flow::from_collapsed_spaces_steps(&text, 6, 3, &mut work));
         let mut yields = 0;
         let flow = loop {
             match job.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
@@ -57,7 +57,11 @@ fn reading_items_between_appends_keeps_the_contiguous_view() {
 fn plain_text_chunks_preserve_scalar_offsets_and_the_paragraph_hash() {
     for text in ["a".repeat(1024), "a".repeat(255) + "🚀é" + &"b".repeat(600)] {
         let mut work = crate::work::Work::scheduled(Default::default());
-        let flow = crate::work::finish(Flow::from_plain_text_steps(&text, &mut work));
+        let flow = crate::work::finish(Flow::from_plain_text_steps(
+            &text,
+            text.chars().count(),
+            &mut work,
+        ));
         assert_eq!(flow.text, exact_layout::ShapeParagraph::from(text.as_str()));
         assert!(flow
             .cells

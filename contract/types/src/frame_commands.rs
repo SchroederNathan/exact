@@ -45,7 +45,7 @@ pub(super) fn command_args(
         "captureScreenshot" => "`captureScreenshot(\"element-id\", \"app:/tmp/shot.png\")` or `captureScreenshot(\"element-id\", path, clip=DOMRect(x=…, y=…, width=…, height=…))`: the `id` of an iframe or a canvas, the `app:/` file to write, and the part of it to draw, in CSS pixels",
         "clearStorageData" => "`clearStorageData(\"frame-id\")`: the iframe's `id`",
         "openDevTools" => "`openDevTools(\"frame-id\")`: the iframe's `id`",
-        "openFind" => "`openFind(\"frame-id\")`: the iframe's `id`",
+        "openFind" => "`openFind(\"id\")` takes the `id` of an `iframe` or a `textarea -exact-find=true`",
         "replyMessage" => "`replyMessage(e.id, text)`: the `id` of the `FrameMessage` and the text of the answer",
         _ => "`stopLoading(\"frame-id\")`: the iframe's `id`",
     };

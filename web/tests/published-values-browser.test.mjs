@@ -1,5 +1,6 @@
 import {expect, test} from 'bun:test';
 import {join, resolve} from 'node:path';
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {publishedPage, withBrowserApp} from './support/browser.mjs';
 import {importMap, policyOf} from './route-loading/publication-host.mjs';
 import {
@@ -276,6 +277,94 @@ ${counter}`, async page => {
     await page.getByTestId('south').click();
     expect(await text(page, 'north')).toBe('South');
   });
+
+const splitFragment = `routes nav:
+  tab home "/" split width=280 minWidth=600:
+    detail "/detail"
+  tab other "/other" render=request
+component App:
+  state picked = "none"
+  action show:
+    nav = push(nav, "/detail")
+  action pick:
+    picked = "one"
+  action leave:
+    nav = back(nav)
+  view:
+    main navigationKey=\`\${top(nav).id}\`:
+      for tab in nav.tabs key=tab.name:
+        for visit in tab.stack key=visit.id:
+          column navigationKey=\`\${visit.id}\`:
+            if visit.name == "home":
+              scroll height=100 testId="list":
+                text "Above" height=60
+                button "Show" press=show
+                text picked testId="picked"
+                text "Below" height=900
+            elif visit.name == "detail":
+              h1 "Detail"
+              button "Pick" press=pick
+              button "Leave" press=leave
+`;
+
+for (const mode of ['release', 'development']) {
+  test(`a fragment opens the detail of a declared split (${mode})`, async () => {
+    const flags = mode === 'release' ? [] : ['--dev'];
+    const {site} = publish('split-fragment', splitFragment, '--fragment', 'mount', ...flags);
+    const html = await Bun.file(join(site, 'index.html')).text();
+    for (const engine of ['chromium', 'firefox', 'webkit']) {
+      const browser = await suiteBrowser(engine);
+      try {
+        const page = await browser.newPage(), errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        const url = 'https://site.example/';
+        await page.route(url + '**', route => route.fulfill({contentType: 'text/html',
+          body: `<!doctype html><div id="mount">${html}</div>`}));
+        await page.goto(url);
+        const list = page.getByTestId('list');
+        await list.evaluate(node => { node.scrollTop = 50; });
+        const open = async () => {
+          await press(page, 'Show');
+          await page.waitForFunction(() => document.activeElement.matches('h1'), null, {timeout: 5000});
+          expect(await page.evaluate(() => document.activeElement.textContent)).toBe('Detail');
+        };
+        await open();
+        await press(page, 'Pick');
+        await press(page, 'Leave');
+        await page.waitForFunction(() => location.pathname === '/');
+        expect(await text(page, 'picked')).toBe('one');
+        expect(await list.evaluate(node => node.scrollTop)).toBe(50);
+        await open();
+        expect(errors).toEqual([]);
+      } finally { await browser.close(); }
+    }
+    expect(html).not.toContain('routeScrollConfirm');
+  }, 120000);
+}
+
+for (const engine of ['chromium', 'firefox', 'webkit']) {
+  published(`a key goes after new text that extends the letter before it (${engine})`, 'extended-letter', `component App:
+  state draft = "cafe menu"
+  action edit(value: string):
+    draft = value
+  action rewrite:
+    draft = "cafe\u0301s menu"
+  view:
+    column:
+      input value=draft input=edit aria-label="Line"
+      textarea value=draft input=edit aria-label="Text"
+      button "Rewrite" press=rewrite
+`, '/', async page => {
+    for (const name of ['Line', 'Text']) {
+      const field = page.getByLabel(name);
+      await field.fill('cafe menu');
+      await field.evaluate(node => node.setSelectionRange(3, 4));
+      await page.getByRole('button', {name: 'Rewrite'}).evaluate(node => node.click());
+      await page.keyboard.type('x');
+      expect(await field.inputValue(), name).toBe('cafe\u0301sx menu');
+    }
+  }, [], {}, engine);
+}
 
 for (const [kind, field, target] of [
   ['input', 'input aria-label=name', 'input'],
@@ -770,6 +859,35 @@ ${routes}component App:
   });
 }
 
+published('listed pages navigate beside overlapping profile routes', 'listed-profiles', `routes nav:
+  home "/" render=build
+  docsPage "/en/docs/:slug" render=build pages=["auctions", "payments-fees"]
+  studio "/studio/:id" render=cached
+  profile "/:username" render=cached
+  profileArt "/:username/art" render=cached
+component App:
+  view:
+    column:
+      if top(nav).name == "docsPage":
+        h1 top(nav).params.slug
+        link "Fees" href=path("docsPage", "payments-fees")
+      else:
+        h1 top(nav).name
+`, '/en/docs/auctions', async page => {
+  await heading(page, 'auctions');
+  await page.getByRole('link', {name: 'Fees'}).click();
+  await heading(page, 'payments-fees');
+  expect(new URL(page.url()).pathname).toBe('/en/docs/payments-fees');
+  const built = await page.request.get(page.url());
+  expect(await built.text()).toContain('payments-fees</h1>');
+  await page.reload();
+  await heading(page, 'payments-fees');
+  for (const [path, owner] of [['/studio/art', 'studio'], ['/someone/art', 'profileArt']]) {
+    await page.goto(new URL(path, page.url()).href);
+    await heading(page, owner);
+  }
+});
+
 // The link opens the help page in the document of the first page.
 const home = 'home "/" render', help = 'help "/help" render';
 for (const [what, name, routes, parts, path = '/'] of [
@@ -1092,8 +1210,8 @@ for (const [name, attrs] of [['block', ''], ['column', ' display="flex" flex-dir
       expect(await page.getByTestId('row').count()).toBe(200);
     });
 
-for (const [direction, sign] of [['ltr', 1], ['rtl', -1]])
-  published(`a strip that snaps gives a row it has not shown the estimated width, ${direction}`,
+for (const [direction, sign, order] of [['ltr', 1, 'order=0'], ['rtl', -1, '']])
+  published(`a strip that keeps every item gives a row it has not shown the estimated width, ${direction}`,
     `row-list-${direction}`, `component App:
   state count = 200
   state guess = 120
@@ -1101,10 +1219,10 @@ for (const [direction, sign] of [['ltr', 1], ['rtl', -1]])
     count = count + 50
     guess = 84
   view:
-    column width=390:
+    column width=390 direction="${direction}":
       list height=100 virtualized=true display="flex" flex-direction="row" align-items="flex-start" gap=8 scroll-snap-type="x proximity" estimated-item-width=guess testId="list":
         for i in range(count) key=i:
-          column testId="row" scroll-snap-align="center":
+          column testId="row" ${order} scroll-snap-align="center":
             button \`Card \${i}\` width=(i == 1 ? 300 : 80) press=more
 `, '/',
     async page => {
@@ -1117,7 +1235,6 @@ for (const [direction, sign] of [['ltr', 1], ['rtl', -1]])
         const rows = document.querySelectorAll('[data-testid=row]');
         return Object.entries(expected).every(([i, width]) => rows[i]?.getBoundingClientRect().width === width);
       }, expected);
-      await page.evaluate(direction => { document.documentElement.dir = direction; }, direction);
       await settled({0: 80, 1: 300, 150: 120, 199: 120});
       expect(await center(1) - await center(0)).toBe(sign * (40 + 8 + 150));
       expect(await list.evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0);
@@ -1132,3 +1249,117 @@ for (const [direction, sign] of [['ltr', 1], ['rtl', -1]])
         return document.activeElement.textContent === 'Card 150' && box.left >= seen.left && box.right <= seen.right;
       })).toBe(true);
     });
+
+for (const engine of ['chromium', 'webkit', 'firefox']) {
+  published(`${engine} switches hint sizes without changing the editor`, `hint-choice-${engine}`, `theme:
+  compact="13px"
+  roomy="0.75rem"
+
+style Compact:
+  ::placeholder:
+    font-size="compact"
+
+component App:
+  state small = true
+  state count = 2
+  action toggle:
+    small = !small
+    count = count + 1
+  view:
+    column:
+      input placeholder="Search by title or author" aria-label="Search" font="-exact-body":
+        ::placeholder:
+          font-size=(small ? "compact" : "roomy")
+      textarea placeholder="Notes" aria-label="Notes" font-size=18:
+        ::placeholder:
+          font-size=(small ? (count / 2 > 1 ? 14 : 12) : "16px")
+      input placeholder="Filter" aria-label="Filter" font-size=19 class=(small ? Compact : none)
+      button "Toggle" press=toggle
+`, '/', async page => {
+    const sizes = () => page.locator('input,textarea').evaluateAll(fields => fields.map(el => [
+      getComputedStyle(el, '::placeholder').fontSize, getComputedStyle(el).fontSize,
+    ]));
+    for (const root of [20, 24]) {
+      await page.evaluate(size => document.documentElement.style.fontSize = size + 'px', root);
+      const compact = size => [['13px', root + 'px'], [size, '18px'], ['13px', '19px']];
+      expect(await sizes()).toEqual(compact(root === 20 ? '12px' : '14px'));
+      await press(page, 'Toggle');
+      expect(await sizes()).toEqual([[root * 0.75 + 'px', root + 'px'], ['16px', '18px'], ['19px', '19px']]);
+      await press(page, 'Toggle');
+      expect(await sizes()).toEqual(compact('14px'));
+    }
+  }, [], {}, engine);
+
+  published(`${engine} keeps the hint size separate from the editor`, `hint-size-${engine}`, `style Hint:
+  ::placeholder:
+    font-size="0.75rem"
+
+component App:
+  state query = ""
+  action change(value: string):
+    query = value
+  view:
+    column:
+      input value=query input=change placeholder="Search by title or author" aria-label="Search" font="-exact-body":
+        ::placeholder:
+          font-size=16
+          color="#777777"
+      textarea class=Hint placeholder="Notes" aria-label="Notes" font="-exact-body"
+      input placeholder="Title" aria-label="Title" font-size=14:
+        ::placeholder:
+          font-size="-exact-body"
+      input placeholder="Author" aria-label="Author" font-size=14:
+        ::placeholder:
+          font-size="calc(50% + 1rem)"
+      input placeholder="Zero" aria-label="Zero" font-size=14:
+        ::placeholder:
+          font-size="0"
+`, '/', async page => {
+    for (const root of [20, 24]) {
+      await page.evaluate(size => document.documentElement.style.fontSize = size + 'px', root);
+      for (const [label, hint, body] of [
+        ['Search', 16, root], ['Notes', root * 0.75, root], ['Title', root, 14],
+        ['Author', root + 7, 14], ['Zero', 0, 14],
+      ]) {
+        const field = page.getByLabel(label, {exact: true});
+        const read = () => field.evaluate(el => [
+          getComputedStyle(el, '::placeholder').fontSize, getComputedStyle(el).fontSize,
+          el.getBoundingClientRect().height, el.matches(':placeholder-shown'), el.selectionStart,
+        ]);
+        await field.focus();
+        const empty = await read();
+        expect(empty.slice(0, 2)).toEqual([hint + 'px', body + 'px']);
+        expect(empty.slice(3)).toEqual([true, 0]);
+        await field.press('x');
+        expect(await read()).toEqual([...empty.slice(0, 3), false, 1]);
+        await field.press('Backspace');
+        expect(await read()).toEqual(empty);
+      }
+    }
+  }, [], {}, engine);
+}
+
+test('WebKit updates the hint size inside a shadow root with a fixed editor size', async () => {
+  const {site} = publish('hint-embed', `component App:
+  view:
+    input placeholder="Author" aria-label="Author" font-size=14:
+      ::placeholder:
+        font-size="calc(50% + 1rem)"
+`, '--embed');
+  const browser = await suiteBrowser('webkit'), page = await browser.newPage();
+  try {
+    await page.route('https://site.example/**', route => route.request().url().endsWith('.js')
+      ? route.fulfill({path: join(site, 'index.js')})
+      : route.fulfill({contentType: 'text/html', body: '<!doctype html><div id="mount"></div>'}));
+    await page.goto('https://site.example/');
+    await page.evaluate(async () => { (await import('/index.js')).mount(document.querySelector('#mount')); });
+    const field = page.getByLabel('Author');
+    for (const root of [20, 24]) {
+      await page.evaluate(size => document.documentElement.style.fontSize = size + 'px', root);
+      expect(await field.evaluate(el => [getComputedStyle(el).fontSize, getComputedStyle(el, '::placeholder').fontSize]))
+        .toEqual(['14px', root + 7 + 'px']);
+    }
+  } finally {
+    await browser.close();
+  }
+}, 120000);

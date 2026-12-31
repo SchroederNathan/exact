@@ -17,6 +17,9 @@ protocol Recorder: Sendable {
   func start(_ pid: pid_t) async throws
   @available(macOS 14.2, *)
   func open(_ pid: pid_t) async throws -> UUID
+  @available(macOS 14.2, *)
+  func listen(_ pid: pid_t, _ input: any ProcessListener) async throws
+  func detach(_ input: any ProcessListener) async throws
   func read() async -> ProcessAudioRead
   func close(_ opening: UUID?) async throws -> Bool
   func abandon() async
@@ -24,7 +27,7 @@ protocol Recorder: Sendable {
   func destroy() async
 }
 
-final class SystemAudioModule: ExactModule {
+class SystemAudioModule: ExactModule {
   private enum State {
     case idle
     case starting(Task<Void, Error>)
@@ -35,12 +38,12 @@ final class SystemAudioModule: ExactModule {
   private var pending: Take?
   private var panel: NSSavePanel?
 
-  private func checkLive() throws {
+  fileprivate func checkLive() throws {
     if case .closed = state { throw CancellationError() }
     try Task.checkCancellation()
   }
 
-  private func process(_ value: Double) throws -> pid_t {
+  fileprivate func process(_ value: Double) throws -> pid_t {
     guard let pid = pid_t(exactly: value), pid > 0, pid != getpid() else {
       throw refusal("Choose the PID of another process playing audio.")
     }
@@ -257,7 +260,9 @@ private actor ProcessRecorder: Recorder {
 
   private func exited(_ id: UUID) {
     guard consumers?.id == id else { return }
+    let listener = consumers?.listener
     disconnect()
+    listener?.exited()
   }
 
   private func disconnect() {
@@ -265,6 +270,11 @@ private actor ProcessRecorder: Recorder {
     watch.cancel()
     self.watch = nil
     teardown = tap.disconnect()
+    // A new tap can open after process exit, before the listener detaches.
+    if output == nil, meter == nil, let listener = consumers?.listener {
+      listener.releaseStatus = takeTeardown()
+    }
+    consumers?.setListener(nil)
     consumers?.setFile(nil)
     consumers?.setMeter(nil)
     meter?.publish()
@@ -310,6 +320,27 @@ private actor ProcessRecorder: Recorder {
     return opening.id
   }
 
+  @available(macOS 14.2, *)
+  func listen(_ pid: pid_t, _ input: any ProcessListener) throws {
+    try join(pid) { sink in
+      guard sink.listener == nil else { throw ModuleCallError.busy(resource: "process speech") }
+      try input.configure(sink.format)
+      sink.setListener(input)
+    }
+  }
+
+  func detach(_ input: any ProcessListener) throws {
+    if consumers?.listener === input {
+      if meter == nil && output == nil {
+        disconnect()
+      } else {
+        consumers?.setListener(nil)
+      }
+    }
+    defer { input.releaseStatus = noErr }
+    try check(input.releaseStatus, "release process audio")
+  }
+
   func read() -> ProcessAudioRead {
     guard let meter else { return ProcessAudioRead(peak: 0, state: "closed") }
     return ProcessAudioRead(peak: meter.take(), state: consumers == nil ? "process-exited" : "live")
@@ -319,7 +350,7 @@ private actor ProcessRecorder: Recorder {
     guard let current = meter, opening == nil || current.id == opening else { return false }
     meter = nil
     consumers?.setMeter(nil)
-    if output == nil {
+    if output == nil && consumers?.listener == nil {
       disconnect()
       try check(takeTeardown(), "release process audio")
     }
@@ -329,7 +360,7 @@ private actor ProcessRecorder: Recorder {
   func abandon() {
     consumers?.setFile(nil)
     output = nil
-    if meter == nil { disconnect() }
+    if meter == nil && consumers?.listener == nil { disconnect() }
   }
 
   func stop() throws -> Take {
@@ -346,11 +377,23 @@ private actor ProcessRecorder: Recorder {
   }
 }
 
+protocol ProcessListener: AnyObject, Sendable {
+  // Only the recorder actor reads and writes this status.
+  var releaseStatus: OSStatus { get set }
+  func configure(_ description: AudioStreamBasicDescription) throws
+  func append(_ input: UnsafePointer<AudioBufferList>)
+  func exited()
+}
+
 // The callback borrows the input only for this call. Reading a level never locks the file.
 private final class Consumers: @unchecked Sendable {
   let pid: pid_t
   let id: UUID
   let format: AudioStreamBasicDescription
+  private let reader = OSAllocatedUnfairLock<(any ProcessListener)?>(initialState: nil)
+  var listener: (any ProcessListener)? { reader.withLock { $0 } }
+  func setListener(_ value: (any ProcessListener)?) { reader.withLock { $0 = value } }
+
   private let file = OSAllocatedUnfairLock<RecordingFile?>(uncheckedState: nil)
   private let meter = OSAllocatedUnfairLock<Meter?>(uncheckedState: nil)
 
@@ -366,6 +409,7 @@ private final class Consumers: @unchecked Sendable {
   func append(_ input: UnsafePointer<AudioBufferList>) {
     _ = file.withLockIfAvailableUnchecked { $0?.append(input) }
     _ = meter.withLockIfAvailableUnchecked { $0?.append(input) }
+    _ = reader.withLockIfAvailableUnchecked { $0?.append(input) }
   }
 }
 
@@ -432,7 +476,9 @@ private final class ProcessTap: Tap {
     else { throw refusal("Choose a running process that has opened audio.") }
 
     let description = ProcessRecorder.source(process)
-    try check(AudioHardwareCreateProcessTap(description, &tap), "tap the selected process")
+    try check(
+      AudioHardwareCreateProcessTap(description, &tap),
+      "tap the selected process. Check System Audio Recording access")
     let settings: [String: Any] = [
       kAudioAggregateDeviceNameKey: description.name,
       kAudioAggregateDeviceUIDKey: UUID().uuidString,

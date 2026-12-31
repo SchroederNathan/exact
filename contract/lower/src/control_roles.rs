@@ -334,8 +334,16 @@ impl Found<'_> {
             Some("AccentColor") => ". The other controls take it, so leave it if the platform's look is fine on these; for a colour of your own boxes and text alone, name the token otherwise, as in `brand.accent`".into(),
             _ => String::new(),
         };
+        // The one part that changes the whole look of a control, so it does not wait its turn.
+        let grey = self.parts.iter().any(|p| {
+            p.hosts.contains(&"the web's") && p.controls.iter().any(|c| c.contains("prominent"))
+        });
+        let first = match grey {
+            true => "The web ignores `buttonStyle`: a prominent button is the browser's plain grey button there. ",
+            false => "",
+        };
         format!(
-            "{body} (the first at line {}){instead}{}",
+            "{first}{body} (the first at line {}){instead}{}",
             self.line,
             self.stop()
         )

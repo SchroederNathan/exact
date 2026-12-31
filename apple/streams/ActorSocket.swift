@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Security
 
 // A WebSocket of `dataActor`. The worker checked the address against the app's `net.websocket`
 // grants. Each message waits for the actor's turn, so the engine and the main thread hear nothing.
@@ -74,17 +75,38 @@ private final class ActorSocket: @unchecked Sendable {
   }
 
   func open(_ head: [String], authorization: String?) {
-    guard let url = URL(string: head[0]) else { return fail("The address is not a URL") }
-    let protocols = Array(head.dropFirst())
+    guard head.count >= 2, let original = URLComponents(string: head[0]),
+      let host = original.url?.host, let scheme = original.scheme?.lowercased(),
+      scheme == "ws" || scheme == "wss",
+      var target = URLComponents(string: "\(scheme)://\(head[1])")
+    else { return fail("The address is not a URL") }
+
+    // The URL endpoint supplies the path and query to Network. Give it only the
+    // numeric peer, and keep the granted name for both TLS and the HTTP upgrade.
+    target.percentEncodedPath = original.percentEncodedPath
+    target.percentEncodedQuery = original.percentEncodedQuery
+    guard let url = target.url else { return fail("The address is not a URL") }
+    let protocols = Array(head.dropFirst(2))
     let options = NWProtocolWebSocket.Options()
     options.autoReplyPing = true
     options.maximumMessageSize = 1 << 20
     options.setSubprotocols(protocols)
+    let name = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    let authority = name.contains(":") ? "[\(name)]" : name
+    var headers = [("Host", authority + (original.port.map { ":\($0)" } ?? ""))]
     if let authorization {
       bearer = Data(authorization.dropFirst("Bearer ".count).utf8)
-      options.setAdditionalHeaders([("Authorization", authorization)])
+      headers.append(("Authorization", authorization))
     }
-    let parameters = url.scheme == "ws" ? NWParameters.tcp : NWParameters.tls
+    options.setAdditionalHeaders(headers)
+    let parameters: NWParameters
+    if scheme == "wss" {
+      let tls = NWProtocolTLS.Options()
+      name.withCString { sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, $0) }
+      parameters = NWParameters(tls: tls)
+    } else {
+      parameters = .tcp
+    }
     parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
     let socket = NWConnection(to: .url(url), using: parameters)
     connection = socket

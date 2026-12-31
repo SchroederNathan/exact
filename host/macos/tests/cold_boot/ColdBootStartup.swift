@@ -99,17 +99,11 @@ final class ExactWindow: NSWindow {
 @MainActor func openingViewportCover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func exact_session_viewport_cover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func refreshNavigationInsets(_ view: SessionView) {}
-@MainActor func installMacDocuments() {}
 @MainActor func installMacDocumentCommands() { print("menu") }
-@MainActor func addMacServices(to menu: NSMenu) {}
-@MainActor func identifyMacMenu(_ item: NSMenuItem, _ name: String) {}
 typealias AppMenuBar = NSMenu
 func macMenuTitle(_ name: String) -> String { name }
 func macAppMenuTitle(_ verb: String) -> String { verb }
-@MainActor func addMacListDelete(to menu: NSMenu) {}
 @MainActor func addMacPlainPaste(to menu: NSMenu) {}
-@MainActor func closeMacUpdates(_ app: ExactMacAppDelegate) {}
-@MainActor func finishMacStreams() {}
 @MainActor func reviewMacQuit(_ completion: @escaping @MainActor (Bool) -> Void)
   -> NSApplication.TerminateReply
 {
@@ -127,15 +121,7 @@ func macAppMenuTitle(_ verb: String) -> String { verb }
 @MainActor func registerAppWindow(
   _ app: ExactMacAppDelegate, _ win: ExactWindow, sessionId: UInt64 = 1
 ) {}
-@MainActor func installMacWorkspace(_ win: ExactWindow, _ view: SessionView) {}
-func attachMacServices(_ window: ExactWindow, _ view: SessionView) {}
-func bindMacServicePaste(_ item: NSMenuItem, _ app: ExactMacAppDelegate) {}
-func reviewMacServicesQuit(_ view: SessionView?) -> NSApplication.TerminateReply { .terminateNow }
-func prepareMacUniform() {}
-@MainActor func closeAuxiliarySessions(_ app: ExactMacAppDelegate) {}
-@MainActor func createMacExactApp(_ plan: Data) -> UnsafeMutableRawPointer? { nil }
-@MainActor func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {}
-@MainActor func startMacCalls(_ view: SessionView, _ plan: Data) -> Bool { true }
+@MainActor func attachMacServices(_ window: ExactWindow, _ view: SessionView) {}
 
 @MainActor func macDeliveryRefused() {
   print("delivery.refused")

@@ -103,6 +103,21 @@ impl RouteTree<'_> {
         }
         let Some(name) = &row.name else { return };
         side(sides, exact_scene::Covered::new(bar, 1));
+        let mode = numbers
+            .resolve(reader, bar)
+            .and_then(|slot| reader.get(slot))
+            .and_then(|row| {
+                row.properties
+                    .string(exact_core::scene_delta::StringProperty::Value)
+            })
+            .map_or(0, |word| {
+                word.with_str(|word| match word {
+                    "both" => 1u32,
+                    "icons" => 2,
+                    "labels" => 3,
+                    _ => 0,
+                })
+            });
         let mut needs_defaults = self
             .rows
             .children(bar)
@@ -117,7 +132,7 @@ impl RouteTree<'_> {
                 continue;
             };
             let (title, symbol, label) = self.chrome_item_spec(id, sides);
-            let flags = TOOL | 1 | (u32::from(node.disabled) << 1) | node.bar_flags;
+            let flags = TOOL | 1 | (mode << 26) | (u32::from(node.disabled) << 1) | node.bar_flags;
             let item = ChromeItem::new(id, route, bar, ordinal as u32, flags, 0);
             let mut identity = encode_chrome_spec(&label, name, command);
             // AppKit restores the whole arrangement even when this window opens

@@ -73,6 +73,7 @@ fn refuses_ambiguous_paths_generated_names_and_overlapping_destinations() {
         "Resources/a\\b",
         "Resources/a:b",
         "Resources/plan.BIN",
+        "Resources/Preview.now",
         "Resources/ORIGIN.plan/x",
         "Resources/assets/x",
         "Resources/WebViews/a",

@@ -453,3 +453,37 @@ private fun SceneState.subtreeCovers(
     }
     return false
 }
+
+/** Whether a part of [node] is in the window of [width] and [height], or in that of the dialog [root]. All are in dp. */
+internal fun SceneState.isInSight(
+    node: SceneNode, left: Float, top: Float, right: Float, bottom: Float, width: Float, height: Float, root: Int,
+): Boolean {
+    var l = left
+    var t = top
+    var r = right
+    var b = bottom
+    var child = node
+    repeat(MAX_SCENE_DEPTH) {
+        if (child.isCovered || child.opacity <= 0f) return false
+        // A modal canvas translates its root back to the origin.
+        if (child.id == root) return l < width && r > 0f && t < height && b > 0f
+        if (child.isDialogRoot) return false
+        val parent = nodeById(child.parentId)
+        val dx = child.shownX + transforms.dx(child) + (columnOf(child.id)?.colX ?: 0f) - (if (parent == null) 0f else shownScrollX(parent))
+        val dy = child.shownY + transforms.dy(child) - (if (parent == null) 0f else shownScrollY(parent))
+        l += dx
+        r += dx
+        t += dy
+        b += dy
+        if (parent == null) return root == 0 && l < width && r > 0f && t < height && b > 0f
+        if (parent.isScrollable || parent.clipEnabled) {
+            l = maxOf(l, if (parent.clipEnabled) parent.clipX else 0f)
+            r = minOf(r, if (parent.clipEnabled) parent.clipX + parent.shownClipW else parent.shownWidth)
+            t = maxOf(t, if (parent.clipEnabled) parent.clipY else 0f)
+            b = minOf(b, if (parent.clipEnabled) parent.clipY + parent.shownClipH else parent.shownHeight)
+            if (l >= r || t >= b) return false
+        }
+        child = parent
+    }
+    return false
+}

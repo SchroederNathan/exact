@@ -804,6 +804,13 @@ fn sign_in_guide_grants_an_extra_header_secret() {
     let rust = example("rust data/src/lib.rs");
     std::fs::write(data.join("src/lib.rs"), rust).unwrap();
     compile().unwrap();
+
+    // The grants of app.json belong to compiled app code, which can keep the secret.
+    std::fs::remove_dir_all(data).unwrap();
+    std::fs::write(app.0.join("app.json"), misplaced.to_string()).unwrap();
+    assert_eq!(compile().err().unwrap().id, "app-auth-source-secret");
+    std::fs::write(app.0.join("app.rs"), "").unwrap();
+    compile().unwrap();
 }
 
 #[test]

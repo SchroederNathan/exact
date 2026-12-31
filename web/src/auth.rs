@@ -272,7 +272,7 @@ pub(crate) fn runtime(
     // The action can copy a private reply before it asks to change the login.
     // Discard that turn's buffered writes while keeping later navigation live.
     if plan.fetch_named("exactSignIn").is_some() || plan.fetch_named("exactSignOut").is_some() {
-        template.before("for(const [i,v]of edits)", "if(!accountLeaving(true))")?;
+        template.before("if(edits.length)", "if(!accountLeaving(true))")?;
     }
     template.patch("credentials:'omit'", "credentials:'same-origin'")?;
     if !plan.resources.is_empty() {

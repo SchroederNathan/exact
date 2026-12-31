@@ -313,7 +313,48 @@ fn linux_video_refusals_name_what_to_change() {
         "controls",
         10,
     );
-    refused(linux(&format!("{part} playbackRate=2")), "playbackRate", 10);
+    refused(linux(&format!("{part} ratechange=tick")), "ratechange", 10);
+}
+
+#[test]
+fn a_linux_window_plays_the_addresses_of_a_feed() {
+    let feed = |request: &str, video: &str| {
+        let app = format!(
+            r#"type Clip = {{ id: string, url: string, cover: string }}
+{request}  state speed = 1
+  action faster:
+    speed = 2
+  view:
+    column:
+      button "Faster" press=faster
+      list virtualized=true height=400 estimated-item-height=180:
+        for clip in clips key=clip.id:
+          {video} playbackRate=speed width=320 height=180
+"#
+        );
+        let files: super::Files = &[("app.contract", app.as_bytes()), POSTER[1]];
+        run("exact check linux --strict", files).0
+    };
+    let named = "source feed() -> Clip[]:
+  url \"https://example.com/feed.json\"
+component App:
+  resource clips = feed()
+";
+    let unnamed = "component App:
+  state clips: Clip[] = []
+";
+    let video = "video clip.url poster=clip.cover";
+    let out = feed(named, video);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let out = feed(unnamed, "video clip.url");
+    assert_eq!(out.exit_code, 1, "{:?}", out.findings);
+    let mut found = out.findings.iter();
+    assert!(
+        found.any(|f| f.message.contains("Read the list that has the address")
+            && f.range.as_ref().is_some_and(|r| r.line == 12)),
+        "{:?}",
+        out.findings
+    );
 }
 
 #[test]
@@ -413,38 +454,79 @@ fn seeded_a_linux_app_plays_a_video_beside_its_data_and_modules() {
     }
 }
 
+const CLIP: &str = "video \"assets/clip.mp4\" id=\"clip\" width=320 height=180";
+
+/// Puts a video on the line before `place` of an app in the repository.
+fn beside(app: &str, place: &str) -> String {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let source = std::fs::read_to_string(format!("{root}/{app}/app.contract")).unwrap();
+    let line = source.lines().find(|line| line.contains(place)).unwrap();
+    let indent = &line[..line.len() - line.trim_start().len()];
+    source.replacen(line, &format!("{indent}{CLIP}\n{line}"), 1)
+}
+
+fn check_app(app: &str, source: &str) -> Envelope {
+    let folder = format!("{}/../{app}", env!("CARGO_MANIFEST_DIR"));
+    let read = |file: &str| std::fs::read(format!("{folder}/{file}")).unwrap_or_default();
+    let (manifest, placement) = (read("app.json"), read("activities.contract"));
+    let files: super::Files = &[
+        ("app.contract", source.as_bytes()),
+        ("app.json", &manifest),
+        ("assets/clip.mp4", b"clip"),
+        ("activities.contract", &placement),
+    ];
+    let files = &files[..files.len() - usize::from(placement.is_empty())];
+    run("exact check linux", files).0
+}
+
+#[test]
+fn seeded_a_linux_app_plays_a_video_beside_its_activities_or_regions() {
+    let trip = "host/linux/trials/gtk/departure";
+    let tracked = beside(trip, "text \"Mountain View\"").replacen(
+        "      delay = 0\n",
+        "      delay = 0\n      fastSeek(\"clip\", 0)\n",
+        1,
+    );
+    assert!(tracked.contains("fastSeek"));
+    for (app, source) in [
+        (trip, tracked),
+        ("apps/sdui-demo", beside("apps/sdui-demo", "header:")),
+    ] {
+        let out = check_app(app, &source);
+        assert_eq!(out.exit_code, 0, "{app}: {:?}", out.findings);
+    }
+}
+
 #[test]
 fn a_linux_window_that_plays_no_video_names_what_is_left() {
-    let folder = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../host/linux/trials/gtk/departure/"
+    let game = "apps/chronobounce";
+    let game = check_app(game, &beside(game, "row position=\"absolute\" bottom=12"));
+    let (source, manifest, placement) = super::authored::drawing_sample();
+    let drawing = source.replacen(
+        "canvas surface=chart",
+        &format!("{CLIP}\n      canvas surface=chart"),
+        1,
     );
-    let read = |file| std::fs::read_to_string(format!("{folder}{file}")).unwrap();
-    let placement = read("activities.contract");
-    let column = "    column gap=12 padding=24:\n";
-    let clip = "      video \"assets/clip.mp4\" width=320 height=180\n";
-    let live = read("app.contract").replacen(column, &format!("{column}{clip}"), 1);
-    let ordinary = format!("component App:\n  view:\n{column}{clip}");
+    assert_ne!(drawing, source);
+    let own = "An app plays none with a drawing of its own Rust or a game.";
+    let ordinary = format!("component App:\n  view:\n    column:\n      {CLIP}\n");
     let uniform = r#"{"app":{"id":"org.example.player","name":"Player"},"renderer":"uniform"}"#;
-    for (source, manifest, reason) in [
-        (
-            live,
-            read("app.json"),
-            "An app plays none with live activities, signed updates, server regions or a game.",
-        ),
-        (
-            ordinary,
-            uniform.into(),
-            "The uniform renderer draws no Linux app with a video,",
-        ),
-    ] {
-        let files: super::Files = &[
-            ("app.contract", source.as_bytes()),
-            ("activities.contract", placement.as_bytes()),
-            ("app.json", manifest.as_bytes()),
+    let run = |source: &str, manifest: &str| {
+        let mut files = super::authored::live_files(source.as_bytes(), manifest.as_bytes());
+        let logic = files
+            .iter_mut()
+            .find(|(path, _)| *path == "logic/src/lib.rs");
+        logic.unwrap().1 = b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries); exact_logic_abi::export_draw!(sample_data::Queries);";
+        files.extend([
+            ("activities.contract", placement),
+            ("projector/src/lib.rs", b"".as_slice()),
             ("assets/clip.mp4", b"clip"),
-        ];
-        let (out, _) = run("exact check linux", files);
+        ]);
+        run("exact check linux", &files).0
+    };
+    let drawn = run(&ordinary, uniform);
+    assert_eq!(drawn.exit_code, 0, "{:?}", drawn.findings);
+    for (out, reason) in [(game, own), (run(&drawing, &manifest), own)] {
         let mut messages = out.findings.iter().map(|f| &f.message);
         assert!(messages.any(|m| m.contains(reason)), "{:?}", out.findings);
     }
@@ -683,4 +765,112 @@ fn best_start_on_linux_needs_a_stream() {
     let repair = "Remove `-exact-video-start`";
     let mut messages = out.findings.iter().map(|f| &f.message);
     assert!(messages.any(|m| m.contains(repair)), "{:?}", out.findings);
+}
+
+#[test]
+fn windows_accepts_a_granted_feed_and_checks_every_literal() {
+    let check = |server: &str| {
+        let page = format!(
+            r#"component App:
+  state url = "https://example.com/intro.mp4"
+  view:
+    column:
+      video url poster="https://example.com/cover.jpg" autoplay=true width=320 height=180
+      video "https://{server}/master.m3u8" -exact-video-start="best" playsinline=true muted=true width=640 height=360 object-fit="cover"
+"#
+        );
+        run("exact check windows --strict", &[
+            ("app.contract", page.as_bytes()),
+            ("app.json", br#"{"app":{"id":"org.example.player","name":"Player"},"grants":["net.fetch https://example.com"]}"#)
+        ]).0
+    };
+    let out = check("example.com");
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let out = check("example.org");
+    assert_eq!(out.exit_code, 1);
+    assert!(
+        out.findings.iter().any(|f| f.message.contains("net.fetch")),
+        "{:?}",
+        out.findings
+    );
+}
+
+#[test]
+fn video_cuts_refuse_remote_files() {
+    let mut missed = Vec::new();
+    for host in ["ios", "macos"] {
+        for prefix in ["", "src="] {
+            let app = format!("component App:\n  view:\n    video {prefix}\"https://example.com/a.mp4\" -exact-video-cuts=\"1:5,7:10\"\n");
+            let out = run(
+                &format!("exact check {host} --strict"),
+                &[("app.contract", app.as_bytes()), POSTER[1]],
+            )
+            .0;
+            if out.exit_code != 1
+                || !out.findings.iter().any(|f| {
+                    f.message
+                        .contains("local video file with `-exact-video-cuts`")
+                })
+            {
+                missed.push((host, prefix, out.findings));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn shared_ios_names_video_cuts_beside_background_audio() {
+    let app = br#"component App:
+  view:
+    video "assets/clip.mp4" -exact-video-cuts="1:5,7:10"
+"#;
+    let manifest = br#"{"app":{"id":"org.example.player","name":"Player"},"host":{"ios":{"backgroundModes":["audio"]}},"worlds":{"world":"exact-game-plant-life"}}"#;
+    let out = run(
+        "exact check ios",
+        &[
+            ("app.contract", app),
+            ("app.json", manifest),
+            (
+                "assets/clip.mp4",
+                include_bytes!("../../../web/tests/fixtures/video-part/assets/numbers.mp4"),
+            ),
+        ],
+    )
+    .0;
+    for key in ["host.ios.backgroundModes", "video.-exact-video-cuts"] {
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.actual.as_deref() == Some(key)),
+            "{:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
+fn video_cuts_need_a_standalone_apple_player() {
+    for host in ["ios", "macos", "android", "linux", "windows", "web"] {
+        let out = run(
+            &format!("exact check {host} --strict"),
+            &[
+                ("app.contract", b"component App:\n  view:\n    video \"assets/character.mp4\" -exact-video-cuts=\"0:2.5,5:8.133333\" autoplay=true width=320 height=180\n"),
+                ("app.json", br#"{"app":{"id":"org.example.player","name":"Player"}}"#),
+                ("assets/character.mp4", include_bytes!("../../../web/tests/fixtures/video-part/assets/numbers.mp4")),
+            ],
+        ).0;
+        if matches!(host, "ios" | "macos") {
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        } else {
+            assert_eq!(out.exit_code, 1);
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|f| f.message.contains("-exact-video-cuts")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
 }

@@ -23,6 +23,7 @@ refusals! { pub(crate),
     place_room(what: &'static str, needs: u32, holds: u32) = "E0532": "the model needs {needs} {what}, and its place has {holds}; fix: load a smaller model, or reserve more in `LateModels`";
     place_record(code: &'static str, why: &'static str) = "E0533": "the upload is refused ({code}); fix: {why}";
     place_replaced() = "E0534": "another load or an unload took this place before the model was on the device";
+    place_moving() = "E0536": "the model has joints, animations or morph targets, and its place draws still models; fix: load a still model, or reserve the place with `Solids::animated_models`";
     places_refused(code: &'static str, why: &'static str) = "E0535": "the game's reserved places are refused ({code}); fix: {why}";
 }
 
@@ -32,6 +33,7 @@ impl From<PlaceRefused> for Refusal {
             PlaceRefused::Unreserved => place_unreserved(),
             PlaceRefused::Models(count) => place_models(count),
             PlaceRefused::Room { what, needs, holds } => place_room(what, needs, holds),
+            PlaceRefused::Moving => place_moving(),
             PlaceRefused::Record { code, fix } => place_record(code, fix),
             PlaceRefused::Replaced => place_replaced(),
         }

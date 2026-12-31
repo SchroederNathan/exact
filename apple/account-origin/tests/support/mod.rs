@@ -571,7 +571,8 @@ impl Carrier for Loopback {
         let Some(at) = held.iter().position(|(request, _)| request.id == id) else {
             return;
         };
-        let (_, done) = held.remove(at);
+        // Dropping a reader may call cancel again. Release the queue first.
+        let (_request, done) = held.remove(at);
         drop(held);
         done(Answer::Failed {
             kind: FailureKind::Refused,

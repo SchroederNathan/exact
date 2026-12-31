@@ -25,6 +25,17 @@ mod metadata;
 #[path = "desktop/moving_boxes.rs"]
 mod moving_boxes;
 
+#[cfg(all(
+    feature = "activity-queries",
+    feature = "field-decorations",
+    feature = "orientation",
+    feature = "region-provider",
+    feature = "signed-live",
+    feature = "signed-network",
+    feature = "videos"
+))]
+#[path = "desktop/presenters.rs"]
+mod presenters;
 #[path = "desktop/reader.rs"]
 mod reader;
 

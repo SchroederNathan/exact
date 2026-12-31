@@ -36,7 +36,10 @@ async function fixtureAddress(file,child) {
   let timer,active=true;
   const reading=(async()=>{
     while(active){
-      try{return (await Bun.file(file).text()).trim();}
+      try{
+        const address=(await Bun.file(file).text()).trim();
+        if(address)return address;
+      }
       catch(error){if(error.code!=='ENOENT')throw error;}
       if(child.exitCode!==null)throw Error(`browser_fixture exited before readiness: ${child.exitCode}`);
       await new Promise(resolve=>setTimeout(resolve,10));
@@ -294,8 +297,9 @@ for (const mode of ['release', 'development']) {
         embedWidth: element('embed-button').getBoundingClientRect().width,
         authored: [css('spaced').marginBlockStart, css('spaced').marginBlockEnd],
         ordinary: parseFloat(getComputedStyle(document.querySelector('#ordinary')).marginBlockStart),
-        displayRows: ['hidden', 'native'].map(id =>
-          [...(element(id).getAttribute('style') || '').matchAll(/display:([^;]+);/g)].map(m => m[1])),
+        // The column is flex. A button with a single caption uses its native layout.
+        displayRows: [element('hidden'), element('native'), element('native').parentElement].map(node =>
+          [...(node.getAttribute('style') || '').matchAll(/display:([^;]+);/g)].map(m => m[1])),
       };
     })()`);
     const check = ({embedMargin, embedBox, embedWidth, authored, ordinary, displayRows}) => [
@@ -303,7 +307,7 @@ for (const mode of ['release', 'development']) {
       ...(embedBox === 'border-box' && embedWidth === 80 ? [] : ['embedding button box']),
       ...(authored.join(',') === '7px,9px' ? [] : ['authored heading margin']),
       ...(ordinary > 0 ? [] : ['ordinary HTML heading margin']),
-      ...(JSON.stringify(displayRows) === '[["none"],["flex"]]' ? [] : ['superseded display declaration']),
+      ...(JSON.stringify(displayRows) === '[["none"],[],["flex"]]' ? [] : ['superseded display declaration']),
     ];
     try {
       await page.navigate(url('/embed'));
@@ -314,6 +318,7 @@ for (const mode of ['release', 'development']) {
         ['[data-testid=spaced]', 'node.style.marginBlock="0"', 'authored heading margin'],
         ['#ordinary', 'node.style.marginBlock="0"', 'ordinary HTML heading margin'],
         ['[data-testid=hidden]', 'node.setAttribute("style","display:block;"+node.getAttribute("style"))', 'superseded display declaration'],
+        ['[data-testid=native]', 'node.style.display="flex"', 'superseded display declaration'],
       ]) {
         await page.evaluate(`{const node=document.querySelector(${JSON.stringify(target)});${mutation}}`);
         expect(check(await read())).toEqual([error]);

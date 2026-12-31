@@ -147,17 +147,14 @@ struct FragmentStack {
 
 impl FragmentStack {
     fn join(&mut self, incoming: Self) -> Option<()> {
-        if self.values.len() != incoming.values.len() || self.locals.len() != incoming.locals.len()
-        {
-            return None;
-        }
-        for (value, other) in self
-            .values
-            .iter_mut()
-            .chain(&mut self.locals)
-            .zip(incoming.values.into_iter().chain(incoming.locals))
-        {
-            value.extend(other);
+        for (values, others) in [
+            (&mut self.values, incoming.values),
+            (&mut self.locals, incoming.locals),
+        ] {
+            (values.len() == others.len()).then_some(())?;
+            for (value, other) in values.iter_mut().zip(others) {
+                value.extend(other);
+            }
         }
         Some(())
     }
@@ -243,17 +240,12 @@ fn fragment_sources(
             _ => Some(FragmentSources::default()),
         };
         let first = values.len().checked_sub(arity)?;
-        if !produces {
-            values.truncate(first);
-        } else if let Some(result) = result {
-            values.truncate(first);
-            values.push(result);
-        } else if arity != 1 {
-            let mut result = FragmentSources::default();
-            for value in values.drain(first..) {
-                result.extend(value);
-            }
-            values.push(result);
+        let mut operands = FragmentSources::default();
+        for value in values.drain(first..) {
+            operands.extend(value);
+        }
+        if produces {
+            values.push(result.unwrap_or(operands));
         }
         Some(())
     })?;

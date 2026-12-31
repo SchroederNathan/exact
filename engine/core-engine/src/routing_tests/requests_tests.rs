@@ -53,6 +53,9 @@ fn a_page_that_changes_its_request_changes_its_entry_in_the_same_turn() {
         let expected = [Presentation::Push, Presentation::Sheet][usize::from(sheet)];
         assert_eq!(entry.presentation, expected as u32);
         assert_eq!(entry.modal_group != 0, sheet);
+        let reader = h.engine.session.as_ref().unwrap().reader();
+        let slot = reader.resolve(entry.node).unwrap();
+        assert_eq!(h.engine.view.is_active_modal_slot(&reader, slot), sheet);
         if sheet {
             h.engine
                 .set_modal_container_bounds(entry.modal_group, 300., 200.);
@@ -68,8 +71,31 @@ fn a_page_that_changes_its_request_changes_its_entry_in_the_same_turn() {
 
         h.apply(&Op::Press("turn"));
         assert!(h.engine.view.status.routed());
+        // Input stops at either the published sheet or the one about to open.
+        let reader = h.engine.session.as_ref().unwrap().reader();
+        assert!(h.engine.view.is_active_modal_slot(&reader, slot));
         h.apply(&Op::Present);
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn input_reads_each_ancestor_at_most_once() {
+    let mut h = opened(r#"navigationBack="back""#, "sheet");
+    let node = h.node("turn");
+    let engine = &h.engine;
+    let session = engine.session.as_ref().unwrap();
+    let reader = session.reader();
+    let id = reader.resolve(node).unwrap();
+    let mut depth = 0;
+    reader.ancestor(id, |_| {
+        depth += 1;
+        false
+    });
+    let reads = || session.core().counters().reader_row_reads;
+    let before = reads();
+    assert!(!engine.slot_inert(&reader, id));
+    assert!(reads() - before <= depth);
 }
 
 #[test]

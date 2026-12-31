@@ -43,7 +43,8 @@ pub(crate) struct Launch {
 }
 
 /// A constant launch and an adjacent inline turn can share one classic script.
-/// The requests still start first. Split activations need their own script boundary.
+/// The requests still start first. Split activations need their own script boundary,
+/// and so does a shell's script, which moves to a file named by its own hash.
 pub(crate) fn join_constant_launch(
     page: &mut crate::projection::Page,
     census: &crate::census::Census,
@@ -53,6 +54,7 @@ pub(crate) fn join_constant_launch(
         || page.activation_module
         || census.split_regions
         || census.tx_split
+        || census.shell_entry.is_some()
         || census.edit_scripts.is_some()
         || !page.shape_data.is_empty()
     {
@@ -282,7 +284,7 @@ pub(crate) fn document(
     let name = quote(name);
     let top = optional(reads_route, || {
         format!(
-            "const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;"
+            "const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n]||'')],routeTop=()=>top;"
         )
     });
     let helpers = if needs_request_helpers {

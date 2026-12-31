@@ -81,7 +81,7 @@ pub(crate) fn shared_products(root: &Path) {
     assert!(
         failures.iter().any(|error| error.contains("device-hello-release/Bridge.h")
             && error.contains("--test accessibility")
-            && error.contains("--test carrier")),
+            && error.contains("--test ratchets")),
         "{failures:?}"
     );
 }

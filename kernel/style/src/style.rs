@@ -998,8 +998,8 @@ pub enum RowValue<'a> {
     Paint(&'a crate::svg::Paint),
     /// SVG `stroke-dasharray` (LLP 1055 D2).
     DashArray(&'a crate::svg::DashArray),
-    /// CSS `transform` on an SVG element (LLP 1055.000 D5).
-    Transform(&'a crate::svg::TransformList),
+    /// CSS `transform` on a box or an SVG element (LLP 1077 D8).
+    Transform(&'a space::Transform),
     /// CSS `transform-origin` (LLP 1055.000 D5).
     TransformOrigin(&'a crate::svg::TransformOrigin),
     /// SVG `paint-order` (LLP 1055.000 D7).

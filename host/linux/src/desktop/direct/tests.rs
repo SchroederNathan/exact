@@ -270,10 +270,14 @@ fn seeded_a_hover_action_that_takes_the_pointer_opens_through_gtk() {
 
 #[test]
 fn seeded_a_virtualized_strip_opens_through_gtk() {
-    for (display, direct) in [("block", true), ("flex", false)] {
-        let source = format!("component App:\n  view:\n    list virtualized=true height=90 display=\"{display}\":\n      for i in range(2000) key=i:\n        text `${{i}}` height=40\n");
+    for (options, direct) in [
+        ("display=\"block\"", true),
+        ("display=\"flex\"", false),
+        ("display=\"block\" keep-mounted=[4]", false),
+    ] {
+        let source = format!("component App:\n  view:\n    list virtualized=true height=90 {options}:\n      for i in range(2000) key=i:\n        text `${{i}}` height=40\n");
         let plan = contract::compile(&source).unwrap();
-        assert_eq!(supports(&plan), direct, "{display}");
+        assert_eq!(supports(&plan), direct, "{options}");
     }
 }
 

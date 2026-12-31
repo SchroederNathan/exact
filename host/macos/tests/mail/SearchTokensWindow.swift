@@ -88,6 +88,10 @@ extension ExactMacAppDelegate {
     for field in [inline, toolbar] {
       check(buttons(field).isEmpty, "hidden tokens \(field.nodeId)")
     }
+    check(
+      scene.choices(for: inline.nodeId, draft: "", includingDisabled: true).map(\.value)
+        == ["text"],
+      "hidden select offered filters")
     press("toggle")
     for field in [inline, toolbar] {
       check(buttons(field).count == 3, "restored tokens")
@@ -112,10 +116,62 @@ extension ExactMacAppDelegate {
       let decks = toolbar ? "deck-1,deck-2" : "deck-2"
       let query = toolbar ? "海辺" : "海辺仮名"
       precondition(buttons(field).map { $0.accessibilityLabel() } == labels)
+      func scopes() -> NSSegmentedControl? {
+        window.toolbar?.items.compactMap { $0.view as? NSSegmentedControl }.first
+      }
+      func choose(_ index: Int, _ value: String) {
+        let selector = scopes()!
+        let selection = editor.selectedRange()
+        selector.selectedSegment = index
+        precondition(selector.sendAction(selector.action, to: selector.target))
+        until("scope \(value)") {
+          scene.text(find("scope")!) == value && scopes()?.selectedSegment == index
+        }
+        precondition(field.currentEditor() === editor && editor.selectedRange() == selection)
+      }
+      if toolbar {
+        precondition(scopes()?.accessibilityLabel() == "Search in")
+        precondition(scopes()?.label(forSegment: 1) == "All Decks")
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        choose(1, "all")
+        precondition(
+          editor.string == query && buttons(field).map { $0.accessibilityLabel() } == labels)
+      }
       editor.setSelectedRange(NSRange(location: 0, length: 0))
       editor.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
       expect(decks, labels.count - 1)
-      editor.undoManager!.undo()
+      if toolbar {
+        editor.undoManager!.removeAllActions()
+        let list = MacSuggestions.attached(to: field)!
+        list.refresh()
+        precondition(list.rows.map(\.value) == ["tag"], "missing filter suggestion")
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        expect(decks + ",tag", labels.count)
+        list.refresh()
+        precondition(list.rows.isEmpty && editor.string == query)
+        editor.undoManager!.undo()
+        expect(decks, labels.count - 1)
+        list.refresh()
+        precondition(list.rows.map(\.value) == ["tag"])
+        precondition(scene.text(find("scope")!) == "all" && scopes()?.selectedSegment == 1)
+        let panel = list.window!
+        panel.contentView!.layoutSubtreeIfNeeded()
+        let rect = list.rect(ofRow: 0)
+        let point = list.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        let click = NSEvent.mouseEvent(
+          with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+          windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        )!
+        panel.contentView!.hitTest(point)!.mouseDown(with: click)
+      } else {
+        let list = MacSuggestions.attached(to: field)!
+        list.refresh()
+        check(list.rows.map(\.value) == ["locked", "tag", "decline", "text"], "mixed list")
+        check(list.rows.first?.disabled == true && list.rows.last?.token == nil, "row kinds")
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+      }
       expect(decks + ",tag", labels.count)
       precondition(editor.string == query)
       editor.setMarkedText(
@@ -124,6 +180,10 @@ extension ExactMacAppDelegate {
       let mark = editor.markedRange()
       precondition(mark.length == 2)
       expect("海辺かな", labels.count)
+      if toolbar {
+        choose(0, "deck")
+        precondition(editor.markedRange() == mark && buttons(field).count == labels.count)
+      }
       _ = buttons(field)[toolbar ? 0 : 1].accessibilityPerformPress()
       expect(toolbar ? "deck-2,tag" : "deck-2", labels.count - 1)
       field.layoutSubtreeIfNeeded()
@@ -149,6 +209,13 @@ extension ExactMacAppDelegate {
     _ = buttons(inline).last!.accessibilityPerformPress()
     until("declined") { !log().isEmpty && macEditsSettled(host) }
     check(!undo.canUndo && buttons(inline).count == 3, "declined undo")
+    let suggestions = MacSuggestions.attached(to: inline)!
+    suggestions.refresh()
+    check(suggestions.handle(#selector(NSResponder.moveDown(_:))), "highlight decline")
+    check(suggestions.handle(#selector(NSResponder.insertNewline(_:))), "post decline")
+    until("declined suggestion") { log().contains("decline") && macEditsSettled(host) }
+    suggestions.refresh()
+    check(suggestions.window == nil && !undo.canUndo, "declined suggestion reopened")
     editor.isEditable = false
     check(!inline.control(inline, textView: editor, doCommandBy: delete), "read-only delete")
     editor.isEditable = true
@@ -157,11 +224,21 @@ extension ExactMacAppDelegate {
     check(inline.host === host && host.fieldFocus == nil, "pending blur")
     until("read only") { macEditsSettled(host) }
     press("reset")
+    suggestions.refresh()
+    check(suggestions.rows.isEmpty, "declined suggestion reopened after reset")
+    _ = buttons(inline).last!.accessibilityPerformPress()
+    until("removed") { buttons(inline).count == 2 && macEditsSettled(host) }
+    suggestions.refresh()
+    check(suggestions.rows.contains { $0.value == "tag" }, "removed filter not offered")
+    undo.undo()
+    until("restored") { buttons(inline).count == 3 && macEditsSettled(host) }
+    undo.removeAllActions()
+    let before = log()
     editor.setSelectedRange(NSRange(location: 0, length: 0))
     editor.doCommand(by: delete)
     editor.doCommand(by: delete)
-    until("rapid") { !log().isEmpty && macEditsSettled(host) }
-    check(log() == "deck-1,deck-2;deck-1;", "rapid \(log())")
+    until("rapid") { log() != before && macEditsSettled(host) }
+    check(log() == before + "deck-1,deck-2;deck-1;", "rapid \(log())")
     undo.undo()
     until("undo both") { macEditsSettled(host) }
     check(buttons(inline).count == 3 && editor.string == "海辺仮名", "undo both \(log())")

@@ -78,7 +78,7 @@ fn compile(root: &std::path::Path, page: &str) -> exact_plan::Plan {
 }
 
 /// What the picture draws in its box.
-fn painted(image: &Decoded) -> [u8; 3] {
+pub(super) fn painted(image: &Decoded) -> [u8; 3] {
     let mut shown = ImageSurface::create(Format::ARgb32, 8, 8).unwrap();
     let cr = Canvas::new(&shown).unwrap();
     cr.scale(4., 4.);
@@ -97,6 +97,7 @@ fn seeded_an_image_shows_the_file_that_a_module_saved() {
     let package = Package {
         schema: local::load(app.path(), "local/still", Target::Linux).unwrap(),
         open: Box::new(|| Box::new(Still)),
+        library: None,
     };
     let grants = SessionGrants::default();
     let folder = Some(data.path());
@@ -104,6 +105,9 @@ fn seeded_an_image_shows_the_file_that_a_module_saved() {
     let packed = api::providers::describe(app.path(), &plan, false, [0; 32]).unwrap();
     let mut images = packed.images;
     images.open_saved(&plan, folder.map(Into::into));
+    // Only a library can have a decoder, so a picture never waits for this module.
+    calls.install_decoders(&mut images);
+    assert!(images.folder.as_ref().unwrap().decoders.is_empty());
 
     let links = api::providers::links(&plan);
     let mut host = crate::Host::boot_product(plan, "/", calls, (), (320, 240), links).unwrap();
@@ -196,6 +200,10 @@ fn seeded_only_an_app_with_a_module_opens_its_folder() {
         images.open_saved(&plan, Some(folder.path().into()));
         let cache = Cache::new(images, mpsc::channel().0);
         assert_eq!(cache.permits("app:/data/red.png"), opens);
+        let mut images = api::Images::default();
+        images.open_saved(&plan, None);
+        let cache = Cache::new(images, mpsc::channel().0);
+        assert!(!cache.permits("app:/data/red.png"));
     }
 }
 
@@ -217,7 +225,8 @@ fn seeded_a_saved_picture_above_4_megapixels_loads() {
     writer.finish().unwrap();
     let mut images = api::Images::default();
     images.folder = Some(Box::new(api::providers::Saved {
-        root: folder.path().into(),
+        reads: None,
+        root: Some(folder.path().into()),
         decoders: Default::default(),
     }));
     let (send, events) = mpsc::channel();
@@ -264,7 +273,8 @@ fn a_module_decodes_again_only_for_a_larger_box() {
     });
     let mut images = api::Images::default();
     images.folder = Some(Box::new(api::providers::Saved {
-        root: folder.path().into(),
+        reads: None,
+        root: Some(folder.path().into()),
         decoders: [("still".into(), decoder)].into(),
     }));
     let (send, events) = mpsc::channel();
@@ -299,6 +309,141 @@ fn a_module_decodes_again_only_for_a_larger_box() {
         shown("fixed", &[(100, 100), (100, 100), (900, 900), (900, 900)]),
         [(100, 100), (900, 900)]
     );
+}
+
+/// Answers a request with the bytes that the address ends in.
+struct Web;
+impl crate::Http for Web {
+    fn image(&self, url: String, answer: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) -> bool {
+        let mut bytes = url.rsplit('/').next().unwrap().as_bytes().to_vec();
+        if bytes == b"ONE-large" {
+            bytes.resize((8 << 20) + 1, 0);
+        }
+        answer(Some(bytes));
+        true
+    }
+}
+
+/// The modules are asked in the order of their names, away from the thread that brings a picture.
+/// A saved file asks its own module alone.
+#[test]
+fn modules_decode_pictures_of_every_source_and_only_their_own_files() {
+    const HEIC: &[u8] = include_bytes!("../photos/quarters.heic");
+    const WEB: &str = "https://photos.example/";
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("assets")).unwrap();
+    std::fs::write(root.path().join("assets/a.heic"), HEIC).unwrap();
+    let web = [
+        "ONE-red",
+        "TWO-blue",
+        "BOTH",
+        "NONE",
+        "ONE-torn",
+        "ONE-large",
+    ];
+    let web = web.map(|name| format!("{WEB}{name}"));
+    let page = web.iter().map(|url| format!("      image \"{url}\"\n"));
+    let page = page.collect::<String>();
+    let page =
+        format!("component App:\n  view:\n    column:\n      image \"assets/a.heic\"\n{page}");
+    let plan = contract::compile(&page).unwrap();
+    let mut images = api::describe(root.path(), &plan, false).unwrap().images;
+
+    let large = [b"ONE".as_slice(), &[0; 8 << 20]].concat();
+    for (file, bytes) in [
+        ("one/a", b"ONE-green".as_slice()),
+        ("two/a", b"ONE-green"),
+        ("one/large", &large),
+    ] {
+        let file = root.path().join("modules").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let (asked, calls) = mpsc::channel();
+    let caller = thread::current().id();
+    let module = |name: &'static str, prefix: &'static [u8], color: [u8; 3]| {
+        let asked = asked.clone();
+        let decoder: api::providers::Decoder = Arc::new(move |file, _| {
+            assert_ne!(thread::current().id(), caller);
+            asked.send(name).unwrap();
+            if !file.starts_with(prefix) && file != b"BOTH" {
+                return None;
+            }
+            if file.ends_with(b"torn") {
+                return Some(Err("the rows end early".into()));
+            }
+            let [r, g, b] = match file {
+                b"ONE-red" => [255, 0, 0],
+                b"ONE-green" => [0, 255, 0],
+                _ => color,
+            };
+            let raster = api::Raster {
+                width: 2,
+                height: 2,
+                rgba: [r, g, b, 255].repeat(4),
+            };
+            Some(Ok((raster, (2, 2))))
+        });
+        (name.to_owned(), decoder)
+    };
+    images.folder = Some(Box::new(api::providers::Saved {
+        reads: None,
+        root: Some(root.path().into()),
+        decoders: [
+            module("two", b"TWO", [0, 0, 255]),
+            module("one", b"ONE", [255, 255, 0]),
+            module("zoo", &HEIC[..12], [255, 0, 255]),
+        ]
+        .into(),
+    }));
+    let (send, events) = mpsc::channel();
+    let codec = heif::Codec::decoding(|_, _| Err("no codec".into()));
+    let mut cache = Cache::with_codec(images, send, codec);
+    #[cfg(feature = "commands")]
+    for (name, bytes) in [("0", b"TWO-picked".as_slice()), ("1", &large)] {
+        let preview = forms::files::tests::picked("photo", bytes);
+        let source = format!("app:/tmp/picked/test/{name}");
+        cache.imports.previews.insert(source, preview);
+    }
+    let mut show = |source: &str, asks: &[&str], shown: Result<[u8; 3], &str>| {
+        cache.start(&Web, source, (2, 2), &mut None);
+        let Ok(Action::Image(url, serial, image)) = events.recv_timeout(LIMIT) else {
+            panic!("{source} is not read")
+        };
+        cache.finish(url, serial, image);
+        let got = match &cache.current[source] {
+            State::Ready(Asset::Pixels(image)) => Ok(painted(image)),
+            State::Failed(error) | State::Undecoded(error) => Err(error.clone()),
+            _ => panic!("{source} is not there"),
+        };
+        match (&got, shown) {
+            (Err(error), Err(reason)) => assert!(error.contains(reason), "{source}: {error}"),
+            _ => assert_eq!(got, shown.map_err(String::from), "{source}"),
+        }
+        assert_eq!(calls.try_iter().collect::<Vec<_>>(), asks, "{source}");
+    };
+    show(&web[0], &["one"], Ok([255, 0, 0]));
+    show(&web[1], &["one", "two"], Ok([0, 0, 255]));
+    show(&web[2], &["one"], Ok([255, 255, 0]));
+    let (unknown, large) = match cfg!(feature = "uniform") {
+        true => (
+            Err("could not be determined"),
+            Err("could not be determined"),
+        ),
+        false => (Err("expected a complete PNG"), Err("8 MiB")),
+    };
+    show(&web[3], &["one", "two", "zoo"], unknown);
+    show(&web[4], &["one"], Err("the rows end early"));
+    show(&web[5], &[], large);
+    show("assets/a.heic", &["one", "two", "zoo"], Ok([255, 0, 255]));
+    show("app:/data/modules/one/a", &["one"], Ok([0, 255, 0]));
+    show("app:/data/modules/one/large", &["one"], Ok([255, 255, 0]));
+    show("app:/data/modules/two/a", &["two"], unknown);
+    #[cfg(feature = "commands")]
+    {
+        show("app:/tmp/picked/test/0", &["one", "two"], Ok([0, 0, 255]));
+        show("app:/tmp/picked/test/1", &[], large);
+    }
 }
 
 #[test]
@@ -357,13 +502,10 @@ impl Operations for Provider {
     library
         .build(root, &root.join("target"), &triple, root)
         .unwrap();
-    let package = Package::library(
-        &serde_json::to_vec(&schema).unwrap(),
-        root.join(library.file()),
-        library.build,
-        None,
-    )
-    .unwrap();
+    let package = |file: &str, build| {
+        let schema = serde_json::to_vec(&schema).unwrap();
+        Package::library(&schema, root.join(file), build, None).unwrap()
+    };
     let data = tempfile::tempdir().unwrap();
     let dir = data.path().join("modules/still");
     fs::create_dir_all(&dir).unwrap();
@@ -371,19 +513,35 @@ impl Operations for Provider {
     fs::write(dir.join("blue"), b"DOT").unwrap();
     fs::write(dir.join("gone"), b"DOTshort").unwrap();
     fs::write(dir.join("link"), b"DOTpanic").unwrap();
-    let calls = Services::start(
-        &plan,
-        vec![package],
-        SessionGrants::default(),
-        Some(data.path()),
-        Target::Linux,
-    )
-    .unwrap();
-    let mut inputs = api::Images::default();
-    inputs.open_saved(&plan, Some(data.path().into()));
-    calls.install_decoders(&mut inputs);
+    let start = |package, folder: Option<&std::path::Path>| {
+        let grants = SessionGrants::default();
+        let calls = Services::start(&plan, vec![package], grants, folder, Target::Linux).unwrap();
+        let mut inputs = api::Images::default();
+        inputs.open_saved(&plan, folder.map(Into::into));
+        calls.install_decoders(&mut inputs);
+        (calls, inputs)
+    };
+    let file = library.file();
+    let compiled = fs::read(root.join(&file)).unwrap();
+    assert_eq!(library.image_decoder(&compiled), Some("still"));
+    for (file, build, reason) in [
+        ("missing.so", library.build, "did not load"),
+        (&file, library.build + 1, "another build"),
+    ] {
+        let (_calls, inputs) = start(package(file, build), Some(data.path()));
+        let decoder = &inputs.folder.as_ref().unwrap().decoders["still"];
+        let error = decoder(b"DOT", (1, 1)).unwrap().unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    // A picture from the web needs no folder for the app's data.
+    let (_calls, inputs) = start(package(&file, library.build), None);
+    let decoder = &inputs.folder.as_ref().unwrap().decoders["still"];
+    assert!(decoder(b"DOT", (1, 1)).unwrap().is_ok());
+    let (calls, mut inputs) = start(package(&file, library.build), Some(data.path()));
     let files = inputs.folder.as_mut().unwrap();
     let decoder = files.decoders.get_mut("still").unwrap();
+    // A picture from the web can need the module before the page calls it.
+    assert!(decoder(b"DOT", (1, 1)).is_some_and(|picture| picture.is_ok()));
     let original = decoder.clone();
     let (asked, requests) = mpsc::channel();
     *decoder = Arc::new(move |bytes, cover| {

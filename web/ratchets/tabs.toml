@@ -12,9 +12,11 @@
 # A selection over the text that a write replaces becomes a caret, so the next key erases nothing (LLP 1172.011.000).
 # Moves between screens keep the last scroll, a draft and the focus (LLP 1172.007.000).
 # While the page starts, a press on a control of a form that names a method is left to the browser.
+# Back focuses the opener before the browser confirms it: +33 Brotli bytes (LLP 1172.007.000).
+# A toolbar that is shown again gets its Tab stop back, and a pen tap keeps its button: +19 Brotli bytes (LLP 1172.011).
 [tabs]
 document = { raw = 3653, brotli = 850 }
 loader = { raw = 703, brotli = 324 }
-runtime = { raw = 32747, brotli = 9443 }
+runtime = { raw = 32747, brotli = 9505 }
 home = { raw = 14261, brotli = 4843 }
 deferred = { raw = 13655, brotli = 4492 }

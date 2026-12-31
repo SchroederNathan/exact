@@ -981,10 +981,12 @@ enum Probe {
     sourceScene.offer?.has_pictures = 1
     let cardOffer = LinkOffer(sourceScene, 9, resources: folder)!
     precondition(cardOffer.localTransfer?.data == "42" && !cardOffer.files)
-    @MainActor func album(_ paths: String, _ names: String) -> LinkOffer? {
-      sourceScene.bytes = Data((paths + names).utf8) as NSData
+    @MainActor func album(_ paths: String, _ names: String, _ plain: String = "") -> LinkOffer? {
+      let end = UInt32(plain.utf8.count)
+      sourceScene.bytes = Data((plain + paths + names).utf8) as NSData
       sourceScene.offer = ExactSceneDragOffer(
-        plain_end: 0, html_end: 0, type_end: 0, data_end: 0, assets_end: UInt32(paths.utf8.count))
+        plain_end: end, html_end: end, type_end: end, data_end: end,
+        assets_end: end + UInt32(paths.utf8.count))
       return LinkOffer(sourceScene, 9, resources: folder)
     }
     let pair = picture + "assets%2Fa%20b.png\n"
@@ -1019,23 +1021,55 @@ enum Probe {
       for other in ["mailbox", "mail/../mailbox", "mail/alias"] {
         precondition(album("app:/data/\(other)/a.pdf\n", name) == nil)
       }
-      let fileItems = album("app:/tmp/a81f.pdf\n", "Report.pdf\n")!.dragItems()
+      let address = "https://example.org/report"
+      let fileItems = album("app:/tmp/a81f.pdf\n" + path, name + "Other.pdf\n", address)!
+        .dragItems()
+      precondition(fileItems.count == 2)
+      let second = fileItems[1].itemProvider.registeredTypeIdentifiers
+      precondition(!second.contains(UTType.url.identifier))
+      precondition(!second.contains(UTType.plainText.identifier))
+      precondition(!fileItems[1].itemProvider.canLoadObject(ofClass: NSString.self))
+      let pictureProvider = album(pair, titles, "Peak")!.dragItems()[0].itemProvider
+      precondition(!pictureProvider.registeredTypeIdentifiers.contains(UTType.url.identifier))
+      let caption = album(path, name, "Report")!.dragItems()[0].itemProvider
+      precondition(!caption.registeredTypeIdentifiers.contains(UTType.url.identifier))
+      var pending = 3
+      for (item, expected) in [
+        (fileItems[0].itemProvider, address), (pictureProvider, "Peak"), (caption, "Report"),
+      ] {
+        item.loadObject(ofClass: NSString.self) { object, _ in
+          precondition(object as? String == expected, "Missing plain text: \(expected)")
+          DispatchQueue.main.async { pending -= 1 }
+        }
+      }
       try! FileManager.default.removeItem(at: downloaded)
       let local = HeldDrop()
       local.items = fileItems
-      precondition(FileDrop.transfer(local) != nil)
+      let drop = FileDrop.transfer(local)!
       let provider = fileItems[0].itemProvider
       precondition(provider.suggestedName == "Report.pdf")
-      var received: Data?
-      provider.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { url, _ in
-        let data = url.flatMap { try? Data(contentsOf: $0) }
-        DispatchQueue.main.async { received = data }
+      var link: String?
+      provider.loadObject(ofClass: NSURL.self) { object, _ in
+        let value = (object as? URL)?.absoluteString
+        DispatchQueue.main.async { link = value }
+      }
+      sourceScene.dropBytes = Data("x-exact/file".utf8) as NSData
+      let filter = FileDropFilter(ExactSceneDropTarget(node: 9), in: sourceScene)!
+      var received: PickedFiles?
+      drop.load(local.items, filter: filter) { files in
+        received = files
+        return true
       }
       let deadline = Date(timeIntervalSinceNow: 5)
-      while received == nil && Date() < deadline {
+      while (received == nil || link == nil || pending != 0) && Date() < deadline {
         RunLoop.main.run(mode: .default, before: deadline)
       }
-      precondition(received == firstBytes)
+      precondition(pending == 0)
+      precondition(link == address, "Missing link")
+      precondition(received?.paths.count == 2, "Missing files")
+      let bytes = try! Data(contentsOf: drop.directory.appendingPathComponent("0"))
+      precondition(bytes == firstBytes)
+      try! FileManager.default.removeItem(at: drop.directory)
     }
     let fileOffer = album(pair, titles)!
     precondition(fileOffer.files && fileOffer.photos.map(\.name) == ["山.jpg", "A%.png"])

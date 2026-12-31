@@ -147,7 +147,7 @@ impl Drawings {
         assets.insert(format!("{address}.js"), carrier.into_bytes());
         Ok(Self {
             by_name: drawings,
-            carrier: format!("/{address}"),
+            carrier: address,
         })
     }
 
@@ -259,10 +259,11 @@ pub(crate) fn children(
     format!("[{{tag:'canvas',key:'c{site}'+k,attrs:{{}},children:[],draw:[{index},[{args}]]}},...{children}]")
 }
 
-pub(crate) fn runtime(drawings: &Drawings) -> String {
+pub(crate) fn runtime(plan: &Plan) -> String {
+    let root = crate::embed_build::root(plan);
     format!(
         "const drawURL={};{}",
-        quote(&drawings.carrier),
+        quote(&format!("{root}{}", plan.facts.drawings.carrier)),
         include_str!("drawing-stub.js")
             .lines()
             .map(str::trim)

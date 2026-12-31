@@ -221,6 +221,7 @@ fn the_input_archives_of_an_iphone_app_compile() {
 
 /// The engine that `android/hybrid/build.sh` selects for an app with a `select`, a `checkbox`, a
 /// `switch` or a range. The code that only a desktop window calls does not compile for Android.
+/// A dialog must compile even when the app links no popovers.
 #[test]
 fn an_android_app_with_form_controls_compiles() {
     let target_dir = check_target_dir("android-forms");
@@ -251,6 +252,9 @@ theme
       select bind=size aria-label=\"Size\":
         option \"Small\" value=\"s\"
         option \"Large\" value=\"l\"
+      button \"Open\" commandfor=\"menu\" command=\"show-modal\"
+      dialog id=\"menu\" aria-label=\"Menu\" border-radius=0:
+        text \"Menu\"
 ",
     )
     .expect("compile the form controls");
@@ -278,7 +282,7 @@ theme
             "RUSTFLAGS",
             "--cfg exact_core_product --cfg exact_native --cfg exact_android_canvas \
              --cfg exact_scene_admission --cfg exact_select_control --cfg exact_android_toggles \
-             --cfg exact_control_label --cfg exact_android_slider --cfg exact_slider_text",
+             --cfg exact_control_label --cfg exact_android_slider --cfg exact_slider_text --cfg exact_dialogs",
         )
         .output()
         .expect("check the Android host with form controls");
@@ -361,7 +365,12 @@ fn fixed_products_refuse_unlinked_readers() {
     }
     for (packages, flags, count) in [
         (&["exact-core-plan", "exact-core-fetch", "exact-core-layout"][..], "", 8),
-        (&["exact-core-engine", "exact-scene"][..], "--cfg exact_native --cfg exact_dialogs", 3),
+        // A reader may report a press without reporting a process exit.
+        (
+            &["exact-core-engine", "exact-scene"][..],
+            "--cfg exact_native --cfg exact_dialogs --cfg exact_reader_links",
+            3,
+        ),
     ] {
         let out = Command::new("cargo")
             .current_dir(repo_root())

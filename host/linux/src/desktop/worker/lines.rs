@@ -61,13 +61,10 @@ pub(in crate::desktop) fn read(
     images: &[ImageNodeRow],
 ) -> HashMap<u32, Row> {
     let scene = host.view.snapshot;
-    let role = (exact_schema::COLOR_ROLES.iter()).find(|role| role.name == "separator");
-    let colour = match (palette.contrast(), role) {
-        (Some(_), _) => palette.role(exact_scene::ColourRole::CanvasText),
-        (None, role) => role.map(|r| palette.pick([r.neutral_light, r.neutral_dark])),
-    };
     let mut lines = HashMap::new();
-    let Some(colour) = colour else { return lines };
+    let Some(colour) = colour(palette) else {
+        return lines;
+    };
     let marks = |node| host.engine.grouped_edges(node);
     for card in (0..scene.node_count()).filter_map(|at| scene.item_at(at)) {
         let mut rows = shown(scene, card)
@@ -92,6 +89,14 @@ pub(in crate::desktop) fn read(
         }
     }
     lines
+}
+
+pub(in crate::desktop) fn colour(palette: crate::paint::Palette) -> Option<u32> {
+    let role = (exact_schema::COLOR_ROLES.iter()).find(|role| role.name == "separator");
+    match palette.contrast() {
+        Some(_) => palette.role(exact_scene::ColourRole::CanvasText),
+        None => role.map(|r| palette.pick([r.neutral_light, r.neutral_dark])),
+    }
 }
 
 fn shown<'a>(scene: &'a Snapshot, around: &'a Item) -> impl Iterator<Item = &'a Item> {

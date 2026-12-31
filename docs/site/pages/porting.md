@@ -48,7 +48,8 @@ After the list works, open a detail screen from a row and save one edit. That ex
 | `Alert` | `dialog role="alertdialog"` |
 | A sheet | A route with `modal` |
 | A pull-down menu | `column popover="auto" role="menu"`, opened by a [button's `popovertarget`](interactions.md#dialogs-menus-and-sheets) |
-| A long-press menu | The same menu, named by [`contextPopover`](interactions.md#dialogs-menus-and-sheets) with a `contextmenu` action (on routed `link` elements on iOS) |
+| A long-press menu | The same menu, named by [`contextPopover`](interactions.md#dialogs-menus-and-sheets) with a `contextmenu` action (on `row`, `column`, `box` or `link` elements on iOS) |
+| A long-press menu for the selected rows of a list | On iOS and macOS, `contextPopover` on a [list with `bind`](interactions.md#long-and-grouped-lists), without `contextmenu`, and a menu button whose action takes a `ListActionEvent` |
 | A button with an action on a tap and a menu on a hold | A `button` with `press` and [`contextPopover`](interactions.md#dialogs-menus-and-sheets) |
 
 ### Navigation, motion and storage
@@ -165,7 +166,7 @@ Keep short calculations in a `derive`. Move parsing, formatting and validation t
 Check these limits as you move each function.
 
 - **No request in a function.** `fetch` and `setTimeout` aren't available as globals in an ordinary source. Declare the request as a Contract `source` and pass the reply to your function.
-- **No state between calls.** Without `dataActor` or [`app-sources`](typescript.md#keep-a-client-on-the-web), the web refuses a top-level `let`. Keep the value in Contract state, or see [Share TypeScript state across calls](typescript.md#share-typescript-state-across-calls) for the web, iOS and macOS.
+- **No state between calls.** Without `dataActor` or [`app-sources`](typescript.md#keep-a-client-on-the-web), the web refuses a top-level `let`. Keep the value in Contract state, or see [Share TypeScript state across calls](typescript.md#share-typescript-state-across-calls) for the web, Linux, iOS and macOS.
 - **Not every package loads.** Without [`app-sources`](typescript.md#keep-a-client-on-the-web), the web refuses imports from `node_modules`. Copy the function you need into a file beside `app.ts`. ibex has no `Intl`, so format dates and numbers with [Contract's functions](contract.md#the-date).
 
 [What a function can use](typescript.md#what-a-function-can-use) lists the globals on each host.

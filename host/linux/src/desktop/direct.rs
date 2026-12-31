@@ -23,6 +23,7 @@ mod momentum;
 #[cfg(test)]
 mod page_tests;
 mod paint;
+mod tabs;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "origin")]
@@ -105,6 +106,8 @@ pub(super) fn run(
         commands: false,
         #[cfg(feature = "commands")]
         port: None,
+        #[cfg(feature = "app-code")]
+        platform_main: None,
         frames,
         input: input.clone(),
         events,
@@ -157,6 +160,8 @@ struct Model {
     frame: Frame,
     held: Option<Hit>,
     focused: Option<Hit>,
+    /// While nothing has the focus: where Tab goes on from a control that has lost it.
+    start: Option<places::Place>,
     pending: Option<(Target, usize)>,
     handoff: Option<Arc<std::sync::OnceLock<Option<Target>>>>,
     keyboard: Option<keyboard::Keyboard>,
@@ -193,6 +198,8 @@ struct Model {
     offsets: HashMap<Target, f64>,
     /// How far the worker knows the page to have scrolled.
     told_top: i32,
+    /// And each scroller.
+    told: HashMap<Target, i32>,
     placed: Vec<Placed>,
     /// Something scrolled since the controls were placed. They keep their
     /// places until the next paint, so a click lands on what the page shows.
@@ -236,6 +243,7 @@ impl Model {
             ground: u32::MAX,
             ground_revision: 0,
             focused: None,
+            start: None,
             handoff: None,
             pending: None,
             keyboard: None,
@@ -265,6 +273,7 @@ impl Model {
             keyboard_focus: false,
             offsets: HashMap::new(),
             told_top: 0,
+            told: HashMap::new(),
             placed: Vec::new(),
             moved: false,
             labels: RefCell::default(),

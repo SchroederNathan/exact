@@ -26,7 +26,7 @@ fn field<T: TryFrom<usize>>(value: usize) -> Result<T, StampError> {
     T::try_from(value).map_err(|_| failed("Keep the app under 4 GB and 65,536 files for an IPA."))
 }
 
-pub(crate) fn write(bundle: &Path, output: &Path) -> Result<(), StampError> {
+pub fn write(bundle: &Path, output: &Path) -> Result<(), StampError> {
     let name = bundle.file_name().and_then(|name| name.to_str());
     let name = name.ok_or_else(|| failed("missing bundle name"))?;
     let mut zip = Zip {
@@ -37,6 +37,20 @@ pub(crate) fn write(bundle: &Path, output: &Path) -> Result<(), StampError> {
     };
     zip.entry("Payload/", 0o040755, &[])?;
     zip.folder(bundle, &format!("Payload/{name}/"))?;
+    zip.finish()
+}
+
+/// Writes a reproducible ZIP containing `dir` at its top-level name (for example `App.app.dSYM/`).
+pub fn write_dir(dir: &Path, output: &Path) -> Result<(), StampError> {
+    let name = dir.file_name().and_then(|name| name.to_str());
+    let name = name.ok_or_else(|| failed("missing directory name"))?;
+    let mut zip = Zip {
+        file: File::create_new(output).map_err(failed)?,
+        offset: 0,
+        entries: 0,
+        directory: Vec::new(),
+    };
+    zip.folder(dir, &format!("{name}/"))?;
     zip.finish()
 }
 

@@ -312,3 +312,67 @@ fn window_commands_follow_the_inspector_and_keep_search_editing() {
         );
     }
 }
+
+#[test]
+#[ignore = "opens Customize Toolbar on two pages of an offscreen AppKit window"]
+fn the_default_set_is_the_toolbar_that_a_reset_leaves() {
+    exercise_list_fixture(
+        false,
+        "ToolbarDefaults",
+        include_str!("toolbar-defaults.contract"),
+        include_str!("ToolbarDefaultsWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "changes the toolbar display mode and reopens the AppKit window"]
+fn toolbar_labels_follow_the_saved_choice() {
+    let source = r#"routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state mode = "pending"
+  state paused = false
+  state visible = false
+  action reveal:
+    visible = true
+  action toggle:
+    paused = !paused
+  action report(value: string):
+    mode = value
+  action next:
+    nav = push(nav, "/detail")
+  view:
+    main navigationKey=`${top(nav).id}`:
+      row role="toolbar" toolbarPlacement="window" id="study" value="both" change=report inert=paused:
+        button id="archive" press=next display=(visible ? "flex" : "none"):
+          image "symbol:sf/archivebox" width=18 height=18
+          text "Archive"
+        button "Review" id="review" press=next display=(visible ? "flex" : "none")
+      button "Reveal" press=reveal testId="reveal"
+      button "Open" commandfor="cover" command="show-modal" testId="open"
+      dialog id="cover" aria-label="Cover" width=280 height=180:
+        button "Done" commandfor="cover" command="close" testId="done"
+      list virtualized=true estimated-item-height=20 width=200 height=40:
+        for item in ["One", "Two"] key=item:
+          text item height=20
+      text mode testId="mode"
+      button "Toggle" press=toggle testId="toggle"
+      text (paused ? "paused" : "active") testId="status"
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 e.name
+          button "Detail" press=next testId="next"
+"#;
+    let steps = include_str!("ToolbarLabelsWindow.swift");
+    let usual = source.replace(r#" value="both""#, "");
+    for (worker, app) in [(true, source), (false, usual.as_str())] {
+        let home = exercise_list_fixture(worker, "ToolbarLabels", app, steps);
+        super::run_window(
+            &home,
+            "ListToolbarLabels",
+            ["--exact-background", "--restored"],
+        );
+    }
+}

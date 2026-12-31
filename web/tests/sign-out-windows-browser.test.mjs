@@ -1046,6 +1046,50 @@ component App:
   expect(await kept()).toBe(0);
 });
 
+// In a queue, the first answer can reset while the next call still waits.
+for (const [what, name, queue, then] of [
+  ['the call that signs out', 'windows-kept-race', '', ''],
+  ['a call that waits in a queue', 'windows-kept-queue', ' queue\n    then done', '\n  action done:'],
+]) published(`an answer that races ${what} is not stored`, name, `${session}source leave() -> Session:
+  method "POST"
+  url "https://session.invalid/leave"
+routes nav:
+  home "/" render=client
+component App:
+  resource rows = getSession() as shape Session else empty() keep
+  mutation left as shape Session${queue}
+  action out:
+    send left = leave()${then}
+    nav = reset(nav, "/")
+  view:
+    column:
+      text (rows.signedIn ? "Ann" : "nobody")
+      button "Sign out" press=out
+`, '/', async (page, mode) => {
+  // Only a release keeps answers.
+  if (mode === 'development') return;
+  const calls = [Promise.withResolvers(), Promise.withResolvers()];
+  let sent = 0;
+  await page.context().route('https://session.invalid/**', async route => {
+    if (route.request().method() === 'POST') await calls[sent++].promise;
+    await route.fulfill({status: 200, json: {signedIn: true}, headers: cors});
+  });
+  const stored = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('exact:kept:')).length);
+  await page.reload();
+  await page.getByText('Ann', {exact: true}).waitFor();
+  expect(await stored()).toBe(1);
+  const again = page.waitForResponse(response => response.request().method() === 'GET');
+  await press(page, 'Sign out');
+  if (queue) {
+    await press(page, 'Sign out');
+    calls[0].resolve();
+  }
+  await again;
+  await page.getByText('Ann', {exact: true}).waitFor();
+  expect(await stored()).toBe(0);
+  for (const call of calls) call.resolve();
+});
+
 // `reset` ends a person's use of the app. Nothing that the server said to them before it is stored,
 // also when the answer comes later or to another window.
 for (const engine of ['chromium', 'webkit', 'firefox']) for (const guarded of [false, true]) {
@@ -1104,21 +1148,31 @@ component App:
     await press(page, 'Again');
     await press(other, 'Again');
     while (asked < 2) await page.evaluate(() => new Promise(requestAnimationFrame));
-    held = undefined;
+    // A window that hears of the reset deletes what is stored, so the next answers wait for it.
+    const heard = async () => {
+      held = Promise.withResolvers();
+      const next = held;
+      await other.waitForRequest('https://session.invalid/news');
+      held = undefined;
+      next.resolve();
+    };
     title = 'next';
+    let told = heard();
     await press(page, 'Sign out');
     await heading(page, 'login');
     expect(await stored()).not.toContain('first');
     resolve();
-    await says(page, 'News late');
-    // The other window dropped its request and asked again. The server may not know of the sign-out
-    // yet, so that answer is not stored either. A guard asks for its own source.
+    await told;
+    // Both windows dropped their request and asked again. Only the one that called `reset` knows
+    // that the server has heard of the sign-out, so it stores its answers.
+    await says(page, 'News next');
     await says(other, 'News next');
-    expect(await stored()).not.toContain('late');
-    if (!guarded) expect(await stored()).toEqual([]);
+    expect(await stored()).toEqual(['next', 'next']);
 
     // A sign-in asks for the next person's answer in the action that resets.
+    told = heard();
     await press(page, 'Enter');
+    await told;
     await says(page, 'News next');
     expect(await stored()).toContain('next');
   }, [], {}, engine);

@@ -97,33 +97,45 @@ fn app_http_sends_a_body_once_and_refuses_each_seed() {
         .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect"])
         .arg("-cp")
         .arg(std::env::join_paths([&stdlib, &android_jar]).unwrap());
+    let mut add = |file: &str, package: &str, source: String| {
+        let header = format!("package exact.android.{package}\n\nimport exact.android.*\n");
+        let staged = stage.0.join(format!("{file}.kt"));
+        fs::write(
+            &staged,
+            source.replacen("package exact.android\n", &header, 1),
+        )
+        .unwrap();
+        compile.arg(staged);
+    };
     for (name, _, from, to) in seeds {
         assert_eq!(source.matches(from).count(), 1, "{name} seed");
-        let package = format!("package exact.android.{name}\n\nimport exact.android.*\n");
-        let copy = (source.replacen(from, to, 1))
-            .replacen("package exact.android\n", &package, 1)
+        let copy = source
+            .replacen(from, to, 1)
             .replace("STILL_MS = 60_000", "STILL_MS = 1_500");
-        let staged = stage.0.join(format!("{name}.kt"));
-        fs::write(&staged, copy).unwrap();
-        compile.arg(staged);
+        add(name, name, copy);
     }
-    let jar = stage.0.join("app-http.jar");
+    // Compile the real client with uploads and the seeded copies without them.
+    let upload = fs::read_to_string(host.join("ibex/AppUpload.kt")).unwrap();
+    add("AppUpload", "real", upload);
+    let classes = stage.0.join("classes");
     run_checked(
         compile
             .arg(host.join("HttpTransport.kt"))
             .arg(host.join("PlatformHttpEngineBackend.kt"))
+            .arg(host.join("images/AppFiles.kt"))
             .arg(host.join("ibex/AppUploadStub.kt"))
             .arg(host.join("ibex/AppDownloadStub.kt"))
             .arg(root.join("tests/jvm/AppHttpTest.kt"))
             .arg("-d")
-            .arg(&jar),
+            .arg(&classes),
         "kotlinc AppHttp",
     );
+    names_no_settings_stub(&classes, "AppHttpTest");
     let stdout = run_checked(
         jdk.command("java")
             .arg(SEND_HOST)
             .arg("-cp")
-            .arg(std::env::join_paths([&jar, &stdlib, &android_jar]).unwrap())
+            .arg(std::env::join_paths([&classes, &stdlib, &android_jar]).unwrap())
             .arg("exact.android.AppHttpTest")
             .args(seeds[1..].iter().flat_map(|(name, case, ..)| [name, case])),
         "java AppHttpTest",

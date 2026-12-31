@@ -1,0 +1,18 @@
+component App:
+  state rows = range(40).map(i => `r${i}`)
+  state drops = 0
+  state moved = "Ready"
+  action drop(item: string, before: string?):
+    let rest = rows.filter(k => k != item)
+    let at = match before { case some(b) => rest.indexOf(b), case none => rest.length }
+    rows = rest.slice(0, at).concat([item]).concat(rest.slice(at))
+    let count = drops + 1
+    drops = count
+    moved = `${count} moved ${item} to ${at}`
+  view:
+    column width="100%" padding-top=72:
+      text moved testId="moved" height=30
+      list id="rows" virtualized=true height=432 estimated-item-height=54 reorderdrop=drop:
+        for id in rows key=id:
+          row reorderFor="rows" height=54 width="100%" aria-label=`Move ${id}` testId=`grip-${id}`:
+            text id

@@ -77,16 +77,20 @@ fn empty_conditional_arms_leave_no_rows() {
 }
 
 fn publish_with_fields(count: usize, source: &str) -> String {
+    publish_fields_in(count, "App", source)
+}
+
+fn publish_fields_in(count: usize, component: &str, source: &str) -> String {
     let mut fields = String::new();
     let mut labels = String::new();
     for i in 0..count {
         fields.push_str(&format!("  state value{i} = {i}\n"));
         labels.push_str(&format!("      text value{i}.toString()\n"));
     }
-    let source = source
-        .replace("component App:\n", &format!("component App:\n{fields}"))
-        .replacen("    column:\n", &format!("    column:\n{labels}"), 1);
-    crate::expr_tests::build(&source).unwrap()
+    let head = format!("component {component}:\n");
+    let (before, body) = source.split_once(&head).unwrap();
+    let body = body.replacen("    column:\n", &format!("    column:\n{labels}"), 1);
+    crate::expr_tests::build(&format!("{before}{head}{fields}{body}")).unwrap()
 }
 
 #[test]
@@ -155,4 +159,97 @@ component Editor:
 "#,
     );
     assert!(html.contains("function routeLocal(slot,key){"));
+}
+
+#[test]
+fn wide_rows_share_defaults_until_a_field_is_written() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        r#"component App:
+  view:
+    column:
+      for item in [1, 2] key=item:
+        Shelf()
+component Shelf:
+"#,
+    );
+    for i in 0..32 {
+        writeln!(source, "  state x{i} = {i}").unwrap();
+    }
+    for i in 0..32 {
+        writeln!(source, "  action add{i}:\n    x{i} = x{i} + 1").unwrap();
+    }
+    source.push_str("  view:\n    column:\n");
+    for i in 0..32 {
+        writeln!(source, "      button x{i}.toString() press=add{i}").unwrap();
+    }
+    let html = publish_with_fields(480, &source);
+    let defaults = &html[html.find("let s0=").unwrap()..html.find("const read=").unwrap()];
+    let start = html.find("function routeEntry(").expect("row storage");
+    let (runtime, _) = html[start..].split_once("const view=").unwrap();
+    let (_, save) = html.split_once("instances:").unwrap();
+    let (snapshot, _) = save.split_once("};}").unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+        {defaults}
+        const routeDepth=Array(512).fill(1);
+        const routeSeen={{}},cacheEqual=Object.is,$bv=Array(512).fill(0);
+        const editRow=slot=>$bv[slot]++;
+        let routeLocals=new Map();
+        {runtime}
+        const a='[[0,1]]',b='[[0,2]]';
+        for(let i=480;i<512;i++)if(routeLocal(i,a)!==routeLocal(i,b))throw Error('copied default');
+        routeWrite(480,a,1);
+        const saved=new Map({snapshot});
+        if(Object.keys(saved.values().next().value).join()!=='480,value')throw Error('eager');
+        routeWrite(480,a,3);
+        routeWrite(511,a,42);
+        if(routeLocal(511,b).value!==31||routeLocal(511,a).value!==42)throw Error('alias');
+        if(routeLocals.size!==2||routeSeen.locals.size!==2)throw Error('scope');
+        routeLocals=saved;
+        if(routeLocal(480,a).value!==1||routeLocal(511,a).value!==31)throw Error('rollback');
+        routeWrite(511,b,9);
+        routeLocals.clear();
+        if(routeLocal(511,b).value!==31)throw Error('retired');
+    "#
+    ));
+}
+
+#[test]
+fn a_wide_view_restores_session_values_across_local_defaults() {
+    let html = publish_fields_in(
+        510,
+        "Editor",
+        r#"component App:
+  state open = true
+  state edits = 0
+  action toggle:
+    open = !open
+    edits = edits + 1
+  view:
+    column:
+      button edits.toString() press=toggle
+      if open:
+        Editor()
+component Editor:
+  action add:
+    value0 = value0 + 1
+  view:
+    column:
+      button "Add" press=add
+"#,
+    );
+    let start = html.find("let s0=").unwrap();
+    let end = html.find("const sources=").unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}
+const saved=read();
+if(saved.length!==512||Object.keys($setSlot).join()!=="0,1")throw Error("scope");
+applyWrite(0,false);
+applyWrite(1,7);
+if(s0!==false||s1!==7||s511!==509)throw Error("write");
+restore(saved);
+if(read().some((x,i)=>x!==saved[i]))throw Error("rollback");"#,
+        &html[start..end],
+    ));
 }

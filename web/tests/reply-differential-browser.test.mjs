@@ -6,7 +6,7 @@ import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { drive, site } from './routed-turn-differential/browser.mjs';
 import { contract, defaultSeeds, fixtures, modes, schedules } from './routed-turn-differential/generate.mjs';
 import { runner } from './routed-turn-differential/run.mjs';
-import { editActivation, exactlyOne, excludedVisits, guardedVisitInputs, resourceValue } from './support/reply-script.mjs';
+import { editActivation, exactlyOne, excludedVisits, guardedVisitInputs, resourceField } from './support/reply-script.mjs';
 
 function readReplyState() {
   function rows(store) {
@@ -31,7 +31,7 @@ function publication(html, fullInputs, prefix) {
       'delivery door');
     const guards = fullInputs ? guardedVisitInputs(nodes) : [];
     const prefixSlots = prefix ? guards.filter(dep => {
-      if (!resourceValue(dep.alternate, 0)) return false;
+      if (!resourceField(dep.alternate, 0, 0)) return false;
       const excluded = excludedVisits(dep.test);
       return excluded.includes('other') && !excluded.includes('home') && !excluded.includes('homeDetail');
     }) : [];

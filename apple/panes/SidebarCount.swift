@@ -27,7 +27,10 @@ import UIKit
     let next = row.flatMap { id in
       scene.children(id).first { child in
         guard let site: ExactSceneSite = scene.row(child, .site) else { return false }
-        return site.grouped_edges & (1 << 11) != 0
+        guard site.grouped_edges & (1 << 11) != 0 else { return false }
+        // A filled count keeps its own contrasting ink over the selection.
+        guard let paint: ExactScenePaint = scene.row(child, .paint) else { return true }
+        return paint.background_light == 0 && paint.background_dark == 0
       }
     }.flatMap { host.views[$0] as? UILabel }
     guard next !== selected || next?.isHighlighted == false else { return }

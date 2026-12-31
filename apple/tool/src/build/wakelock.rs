@@ -13,11 +13,14 @@ pub fn visibility_sources() -> [PathBuf; 2] {
     ]
 }
 
-pub(super) fn reject_unlinked_screen_readers(plan: &exact_plan::Plan) -> Result<(), String> {
+pub(super) fn reject_unlinked_screen_readers(
+    plan: &exact_plan::Plan,
+    forwards_turns: bool,
+) -> Result<(), String> {
     reject_if!(crate::selection::glass_availability(plan) =>
         "On iOS and macOS, `liquidGlassAvailable` requires a standalone app. Remove it from the `exactViewport()` type for this target.");
-    reject_if!(crate::selection::screen_turn(plan) =>
-        "On iOS and macOS, `orientationType` and `orientationAngle` require a standalone app. Remove them from the `exactViewport()` type. Use `width > height` to tell whether the window is wide.");
+    reject_if!(!forwards_turns && crate::selection::screen_turn(plan) =>
+        "For `orientationType` or `orientationAngle`, declare screen_orientation() and call scheduleViewportUpdate() on each embedded view when its window scene changes geometry.");
     Ok(())
 }
 

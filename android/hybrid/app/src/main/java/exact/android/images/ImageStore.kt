@@ -12,18 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.LruCache
 import android.util.Size
-import exact.android.UNIFORM
-import exact.android.FIT_MASK
-import exact.android.FIT_NONE
-import exact.android.HTTP_PRIORITY_HIGH
-import exact.android.HTTP_PRIORITY_LOW
-import exact.android.HTTP_PRIORITY_NORMAL
-import exact.android.HttpCallHandle
-import exact.android.HttpTransport
-import exact.android.IMAGE_BODY_CEILING_BYTES
-import exact.android.IMAGE_BLUR
-import exact.android.IMAGE_EVENTS
-import exact.android.blurred
+import exact.android.*
 import java.io.IOException
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
@@ -52,11 +41,13 @@ data class ImageDemandSpec(
     val widthPx: Int,
     val heightPx: Int,
     val fit: Int,
-    val priority: Int,
+    var priority: Int,
 ) : ImageSizeTarget() {
     /** How far from the screen its nearest box is, in CSS pixels. */
     var away = 0f
-    /** Whether it is decoded. The store only downloads what its cache has no room for. */
+    /** Whether a scroll can soon show it. */
+    var isNear = true
+    /** Whether it is decoded. The store only downloads what is far away, and what its cache has no room for. */
     internal var decodes = true
 }
 
@@ -83,8 +74,10 @@ class ImageStore(
     @Volatile private var complete = -1L
     /** Where the scene was scrolled to when some of its pictures had no room, or null if all had. */
     private var chosenAt: Float? = null
-    /** How many bytes the pixels take of each picture of the scene that was downloaded. */
+    /** How many bytes the pixels take of each picture of the scene that was downloaded, or 0 if that is not known. */
     private val loaded = ConcurrentHashMap<String, Int>()
+    /** Those of the scene that [follow] can take, or null if the whole scene has to be looked at. */
+    internal var boxes: PictureBoxes? = null
     /** What the cache dropped. Where the host draws the page, nothing takes it from here, so this does not keep it. */
     private val dropped = ConcurrentLinkedQueue<Pair<String, WeakReference<Bitmap>>>()
     /** What [getUnlessGiven] finds, during [looking]. */
@@ -106,6 +99,7 @@ class ImageStore(
         }
     }
     internal var pictures: SourcePictures? = null
+    private val decoder = pictureDecoder()
     private val diskCache = ImageDiskCache(context.cacheDir)
     private val appImages = AppImages<ImageCacheKey, Decoded>(
         AppFiles.forApp(context.filesDir, context.cacheDir),
@@ -267,14 +261,12 @@ class ImageStore(
 
     /**
      * Trigger prefetch/fetches directly from committed scene delta nodes and cancel retired URLs. [revision] is the
-     * scene's if [liveSpecs] has every image that it can show, or else -1.
+     * scene's if [liveSpecs] has every image that it can show, or else -1. Returns whether those far away are all downloaded.
      */
-    fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>, revision: Long, scrolled: Float = 0f) {
-        if (shutdown.get()) return
+    fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>, revision: Long, scrolled: Float = 0f): Boolean {
+        if (shutdown.get()) return false
         complete = revision
-        // Of equal priority the last one asked for is first, and the cache drops first what was asked for first.
-        // `sortedByDescending` would box two numbers for each comparison, at every few frames of a scroll.
-        val specs = liveSpecs.sortedWith { a, b -> b.away.compareTo(a.away) }
+        val specs = farthestFirst(liveSpecs)
         chosenAt = if (choose(specs)) null else scrolled
         if (IMAGE_EVENTS && beginTargets()) scheduleBatch()
         val liveUrls = liveSpecs.mapTo(HashSet(liveSpecs.size)) { it.url }
@@ -298,12 +290,13 @@ class ImageStore(
         loaded.keys.retainAll(liveUrls)
         if (IMAGE_DATA) failures.pruneInline(liveUrls)
         if (IMAGE_SIZES) sizes?.beginScene(liveUrls)
+        var isKnown = true
         for (spec in specs) {
             if (spec.url.isEmpty()) continue
             val key = if (spec.url.startsWith("exact-vec:")) {
                 null
             } else {
-                cacheKey(spec.url, spec.widthPx, spec.heightPx, spec.fit)
+                keyOf(spec)
             }
             if (IMAGE_EVENTS && demandTarget(spec, key)) scheduleBatch()
             if (key == null) {
@@ -311,21 +304,44 @@ class ImageStore(
                 continue
             }
             if (IMAGE_SIZES && spec.measureId != 0) sizes?.demand(spec.measureId, key)
-            if (!requestIfNeeded(key, if (spec.decodes) spec.priority else HTTP_PRIORITY_LOW, spec)) complete = -1L
+            if (!request(spec, key) && !spec.isNear) isKnown = false
         }
         if (IMAGE_SIZES && sizes?.endScene() == true) scheduleBatch()
         if (notifyScheduled.get()) complete = -1L
+        return isKnown
+    }
+
+    /** Does what is left to do after a scroll, if [syncSceneNodes] returned true for these [specs]: only near ones can lack something. */
+    fun follow(specs: List<ImageDemandSpec>, revision: Long, scrolled: Float) {
+        if (shutdown.get()) return
+        complete = revision
+        val near = farthestFirst(specs.filter { it.isNear && !it.url.startsWith("exact-vec:") })
+        choose(near)
+        chosenAt = scrolled
+        for (spec in near) request(spec, keyOf(spec))
+        if (notifyScheduled.get()) complete = -1L
+    }
+
+    /** Of equal priority the last one asked for is first, and the cache drops first what was asked for first. */
+    private fun farthestFirst(specs: List<ImageDemandSpec>) = specs.sortedWith { a, b -> b.away.compareTo(a.away) }
+
+    private fun request(spec: ImageDemandSpec, key: ImageCacheKey): Boolean {
+        val isHere = requestIfNeeded(key, if (spec.decodes) spec.priority else HTTP_PRIORITY_LOW, spec)
+        if (!isHere) complete = -1L
+        return isHere
     }
 
     /**
-     * Chooses the nearest pictures that the cache has room for, and returns whether it has for all. Without this each
-     * decoded picture of a long page drops another one of it, which is then decoded again, without end.
+     * Chooses the near pictures that the cache has room for, the nearest first, and returns whether these and those that are
+     * decoded already are all. Without this each decoded picture of a long page drops another one of it, which is then
+     * decoded again, without end.
      */
     private fun choose(specs: List<ImageDemandSpec>): Boolean {
         fun room(spec: ImageDemandSpec): Int = when {
             // The scene holds these itself.
-            spec.url.startsWith("app:/") || spec.widthPx <= 0 || spec.heightPx <= 0 -> 0
-            else -> loaded[spec.url] ?: (bucket(spec.widthPx) * bucket(spec.heightPx) * 4 * if (UNIFORM) 2 else 1)
+            spec.url.startsWith("app:/") || spec.url.startsWith("exact-vec:") -> 0
+            spec.widthPx <= 0 || spec.heightPx <= 0 -> 0
+            else -> loaded[spec.url]?.takeIf { it > 0 } ?: (bucket(spec.widthPx) * bucket(spec.heightPx) * 4 * if (UNIFORM) 2 else 1)
         }
         // What is on the screen needs its pixels at the same time.
         val shown = specs.sumOf { if (it.away == 0f) room(it).toLong() else 0L }.coerceIn(maxRamBytes.toLong(), Int.MAX_VALUE.toLong())
@@ -333,7 +349,7 @@ class ImageStore(
         var left = shown
         for (spec in specs.asReversed()) {
             val room = room(spec)
-            spec.decodes = room <= left
+            spec.decodes = room <= left && (spec.isNear || room == 0 || cache.get(keyOf(spec)) != null)
             if (spec.decodes) left -= room
         }
         return specs.all { it.decodes }
@@ -344,19 +360,28 @@ class ImageStore(
         while (true) {
             val (url, bitmap) = dropped.poll() ?: return
             // The garbage collector would wait, as it does not count the memory of the pixels.
-            if (free(url)) bitmap.get()?.recycle()
+            if (free(url)) bitmap.get()?.let { letGo(url, it) }
         }
+    }
+
+    private fun letGo(url: String, bitmap: Bitmap) {
+        // The scene can still have a file of the app.
+        if (UNIFORM && !url.startsWith("app:/")) decoder.takeBack(bitmap) else bitmap.recycle()
+    }
+
+    /** Lets go of memory that only the next pictures could use. */
+    fun rest() {
+        if (UNIFORM) decoder.rest()
     }
 
     /** Drops the pixels of the pictures of [url], which the uniform renderer has, if they can be decoded again. */
     fun give(url: String) = synchronized(cache) {
-        // Without ImageSizes.kt a picture has no form without pixels, so it keeps them.
-        if (!IMAGE_SIZES || url !in deliveredInSession && bundledAssetPath(url) == null) return
+        if (!UNIFORM || url !in deliveredInSession && bundledAssetPath(url) == null) return
         for ((key, image) in cache.snapshot()) {
             if (key.url != url || key in liveKeys || image.isGiven) continue
             cache.put(key, image.given())
             // The garbage collector does not count the memory of the pixels.
-            image.bitmap.recycle()
+            letGo(url, image.bitmap)
         }
     }
 
@@ -382,7 +407,7 @@ class ImageStore(
     fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? {
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
         if (UNIFORM && cache.get(key)?.isGiven == true) cache.remove(key)
-        return find(key)
+        return find(key).also { if (UNIFORM && it != null) decoder.draws(it) }
     }
 
     /** Runs [block], in which [getUnlessGiven] leaves the order in which the cache drops pictures as it is. */
@@ -768,6 +793,11 @@ class ImageStore(
     private fun readHeaders(flight: Flight, encoded: Encoded, dataHeader: String?): Boolean {
         val keys = flight.takeHeaders()
         if (keys.isEmpty()) return false
+        if (!IMAGE_EVENTS && !IMAGE_SIZES && encoded.isStored) {
+            // Nothing asks for its size, and it was found to be a picture before it was stored.
+            loaded.putIfAbsent(flight.url, 0)
+            return true
+        }
         val header = encoded.source()?.let { header(it, dataHeader) }
         val natural = header?.size
         for (key in keys) synchronized(flight) {
@@ -792,7 +822,13 @@ class ImageStore(
         private val kept: ImageDiskCache.CachedEntry? = null,
     ) {
         val isEmpty get() = bytes == null && asset == null && kept == null
+        val isStored get() = kept != null
         val changes get() = kept?.meta?.let { it.noCache || it.mustRevalidate } == true
+
+        fun decode(boxW: Int, boxH: Int, fit: Int): Decoded? {
+            val file = kept?.open()
+            return file.use { decoder.decode(bytes, it?.fd, boxW, boxH, fit, maxRamBytes / 16) }
+        }
 
         fun source(): ImageDecoder.Source? = when {
             asset != null -> ImageDecoder.createSource(assets, asset)
@@ -844,6 +880,8 @@ class ImageStore(
         dataHeader: String? = null,
     ): Decoded? {
         return try {
+            val isPlain = dataHeader == null && (!IMAGE_BLUR || fit <= FIT_MASK)
+            if (UNIFORM && isPlain) encoded.decode(bucketW, bucketH, fit)?.let { return it }
             val src = encoded.source() ?: return null
             var width = 0
             var height = 0
@@ -905,6 +943,8 @@ class ImageStore(
             }
         }
     }
+
+    private fun keyOf(spec: ImageDemandSpec) = cacheKey(spec.url, spec.widthPx, spec.heightPx, spec.fit)
 
     private fun cacheKey(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int): ImageCacheKey {
         if (fit and FIT_MASK == FIT_NONE) {

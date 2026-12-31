@@ -790,7 +790,7 @@ cargo test --locked --manifest-path game/Cargo.toml -p exact-game-glb --doc
 
 To convert on a server, store what `Converted::records` gives, each record under its digest, and send the records with the catalogue. The app then needs `exact-game-asset` and `exact-game-3d` only. To show uploads beside the game's own models, pass the game's catalogue as the first argument of `catalogue`. `Converted::clips` holds the length, markers and root motion of each animation. Add them to the simulation's clip library, and play one with the `Animate` look.
 
-Conversion takes time in proportion to the file, mostly for pictures. Run it away from the thread that draws.
+Conversion takes time in proportion to the file, mostly for pictures. Run it away from the thread that draws. On the web, [the page can do that for you](WEB.md#take-a-glb-that-a-person-chooses).
 
 ### Load an upload into a running renderer
 
@@ -872,6 +872,34 @@ animation.unload(&mut renderer, STAGE).unwrap();
 assert!(!animation.assets().ready(STAGE));
 ```
 
+**Choose an animation after loading.** Keep the `AnimationState` returned by `animated_models`. When the load finishes, call `animation.clips(STAGE)` once to populate the preview menu. Each length is in ticks at the rate passed to `convert`. For a file converted at 60 Hz, divide by 60 to display seconds. A ready model with no clips gives an empty list. An empty place or a load still in progress gives `None`.
+
+```rust
+use exact_game_3d::{Animate, AnimationState};
+use exact_game_asset::Model;
+use exact_game_clips::{Clip, FrameClips, Library, Mode, Playback, Playing};
+
+fn preview_clip(animation: &AnimationState, place: Model, choice: &str)
+    -> Option<(Library, Playing)>
+{
+    let clips = animation.clips(place)?;
+    for (name, ticks) in &clips {
+        println!("{name} ({:.2} s)", *ticks as f64 / 60.0);
+    }
+    let (_, ticks) = clips.iter().find(|(name, _)| name == choice)?;
+    let clip = Clip::build(choice, *ticks).finish().ok()?;
+    let library = Library::new(vec![clip], vec![]).ok()?;
+    let playing = Playing::new(library.id(choice)?, Mode::Loop);
+    Some((library, playing))
+}
+
+fn look(library: &Library, playing: &Playing) -> Animate {
+    Animate(FrameClips::read(library, Playback::Playing(playing)))
+}
+```
+
+For Fox, call `preview_clip(&animation, STAGE, "Walk")`. Keep the returned pair, advance `playing.step(&library, &mut crossed)` once per game tick with a reusable `Vec<u32>` for `crossed`, and emit `look(&library, &playing)` beside the same owner's `ModelLook`. Choose again after replacing the model. The preview uses the curves in the model record. For markers or root motion, keep the simulation clips from `Converted::clips` before calling `bundle()`.
+
 - **What is checked first.** `load` compares the model with its place and checks every record before it writes anything. A refusal says what is short, for example ``the model needs 70000 vertices, and its place has 60000``, and the old model stays.
 - **What is on the screen meanwhile.** The old model goes when `load` returns `Ok`. Until the new one is on the device, looks draw their stand-in, or nothing. A model attached to one of its joints waits with it. A model with no picture that fits one step is there in the next frame. To keep the old model until the new one is ready, reserve two places, load into the free one, and change the look once `step` returns `true`.
 - **What it costs.** A place takes 36 bytes a vertex, 20 more in an animated producer, and 24 bytes a triangle. An RGBA8 layer takes 0.35, 1.4, 5.6 or 22 MB at 256, 512, 1,024 or 2,048 pixels. ASTC 4×4 and BC7 take about a quarter as much. All places share the layers. The renderer keeps the same amount again in ordinary memory. Loading and unloading never change it. Each look also has a draw record for every reserved part.
@@ -883,6 +911,92 @@ The loop that calls `step` needs the `Renderer`, so this is for a host that owns
 If you mount a native Rust `HostedWorld`, give it the `Uploads` returned by `session.reserve` before mounting it. Use the mount’s `notices.wake()` so a request can wake a resting world. Hand the returned handle to your upload worker. For example, call `let models = world.models(uploads, notices.wake())?;` once, then `let shown = models.load_model("stage", fox.bundle()?)?;` on the worker. To clear the preview, call `models.unload_model("stage")`.
 
 The worker can call `shown.recv()` for the result. Never wait on the frame or UI thread. One request can wait for the next frame. Once the frame thread takes it, another can replace it. The receiver reports a refusal or a boolean when the world encodes the picture, before the mount presents it. Closing the world disconnects outstanding receivers. The model survives hiding and device loss while the world lives. Native Contract apps cannot yet send these requests.
+
+**A Rust app that mounts an Android world.** If you call `Registered::make`, reserve the places in its preparation callback. The [preview game](../fixtures/model-preview/src/lib.rs) uses the same `places` function on the web and on Android.
+
+```text
+let mut worker = None;
+let make = game.make(bundle, None, |world| {
+    worker = Some(world.reserve_models(places, notices.wake()));
+});
+let made = make("{}", kept, now)?;
+let models = worker.expect("a made world ran its preparation")?;
+```
+
+Give the worker `models` once the mount is ready. The preview game reserves a rigid model. For a skinned model like Fox, use `animated_models` as above and return the animation state from the reservation. To load the converted file, call `let shown = models.read_model("stage", file, 96 << 20)?;` on the worker. This allows a file of up to 96 MiB. Dropping the world stops the stream before the next read. Set a timeout on the source so a read already in progress can finish.
+
+The [Android adapter check](../android/tests/models.rs) encodes frames without opening a display. Run it from the repository root.
+
+```sh
+cargo test --manifest-path game/Cargo.toml -p exact-game-android --test models
+```
+
+**A Java worker with an embedded Android world.** For a custom host with one game, enable the `models` feature on `exact-game-android`. In the game's `impl Library`, set `const PLACES: Option<exact_game_android::Places> = Some(places);`. Compile [WorldModels.java](../../android/shell/models/dev/exact/shell/WorldModels.java) with the shell. Keep its class name and native methods when shrinking the app.
+
+After `onReady`, run this on a worker with the mounted `ExactWorldSurface` and the bytes from `Converted::bundle()`. Use one worker per place to keep requests in order.
+
+```java
+import dev.exact.shell.ExactWorldSurface;
+import dev.exact.shell.WorldModels;
+
+class Preview {
+    static boolean show(ExactWorldSurface surface, byte[] bundle) {
+        return WorldModels.send(surface, "stage", bundle);
+    }
+}
+```
+
+Pass `null` to clear the place. The call waits for the frame that encodes the change and returns `true` for a load or `false` for a clear. It throws `IllegalStateException` if the world closes or refuses the operation. Bound the download before reading it into memory. The bridge copies at most 96 MiB from Java. A hidden world may wait for its next visible frame. Contract buttons on Android still need a host adapter.
+
+With a JDK installed, check the Java calls and the preview's frame replies from the repository root.
+
+```sh
+cargo test --manifest-path game/Cargo.toml -p exact-android-shell -p exact-game-android --features models --test models
+```
+
+**A Rust app that mounts an Apple world.** Enable the `models` feature of `exact-apple-world`. In the world constructor, call `sides.install_models(&mut world, uploads)?;` before `RenderedWorld::from_hosted(world, sides, kept, at)`. This uses the Apple mount’s own wake. Once the mounted `WorldSession` is ready, give its `models()` handle to a worker. A world without places returns `None`, as does a session before it is ready or after it ends. A hidden preview waits for visibility. If the display goes silent during an upload, the mount requests another frame while a reply is pending.
+
+For example, to preview a converted Fox file on the worker, open it with `let file = std::fs::File::open("fox.model")?;` and call `let shown = models.read_model("stage", file, 96 << 20)?;`. This example allows 96 MiB for the file. The reader stops one byte past the limit and leaves the place alone if the file is too large. The renderer checks the model against its own reservation. A damaged bundle returns `E0533` through `shown.recv()`, and one that needs more room returns `E0532`.
+
+**An Apple host with a C canvas handle.** Include `exact_world_models.h` with the same `models` feature. On the canvas thread, call `exact_world_model_begin(canvas, (const uint8_t *)"stage", 5, 96 << 20)`. A null result means the world or its places are unavailable. Give the request to one worker. For each chunk of `fox.model`, call `exact_world_model_append(request, bytes, count)`. Stop reading if it returns false.
+
+Call `exact_world_model_finish(request, true, context, answer)` on the worker to submit the file or report the size error. It waits for the result and calls `answer` once. To unload, begin a fresh request and finish with `false`. To discard a download before submission, stop reading and call `exact_world_model_cancel(request)` instead of finishing. Both operations consume the request.
+
+**A Swift host with a canvas handle.** Compile [WorldModels.swift](../../apple/world/swift/WorldModels.swift) with the models header in your bridging header. On the main actor, keep one instance for the lifetime of each canvas. With `models`, serve the file returned by `Converted::bundle()`.
+
+For a 60 Hz game, enable the `glb` feature of `exact-apple-world` to accept both bundles and self-contained GLBs. The C worker recognizes the `glTF` header and converts the file with `Budget::default()`, including embedded PNG, JPEG and KTX2 pictures. The default picture limit is 1,024 pixels per side. For another tick rate or budget, convert the file yourself and send the bundle. Animated uploads such as Fox need a place set up with `Solids::animated_models`.
+
+Once the canvas is ready, load a textured triangle and clear it after the first frame that shows it.
+
+```swift
+let models = WorldModels()
+let url = URL(string: "https://example.org/triangle.glb")!
+models.send(canvas, place: "stage", url: url) { shown, error in
+  if let error { print(error) }
+  if shown {
+    models.send(canvas, place: "stage", url: nil) { _, error in
+      if let error { print(error) }
+    }
+  }
+}
+```
+
+Call `models.close()` before releasing the canvas. Closing or replacing a request cancels its download and answers with an error. A load already drawing can finish before its replacement. You can have requests for two places at once. Each download has 30 seconds and 96 MiB. Serve the file directly with HTTP status 200. The host declines redirects. This interface is for Swift hosts. Apple Contract apps still cannot send `loadModel` or `unloadModel`.
+
+The [preview game](../fixtures/model-preview/src/hosted.rs) exports `exact_game_model_preview::apple_world` for an Apple world table. It reserves the same `stage` as the web preview. The example draws static models. For a skinned model such as Fox, use an animated producer and reserve space for its joints.
+
+On macOS, bake the preview’s shaders and check that the worker can fill the place. The [Metal check](../../apple/world/tests/metal_hosted.rs) waits for the first picture, loads a triangle with an embedded red PNG and checks the pixels in the picture that answers the load.
+
+```sh
+cargo run --manifest-path game/Cargo.toml -p exact-game-model-preview --example bake_shaders -- --contract macos preview.metal
+cargo test --manifest-path game/Cargo.toml -p exact-apple-world --test metal_hosted preview_draws
+```
+
+Run the [Apple mount example](../../apple/world/tests/models.rs) to try the C worker and see two places share one texture layer.
+
+```sh
+cargo test --manifest-path game/Cargo.toml -p exact-apple-world --test models
+```
 
 Run the [native preview check](../3d/tests/late_models/places.rs) on a machine with a GPU.
 

@@ -118,9 +118,15 @@ fn check_wasm_accepts_valid_library_and_refuses_bad_imports_or_exports() {
         Some(SIMPLE_APP_RS),
         None,
     );
-    let CompiledCode::Plain(wasm) =
-        compile_code(&app, None, false, None, &mut Path::canonicalize).unwrap()
-    else {
+    let CompiledCode::Plain(wasm) = compile_code_lang(
+        &app,
+        Language::Rust,
+        None,
+        false,
+        None,
+        &mut Path::canonicalize,
+    )
+    .unwrap() else {
         panic!("expected plain wasm for app.rs");
     };
     check_plain_wasm(&wasm, Language::Rust).expect("valid compiled app.rs wasm");
@@ -356,11 +362,69 @@ fn coexistence_partitions_sources_and_refuses_overlap_or_missing() {
     );
 }
 
+fn signed_web_delivery_json() -> String {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use sha2::{Digest, Sha256};
+
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let key = |seed: u8| Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let (root, targets, timestamp) = (key(0x11), key(0x22), key(0x33));
+    let key_line = |kp: &Ed25519KeyPair| {
+        let pub_bytes = kp.public_key().as_ref();
+        let kid = hex(&Sha256::digest(pub_bytes));
+        format!("{kid} {}", hex(pub_bytes))
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let body = format!(
+        "exact-trust-v1:root\n\
+         domain dev.exact.testapp\n\
+         channel stable\n\
+         version 1\n\
+         issued_at {now}\n\
+         expires_at {}\n\
+         freshness automated:86400\n\
+         max_targets_validity 86400\n\
+         root_threshold 1\n\
+         root_keys 1\n\
+         {}\n\
+         targets_threshold 1\n\
+         targets_keys 1\n\
+         {}\n\
+         timestamp_threshold 1\n\
+         timestamp_keys 1\n\
+         {}",
+        now + 86_400 * 90,
+        key_line(&root),
+        key_line(&targets),
+        key_line(&timestamp),
+    );
+    let kid = hex(&Sha256::digest(root.public_key().as_ref()));
+    let sig = hex(root.sign(body.as_bytes()).as_ref());
+    let root_text = format!("{body}\n---\nsig {kid} {sig}\n");
+    json!({
+        "domain": "dev.exact.testapp",
+        "channel": "stable",
+        "origin": "https://updates.example.test",
+        "root_version": 1,
+        "root_text": root_text,
+        "targets_seq_floor": 0,
+        "time_floor": now,
+        "target": "web",
+        "runtime_abi": 1,
+        "plan_format": exact_plan::FORMAT_VERSION,
+        "schema_version": 1,
+    })
+    .to_string()
+}
+
 #[test]
-fn refuses_unsupported_features_with_app_rs() {
+fn combines_app_rs_with_delivery_data_actor_modules_canvas_and_mixed_build_routes() {
     let temp = tempfile::tempdir().unwrap();
 
-    // 1. delivery.json
+    // 1. Valid delivery.json beside app.rs builds and attaches both delivery files and Wasm.
     let app = temp.path().join("delivery");
     write_app(
         &app,
@@ -369,61 +433,93 @@ fn refuses_unsupported_features_with_app_rs() {
         Some(SIMPLE_APP_RS),
         None,
     );
-    fs::write(app.join("delivery.json"), r#"{"version":1}"#).unwrap();
-    let msg = first_message(&check_diagnostics(&app));
-    assert!(msg.contains("delivery.json"), "delivery refusal: {msg}");
+    fs::write(app.join("delivery.json"), signed_web_delivery_json()).unwrap();
+    let diags = check_diagnostics(&app);
+    assert!(diags.is_empty(), "valid delivery.json + app.rs: {diags:?}");
+    let out = temp.path().join("out-delivery");
     let env = crate::build(&Build {
         app: app.clone(),
-        out: temp.path().join("out-delivery"),
-        development: true,
+        out: out.clone(),
+        development: false,
         fragment: None,
     });
-    assert_eq!(env.verdict, Verdict::Findings);
+    assert_eq!(env.verdict, Verdict::Pass, "{env:?}");
+    assert!(out.join("delivery.json").is_file());
+    assert!(out.join("delivery.js").is_file());
+    assert!(fs::read_dir(out.join("assets"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "wasm")));
 
-    // 2. dataActor (without app.ts and with app.ts)
+    // 2. dataActor in app.ts beside app.rs: allowed when disjoint, refused on overlap or missing app.ts.
+    let split_contract = r#"component App:
+  resource greeting = greeting() as shape string
+  resource count = count() as shape number
+  view:
+    column:
+      text greeting
+      text `${count}`
+"#;
     let actor_manifest = json!({
         "app": { "id": "dev.exact.actor", "name": "Actor" },
-        "dataActor": { "sources": ["greeting"] }
+        "dataActor": { "scope": "session-reset", "sources": ["count"] }
     })
     .to_string();
     let app = temp.path().join("actor");
+    // Missing app.ts: refused explaining dataActor is for app.ts.
     write_app(
         &app,
         &actor_manifest,
-        SIMPLE_CONTRACT,
+        split_contract,
         Some(SIMPLE_APP_RS),
         None,
     );
     let msg = first_message(&check_diagnostics(&app));
-    assert!(msg.contains("dataActor"), "dataActor refusal: {msg}");
-    write_app(
-        &app,
-        &actor_manifest,
-        SIMPLE_CONTRACT,
-        Some(SIMPLE_APP_RS),
-        Some("export function greeting(): string { return 'hi'; }\n"),
-    );
-    let msg = first_message(&check_diagnostics(&app));
-    assert!(msg.contains("dataActor"), "dataActor+ts refusal: {msg}");
-
-    // 3. rust.module
-    let rust_mod_manifest = json!({
-        "app": { "id": "dev.exact.rmod", "name": "RMod" },
-        "rust": { "module": { "package": "demo" } }
+    assert!(msg.contains("dataActor") && msg.contains("app.ts"), "{msg}");
+    // Overlap: dataActor names a source exported by app.rs.
+    let overlap_manifest = json!({
+        "app": { "id": "dev.exact.actor", "name": "Actor" },
+        "dataActor": { "scope": "session-reset", "sources": ["greeting"] }
     })
     .to_string();
-    let app = temp.path().join("rust-mod");
     write_app(
         &app,
-        &rust_mod_manifest,
-        SIMPLE_CONTRACT,
+        &overlap_manifest,
+        split_contract,
         Some(SIMPLE_APP_RS),
-        None,
+        Some("export function count(): number { return 7; }\n"),
     );
     let msg = first_message(&check_diagnostics(&app));
-    assert!(msg.contains("rust.module"), "rust.module refusal: {msg}");
+    assert!(
+        msg.contains("dataActor") && msg.contains("greeting") && msg.contains("app.rs"),
+        "expected overlap refusal: {msg}"
+    );
+    // Disjoint: dataActor owns `count` in app.ts, app.rs owns `greeting`.
+    write_app(
+        &app,
+        &actor_manifest,
+        split_contract,
+        Some(SIMPLE_APP_RS),
+        Some("let n = 0;\nexport function count(): number { n += 1; return n; }\n"),
+    );
+    let diags = check_diagnostics(&app);
+    assert!(
+        diags.is_empty(),
+        "dataActor + app.rs check failed: {diags:?}"
+    );
+    let out = temp.path().join("out-actor");
+    let env = crate::build(&Build {
+        app: app.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(env.verdict, Verdict::Pass, "{env:?}");
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("$clientEnd"), "{html}");
+    assert!(html.contains("exact:close"), "{html}");
 
-    // 4. modules: ["app-sources"]
+    // 3. modules: ["app-sources"] beside app.rs (using modules/web/index.mjs for non-compiled sources).
     let owned_manifest = json!({
         "app": { "id": "dev.exact.owned", "name": "Owned" },
         "modules": ["app-sources"]
@@ -433,14 +529,76 @@ fn refuses_unsupported_features_with_app_rs() {
     write_app(
         &app,
         &owned_manifest,
-        SIMPLE_CONTRACT,
+        split_contract,
         Some(SIMPLE_APP_RS),
         None,
     );
-    let msg = first_message(&check_diagnostics(&app));
-    assert!(msg.contains("app-sources"), "app-sources refusal: {msg}");
+    fs::create_dir_all(app.join("modules/web")).unwrap();
+    fs::write(
+        app.join("modules/web/index.mjs"),
+        "export function implementation() { return { count: () => 42 }; }\n",
+    )
+    .unwrap();
+    let diags = check_diagnostics(&app);
+    assert!(
+        diags.is_empty(),
+        "app-sources + app.rs check failed: {diags:?}"
+    );
+    let out = temp.path().join("out-owned");
+    let env = crate::build(&Build {
+        app: app.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(env.verdict, Verdict::Pass, "{env:?}");
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("h.dataSources()"), "{html}");
+    assert!(fs::read_dir(out.join("assets"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "wasm")));
 
-    // 5. collection
+    // 4. Shader canvas beside app.rs.
+    let shader_pkg = exact_module_schema::local::shader::PACKAGE_ID;
+    let shader_manifest = json!({
+        "app": { "id": "dev.exact.shader", "name": "Shader" },
+        "packages": [shader_pkg],
+    })
+    .to_string();
+    let shader_contract = format!(
+        "use shader, ShaderState from \"{shader_pkg}\"\n\
+         component App:\n\
+         \x20 resource greeting = greeting() as shape string\n\
+         \x20 view:\n\
+         \x20   column:\n\
+         \x20     text greeting\n\
+         \x20     canvas surface=shader(src=\"assets/fog.wgsl\", level=1, tint=[1, 1, 1]) height=80\n"
+    );
+    let app = temp.path().join("shader-app");
+    write_app(
+        &app,
+        &shader_manifest,
+        &shader_contract,
+        Some(SIMPLE_APP_RS),
+        None,
+    );
+    fs::create_dir_all(app.join("assets")).unwrap();
+    fs::write(
+        app.join("assets/fog.wgsl"),
+        "struct Uniforms { time: f32, level: f32, tint: vec3f }\n@group(0) @binding(0) var<uniform> u: Uniforms;\n@fragment fn main() -> @location(0) vec4f { return vec4f(u.tint * u.level, u.time); }\n",
+    )
+    .unwrap();
+    let out = temp.path().join("out-shader");
+    let env = crate::build(&Build {
+        app: app.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(env.verdict, Verdict::Pass, "{env:?}");
+
+    // 5. Static web refuses collections uniformly (without blaming app.rs).
     let collection_contract = r#"type Note = { id: string, title: string }
 collection notes: Note key id origin:
   order (id)
@@ -458,31 +616,76 @@ component App:
         None,
     );
     let msg = first_message(&check_diagnostics(&app));
-    assert!(msg.contains("collection"), "collection refusal: {msg}");
+    assert!(
+        msg.contains("collection") && !msg.contains("app.rs"),
+        "{msg}"
+    );
 
-    // 6. render=build route reading pure app.rs resource now bakes natively at build time!
-    let build_route_contract = r#"routes nav:
+    // 6. Mixed render=build (pure app.rs) + render=client (HTTP app.rs) in ONE app:
+    //    the build route folds its pure answer into HTML while the client route keeps HTTP live!
+    let mixed_routes_contract = r#"routes nav:
   home "/" render=build
+  live "/live" render=client
+type Feed = { body: string }
 component App:
-  resource greeting = greeting() as shape string
+  resource banner = banner() as shape string
+  resource feed = liveFeed() as shape Feed
+  action goLive:
+    nav = push(nav, "/live")
   view:
-    text greeting
+    column:
+      if top(nav).name == "home":
+        text banner testId="banner"
+        button "Live" press=goLive
+      else:
+        text feed.body testId="feed"
 "#;
-    let app = temp.path().join("build-route");
+    let mixed_routes_rs = r#"use exact_app::{http, Error};
+use exact_types::Feed;
+#[derive(Default)]
+struct MixedRoutes;
+exact_app::export!(MixedRoutes: banner, liveFeed);
+impl MixedRoutes {
+    async fn banner(&self) -> Result<String, Error> {
+        Ok("baked at build".into())
+    }
+    async fn live_feed(&self) -> Result<Feed, Error> {
+        let reply = http::get("http://127.0.0.1:4799/feed").send().await?;
+        Ok(Feed {
+            body: String::from_utf8_lossy(&reply.body).into_owned(),
+        })
+    }
+}
+"#;
+    let mixed_manifest = json!({
+        "app": { "id": "dev.exact.mixedroutes", "name": "MixedRoutes" },
+        "grants": ["net.fetch http://127.0.0.1:4799"]
+    })
+    .to_string();
+    let app = temp.path().join("mixed-routes");
     write_app(
         &app,
-        SIMPLE_MANIFEST,
-        build_route_contract,
-        Some(SIMPLE_APP_RS),
+        &mixed_manifest,
+        mixed_routes_contract,
+        Some(mixed_routes_rs),
         None,
     );
-    let diags = check_diagnostics(&app);
-    assert!(
-        diags.is_empty(),
-        "pure render=build app.rs should pass: {diags:?}"
-    );
+    let out = temp.path().join("out-mixed-routes");
+    let env = crate::build(&Build {
+        app: app.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(env.verdict, Verdict::Pass, "{env:?}");
+    let home_html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(home_html.contains("baked at build"), "{home_html}");
+    assert!(fs::read_dir(out.join("assets"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "wasm")));
 
-    // 7. notfound render=build route NOT reading app.rs IS allowed alongside a client route!
+    // 7. notfound render=build route NOT reading app.rs beside client route.
     let client_plus_404 = r#"routes nav:
   home "/" render=client
   notfound render=build
@@ -513,7 +716,14 @@ component App:
         "notfound render=build not reading app.rs should pass: {diags:?}"
     );
 
-    // 8. snapshot web.url_states reading pure app.rs now bakes natively at build time!
+    // 8. snapshot web.url_states reading pure app.rs bakes natively at build time.
+    let build_route_contract = r#"routes nav:
+  home "/" render=build
+component App:
+  resource greeting = greeting() as shape string
+  view:
+    text greeting
+"#;
     let snap_manifest = json!({
         "app": { "id": "dev.exact.snap", "name": "Snap" },
         "web": { "url_states": ["/"], "snapshots": {} }
@@ -758,6 +968,7 @@ impl TypesApp {
     // Request only the three sources `account` calls (`writeSlow`, `odd`, `crash`), while passing
     // all 6 sources `app.rs` offers so the open-time check compares against what the library offers.
     let module = build_code_module(
+        None,
         &contract::compile(contract).unwrap(),
         &["writeSlow".into(), "odd".into(), "crash".into()],
         &[
@@ -772,6 +983,7 @@ impl TypesApp {
         &parse_fetch_grants(&serde_json::from_str(&manifest).unwrap()).unwrap(),
         true,
         "account",
+        "app",
     )
     .unwrap();
     for (path, bytes) in &module.assets {
@@ -1209,6 +1421,41 @@ console.log(String(total));
     );
     let got = crate::tests::run_js(&call_js);
     assert_eq!(String::from_utf8_lossy(&got).trim(), "79");
+}
+
+#[test]
+fn web_pkg_service_does_not_replace_text_at_zero_with_bytes() {
+    // Run the emitted $Rd class directly against a record carrying BOTH a string field `"@0"`
+    // and a bytes field `"@0"` with sidecar view 0 = [1, 2, 3].
+    let script = format!(
+        r#"
+const $d = new TextDecoder('utf-8', {{ fatal: true, ignoreBOM: true }});
+const $e = new TextEncoder();
+const $K = ['a number','a bool','a string','unit','null','an option','an array','an object'];
+function $b64(u){{let s='';for(let i=0;i<u.length;i+=16384)s+=String.fromCharCode(...u.subarray(i,i+16384));return btoa(s);}}
+{writer}
+{reader}
+const w = new $Wr();
+w.c(7, 2);
+w.s('@0'); // label: string
+w.s('@0'); // data: bytes
+const r = new $Rd(w.out(), [new Uint8Array([1, 2, 3])]);
+r.r(2);
+const label = r.s();
+const data = typeof r.y === 'function' ? r.y() : r.s();
+r.end();
+console.log(JSON.stringify({{ label, data }}));
+"#,
+        writer = WRITER_JS,
+        reader = READER_JS,
+    );
+    let got = crate::tests::run_js(&script);
+    let out: serde_json::Value = serde_json::from_slice(&got).unwrap();
+    assert_eq!(
+        out["label"], "@0",
+        "$Rd.s() must NOT treat a string field '@0' as sidecar bytes (got {out})"
+    );
+    assert_eq!(out["data"], "AQID");
 }
 
 #[path = "app_data_code_bake_tests.rs"]

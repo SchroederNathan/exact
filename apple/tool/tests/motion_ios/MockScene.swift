@@ -102,7 +102,12 @@ struct ExactScenePressFeedback {
 struct ExactSceneKeyframeAnim {
   var node: UInt32
   var flags: UInt32
+  var start: UInt32 = 0
 }
+
+func hostNow() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000 }
+
+@MainActor func animationClockOrigin(_ view: SessionView) -> Double { view.clockOrigin }
 
 struct ExactSceneRemoval {
   var key: UInt64
@@ -230,6 +235,8 @@ final class SessionView: UIView, UIScrollViewDelegate {
   func scrollViewDidScroll(_ scroll: UIScrollView) {
     scrollTimelineMotionHook(self, UInt32(clamping: scroll.tag), scroll)
   }
+  var session: SessionView? { self }
+  var clockOrigin = hostNow() - 4_294_967_296
   var snapshot: Snapshot?
   var entryByNode: [UInt32: ExactSceneEntry] = [:]
   var controllers: [UInt32: UIViewController] = [:]

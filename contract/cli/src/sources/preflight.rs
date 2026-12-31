@@ -186,10 +186,21 @@ impl Loader<'_, '_> {
                 ),
             );
         }
-        if let Err(reason) =
-            manifest.admit_data_actor(matches!(target, None | Some("ios" | "macos" | "web")), true)
-        {
+        if let Err(reason) = manifest.admit_data_actor(
+            matches!(target, None | Some("ios" | "linux" | "macos" | "web")),
+            true,
+        ) {
             issues.add("contract-module-target-unsupported", "/dataActor", reason);
+        }
+        if matches!(target, Some("ios" | "macos"))
+            && !manifest.data_actor().is_empty()
+            && crate::delivery_file(app_root).exists()
+        {
+            issues.add(
+                "contract-module-target-unsupported",
+                "/dataActor",
+                "Remove delivery.json or dataActor. Apple updates cannot change the shared sources or WebSocket transport linked into the app.",
+            );
         }
         if let Some(host) =
             target.filter(|h| *h != "ios" && manifest.json.get("controls").is_some())
@@ -673,6 +684,11 @@ impl Loader<'_, '_> {
                 self.edge_errors.extend(errors);
             }
         }
+        if primary {
+            if let Err(errors) = self.load_compiled_packages(target) {
+                self.edge_errors.extend(errors);
+            }
+        }
         let mut imports = self.admission_scopes();
         let selected = target.and_then(|target| {
             // Widgets and live activities keep both arms. The watch has its own target.
@@ -943,14 +959,22 @@ impl Loader<'_, '_> {
                 continue;
             }
             let component = &self.units[unit].file.components[index];
-            pending.extend(Node::walk(&component.view).filter_map(|node| {
-                let Node::Use { name, .. } = node else {
-                    return None;
-                };
-                components
-                    .get(scoped(imports, unit, super::Kind::Component, name))
-                    .copied()
-            }));
+            let named = |unit, name: &str| {
+                let key = scoped(imports, unit, super::Kind::Component, name);
+                components.get(key).copied()
+            };
+            for node in Node::walk(&component.view) {
+                match node {
+                    Node::Use { name, .. } => pending.extend(named(unit, name)),
+                    // An outlet draws the pages of the entry's routes.
+                    Node::Element { tag, .. } if tag == "outlet" => pending.extend(
+                        (self.units[0].file.routes.iter())
+                            .flat_map(|routes| routes.components())
+                            .filter_map(|(name, _)| named(0, name)),
+                    ),
+                    _ => {}
+                }
+            }
         }
         (roots, reached)
     }
@@ -1189,25 +1213,28 @@ impl Loader<'_, '_> {
                     || linked
                         && (host == "linux"
                             || host == "ios"
-                                && reader.name == local::calls::PACKAGE_ID
-                                && self
-                                    .units
-                                    .iter()
-                                    .flat_map(|u| u.file.collections())
-                                    .all(|c| c.partition.is_none()))
+                                && reader.name == local::calls::PACKAGE_ID)
                     || crate::module_targets::call_refusal(reader.name, name, host).is_some()
+                    // The other hosts hear a click only in an app without a collection.
+                    || (host, reader.name, name)
+                        == ("linux", local::NOTIFICATIONS, local::NOTIFICATION_CLICK)
                 {
                     continue;
                 }
-                if linked {
-                    needs_standalone(issues, name, reader.name, host, "collections");
-                    continue;
-                }
+                let message = match (host, reader.name, name) {
+                    ("ios", local::NOTIFICATIONS, local::PUSH_MESSAGE) =>
+                        "An iOS collection cannot track HTTP requests from pushmessage before a window opens. Remove pushmessage or use a standalone iOS app with one window.".to_owned(),
+                    _ if linked => {
+                        needs_standalone(issues, name, reader.name, host, "collections");
+                        continue;
+                    }
+                    _ => format!("Remove {name} from {} for `{host}` or choose a supported target. Contract cannot call it on {host}.", reader.name),
+                };
                 issues.named(
                     "contract-module-target-unsupported",
                     "/packages",
                     reader.name,
-                    format!("Remove {name} from {} for `{host}` or choose a supported target. Contract cannot call it on {host}.", reader.name),
+                    message,
                 );
             }
         }

@@ -35,6 +35,34 @@ pub struct RenderedWorld {
     record_seq: u64,
 }
 
+#[cfg(feature = "models")]
+impl Sides {
+    /// Publish the session's reserved places to this Apple mount before wrapping the world.
+    pub fn install_models(
+        &self,
+        world: &mut GameHostedWorld,
+        uploads: exact_game_session::Uploads,
+    ) -> Result<(), Refusal> {
+        let mut slot = self.status.models();
+        if slot.is_some() {
+            return Err(Refusal("install model places once per mount".into()));
+        }
+        *slot = Some(Box::new(world.models(uploads, self.draw.clone())?));
+        Ok(())
+    }
+}
+
+#[cfg(feature = "models")]
+impl crate::WorldSession {
+    /// A worker handle for this mount. Closing the world disconnects outstanding replies.
+    pub fn models(&self) -> Option<exact_game_hosted::Models> {
+        if !self.ready() || self.ended() {
+            return None;
+        }
+        self.status.models().as_deref().cloned()
+    }
+}
+
 impl RenderedWorld {
     /// Wrap a real rendered [`exact_game_hosted::HostedWorld`] and return a
     /// [`Made<AppleDeviceEvent>`] ready for `apple/world`'s frame thread.
@@ -394,5 +422,121 @@ fn a_silent_world_wakes_for_shake_and_drops_input_from_a_previous_binding() {
             })
             .unwrap();
         assert_eq!(advance(&mut *world), count);
+    }
+}
+
+#[cfg(all(test, feature = "models"))]
+mod model_tests {
+    use super::*;
+    use exact_game_core::{data, Identity, ViewId};
+    use exact_game_model_preview::{Args, Preview};
+    use exact_game_session::{Origin, Session, Uploads};
+    use std::sync::Arc;
+
+    fn preview() -> GameHostedWorld {
+        let mut session = Session::new(0, 1);
+        session
+            .make(|| {
+                Ok(Origin::of::<Preview>(
+                    Identity::default(),
+                    data::encode(&Args {}),
+                    1,
+                    |renderer| {
+                        renderer.add(exact_game_post::Post::builtins().lit());
+                        renderer.light(ViewId(0));
+                    },
+                ))
+            })
+            .unwrap();
+        GameHostedWorld::new(session, None).unwrap()
+    }
+
+    fn uploads() -> Uploads {
+        let assets = exact_game_3d::ModelAssets::new(
+            exact_game_asset::Shelf::default(),
+            &exact_game_asset::catalogue::write(0, [0; 2], &[], &[]),
+        )
+        .unwrap();
+        Uploads::new(assets)
+    }
+
+    #[test]
+    fn a_silent_display_retries_only_unanswered_requests() {
+        let sides = Sides::new(Arc::new(|| {}));
+        let cancel = sides.draw_cancellation();
+        let mut world = preview();
+        sides.install_models(&mut world, uploads()).unwrap();
+        let models = sides.status.models().as_deref().unwrap().clone();
+        let reply = models.unload_model("stage").unwrap();
+        // Mount takes the draw before calling the cancellation hook on Wait::Rest.
+        assert!(sides.draw.take_draw());
+        cancel();
+        assert!(sides.draw.take_draw());
+        drop(world);
+        assert_eq!(
+            reply.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        cancel();
+        assert!(!sides.draw.draw_requested());
+    }
+
+    #[test]
+    fn only_a_live_ready_preview_with_places_exposes_a_worker() {
+        use crate::{AppleWindow, WorldSession};
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let timeout = Duration::from_secs(10);
+        for install in [false, true] {
+            let (wake, events) = channel();
+            let sides = Sides::new(Arc::new(move || {
+                let _ = wake.send(());
+            }));
+            let (made, installed) = channel();
+            let (start, wait) = channel();
+            let mut mount = WorldSession::start_rendered(
+                "preview",
+                AppleWindow::Headless,
+                crate::view_facts([96, 64], 1.),
+                sides.clone(),
+                None,
+                move |_, kept, at| {
+                    let mut world = preview();
+                    if install {
+                        sides.install_models(&mut world, uploads())?;
+                    } else {
+                        // A world without places needs another reason to announce readiness.
+                        sides.status.wants_gamepad.store(true, Ordering::SeqCst);
+                    }
+                    made.send(()).unwrap();
+                    wait.recv_timeout(timeout).unwrap();
+                    RenderedWorld::from_hosted(world, sides, kept, at)
+                },
+            )
+            .unwrap();
+            installed.recv_timeout(timeout).unwrap();
+            assert!(mount.models().is_none());
+            start.send(()).unwrap();
+            while !mount.ready() {
+                assert!(!mount.ended(), "{:?}", mount.refusal());
+                events.recv_timeout(timeout).unwrap();
+            }
+            assert_eq!(mount.models().is_some(), install);
+            mount.shutdown();
+            assert!(mount.ended() && mount.models().is_none());
+        }
+    }
+
+    #[test]
+    fn a_duplicate_install_leaves_the_second_world_free() {
+        let sides = Sides::new(Arc::new(|| {}));
+        let mut first = preview();
+        sides.install_models(&mut first, uploads()).unwrap();
+        let mut second = preview();
+        assert!(sides
+            .clone()
+            .install_models(&mut second, uploads())
+            .is_err());
+        second.models(uploads(), sides.draw).unwrap();
     }
 }

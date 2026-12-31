@@ -1,0 +1,22 @@
+component App:
+  resource autoReport = runAll("") as shape string else empty()
+  mutation manualReport as shape string
+  mutation bgWakeOut as shape string
+  derive shown = match manualReport { case some(v) => v, case none => autoReport }
+  action rerun:
+    send manualReport = runAll("")
+  action doResetBg:
+    send manualReport = resetBg("")
+  action checkBgWake:
+    send bgWakeOut = onBackgroundTransfer()
+  view:
+    scroll width="100%" height="100%":
+      column gap=10 padding=16:
+        text "Exact AppCode Release Check (dev.exact.appcode)" testId="title"
+        button "Re-run All 7 Checks" press=rerun testId="rerun"
+        button "Reset BG Transfer" press=doResetBg testId="reset-bg"
+        button "Check BG Wake" press=checkBgWake testId="bg-wake"
+        if shown == "":
+          text "Running 7 checks (suspend app when bg_transfer waits)..." testId="status"
+        if shown != "":
+          text shown testId="report"

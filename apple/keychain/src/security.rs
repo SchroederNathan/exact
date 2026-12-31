@@ -151,12 +151,13 @@ fn change(value: &Owned) -> Owned {
 /// Updates `item` to `bytes` through `call`, which takes the query and the attributes as
 /// `SecItemUpdate` does, both live for the call.
 fn update_with(
+    scope: &Scope,
     item: Item,
     bytes: &[u8],
     call: impl FnOnce(CFTypeRef, CFTypeRef) -> i32,
 ) -> Result<(), i32> {
     let value = data(bytes);
-    let query = Security::query(item, &[]);
+    let query = scope.query(item, &[]);
     let change = change(&value);
     status(call(query.0, change.0))
 }
@@ -265,7 +266,27 @@ fn context(guard: &Guard) -> (CFTypeRef, CFTypeRef) {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Security;
 
+/// An extension reads and writes the containing app's group, including newly added slots.
+struct Scope<'a>(Option<&'a str>);
+
+impl Scope<'_> {
+    fn query(&self, item: Item, extra: &[(CFTypeRef, CFTypeRef)]) -> Owned {
+        let Some(group) = self.0 else {
+            return Security::query(item, extra);
+        };
+        let group = string(group);
+        // SAFETY: the framework's key is immutable. The query retains the group.
+        let mut pairs = vec![(unsafe { kSecAttrAccessGroup }, group.0)];
+        pairs.extend_from_slice(extra);
+        Security::query(item, &pairs)
+    }
+}
+
 impl Security {
+    pub fn in_group(group: &str) -> impl SecOps + '_ {
+        Scope(Some(group))
+    }
+
     fn attributes(item: Item) -> Result<Owned, i32> {
         // SAFETY: the framework's constants are immutable statics.
         Self::matching(Self::query(item, unsafe {
@@ -313,22 +334,22 @@ impl Security {
     }
 }
 
-impl SecOps for Security {
+impl SecOps for Scope<'_> {
     fn copy(&self, item: Item) -> Result<Vec<u8>, i32> {
         // SAFETY: the framework's constants are immutable statics.
-        let query = Self::query(item, unsafe {
+        let query = self.query(item, unsafe {
             &[
                 (kSecReturnData, kCFBooleanTrue),
                 (kSecUseAuthenticationUI, kSecUseAuthenticationUIFail),
             ]
         });
-        Self::copy_data(query)
+        Security::copy_data(query)
     }
 
     fn add(&self, item: Item, bytes: &[u8]) -> Result<(), i32> {
         let value = data(bytes);
         // SAFETY: the framework's constants are immutable statics.
-        let attributes = Self::query(item, unsafe {
+        let attributes = self.query(item, unsafe {
             &[
                 (kSecValueData, value.0),
                 (
@@ -343,9 +364,38 @@ impl SecOps for Security {
 
     fn update(&self, item: Item, bytes: &[u8]) -> Result<(), i32> {
         // SAFETY: `update_with` hands over two live dictionaries.
-        update_with(item, bytes, |query, change| unsafe {
+        update_with(self, item, bytes, |query, change| unsafe {
             SecItemUpdate(query, change)
         })
+    }
+
+    fn delete(&self, item: Item) -> Result<(), i32> {
+        // SAFETY: the framework constants and query are live.
+        unsafe {
+            let query = self.query(
+                item,
+                &[(kSecUseAuthenticationUI, kSecUseAuthenticationUIFail)],
+            );
+            status(SecItemDelete(query.0))
+        }
+    }
+}
+
+impl SecOps for Security {
+    fn copy(&self, item: Item) -> Result<Vec<u8>, i32> {
+        Scope(None).copy(item)
+    }
+
+    fn add(&self, item: Item, bytes: &[u8]) -> Result<(), i32> {
+        Scope(None).add(item, bytes)
+    }
+
+    fn update(&self, item: Item, bytes: &[u8]) -> Result<(), i32> {
+        Scope(None).update(item, bytes)
+    }
+
+    fn delete(&self, item: Item) -> Result<(), i32> {
+        Scope(None).delete(item)
     }
 
     fn update_kept(&self, item: Item, bytes: &[u8]) -> Result<(), i32> {
@@ -387,17 +437,6 @@ impl SecOps for Security {
         let query = scoped_query(item, &Self::attributes(mark)?, &[])?;
         // SAFETY: `query` is a live dictionary.
         status(unsafe { SecItemDelete(query.0) })
-    }
-
-    fn delete(&self, item: Item) -> Result<(), i32> {
-        // SAFETY: the framework constants and query are live.
-        unsafe {
-            let query = Self::query(
-                item,
-                &[(kSecUseAuthenticationUI, kSecUseAuthenticationUIFail)],
-            );
-            status(SecItemDelete(query.0))
-        }
     }
 
     fn copy_guarded(&self, item: Item, guard: &Guard) -> Result<Vec<u8>, i32> {
@@ -478,8 +517,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_slot_in_an_extension_names_the_apps_group() {
+        let item = Item {
+            service: "example/credentials",
+            account: "auth.slot.1",
+        };
+        for group in [None, Some("team.example")] {
+            let query = Scope(group).query(item, &[]);
+            // SAFETY: the immutable key and the query are live for the lookup.
+            let value = unsafe { CFDictionaryGetValue(query.0, kSecAttrAccessGroup) };
+            assert_eq!(!value.is_null(), group.is_some());
+        }
+    }
+
+    #[test]
     fn an_update_keeps_the_item_on_this_device() {
-        assert!(protects(|item, bytes, call| update_with(item, bytes, call)));
+        assert!(protects(|item, bytes, call| update_with(
+            &Scope(None),
+            item,
+            bytes,
+            call
+        )));
     }
 
     #[test]

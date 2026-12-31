@@ -25,7 +25,7 @@ fn embedded_host_includes_the_accessibility_tables_its_links_read() {
     assert!(!out.exists());
     fs::write(
         app.path().join("app.json"),
-        r#"{"host":{"macos":{"workerEngine":false}}}"#,
+        r#"{"app":{"id":"dev.example.host","name":"Host"},"host":{"macos":{"workerEngine":false}}}"#,
     )
     .unwrap();
     let swift = embedded_swift(app.path(), &plan, &out).unwrap();
@@ -89,6 +89,8 @@ fn embedded_dialog_without_inputs_acknowledges_commands() {
 }
 
 fn presenters(app: &std::path::Path) -> (EmbeddedSwift, EmbeddedSwift) {
+    use exact_apple_stamp::vectors;
+
     fs::write(
         app.join("app.json"),
         r#"{"app":{"name":"Embed","id":"com.exact.embed"},"host":{"macos":{"workerEngine":false}}}"#,
@@ -116,6 +118,8 @@ component App:
         ::backdrop:
           background-color="red"
         text "A"
+      svg width=24 height=24 viewBox="0 0 24 24" aria-label="Add":
+        path d="M12 5v14M5 12h14"
 "#,
     )
     .unwrap();
@@ -123,7 +127,13 @@ component App:
     let mac = app.join("mac");
     let ios = app.join("ios");
     let desktop = embedded_swift(app, &plan, &mac).unwrap();
+    assert_eq!(
+        desktop.resources["vectors.bin"],
+        vectors::bake_appkit(&plan).unwrap()
+    );
+    let ios_vectors = vectors::bake(&plan).unwrap();
     let mobile = exact_apple_tool::build::embedded_swift(app, (plan, map.unwrap()), &ios).unwrap();
+    assert_eq!(mobile.resources["vectors.bin"], ios_vectors);
 
     (mobile, desktop)
 }
@@ -205,7 +215,7 @@ fn link_host(out: &std::path::Path, swift: &EmbeddedSwift, sdk: &str, target: &s
         .output()
         .unwrap();
     assert!(path.status.success());
-    let source = out.join("Host.swift");
+    let source = out.join("Harness.swift");
     fs::write(&source, host).unwrap();
     let mut command = Command::new("xcrun");
     command
@@ -270,7 +280,7 @@ CLOCK(acknowledge) CLOCK(acknowledge_dialogs) CLOCK(alert_target) CLOCK(back)
 CLOCK(column_rects) CLOCK(create_styled) CLOCK(create_styled_dialogs) CLOCK(deadline)
 CLOCK(dismiss_modal) CLOCK(display_corner) CLOCK(error) CLOCK(field_edit_queued) CLOCK(fixtures) CLOCK(free)
 CLOCK(install_field_policy) CLOCK(install_field_submit) CLOCK(keyboard_settled)
-CLOCK(live_clock) CLOCK(native) CLOCK(native_decision) CLOCK(navigation_clearance)
+CLOCK(image_sizes) CLOCK(live_clock) CLOCK(native) CLOCK(native_decision) CLOCK(navigation_clearance)
 CLOCK(next_scroll_sample) CLOCK(next_view_geometry) CLOCK(open) CLOCK(present_frames)
 CLOCK(press) CLOCK(reads_native_hierarchy) CLOCK(refuse) CLOCK(resize) CLOCK(resize_native)
 CLOCK(resize_placed) CLOCK(resize_placed_chain) CLOCK(resize_with_insets)
@@ -379,15 +389,6 @@ component App:
 }
 
 #[test]
-fn embedded_vectors() {
-    refused(
-        "svg",
-        None,
-        "view:\n    svg width=24 height=24:\n      path d=\"M5 12h14\"",
-    );
-}
-
-#[test]
 fn embedded_clipboard() {
     refused(
         "copyText",
@@ -430,8 +431,8 @@ fn embedded_services_follow_the_window_and_session() {
         &delegate,
         &[
             "installMacWorkspace(win, view)",
-            "attachMacServices(win, view)",
             "view.bootIfNeeded()",
+            "attachMacServices(win, view)",
         ],
     );
     ordered(

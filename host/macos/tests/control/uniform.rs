@@ -1,5 +1,68 @@
 //! An app that chooses the uniform renderer, in its window (LLP 1172.023.007 D11).
 use super::*;
+use std::io::{Read as _, Write as _};
+
+/// A place in a window of 320 by 240 points, and its blue, green and red.
+type Point = ((usize, usize), [u8; 3]);
+
+fn snapshot(window: &Control) -> Picture {
+    let out = tempfile::tempdir().unwrap();
+    let png = out.path().join("page.png");
+    let reply = window.send(&json!({"op": "snapshot", "path": png}).to_string());
+    assert_eq!(reply["ok"], true);
+    Picture::read(&png)
+}
+
+fn assert_shows(window: &Control, what: &str, at: &[Point]) {
+    let shown = || {
+        let picture = snapshot(window);
+        // The screen's profile moves a colour a little.
+        let full = |channel: u8| if channel > 127 { 255 } else { 0 };
+        let scale = picture.width / 320;
+        assert_eq!((picture.width, picture.height), (320 * scale, 240 * scale));
+        let points = at
+            .iter()
+            .map(|((x, y), _)| picture.pixel(x * scale, y * scale).map(full));
+        points.collect::<Vec<_>>()
+    };
+    let wanted: Vec<_> = at.iter().map(|(_, colour)| *colour).collect();
+    let asked = Instant::now();
+    // The GPU draws a page after the reply to what changed it.
+    while shown() != wanted && asked.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(shown(), wanted, "{what}");
+}
+
+#[test]
+#[ignore = "drives a hidden development window through its control socket"]
+fn the_uniform_renderer_draws_every_box_that_moves() {
+    let app = tempfile::tempdir().unwrap();
+    let id = json!({"id": "com.example.moves", "name": "Moves"});
+    let manifest = json!({"name": "Moves", "app": id, "renderer": "uniform"});
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    // The scroller moves too, and most of what is in it is far from the window at first.
+    let page = r##"component Moves:
+  view:
+    column width="100%" height="100%" background-color="#ffffff":
+      scroll testId="pane" width=100 height=200 translate="20px 0" background-color="#ff0000":
+        box height=50 flex-shrink=0
+        for i in range(40) key=i:
+          box width=40 height=40 flex-shrink=0 rotate="90deg" background-color=(i == 39 ? "#00ff00" : "#0000ff")
+"##;
+    std::fs::write(app.path().join("app.contract"), page).unwrap();
+    let cache = workspace_root().join("target/macos-drawn");
+    let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
+    let window = Control::start(&host.executable, &["--exact-appearance", "light"]);
+    window.send(r#"{"op":"resize","width":320,"height":240}"#);
+    let (red, green, blue) = ([0, 0, 255], [0, 255, 0], [255, 0, 0]);
+    let around = [((10, 100), [255; 3]), ((110, 100), red), ((40, 20), red)];
+    let at_first = [&around[..], &[((40, 70), blue), ((40, 180), blue)]].concat();
+    assert_shows(&window, "at first", &at_first);
+    window.send(r#"{"op":"scroll","testId":"pane","offset":1450}"#);
+    let at_end = [&around[..2], &[((40, 140), blue), ((40, 180), green)]].concat();
+    assert_shows(&window, "at the end", &at_end);
+}
 
 #[test]
 #[ignore = "drives a hidden development window through its control socket"]
@@ -7,33 +70,20 @@ fn the_uniform_renderer_draws_the_page_beneath_its_views() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/control/uniform");
     let cache = workspace_root().join("target/macos-drawn");
     let host = exact_macos::build::build_or_stamp_dev_host(&app, &cache).unwrap();
-    let out = tempfile::tempdir().unwrap();
     for (scheme, paper) in [("light", 255), ("dark", 0)] {
         let window = Control::start(&host.executable, &["--exact-appearance", scheme]);
-        window.send(r#"{"op":"resize","width":300,"height":240}"#);
+        window.send(r#"{"op":"resize","width":320,"height":240}"#);
         let (paper, ink) = ([paper; 3], [255 - paper; 3]);
-        let shows = |what: &str, at: &[((usize, usize), [u8; 3])]| {
-            let png = out.path().join("page.png");
-            let request = json!({"op": "snapshot", "path": png}).to_string();
-            let shown = || {
-                assert_eq!(window.send(&request)["ok"], true);
-                let picture = Picture::read(&png);
-                // The screen's profile moves a colour a little.
-                let full = |channel: u8| if channel > 127 { 255 } else { 0 };
-                let points = at.iter().map(|((x, y), _)| picture.pixel(*x, *y).map(full));
-                points.collect::<Vec<_>>()
-            };
-            let wanted: Vec<_> = at.iter().map(|(_, colour)| *colour).collect();
-            let asked = Instant::now();
-            // The GPU draws a page after the reply to what changed it.
-            while shown() != wanted && asked.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            assert_eq!(shown(), wanted, "{scheme}, {what}");
-        };
+        let shows =
+            |what: &str, at: &[Point]| assert_shows(&window, &format!("{scheme}, {what}"), at);
         // The middle of the card, a corner that its clip cuts, the rows, beside them all, a
-        // gradient, a picture, two letters of the platform's fonts, and where a box moves to and
-        // from.
+        // gradient, a picture and a tinted one, the second item of a loop in a drawing, in a colour of
+        // the system's, two letters of the platform's fonts, where a box moves to and from, and a part that
+        // is always dark: its ground, a text and a border in it, and a light part in that. The last ones are
+        // over the scroller: a box, and a panel with a scroller, a text field and a box over both. A symbol
+        // is between them. After them, what is in a box with a material, and over it.
+        // Then a box over a symbol, a scroller over that box, a box over a symbol in the scroller, a box over
+        // both, and a symbol in it.
         let (red, green, blue) = ([0, 0, 255], [0, 255, 0], [255, 0, 0]);
         let page = |card, row| {
             let points = [
@@ -43,10 +93,28 @@ fn the_uniform_renderer_draws_the_page_beneath_its_views() {
                 (200, 40),
                 (260, 20),
                 (260, 80),
+                (300, 80),
+                (300, 140),
                 (250, 140),
                 (260, 190),
                 (150, 200),
                 (150, 150),
+                (145, 25),
+                (115, 25),
+                (114, 60),
+                (130, 100),
+                (80, 100),
+                (175, 25),
+                (175, 90),
+                (220, 90),
+                (175, 115),
+                (175, 150),
+                (212, 150),
+                (170, 195),
+                (190, 190),
+                (200, 210),
+                (208, 215),
+                (220, 195),
             ];
             let colours = [
                 card,
@@ -55,26 +123,141 @@ fn the_uniform_renderer_draws_the_page_beneath_its_views() {
                 paper,
                 blue,
                 [255, 0, 255],
+                blue,
+                [0, 255, 255],
                 red,
                 green,
                 blue,
                 paper,
+                green,
+                [255; 3],
+                [0, 255, 255],
+                [0; 3],
+                green,
+                green,
+                green,
+                paper,
+                blue,
+                green,
+                blue,
+                red,
+                blue,
+                red,
+                blue,
+                green,
             ];
             points.into_iter().zip(colours).collect::<Vec<_>>()
         };
         shows("at launch", &page(ink, red));
+        // A colour of the system's is AppKit's. `windowBackgroundColor` is a dark grey where UIKit's is black.
+        let picture = snapshot(&window);
+        let scale = picture.width / 320;
+        let own = picture.pixel(130 * scale, 130 * scale);
+        assert!(own.iter().all(|part| (20..45).contains(part)), "{own:?}");
         window.send(r#"{"op":"scroll","testId":"rows","offset":100}"#);
         shows("scrolled", &page(ink, ink));
         window.send(r#"{"op":"press","testId":"card"}"#);
         shows("pressed", &page(paper, ink));
         // A dialog opens and closes without a new scene.
         window.send(r#"{"op":"press","testId":"open"}"#);
-        shows("a dialog", &[((100, 30), green)]);
+        // The dialog is centered over the page. Its top 60 points are green.
+        shows("a dialog", &[((160, 100), green)]);
         window.send(r#"{"op":"press","testId":"close"}"#);
         shows("closed", &page(paper, ink));
         // A field is the platform's own.
         let typed = window.send(r#"{"op":"type","testId":"name","text":"Ada"}"#);
         assert_eq!(typed["ok"], true, "{typed}");
+    }
+}
+
+#[test]
+#[ignore = "drives a hidden development window through its control socket"]
+fn the_uniform_renderer_shows_what_is_over_a_list_in_a_card() {
+    let page = r##"component Page:
+  view:
+    column width="100%" height="100%" background-color="#ffffff":
+      column position="absolute" top=10 left=10 width=100 height=100 border-radius=20 overflow="hidden":
+        scroll width=100 height=100:
+          box height=300 flex-shrink=0 background-color="#ff0000"
+        box position="absolute" top=50 left=0 width=100 height=50 background-color="#0000ff":
+          image "symbol:sf/square.fill" width=40 height=40 alt="" color="#00ff00"
+      box position="absolute" top=90 left=90 width=40 height=20 background-color="#000000"
+"##;
+    let app = tempfile::tempdir().unwrap();
+    let id = json!({"id": "com.example.cards", "name": "Cards"});
+    let manifest = json!({"name": "Cards", "app": id, "renderer": "uniform"});
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    std::fs::write(app.path().join("app.contract"), page).unwrap();
+    let cache = workspace_root().join("target/macos-drawn-cards");
+    let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
+    let window = Control::start(&host.executable, &[]);
+    window.send(r#"{"op":"resize","width":320,"height":240}"#);
+    let png = app.path().join("page.png");
+    let request = json!({"op": "snapshot", "path": png}).to_string();
+    // The list, the bar over it, the symbol in that, a corner that the card cuts, and a box over all of them that
+    // the card does not cut.
+    let (red, green, blue) = ([0, 0, 255], [0, 255, 0], [255, 0, 0]);
+    let wanted = [
+        ((60, 30), red),
+        ((80, 80), blue),
+        ((30, 80), green),
+        ((12, 108), [255; 3]),
+        ((120, 100), [0; 3]),
+    ];
+    let shown = || {
+        assert_eq!(window.send(&request)["ok"], true);
+        let picture = Picture::read(&png);
+        let scale = picture.width / 320;
+        let full = |channel: u8| if channel > 127 { 255 } else { 0 };
+        wanted.map(|((x, y), _)| ((x, y), picture.pixel(x * scale, y * scale).map(full)))
+    };
+    let asked = Instant::now();
+    while shown() != wanted && asked.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(shown(), wanted);
+}
+
+#[test]
+#[ignore = "drives a hidden development window through its control socket"]
+fn a_spinner_in_a_drawn_button_can_be_seen_on_it() {
+    let page = r#"component Page:
+  view:
+    column width="100%" height="100%":
+      button buttonStyle="filled" aria-label="Save" width=60 height=60:
+        progress
+"#;
+    let app = tempfile::tempdir().unwrap();
+    let id = json!({"id": "com.example.busy", "name": "Busy"});
+    let manifest = json!({"name": "Busy", "app": id, "renderer": "uniform"});
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    std::fs::write(app.path().join("app.contract"), page).unwrap();
+    let cache = workspace_root().join("target/macos-drawn-busy");
+    let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
+    for scheme in ["light", "dark"] {
+        let window = Control::start(&host.executable, &["--exact-appearance", scheme]);
+        window.send(r#"{"op":"resize","width":320,"height":240}"#);
+        let png = app.path().join("page.png");
+        let request = json!({"op": "snapshot", "path": png}).to_string();
+        // The button's own colour, and the one in the spinner that differs most from it.
+        let shown = || {
+            assert_eq!(window.send(&request)["ok"], true);
+            let picture = Picture::read(&png);
+            let scale = picture.width / 320;
+            let [ground, ..] = picture.pixel(10 * scale, 30 * scale);
+            let inside = (20 * scale..40 * scale)
+                .flat_map(|x| (20 * scale..40 * scale).map(move |y| (x, y)));
+            let differs = inside.map(|(x, y)| picture.pixel(x, y)[0].abs_diff(ground));
+            (ground, differs.max().unwrap())
+        };
+        let asked = Instant::now();
+        let mut seen = shown();
+        while seen.1 < 40 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+            seen = shown();
+        }
+        assert_eq!(seen.0 < 128, scheme == "light", "{scheme}: {seen:?}");
+        assert!(seen.1 >= 40, "{scheme}: {seen:?}");
     }
 }
 
@@ -147,8 +330,20 @@ fn list_rotor_reads_drawn_headings() {
 }
 
 #[test]
-#[ignore = "builds a release app and asks its window for what a reader and a press need"]
+#[ignore = "reads an AppKit window through accessibility on an unlocked Mac"]
 fn the_uniform_renderer_gives_a_text_a_view_when_one_is_asked_for() {
+    let session = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-n", "Root", "-d1"])
+        .output()
+        .unwrap();
+    assert!(session.status.success(), "{session:?}");
+    let session = String::from_utf8_lossy(&session.stdout);
+    if !session.contains(r#""kCGSSessionOnConsoleKey"=Yes"#)
+        || session.contains(r#""CGSSessionScreenIsLocked"=Yes"#)
+    {
+        eprintln!("skipped: log in and unlock the Mac to read the window through accessibility");
+        return;
+    }
     let page = r#"component Page:
   state on = false
   action flip:
@@ -157,10 +352,22 @@ fn the_uniform_renderer_gives_a_text_a_view_when_one_is_asked_for() {
     column width="100%" height="100%" padding=20 background-color="canvas":
       text (on ? "New title" : "Title") testId="title" font-size=20
       text "A note to select" testId="note"
+      text testId="mixed":
+        text "Plain and "
+        text "bold" font-weight=700 testId="bold"
+        text " and " padding-left=3
+        if on:
+          text "a link" role="link" press=flip testId="link"
+      text testId="tabbed":
+        text "Reached by " testId="reached"
+        if on:
+          text "Tab" role="link" press=flip testId="tab"
       list virtualized=true testId="list" width="100%" height=60:
         for i in range(8) key=i:
           row height=20:
-            text `Row ${i}` testId=(i == 0 ? "row" : "")
+            row background-color="canvas" testId=(i == 0 ? "card" : ""):
+              text `Row ${i}` testId=(i == 0 ? "row" : "")
+            box width=4 height=4 background-color="canvas" opacity=0.5 testId=(i == 0 ? "faded" : "")
       button testId="flip" press=flip:
         text "Flip" testId="caption"
       if on:
@@ -171,14 +378,68 @@ fn the_uniform_renderer_gives_a_text_a_view_when_one_is_asked_for() {
     let manifest = json!({"name": "Texts", "app": id, "renderer": "uniform"});
     std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     std::fs::write(app.path().join("app.contract"), page).unwrap();
-    let out = workspace_root().join("target/macos-drawn-texts");
+    let out = snapshot_target().join("macos-drawn-texts");
     let exercise = include_str!("UniformTexts.swift");
     crate::exercise_window(app.path(), &out, "Texts", exercise, false);
 }
 
 #[test]
+#[ignore = "builds a release app and presses a link in its window"]
+fn the_uniform_renderer_shows_links_that_appkit_follows() {
+    let page = r#"component Page:
+  state picked = false
+  action pick:
+    picked = true
+  view:
+    column width=200 padding=20 background-color="canvas":
+      text "A pear" role="option" aria-selected=picked press=pick testId="option"
+      text "Walk with **all** of us to [the lake](https://example.org/lake) and back" markup="markdown" user-select="text" data-markdown-links="true" testId="links"
+"#;
+    let app = tempfile::tempdir().unwrap();
+    let id = json!({"id": "com.example.walks", "name": "Walks"});
+    let manifest =
+        json!({"name": "Walks", "app": id, "data": ["markdown-links"], "renderer": "uniform"});
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    std::fs::write(app.path().join("app.contract"), page).unwrap();
+    let out = workspace_root().join("target/macos-drawn-links");
+    let exercise = include_str!("DrawnLinks.swift");
+    crate::exercise_window(app.path(), &out, "Walks", exercise, false);
+}
+
+#[test]
 #[ignore = "builds a release app and reads its window while an element is hovered and pressed"]
 fn the_uniform_renderer_shows_an_elements_states() {
+    let picture = |colour: [u8; 3]| {
+        let mut bytes = vec![];
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&colour).unwrap();
+        writer.finish().unwrap();
+        bytes
+    };
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let red = picture([255, 0, 0]);
+    // The picture comes once `?go` is asked for, whichever request is here first.
+    std::thread::spawn(move || {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close";
+        let (mut waiting, mut goes) = (vec![], false);
+        for asked in server.incoming() {
+            let mut asked = asked.unwrap();
+            let mut request = [0; 4096];
+            let length = asked.read(&mut request).unwrap_or(0);
+            goes |= request[..length].windows(3).any(|part| part == b"?go");
+            waiting.push(asked);
+            if !goes {
+                continue;
+            }
+            for mut asked in waiting.drain(..) {
+                let _ = write!(asked, "{head}\r\nContent-Length: {}\r\n\r\n", red.len());
+                let _ = asked.write_all(&red);
+            }
+        }
+    });
     let page = r##"style key:
   background-color="#ffffff"
   color="#000000"
@@ -211,6 +472,10 @@ component Page:
           opacity=0.5
       box width=100 height=40 background-color="#000000" opacity=0.5
       box position="absolute" left=150 top=0 width=40 height=40 background-color="light-dark(#0000ff, #00ff00)"
+      box testId="slow" position="absolute" left=150 top=50 width=40 height=40 background-color="#ffffff" transition="background-color 2s linear":
+        :hover:
+          background-color="#000000"
+      image "http://SERVER/red.png" testId="late" placeholder="assets/green.png" fadeDuration=2000 alt="" position="absolute" left=200 top=0 width=40 height=40
       button "Panel" testId="open" popovertarget="panel"
       column id="panel" popover="manual" width=180 height=80:
         button "Mute" testId="mute" press=flip
@@ -219,8 +484,35 @@ component Page:
     let id = json!({"id": "com.example.states", "name": "States"});
     let manifest = json!({"name": "States", "app": id, "renderer": "uniform"});
     std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let page = page.replace("SERVER", &address.to_string());
     std::fs::write(app.path().join("app.contract"), page).unwrap();
+    std::fs::create_dir(app.path().join("assets")).unwrap();
+    std::fs::write(app.path().join("assets/green.png"), picture([0, 255, 0])).unwrap();
     let out = workspace_root().join("target/macos-drawn-states");
     let exercise = include_str!("UniformStates.swift");
     crate::exercise_window(app.path(), &out, "States", exercise, false);
+}
+
+#[test]
+#[ignore = "builds a release app and reads its window with and without the keyboard"]
+fn the_uniform_renderer_shows_a_selection_and_no_button_of_the_menu_bar() {
+    let page = r##"component Page:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    column width="100%" height="100%" color-scheme="light" background-color="#ffffff" padding=10:
+      button -exact-menu="status" aria-label="Tools" press=add:
+        text "Tools"
+      row width=100 height=80 background-color="SelectedItem":
+        text "█" font-size=80 line-height=1 font-family="monospace" color="SelectedItemText" testId="letter"
+"##;
+    let app = tempfile::tempdir().unwrap();
+    let id = json!({"id": "com.example.selection", "name": "Selection"});
+    let manifest = json!({"name": "Selection", "app": id, "renderer": "uniform"});
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    std::fs::write(app.path().join("app.contract"), page).unwrap();
+    let out = workspace_root().join("target/macos-drawn-selection");
+    let exercise = include_str!("UniformSelection.swift");
+    crate::exercise_window(app.path(), &out, "Selection", exercise, false);
 }

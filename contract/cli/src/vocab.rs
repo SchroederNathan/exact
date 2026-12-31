@@ -16,6 +16,7 @@
 mod card;
 mod concepts;
 mod frames;
+mod hosts;
 mod json;
 mod near;
 mod recipes;
@@ -302,6 +303,7 @@ fn entry(name: &str) -> Option<Entry> {
         | "showNotification"
         | "closeNotification"
         | "pushmessage"
+        | "PushMessage"
         | "notificationclick"
         | "notificationshow"
         | "setAppBadge"
@@ -416,6 +418,9 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         if let Some(only) = only_on(name) {
             println!("  only on {only}");
         }
+        if let Some(line) = hosts::line(name, &hosts::of_attribute(name, &a)) {
+            println!("  {line}");
+        }
         if name == "src" {
             println!("  an `image`'s source is its argument: `image url` (HTML's `img src`)");
         }
@@ -448,7 +453,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
             println!("  with `gesture=\"pinch(...)\"` on the element: `pinch` runs while two fingers move, at most once per frame, and `pinchrelease` once at the end. The action takes three numbers: the scale relative to the start and the midpoint's `x` and `y` in the viewport. A pinch that the system takes away ends at scale 1. Put buttons beside it for a mouse and a keyboard. For one photo use `-exact-max-zoom`. Web, iOS, macOS and Android. docs/site/pages/motion.md");
         }
         if matches!(name, "scrolldragstart" | "scrolldragend") {
-            println!("  Android and standalone iOS apps report a finger dragging a `scroll` or `list`. Each `scrolldragstart` has one `scrolldragend` on release or cancellation while the scroller stays on the page. Its action may take `ScrollDragEvent(velocityX: number, velocityY: number, targetLeft: option<number>, targetTop: option<number>, settling: bool)`. Velocity is in CSS pixels per millisecond, positive as the offset grows. The targets give the projected stop. When momentum or a snap continues, `settling` is true and `scrollend` follows at rest. If you hold the list still after moving it, `settling` is false and `scrollend` can follow immediately. Cancellation has zero velocity and `settling` false. macOS also reports both events for trackpad gestures, wheel turns, scrollbar drags and keyboard paging. It reports zero velocity and uses the release position when the destination is unknown. Programmatic scrolling sends neither event.");
+            println!("  Android and standalone iOS apps report a finger dragging a `scroll` or `list`. Each `scrolldragstart` has one `scrolldragend` on release or cancellation while the scroller stays on the page. Its action may take `ScrollDragEvent(velocityX: number, velocityY: number, targetLeft: option<number>, targetTop: option<number>, settling: bool)`. Velocity is in CSS pixels per millisecond, positive as the offset grows. The targets give the projected stop. When momentum or a snap continues, `settling` is true and `scrollend` follows at rest. If you hold the list still after moving it, `settling` is false and `scrollend` can follow immediately. Cancellation has zero velocity and `settling` false. On iOS and iPadOS, wheel pans and keyboard gestures recognized by the scroll view start on the first movement in range. Key release reports zero velocity, the current position and `settling` false. Use `scrollend` for the final position. macOS also reports both events for trackpad gestures, wheel turns, scrollbar drags and keyboard paging. It reports zero velocity and uses the release position when the destination is unknown. Programmatic scrolling sends neither event.");
         }
         if name == "scrollsnapchange" {
             println!("  on a scroller with `scroll-snap-type`: runs once when scrolling comes to rest on another element, before `scrollend`. Its action may take `SnapEvent(snapTargetBlock: option<SnapTarget>, snapTargetInline: option<SnapTarget>)`: the vertical and the horizontal axis, `none` where the scroller does not snap. A `SnapTarget(id: string, key: option<string>)` has the element's own `id`, empty without one, and the key of the innermost `for` around it. Web, standalone iOS apps, macOS and Android");
@@ -526,9 +531,15 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
     }
     if let Some(command) = command {
         println!("{name}: {command}");
+        if let Some(line) = hosts::line(name, &hosts::of_command(name)) {
+            println!("  {line}");
+        }
     }
     if let Some(f) = &function {
         print!("{}", function_text(f));
+        if let Some(line) = hosts::line(name, &hosts::of_function(name)) {
+            println!("  {line}");
+        }
     }
     if let Some(c) = concept {
         if only {
@@ -707,21 +718,22 @@ const MIDI_SOURCE: &str = "reserved source that no host supplies yet, `resource 
 const DIALS: &str = "`dial(\"hue\")` is the number of a dial that `app.forma` declares with `runtime`, in any expression; `setDial(\"hue\", value)`, an action statement, sets it within the dial's range and on a step. The colours that follow the dial change with it. Web, Linux, Android and Windows";
 
 /// See `modules/registry/declarations/notifications.json` (LLP 1209.003 D1/D2).
-const NOTIFICATIONS: &str = "On the web, on Linux and in standalone iOS, macOS and Android apps without collections, use `scheduleLocal` from `@exact/notifications` with the `notifications.deliver` grant. Pass `body` for detail and `requestPermission=true` from a button press. \
-    Linux supports device-local collections and an app worker built from `app.ts`. Pass `tapUrl` to open a local route on click. A routed web reminder needs service worker notifications. On iOS, macOS, Android and the web, `notificationclick` on the root hears a tap without a route. On iOS, macOS and Android, pass `at` in epoch milliseconds or `daily=\"08:30\"` for a reminder that the system keeps after the app ends. On all of these hosts except the web, `cancelLocal(id=...)` dismisses a reminder. On iOS, macOS and Android, `notificationSettings()` reads `authorizationStatus`, `alertSetting` and `badgeSetting` without prompting. With the same grant, `setAppBadge(count=...)` and `clearAppBadge()` write the number on the app's icon in the iOS, macOS and Linux apps that can call `scheduleLocal` and in installed web apps. iOS asks for permission at the first number. On Android, `group` bundles reminders under the one that passes `groupSummary=true`. On Linux, omit `app.ibc`, `rust.module.package`, `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity calls such as `startActivity`. The desktop controls visibility without a permission prompt. \
-    On iOS, macOS, Android and the web, `resource permission = notificationStatus() as shape NotificationStatus` reads permission without prompting. Ask from a press with `requestNotificationPermission()`. Grant `notifications.push` for `subscribePush()`, `unsubscribePush()` and the passive `resource current = pushSubscription() as shape PushSubscription?`. Standalone iOS apps need an APNs provisioning profile. Android apps need `google-services.json` from Firebase beside app.json. \
+const NOTIFICATIONS: &str = "On the web, Linux and Windows, and in standalone iOS, macOS and Android apps without collections, use `scheduleLocal` from `@exact/notifications` with the `notifications.deliver` grant. Pass `body` for detail and `requestPermission=true` from a button press. \
+    Linux supports device-local collections and an app worker built from `app.ts`. Pass `tapUrl` to open a local route on click. A routed web reminder needs service worker notifications. On iOS, macOS, Android, Linux, Windows and the web, `notificationclick` on the root hears a tap without a route. On iOS, macOS, Linux and Windows, use `actions` for buttons on an immediate reminder. Linux takes no `placeholder`. Windows delivers clicks only while the app runs. On all of these hosts except the web, pass `at` in epoch milliseconds or `daily=\"08:30\"` for a reminder that comes later. It also shows after the app ends, except on Linux, where the app shows it at its next start. On all of these hosts except the web, `cancelLocal(id=...)` dismisses a reminder. On iOS, macOS and Android, `notificationSettings()` reads `authorizationStatus`, `alertSetting` and `badgeSetting` without prompting. With the same grant, `setAppBadge(count=...)` and `clearAppBadge()` write the number on the app's icon in the iOS, macOS and Linux apps that can call `scheduleLocal` and in installed web apps. iOS asks for permission at the first number. On Android, `group` bundles reminders under the one that passes `groupSummary=true`. On Linux, omit `app.ibc`, `rust.module.package`, `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity calls such as `startActivity`. \
+    On all of these hosts, `resource permission = notificationStatus() as shape NotificationStatus` reads permission without prompting. Ask from a press with `requestNotificationPermission()`. Linux and Windows have no prompt and return the current choice. Grant `notifications.push` for `subscribePush()`, `unsubscribePush()` and the passive `resource current = pushSubscription() as shape PushSubscription?`. Standalone iOS apps need an APNs provisioning profile. Android apps need `google-services.json` from Firebase beside app.json. \
     On the web, set `config[\"@exact/notifications\"][\"web.vapidPublicKey\"]` in app.json and subscribe from a button press. \
-    In a standalone iOS app with one window, add `remote-notification` to `host.ios.backgroundModes` and grant `notifications.push`. Import `pushmessage` and `PushMessage` and write `column pushmessage=receive` on the root. A silent push runs `action receive(e: PushMessage)` even before a window opens. Read the JSON text in `e.data`. \
+    In a standalone iOS app with one window, add `remote-notification` to `host.ios.backgroundModes` and grant `notifications.push`. Import `pushmessage` and `PushMessage` and write `column pushmessage=receive` on the root. `action receive(e: PushMessage)` can run before a window opens. For a silent push, `e.action` is empty and `e.data` is the payload’s data as JSON text. For a button declared in `notification_actions`, `e.action` is the button ID and `e.data` is the server’s JSON reply or `null` for HTTP 204. An unconfirmed answer runs no action. \
     With the same grant, an open page on Android or the web reads the messages that arrive through `resource alert = pushEvents() as shape PushEvent`. On the web it also gets the clicks. \
     On standalone iOS, macOS and the web, import `notificationshow` and `NotificationEvent` and write `column notificationshow=arrived` on the root component's outermost node. `action arrived(e: NotificationEvent)` runs when a reminder of this page appears while the page is visible, and reads `e.id`, `e.title`, `e.body` and `e.data`.";
 
 /// A host command: an action statement, never a value.
 fn command_text(name: &str) -> String {
     let what = match name {
+        "cancelClose" => ". On macOS, `cancelClose()` declines a quit held by `beforeunload`. Use `close()` to approve it.",
         "blur" => "; `blur()` or `blur(id)` removes focus. Windows takes `blur()` alone",
         "focus" => "; `focus(id)` focuses an element. In a native app `focus()` brings the window forward",
         "selectText" => "; `selectText(id)` focuses a field and selects its text on every host except Windows",
-        "setSelectionRange" => "; `setSelectionRange(id, start, end[, direction])` selects a range of a field on web, iOS, macOS, Android and Linux. iOS and Android need the field to have the focus, and iOS refuses the direction",
+        "setSelectionRange" => r#"; `setSelectionRange(id, start, end[, direction])` selects a range in a field. Focus the field first on iOS, Android and Windows. iOS refuses the direction. For a textarea caret on iOS and macOS, use equal offsets and replace the direction with `affinity="upstream"` or `affinity="downstream"` to choose a line at a soft wrap"#,
         "removeAllRanges" => "; `removeAllRanges()` clears the document selection on the web, macOS and Linux",
         "showModal" => "; `showModal(id)` opens a `dialog` and `close(id)` closes it",
         "showPopover" | "hidePopover" | "togglePopover" => "; `showPopover(id)` and `hidePopover(id)` open and close a popover on web, iOS and macOS. `togglePopover(id)` does either. On iOS, iPadOS and macOS, show and toggle take `source=\"page\", sourceRect=DOMRect(x=20, y=32, width=64, height=18)`",
@@ -805,14 +817,14 @@ const HIT_SLOP: &str = "not CSS: how far past its box a pointer still reaches th
 const REACH_MARGIN: &str = "reach-margin on a `list virtualized=true`: how far ahead of an edge `reachstart` and `reachend` fire, a literal one or two nonnegative px or % lengths (before, after; a % is of the list's port along its axis), default one port, \"100%\". \"200%\" fires `reachend` when the last row is two ports away (LLP 1145 D4). While the list scrolls toward an end, that end's margin grows by the lead the list's window takes for the scroll, a quarter second of travel up to two ports, so a fling's edge fires as the window loads ahead for it";
 /// What VoiceOver needs to move from a transcript's first message to its last.
 const KEEP_MOUNTED: &str = "keep-mounted on a `list virtualized=true`: the keys of rows it keeps mounted wherever its window is, a list of up to 64 keys as the `for`'s `key=` gives them (an `option` of one too, `none` naming no row): `keep-mounted=[first(ids), ids.at(-1)]` keeps a transcript's first and last message in the accessibility tree, so VoiceOver moves from one to the other; a playing row keeps its player. A key the list does not hold is passed over; another value keeps none and says so in the journal (LLP 1010 §6.11)";
-const TRANSCRIPT_END: &str = "on a `list virtualized=true`, `scroll-start=\"end\"` opens the list at its last row on iOS, on the web and in standalone macOS and Android apps. On the web the list needs a height of its own. `scrollFollowEnd=true` keeps the reader at the end as rows arrive or the viewport resizes, until the reader scrolls away. See `contract vocab chat-thread` for a chat transcript. `scroll overflow-x=\"scroll\" overflow-y=\"hidden\" scroll-start=\"end\"` opens at its trailing edge, such as a chart whose newest week comes last, and then leaves the reader where they scroll. In a right-to-left layout that is the left edge. Any other scroller opens at the offset its `scrollLeft=` and `scrollTop=` give, and moves when the value changes";
+const TRANSCRIPT_END: &str = "on a `list virtualized=true`, `scroll-start=\"end\"` opens the list at its last row on iOS, Linux, Windows and the web and in standalone macOS and Android apps. On the web the list needs a height of its own. `scrollFollowEnd=true` keeps the reader at the end as rows arrive or the viewport resizes, until the reader scrolls away. See `contract vocab chat-thread` for a chat transcript. `scroll overflow-x=\"scroll\" overflow-y=\"hidden\" scroll-start=\"end\"` opens at its trailing edge, such as a chart whose newest week comes last, and then leaves the reader where they scroll. In a right-to-left layout that is the left edge. Any other scroller opens at the offset its `scrollLeft=` and `scrollTop=` give, and moves when the value changes";
 
 /// What reaches `navigate=`, and which tab a location lands in (LLP 1038 D8):
 /// a warm deep link to another tab's route must not open over the tab the
 /// app was on.
 const NAVIGATE: &str = "on the navigation root: a location from outside the running app (a link, a protocol handler's or a notification's URL, the web's Back and Forward), whose action chooses the verb (LLP 1038 D8). `go` pops to the location when the selected stack holds it, selects the tab whose top it is, and otherwise pushes it on the selected tab, whatever tab declares its route. `open(nav, url)` lands in the route's declared tab, that tab's stack its declared chain. A cold launch's location is no event: it opens there, as `open` does";
 
-const TRANSFER: &str = "DataTransfer(text=, html=, type=, data=, pictures=) or DataTransfer(files=, names=). HTML and the local type and data pair are optional. Pictures need HTML. Pictures, files and names take lists of strings. Pictures are JPEG or PNG paths below `assets/`. So are files, and on Linux, macOS and iOS also paths below `app:/data/` that app.ts can read. macOS and iOS also take files below `app:/tmp/`. On iOS, macOS and Linux, DataTransfer(type=, data=, effectAllowed=) keeps the item inside the app, and effectAllowed is \"copy\" (the default) or \"move\"";
+const TRANSFER: &str = "DataTransfer(text=, html=, type=, data=, pictures=) or DataTransfer(files=, names=). HTML and the local type and data pair are optional. With files on macOS and iOS, add url or text to the first item. Pictures need HTML. Pictures, files and names take lists of strings. Pictures are JPEG or PNG paths below `assets/`. So are files, and on Linux, macOS and iOS also paths below `app:/data/` that app.ts can read. macOS and iOS also take files below `app:/tmp/`. On iOS, macOS and Linux, DataTransfer(type=, data=, effectAllowed=) keeps the item inside the app, and effectAllowed is \"copy\" (the default) or \"move\"";
 
 /// What `requires=` checks, on a row of a grouped list or on a route's header.
 const REQUIRES: &str = "on a row of a `list` with a grouped `listStyle`: `requires=\"value-row\"` refuses the row when it no longer has a title and a value, as direct `text` children or as the `dt` and `dd` of one `dl`. An `if` can show the value, and a view without a text can stand before the title. On a route's `header`, `requires=\"navigation-bar\"` refuses the header when iOS would draw it in the page and not as the navigation bar. It adds nothing to the app";

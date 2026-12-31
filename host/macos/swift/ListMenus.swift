@@ -50,11 +50,20 @@ private func opened(
   return list.node == open.list && list.generation == open.generation
 }
 
-/// A command of a list needs its list focused, with a selected row.
-func macListAllows(_ menus: MacMenuHost, _ scene: Snapshot, _ id: UInt32) -> Bool {
-  guard takesListKeys(scene, id), let host = menus.host else { return true }
-  return opened(menus, host, scene, id)
-    || selectedCommandList(host, scene, id) != nil
+/// AppKit can disable an Edit item during validation while another list has focus.
+/// Its last validation cannot decide the next shortcut.
+private func authoredEnabled(_ menus: MacMenuHost, _ item: NSMenuItem, _ id: UInt32) -> Bool {
+  item.isEnabled
+    || (menus.mounted[id] === item
+      && menus.commands[id]?.item?.enabled == true)
+}
+
+func macListAllows(
+  _ menus: MacMenuHost, _ scene: Snapshot, _ id: UInt32, _ item: NSMenuItem
+) -> Bool {
+  guard takesListKeys(scene, id), let host = menus.host else { return item.isEnabled }
+  return authoredEnabled(menus, item, id)
+    && (opened(menus, host, scene, id) || selectedCommandList(host, scene, id) != nil)
 }
 
 /// Called right before a press, so the engine reads the two in order. A result ends the press:
@@ -123,8 +132,10 @@ extension MacMenuHost {
     if menu.supermenu === bar { lists.opened = nil }
     var list: ExactSceneNode?
     for item in menu.items where item.target === self {
-      guard item.isEnabled, let id = UInt32(exactly: item.tag), takesListKeys(scene, id)
+      guard let id = UInt32(exactly: item.tag), takesListKeys(scene, id),
+        authoredEnabled(self, item, id)
       else { continue }
+      item.isEnabled = true
       if !validateMenuItem(item) {
         item.isEnabled = false
         lists.dimmed.append(item)

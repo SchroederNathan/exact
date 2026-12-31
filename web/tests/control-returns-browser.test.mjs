@@ -566,6 +566,28 @@ ${rows}`;
     }
   });
   // `facts` is declared below, so the tests read it when they run.
+  for (const engine of browserEngines) test(`${mode} ${engine} a revealed nested toolbar regains its Tab stop`, async () => {
+    const source = readFileSync(join(import.meta.dir, 'routes/widgets.contract'), 'utf8');
+    await drive(engineBrowser(engine), publish('nested-tools', mode, source), async page => {
+      const wrapper = await page.evaluateHandle(() => {
+        const [format, tools] = document.querySelectorAll('[role=toolbar]');
+        const box = document.createElement('div');
+        box.hidden = true;
+        box.append(tools);
+        format.append(box);
+        return box;
+      });
+      const move = async (key, id) => {
+        await page.keyboard.press(key);
+        expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe(id);
+      };
+      await page.getByTestId('fruit').focus();
+      await move('Tab', 'day-4');
+      await wrapper.evaluate(n => n.hidden = false);
+      await move('Shift+Tab', 'pen');
+      await move('ArrowDown', 'brush');
+    });
+  });
   registerHeldPress({browserEngines, drive, engineBrowser, expectReject, mode, publish, publishEmbed, seed, text});
   registerCompositionEnd({browserEngines, compose, drive, engineBrowser, field, fixture, mode, publications, publish, removable: () => facts.removable.source, text});
   registerCompositionStart({compose, drive, engineBrowser, field, mode, publish, text});
@@ -844,7 +866,7 @@ ${rows}`;
       await drive(chromium, page, page => leave(page, 'blurred'));
       // Seed: the commit reads the focused node's row instead of what its listener's attachment
       // wrote (the `_events` entry where rows carry several handlers, else `_retireBlur`).
-      const read = shape === 'handlers' ? "document.activeElement._events?.['blur:Listener']" : 'document.activeElement._retireBlur';
+      const read = shape === 'handlers' ? 'document.activeElement._events?.blur' : 'document.activeElement._retireBlur';
       const rowRead = html => seed(html, read, "document.activeElement?._row?.event?.[0]==='blur'");
       await drive(chromium, page, page => leave(page, shape === 'handlers' ? 'Bwaiting' : 'waiting'), rowRead);
     });
@@ -869,7 +891,7 @@ ${rows}`;
       await drive(chromium, page, page => leave(page, 'blurred'), null, holdClock);
       // Seed: the commit reads the focused node's row, which a row of several handlers and a
       // node with no binding do not have.
-      const read = shape === 'handlers' ? "document.activeElement._events?.['blur:Listener']" : 'document.activeElement._retireBlur';
+      const read = shape === 'handlers' ? 'document.activeElement._events?.blur' : 'document.activeElement._retireBlur';
       const rowRead = html => seed(html, read, "document.activeElement?._row?.event?.[0]==='blur'");
       await drive(chromium, page, page => leave(page, 'waiting'), rowRead, holdClock);
     });

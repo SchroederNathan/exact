@@ -86,10 +86,13 @@ function worldPost(text,target){
   let any=false;
   for(const row of resources){
     if(row.world!==name)continue;
+    let value;
+    try{value=json==null?row.zero():row.decode(parsed);}
+    catch(e){row.failed=true;row.failure=['shape',e.message,''];any=true;continue;}
+    if(verdict==='Accepted'&&!row.pending&&!row.failed&&cacheEqual(value,row.value))continue;
     any=true;
-    if(json==null){row.value=row.zero();row.pending=false;}
-    else try{row.value=row.decode(parsed);}
-    catch(e){row.failed=true;row.failure=['shape',e.message,''];continue;}
+    row.value=value;
+    if(json==null)row.pending=false;
     row.failed=false;row.failure=null;
   }
   if(any){/*canvas{*/if(worldBusy)worldDirty=true;else /*}else{*//*}canvas*/turn(()=>{});}

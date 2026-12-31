@@ -115,6 +115,26 @@ impl<
         self.follow_page(changed)
     }
 
+    /// Bring the window back, at the page of the reminder that the person clicked.
+    #[cfg(feature = "reminder-clicks")]
+    pub(super) fn open_reminder(&mut self, path: Option<String>) {
+        self.asked_window = Some(true);
+        let Some(mut path) = path else { return };
+        if crate::navigation::check_path(self.engine.plan(), &path).is_err() {
+            eprintln!("The reminder page is unavailable. Opening the start page.");
+            path = self.start.to_string();
+        }
+        match self.engine.open(&path) {
+            Ok(_) => {
+                let part = path.split_once('#').map(|(_, part)| part.to_owned());
+                self.aimed.extend(
+                    part.map(|id| Aim::Element(Aimed::Reveal(reveal::Align::FRAGMENT), id)),
+                );
+            }
+            Err(refusal) => eprintln!("Could not open the reminder. {}", refusal.fix),
+        }
+    }
+
     /// Tell the app whether its window fills the display.
     #[cfg(feature = "full-screen")]
     pub fn follow_screen(&mut self, full: bool) -> Result<(), String> {
@@ -132,6 +152,11 @@ impl<
             self.settle()?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "motion-ends")]
+    pub fn swap_target_poses(&mut self, poses: &mut motion::TargetPoses) -> bool {
+        self.engine.swap_target_poses(poses)
     }
 
     /// Exchange `frame` with the presented one, so that a press goes to what a person saw then.

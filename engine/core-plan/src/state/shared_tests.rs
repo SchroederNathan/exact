@@ -28,7 +28,10 @@ struct Pair {
 
 impl Pair {
     fn new(source: &str, tier: contract::ComponentTier) -> Self {
-        let plan = contract::compile_at_tier(source, tier).unwrap_or_else(|e| panic!("{e:?}"));
+        Self::of(contract::compile_at_tier(source, tier).unwrap_or_else(|e| panic!("{e:?}")))
+    }
+
+    fn of(plan: Plan) -> Self {
         let mut links = crate::DYNAMIC;
         links.property_mask |= crate::COMPONENTS;
         let sessions = [links.body.lower, unshared].map(|lower| {
@@ -117,6 +120,35 @@ fn a_child_record_is_built_once_per_turn() {
     }
 }
 
+/// Each level reads the two below it, so without sharing the bodies multiply with every level.
+#[test]
+fn conditionals_that_read_two_earlier_ones_run_once_each() {
+    let mut derives = "  derive d0 = on ? n : 0\n  derive d1 = on ? n + 1 : 0\n".to_owned();
+    for i in 2..12 {
+        derives += &format!("  derive d{i} = on ? d{} + d{} : 0 - n\n", i - 1, i - 2);
+    }
+    let source = child(
+        &format!("component Child(n: number, on: bool):\n{derives}  view:\n    column:\n      for i in range(3) key=i:\n        text `${{d11 + i}}` testId=`t${{i}}`\n"),
+        "      if n > 0:\n        Child(n=n, on=on)",
+    );
+    for tier in TIERS {
+        let mut pair = Pair::new(&source, tier);
+        // d11 is 144 n + 89 while `on` holds.
+        assert_eq!(pair.text("t2"), "523");
+        let [shared, plain] = pair.action("more");
+        assert!(
+            shared <= 16 && plain >= shared * 8,
+            "{tier:?}: {shared} of {plain}"
+        );
+        assert_eq!(pair.text("t2"), "667");
+        pair.action("flip");
+        assert_eq!(pair.text("t2"), "-2");
+        pair.action("more");
+        pair.action("flip");
+        assert_eq!(pair.text("t2"), "811");
+    }
+}
+
 #[test]
 fn a_hundred_readers_share_a_computed_prop() {
     for tier in TIERS {
@@ -129,6 +161,21 @@ fn a_hundred_readers_share_a_computed_prop() {
         assert_eq!(pair.text("t99"), "102");
         assert_eq!(pair.action("more"), [1, 100], "{tier:?}");
         assert_eq!(pair.text("t99"), "103");
+    }
+}
+
+/// The only load is in a callback, so one binding reads it once for each item.
+#[test]
+fn a_lone_load_in_a_callback_runs_the_derive_once() {
+    for tier in TIERS {
+        let source = child(
+            &format!("component Child(n: number):\n  derive low = {LOW}\n  view:\n    text `${{sum(range(4).map(k => low + k))}}` testId=`total`\n"),
+            "      Child(n=n)",
+        );
+        let mut pair = Pair::new(&source, tier);
+        assert_eq!(pair.text("total"), "18");
+        assert_eq!(pair.action("more"), [1, 4], "{tier:?}");
+        assert_eq!(pair.text("total"), "22");
     }
 }
 
@@ -242,6 +289,44 @@ fn a_kept_value_spends_the_steps_of_its_body() {
         pair.action("more");
         assert_eq!(texts(&pair), ["2", "", ""], "{tier:?}");
     }
+}
+
+/// `low` calls 33 functions inside one another. A reader 34 derives above it has
+/// no room to count its levels again, so it runs the body.
+#[test]
+fn a_kept_value_counts_the_levels_of_its_function_calls() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, FunctionForm, FunctionsId};
+    let mut derives = "  derive low = max(n, 0)\n  derive d0 = low\n".to_owned();
+    for i in 1..35 {
+        derives += &format!("  derive d{i} = d{} + 1\n", i - 1);
+    }
+    let source = child(
+        &format!("component Child(n: number):\n{derives}  view:\n    column:\n      for i in range(1) key=i:\n        text `${{low}}` testId=\"near\"\n        text `${{d34}}` testId=\"far\"\n"),
+        "      Child(n=n)",
+    );
+    let plan = contract::compile_at_tier(&source, contract::ComponentTier::Inline).unwrap();
+    let low = (plan.derives.iter())
+        .position(|d| plan.str(d.name).starts_with("low"))
+        .unwrap();
+    let mut b = PlanBuilder::from_plan(plan);
+    for row in 0..33 {
+        let mut code = Asm::new();
+        code.load_local(0);
+        if row > 0 {
+            code.call_fn(FunctionsId(row - 1));
+        }
+        let code = b.code(code);
+        b.function(FunctionForm::Number, 1, code);
+    }
+    let mut code = Asm::new();
+    code.load_slot(SlotsId(0)).call_fn(FunctionsId(32));
+    let body = b.code(code);
+    let mut plan = b.finish().unwrap();
+    plan.derives[low].body = body;
+    let mut pair = Pair::of(plan);
+    assert_eq!([pair.text("near"), pair.text("far")], ["3", "37"]);
+    assert_eq!(pair.action("more"), [36, 36]);
+    assert_eq!([pair.text("near"), pair.text("far")], ["4", "38"]);
 }
 
 #[test]
@@ -480,5 +565,24 @@ component Child(n: number):
         assert!(pair.plan.component_def_frames.is_empty());
         assert_eq!(pair.sessions[0].journal().len(), usize::from(!shares));
         assert_eq!(exact_core_eval::shares(&pair.plan), shares, "{arg}");
+    }
+}
+
+#[test]
+fn rows_share_a_calculation_with_two_derived_inputs() {
+    let source = child(
+        "component Child(n: number, on: bool):\n  derive width = on ? n + 1 : 0\n  derive inset = width + 2\n  derive span = width + inset\n  view:\n    column:\n      for i in range(12) key=i:\n        text `${span + i}` testId=`t${i}`\n",
+        "      Child(n=n, on=on)",
+    );
+    for tier in TIERS {
+        let mut pair = Pair::new(&source, tier);
+        let [shared, plain] = pair.action("more");
+        assert!(shared * 12 <= plain, "{tier:?}: {shared} of {plain}");
+        assert_eq!(pair.text("t3"), "15");
+        pair.action("flip");
+        pair.action("more");
+        assert_eq!(pair.text("t3"), "5");
+        pair.action("flip");
+        assert_eq!(pair.text("t3"), "17");
     }
 }

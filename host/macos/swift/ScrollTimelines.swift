@@ -89,6 +89,6 @@ extension SessionView {
     } else {
       progress = named.progress(row.timeline)
     }
-    host.fades.seek(target.node, progress)
+    host.fades.seek(target.node, progress, host)
   }
 }

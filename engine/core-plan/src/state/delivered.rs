@@ -52,14 +52,16 @@ pub fn delivers(p: &Plan) -> bool {
     !delivered_regions(p).is_empty()
 }
 
-/// The plan's one outer region, where that is a keyed one and the root's only content.
+/// The plan's one outer region, where that is a keyed one and the root's only content. A loop
+/// over the router is content that the lists in its pages stand among.
 fn sole(p: &Plan) -> Option<u32> {
     let skip = p.component_regions();
     let mut outer = (0..p.regions.len() as u32)
         .filter(|&r| p.regions[r as usize].arm.is_none() && !skip[r as usize]);
     let root = outer.next()?;
     let alone = outer.next().is_none() && p.component_uses.iter().all(|u| u.arm.is_some());
-    (alone && p.regions[root as usize].kind == RegionKind::Each).then_some(root)
+    let rows = p.regions[root as usize].kind == RegionKind::Each;
+    (alone && rows && !super::rows::beside::pages(p, root)).then_some(root)
 }
 
 /// Whether the plan's root has lists whose rows a session keeps among its other content
@@ -116,6 +118,8 @@ fn kept(p: &Plan) -> Vec<u32> {
     let choice = |&r: &u32| !keyed(r) && !skip[r as usize];
     // The root keeps each of its lists where it has other content.
     let of_root = |r: u32| root.is_none() && !super::rows::beside::in_row(p, r);
+    // The root renders a router loop by sites. Each page can hold a list of its own.
+    let pages = |r| root.is_none() && super::rows::beside::pages(p, r);
     let window = |r: u32| {
         p.regions[r as usize]
             .parent
@@ -127,6 +131,9 @@ fn kept(p: &Plan) -> Vec<u32> {
     let mut in_arm = vec![false; p.arms.len()];
     let mut kept = vec![false; p.regions.len()];
     for r in (0..p.regions.len() as u32).filter(|&r| root != Some(r) && keyed(r) && !reached(r)) {
+        if pages(r) {
+            continue;
+        }
         // From the region through the conditions around it to the node that holds its rows.
         let mut at = Some(r);
         let mut first = true;
@@ -166,7 +173,7 @@ fn kept(p: &Plan) -> Vec<u32> {
     let nested = |&r: &u32| {
         kept[r as usize]
             && core::iter::successors(around(r), |&r| around(r))
-                .all(|r| root == Some(r) || kept[r as usize] || choice(&r))
+                .all(|r| root == Some(r) || kept[r as usize] || choice(&r) || pages(r))
     };
     root.into_iter()
         .chain((0..p.regions.len() as u32).filter(nested))

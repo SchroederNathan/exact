@@ -18,17 +18,25 @@ export const OS_LIBC_DLOPEN_ALLOWLIST = new Set();
 export const PROVIDER_LIBRARY = 'host/linux/src/providers/library.rs';
 const LOADERS = /\b(?:dlopen|dlmopen|LoadLibrary\w*)\s*\(/g;
 const PROVIDER_LIBRARY_RULES = [
-  ['second-library-load', 'loads a library in more than one place, or not only once for a provider', code => {
+  ['second-library-load', 'loads a library in more than one place, or not only once for a provider and once for its decoder', code => {
     const calls = system => (system.match(LOADERS) ?? []).length - (system.match(/\bfn (?:dlopen|LoadLibraryExW)\s*\(/g) ?? []).length;
     const systems = code.split('#[cfg(windows)]');
     return systems.length === 2 && systems.every(system => calls(system) === 1) &&
-      !FORBIDDEN_CRATES.test(code) && (code.match(/\bentry\(&/g) ?? []).length === 1 &&
-      /if self\.module\.is_none\(\) \{\s*let entry = entry\(&self\.path\)/.test(code);
+      !FORBIDDEN_CRATES.test(code) && (code.match(/= entry\(/g) ?? []).length === 1 &&
+      // The declaration and two calls.
+      (code.match(/\bload\(/g) ?? []).length === 3 &&
+      /if self\.module\.is_none\(\) \{\s*let interface = load\(&self\.path\)/.test(code) &&
+      /if let Some\(decode\) = self\.decode\.get\(\) \{\s*return Ok\(\*decode\);\s*\}[^{}]*\{ checked\(load\(path\)\?, \*build\) \}/.test(code);
   }],
   ['library-unload', 'unloads a library, so another build could take its place', code => !/\b(?:dlclose|FreeLibrary\w*)\b/.test(code)],
   ['library-path', 'takes a library that is neither in the folder of the program nor the file its caller has checked', code =>
     (code.match(/\bLibrary::new\(/g) ?? []).length === 1 &&
-      /let file = file\.as_ref\(\);\s*let path = if file\.is_absolute\(\) \{\s*file\.to_owned\(\)\s*\} else \{\s*std::env::current_exe\(\)[^;{}]*\.with_file_name\(file\)\s*\};\s*Self::linked\(bytes, move \|\| Box::new\(Library::new\(path, build, window\)\)\)/.test(code)],
+      /let file = file\.as_ref\(\);\s*let path = if file\.is_absolute\(\) \{\s*file\.to_owned\(\)\s*\} else \{\s*std::env::current_exe\(\)[^;{}]*\.with_file_name\(file\)\s*\};\s*let library = Some\(\(path\.clone\(\), build\)\);\s*let open = move \|\| Box::new\(Library::new\(path, build, window\)\)/.test(code) &&
+      /let \(path, build\) = &self\.library;/.test(code)],
+  // The file can change between the two loads, so each compares the build.
+  ['library-build', 'takes a library of another build', code =>
+    /&& \(\*interface\)\.build == build;\s*same\.then\(/.test(code) &&
+      /unsafe fn open\([^)]*\)[^{]*\{\s*unsafe \{\s*let interface = checked\(interface, build\)\?;/.test(code)],
 ];
 
 /** Opens the system's WebKitGTK for an `iframe`, while the file holds `SYSTEM_LIBRARY_RULES`. */
@@ -78,7 +86,7 @@ const APP_CODE_LIBRARY_RULES = [
 ];
 
 /** Opens the system's libsoup for the requests of an app's compiled code, while the file holds `HTTP_LIBRARY_RULES`. */
-export const HTTP_LIBRARY = 'host/linux/src/library_http/soup.rs';
+export const HTTP_LIBRARY = 'host/linux/src/library_http/soup_ffi.rs';
 const HTTP_LIBRARY_RULES = [
   ['second-library-load', 'loads a library in more than one place', code =>
     (code.match(LOADERS) ?? []).length === 2 && /\bfn dlopen\(/.test(code) &&

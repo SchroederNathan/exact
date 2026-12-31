@@ -168,6 +168,7 @@ fn global_pointer_requires_activation_and_drains_before_overflow() {
     let package = Package {
         schema,
         open: Box::new(move || Box::new(Recorder(send))),
+        library: None,
     };
     let mut services =
         Services::start(&plan, vec![package], grants, None, Target::Windows).unwrap();

@@ -479,3 +479,19 @@ component App:
     };
     assert_eq!(scans(2), scans(8));
 }
+
+#[test]
+fn a_branch_reports_the_first_url_read_in_instruction_order() {
+    let raw = contract::compile(
+        r#"routes nav:
+  home "/"
+component App:
+  state flag = false
+  view:
+    text ((flag ? "home" : top(nav).url) + fragment(top(nav)))
+"#,
+    )
+    .unwrap();
+    let input = crate::url_inputs::first_read(&Plan::new(&raw), false);
+    assert_eq!(input.map(|(name, _)| name), Some("url"));
+}

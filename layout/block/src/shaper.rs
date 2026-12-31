@@ -191,6 +191,18 @@ impl FailedRun {
 /// The bytes of a paragraph one poll compares with the text the shaper holds runs of.
 const TEXT_A_POLL: usize = 1 << 16;
 
+/// The metric revision of the requests of a paragraph before its styles.
+fn revision(env: EnvRevision, epoch: Epoch) -> u64 {
+    env.0.rotate_left(29) ^ epoch.0
+}
+fn with_style(revision: u64, style: &TextStyle) -> u64 {
+    revision.rotate_left(7) ^ u64::from(style.font.size.to_bits()) ^ u64::from(style.font.weight)
+}
+/// The metric revision of the requests of a paragraph of one style.
+pub(crate) fn metric_revision(env: EnvRevision, epoch: Epoch, style: &TextStyle) -> u64 {
+    with_style(revision(env, epoch), style)
+}
+
 #[derive(Default)]
 pub(crate) struct BatchShaper {
     /// The text the shaper's runs are of, and the bytes of a text shown after it that
@@ -238,16 +250,21 @@ impl BatchShaper {
         epoch: Epoch,
     ) -> usize {
         if at == 0 {
-            self.revision = env.0.rotate_left(29) ^ epoch.0;
+            self.revision = revision(env, epoch);
         }
         let end = (at + 32).min(styles.len());
         for s in &styles[at..end] {
             self.em_set(s.font.font, s.font.size);
-            self.revision = self.revision.rotate_left(7)
-                ^ u64::from(s.font.size.to_bits())
-                ^ u64::from(s.font.weight);
+            self.revision = with_style(self.revision, s);
         }
         end
+    }
+    /// Takes a run of a text in this style that was asked for before the paragraph was. A face
+    /// that stands in for the style's has its size, as after `configure`.
+    pub fn know(&mut self, style: &TextStyle, input: ShapeInput, result: ShapeResult) {
+        self.em_set(style.font.font, style.font.size);
+        self.ready.insert(input.clone(), None);
+        self.answer(input, result);
     }
     fn deterministic(&self, font: FontId) -> DeterministicShaper {
         DeterministicShaper {

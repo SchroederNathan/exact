@@ -191,16 +191,51 @@ fn missing(semantic: &oxc_semantic::Semantic, required: impl Fn(&str) -> bool) -
     missing
 }
 
+/// Only the converter is constant. Each call still evaluates the argument
+/// once and builds a fresh object with its fields in declaration order.
+fn record_converter(
+    arg: &oxc_ast::ast::ArrayExpressionElement,
+    source: &str,
+) -> Option<oxc_span::Span> {
+    let oxc_ast::ast::ArrayExpressionElement::CallExpression(call) = arg else {
+        return None;
+    };
+    let callee = &call.callee;
+    use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKey};
+    let Expression::ArrowFunctionExpression(arrow) = callee.get_inner_expression() else {
+        return None;
+    };
+    let Expression::ObjectExpression(record) = arrow.get_expression()?.get_inner_expression()
+    else {
+        return None;
+    };
+    let span = callee.span();
+    let closed = span.source_text(source).starts_with("(v=>({")
+        && record.properties.iter().all(|property| {
+            let ObjectPropertyKind::ObjectProperty(field) = property else {
+                return false;
+            };
+            let Expression::ComputedMemberExpression(read) = &field.value else {
+                return false;
+            };
+            matches!(field.key, PropertyKey::StringLiteral(_))
+                && read.object.is_specific_id("v")
+                && matches!(read.expression, Expression::NumericLiteral(_))
+        });
+    closed.then_some(span)
+}
+
 /// Share large routed actions across state slots. Move only literal addresses
 /// and diagnostic labels to the caller. The values and writes stay in order.
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
     large: bool,
+    converters: Option<&mut crate::shapes::ViewFunctions>,
 ) -> Result<(String, String, String), String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
-        let mut params = missing(semantic, |name| required.contains(&name));
+        let params = missing(semantic, |name| required.contains(&name));
         let unchanged = || {
             let params = params.join(",");
             (params.clone(), params, body.to_owned())
@@ -215,6 +250,7 @@ pub(crate) fn action_call(
             let position = match name.as_str() {
                 "routeLocal" | "routeWrite" => 0,
                 "finite" => 1,
+                "send" if converters.is_some() => 2,
                 _ => continue,
             };
             for &id in refs {
@@ -226,49 +262,102 @@ pub(crate) fn action_call(
                     continue;
                 }
                 let span = match (position, call.arguments.get(position)) {
+                    (2, Some(Argument::ArrayExpression(args))) => {
+                        for span in args
+                            .elements
+                            .iter()
+                            .filter_map(|arg| record_converter(arg, body))
+                        {
+                            sites.push((span.start as usize, span.end as usize, true));
+                        }
+                        continue;
+                    }
                     (0, Some(Argument::NumericLiteral(n))) => n.span,
                     // Shared state has one label. Lifted locals have names such as count#2.
                     (1, Some(Argument::StringLiteral(s))) if s.value.contains('#') => s.span,
                     _ => continue,
                 };
-                sites.push((span.start as usize, span.end as usize));
+                sites.push((span.start as usize, span.end as usize, false));
             }
         }
 
-        // Values saved for deferred writes are also named $0, $1 and so on. A parameter
-        // takes a name that no scope of the action declares and that the action does not
-        // read from outside, so nothing can replace or hide an address.
-        let taken = |name: &str| {
-            scope.symbol_names().any(|declared| declared == name)
-                || scope.root_unresolved_references().contains_key(name)
-        };
-        // Use first occurrence order so the same pattern shares one body. A name this
-        // short rarely costs a handler without a twin any bytes.
-        sites.sort_unstable();
-        let mut args = params.clone();
-        let mut slots = BTreeMap::new();
-        let mut out = String::with_capacity(body.len());
-        let mut from = 0;
-        for (start, end) in sites {
-            let value = &body[start..end];
-            if slots.len() >= 8 && !slots.contains_key(value) {
+        lifted_sites(semantic, body, params, sites, converters)
+    })
+}
+
+/// Pass derive functions, leaving their calls under the original guards.
+pub(crate) fn reader_call(source: &str, params: &str) -> Option<(String, String, String)> {
+    module(source, |semantic| {
+        let scope = semantic.scoping();
+        let nodes = semantic.nodes();
+        let mut sites = Vec::new();
+        for (name, refs) in scope.root_unresolved_references() {
+            if crate::derive::derive_id(name.as_str()).is_none() {
                 continue;
             }
-            let at = slots.len();
-            let name = slots.entry(value).or_insert_with(|| {
-                let mut name = format!("${at}");
-                while taken(&name) {
-                    name.insert(0, '$');
+            for &id in refs {
+                let node = scope.get_reference(id).node_id();
+                let AstKind::CallExpression(call) = nodes.parent_kind(node) else {
+                    continue;
+                };
+                let span = nodes.kind(node).span();
+                if call.callee.span() == span {
+                    sites.push((span.start as usize, span.end as usize, false));
                 }
-                params.push(name.clone());
-                args.push(value.to_owned());
-                name
-            });
-            out.push_str(&body[from..start]);
-            out.push_str(name);
-            from = end;
+            }
         }
-        out.push_str(&body[from..]);
-        (params.join(","), args.join(","), out)
+        let params = vec![params.to_owned()];
+        (!sites.is_empty()).then(|| lifted_sites(semantic, source, params, sites, None))
     })
+    .ok()?
+}
+
+/// Lift each site into an argument. A site marked as a converter becomes a shared literal.
+fn lifted_sites(
+    semantic: &oxc_semantic::Semantic,
+    body: &str,
+    mut params: Vec<String>,
+    mut sites: Vec<(usize, usize, bool)>,
+    mut converters: Option<&mut crate::shapes::ViewFunctions>,
+) -> (String, String, String) {
+    let scope = semantic.scoping();
+    // Deferred writes also use $0, $1 and so on. Avoid both free names and
+    // names in nested scopes so no local can shadow the new parameter.
+    let taken = |name: &str| {
+        scope.symbol_names().any(|declared| declared == name)
+            || scope.root_unresolved_references().contains_key(name)
+    };
+    // Use first occurrence order so the same pattern shares one body.
+    sites.sort_unstable();
+    let mut args = params.clone();
+    let mut slots = BTreeMap::new();
+    let mut out = String::with_capacity(body.len());
+    let mut from = 0;
+    for (start, end, converter) in sites {
+        let value = &body[start..end];
+        if let (true, Some(functions)) = (converter, converters.as_deref_mut()) {
+            out.push_str(&body[from..start]);
+            out.push_str(&functions.literal(value));
+            from = end;
+            continue;
+        }
+        if slots.len() >= 8 && !slots.contains_key(value) {
+            continue;
+        }
+        let at = slots.len();
+        let name = slots.entry(value).or_insert_with(|| {
+            let mut name = format!("${at}");
+            while taken(&name) {
+                name.insert(0, '$');
+            }
+            params.push(name.clone());
+            args.push(value.to_owned());
+            name
+        });
+        out.push_str(&body[from..start]);
+        out.push_str(name);
+        from = end;
+    }
+    out.push_str(&body[from..]);
+    (params.join(","), args.join(","), out)
 }

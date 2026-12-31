@@ -8,7 +8,7 @@ final class CameraPreview<Camera: AnyObject> {
   private(set) var state = State.closed
   private(set) var camera: Camera?
   private var front: Bool?
-  var background = false
+  var hidden = false
 
   func select(_ lens: Bool) -> Bool {
     guard front != lens else { return false }
@@ -17,7 +17,7 @@ final class CameraPreview<Camera: AnyObject> {
   }
 
   func open(_ make: (Bool) -> Camera) -> Camera? {
-    guard let front, !background, state == .closed else { return nil }
+    guard let front, !hidden, state == .closed else { return nil }
     state = .starting
     let next = make(front)
     camera = next

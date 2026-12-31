@@ -1,8 +1,8 @@
 //! No game links the bake (LLP 1183.006 B4): the only crate of the workspace that
 //! depends on it through a normal edge is the tool that runs it, the scene
 //! checker, which no game links (its own `tests/linked.rs`). The glTF reader is
-//! linked by the bake, and by a game only when it converts models while it runs
-//! (LLP 1183.007 L6).
+//! linked by the bake, by the module that a page fetches with a person's first
+//! GLB, and by a game only when it converts models while it runs (LLP 1183.007 L6).
 
 use std::process::Command;
 
@@ -51,10 +51,14 @@ fn no_crate_but_the_tool_depends_on_the_bake() {
 }
 
 #[test]
-fn no_crate_but_the_bake_depends_on_the_converter() {
+fn no_crate_but_the_bake_and_the_pages_module_depends_on_the_converter() {
     let tree = inverted("exact-game-glb");
     assert!(tree.contains("1exact-game-asset-bake "), "{tree}");
-    let tool = ["exact-game-asset-bake", "exact-game-scene-text"];
+    let tool = [
+        "exact-game-asset-bake",
+        "exact-game-scene-text",
+        "exact-game-glb-web",
+    ];
     assert_eq!(dependents(&tree, &tool), [""; 0]);
 }
 

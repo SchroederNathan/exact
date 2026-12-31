@@ -2,10 +2,12 @@
 # An app without one takes none of these steps, and its APK holds nothing of them (P9).
 
 has_delivery=0
-if [ -f "$app_dir/delivery.json" ]; then
+# A variant of the app has an update stream of its own.
+delivery_json="$app_dir/delivery${EXACT_VARIANT:+.$EXACT_VARIANT}.json"
+if [ -f "$delivery_json" ]; then
     # An app has one file, which can be for its iOS build. `stage-delivery` refuses an unreadable one.
     delivery_target=$(python3 -I -c 'import json, sys; print("" + json.load(open(sys.argv[1]))["target"])' \
-        "$app_dir/delivery.json" 2>/dev/null) || delivery_target=android-arm64
+        "$delivery_json" 2>/dev/null) || delivery_target=android-arm64
     if [ "$delivery_target" != android-arm64 ]; then
         no_delivery="it is for $delivery_target, not android-arm64"
     elif [ "$installed" = 1 ]; then
@@ -48,16 +50,18 @@ delivery_assets() {
             # that change and the keyboard's focus for all plans.
             case $name in
                 has-focus-stops | has-live-options | has-pan | has-route-sheets) ;;
+                has-app-sources) printf 'app-sources=%s\n' "$app_ibc" ;;
                 *) printf '%s=%s\n' "${name#has-}" "$answer" ;;
             esac
         done 3< "$stage/plan-queries"
         # The build can add these to what the plan asked for.
-        printf 'fonts=%s\ntier2-text=%s\n' "$has_fonts" "$has_tier2"
+        printf 'fonts=%s\ntier2-text=%s\napp-code=%s\n' "$has_fonts" "$has_tier2" "$has_app_code"
         [ -z "${EXACT_EVENT_STREAMS-}" ] || printf 'event-streams=%s\n' "$(printf '%s' "$EXACT_EVENT_STREAMS" | tr '\n' ';')"
         # The least API and the module count follow from the module sources. The general engine
         # encodes the outlines of all plans.
         grep -v -e '^min_sdk=' -e '^staged_native_views=' -e '^text_root=' -e '^bound_outlines=' \
-            -e '^viewport_scheme=' -e '^shared_streams=' -e '^lossless_changes=' "$stage/providers.meta"
+            -e '^viewport_scheme=' -e '^shared_streams=' -e '^lossless_changes=' \
+            -e '^has_data_actor=' "$stage/providers.meta"
     } > "$stage/delivery.facts"
     host_tool exact-android-tool stage-delivery "$app_dir" "$stage" \
         "$stage/delivery.facts" "$nv_stage/src"

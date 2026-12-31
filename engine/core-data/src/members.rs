@@ -107,6 +107,9 @@ struct Member {
     /// The number of values so far while the call's iterator is open.
     #[cfg(any(exact_data_actor, not(exact_core_product)))]
     stream: Option<u64>,
+    /// `change` tasks run for each value of the open iterator.
+    #[cfg(any(exact_data_actor, not(exact_core_product)))]
+    lossless: bool,
 }
 
 impl Member {
@@ -312,10 +315,22 @@ impl Live {
     pub(super) fn streams(&self) -> bool {
         (self.by_id.iter().flatten()).any(|member| member.stream().is_some())
     }
-    pub(super) fn open_stream(&mut self, id: usize, cap: Capability) -> bool {
+    pub(super) fn is_lossless(&self, _id: usize, _cap: Capability) -> bool {
+        #[cfg(any(exact_data_actor, not(exact_core_product)))]
+        return (self.holder(_id, _cap))
+            .is_some_and(|member| member.stream.is_some() && member.lossless);
+        #[cfg(not(any(exact_data_actor, not(exact_core_product))))]
+        false
+    }
+    pub(super) fn open_stream(&mut self, id: usize, cap: Capability, _lossless: bool) -> bool {
         let opens = (self.holder(id, cap)).is_some_and(|member| member.stream().is_none());
         if opens {
-            self.member_mut(id).set_stream(Some(0));
+            let member = self.member_mut(id);
+            member.set_stream(Some(0));
+            #[cfg(any(exact_data_actor, not(exact_core_product)))]
+            {
+                member.lossless = _lossless;
+            }
         }
         opens
     }
@@ -356,7 +371,12 @@ impl Live {
                 );
             }
             let stream = member.stream();
-            out.push(u8::from(member.asked.active.is_some()) + u8::from(stream.is_some()));
+            let lossless = (member.asked.active).is_some_and(|cap| self.is_lossless(id, cap));
+            out.push(
+                u8::from(member.asked.active.is_some())
+                    + u8::from(stream.is_some())
+                    + u8::from(lossless),
+            );
             if let Some(cap) = member.asked.active {
                 push_ticket(ticket_map, cap.ticket(), out);
             }
@@ -506,11 +526,9 @@ impl Family {
         prior: Option<&Land>,
         seal: Option<&str>,
     ) -> Result<Option<Question>, Trap> {
-        let list = match demand {
-            Demand::Close => Value::list(Vec::new()),
-            _ => run(&self.list, plan, scope).map_err(|t| t.asking(QuestionSite::List))?,
-        };
-        let Value::List(items) = list else {
+        let Value::List(items) =
+            run(&self.list, plan, scope).map_err(|t| t.asking(QuestionSite::List))?
+        else {
             return Err(Trap::Malformed { pc: 0 });
         };
         let key_pc = self.key.last().map_or(0, |step| step.pc);
@@ -596,6 +614,8 @@ impl Family {
                             failure: None,
                             #[cfg(any(exact_data_actor, not(exact_core_product)))]
                             stream: None,
+                            #[cfg(any(exact_data_actor, not(exact_core_product)))]
+                            lossless: false,
                         }));
                         if id == draft.by_id.len() {
                             draft.by_id.push(member);
@@ -631,7 +651,9 @@ impl Family {
                 plan,
                 run,
                 &mut Parameters(scope, core::slice::from_ref(item)),
-                demand == Demand::Refresh || (asked_ref.owes_read() && asked_ref.active.is_none()),
+                restart
+                    || demand == Demand::Refresh
+                    || (asked_ref.owes_read() && asked_ref.active.is_none()),
                 None,
                 seal,
             )?;

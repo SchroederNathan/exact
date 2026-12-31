@@ -285,7 +285,7 @@ fn hover_reports_the_crossing_pointer() {
     assert_eq!(app.text("log"), "mouse");
     for bad in [
         "",
-        "20,20,40,130,0,0,97",
+        "20,20,40,130,0,0,49",
         "20,20,40,130,0,0,16",
         "20,20,40,130,0,0,1,2",
     ] {
@@ -342,4 +342,177 @@ fn hover_leave_reaches_only_a_mounted_handler() {
         }
         assert_eq!(app.text("log"), expected);
     }
+}
+
+#[cfg(all(
+    exact_android_canvas,
+    exact_android_pointer_facts,
+    exact_context_events,
+    exact_pointer_events
+))]
+#[test]
+fn contact_facts_reach_the_card_and_hover_names_the_card_itself() {
+    let plan = contract::compile(r#"component App:
+  state log = ""
+  action drag(e: PointerEvent):
+    log = `${e.target} ${e.width} ${e.height} ${e.movementX} ${e.movementY} ${e.getModifierState("CapsLock")} ${e.getModifierState("NumLock")} ${e.getModifierState("ScrollLock")}`
+  action over(inside: bool, e: PointerEvent):
+    log = `${e.target} ${e.width} ${e.movementX} ${e.getModifierState("NumLock")} ${e.getModifierState("ScrollLock")}`
+  view:
+    column:
+      box id="card" testId="pad" width=160 height=80 hover=over pointerdown=drag pointermove=drag pointerup=drag pointercancel=drag contextmenu=drag:
+        box id="handle" width=60 height=40
+      text log testId="log"
+"#).unwrap();
+    let mut app = App::boot(&plan);
+    let pad = app.node("pad");
+    for bad in ["0,9,0,0", "6,NaN,0,0", "6,9,1,0", "6,9,0", "6,9,0,0,0"] {
+        assert!(!app.send(pad, DOWN, &format!("10,10,10,10,0.5,1,16|{bad}")));
+    }
+    for suffix in ["!", "@10,10", "|6,9,0,0!", "|6,9,0,0@10,10"] {
+        assert!(!app.send(pad, DOWN, &format!("10,10,10,10,0.5,1,16{suffix}")));
+        assert!(!app.send(
+            pad,
+            NativeEvent::Contextmenu,
+            &format!("10,10,10,10,0,0,16{suffix}")
+        ));
+    }
+    for (kind, sample, expected) in [
+        (
+            NativeEvent::HoverEnter,
+            "10,10,10,10,0,0,384",
+            "card 1 0 true true",
+        ),
+        (
+            DOWN,
+            "10,10,10,10,0.5,1,80|6,9,0,0",
+            "handle 6 9 0 0 true false false",
+        ),
+        (
+            MOVE,
+            "13,8,13,8,0.5,1,400|5,7,3,-2@10,10",
+            "handle 5 7 3 -2 false true true",
+        ),
+        (
+            MOVE,
+            "90,8,90,8,0.5,1,16|1,1,77,0@10,10",
+            "handle 1 1 77 0 false false false",
+        ),
+        (
+            CANCEL,
+            "90,8,90,8,0,0,16!@10,10",
+            "card 1 1 0 0 false false false",
+        ),
+        (
+            DOWN,
+            "10,10,10,10,0.5,1,0",
+            "handle 1 1 0 0 false false false",
+        ),
+        (
+            MOVE,
+            "14,10,14,10,0.5,1,0|1,1,4,0",
+            "handle 1 1 4 0 false false false",
+        ),
+        (
+            MOVE,
+            "15,10,15,10,0.5,1,0|1,1,1,0",
+            "handle 1 1 1 0 false false false",
+        ),
+        (UP, "15,10,15,10,0,0,0!", "card 1 1 0 0 false false false"),
+        (
+            NativeEvent::Contextmenu,
+            "10,10,10,10,0,0,464|6,9,0,0",
+            "handle 6 9 0 0 true true true",
+        ),
+    ] {
+        assert!(app.send(pad, kind, sample), "{kind:?}");
+        assert_eq!(app.text("log"), expected);
+    }
+}
+
+#[cfg(all(exact_android_canvas, exact_context_events))]
+#[test]
+fn pen_secondary_button_opens_a_menu_without_optional_fields() {
+    let plan = contract::compile(
+        r#"component App:
+  state log = ""
+  action menu(e: PointerEvent):
+    log = `${e.pointerType} ${e.button}`
+  view:
+    column:
+      box testId="pad" width=160 height=80 contextmenu=menu
+      text log testId="log"
+"#,
+    )
+    .unwrap();
+    let mut app = App::boot(&plan);
+    let pad = app.node("pad");
+    assert!(app.send(pad, NativeEvent::Contextmenu, "10,10,10,10,0,2,32"));
+    assert_eq!(app.text("log"), "pen 2");
+}
+
+#[cfg(all(exact_android_canvas, exact_pointer_events, exact_event_facts))]
+#[test]
+fn pointer_suffix_requires_pointer_facts() {
+    let plan = contract::compile(
+        r#"component App:
+  state log = ""
+  action drag(e: PointerEvent):
+    log = e.pointerType
+  action key(key: string, e: KeyboardEvent):
+    log = e.target
+  view:
+    column keydown=key:
+      box testId="pad" width=160 height=80 pointerdown=drag
+      text log testId="log"
+"#,
+    )
+    .unwrap();
+    let mut app = App::boot(&plan);
+    let pad = app.node("pad");
+    assert_eq!(
+        app.send(pad, DOWN, "1,1,1,1,0.5,1,16|6,9,0,0"),
+        cfg!(exact_android_pointer_facts)
+    );
+}
+
+#[cfg(all(
+    exact_android_canvas,
+    exact_pointer_events,
+    exact_android_pointer_facts
+))]
+#[test]
+fn before_capture_the_mouse_hits_visible_boxes() {
+    let plan = contract::compile(r#"component App:
+  state log = ""
+  action drag(e: PointerEvent):
+    log = e.target
+  view:
+    column:
+      row:
+        box id="card" testId="pad" width=160 height=80 pointerdown=drag pointermove=drag pointerup=drag:
+          box width=60 height=40 border-radius=20 overflow="hidden":
+            box id="child" width=60 height=40
+        box id="next" width=60 height=80
+      text log testId="log"
+"#).unwrap();
+    let mut app = App::boot(&plan);
+    let pad = app.node("pad");
+    let mut hits = Vec::new();
+    for (kind, x) in [
+        (DOWN, 1),
+        (UP, 1),
+        (DOWN, 20),
+        (UP, 20),
+        (DOWN, 159),
+        (MOVE, 161),
+    ] {
+        assert!(app.send(
+            pad,
+            kind,
+            &format!("{x},1,{x},1,0,{},0", u8::from(kind != UP))
+        ));
+        hits.push(app.text("log"));
+    }
+    assert_eq!(hits, ["card", "card", "child", "child", "card", "next"]);
 }

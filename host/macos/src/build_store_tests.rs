@@ -87,6 +87,41 @@ export function fetchNote(): string { return fetch("https://example.org/note"); 
         "{http}"
     );
     assert_eq!(http.matches("<key>").count(), 3);
+    fs::remove_file(app.join("app.ts")).unwrap();
+    fs::write(
+        app.join("app.rs"),
+        r#"use exact_app::Error;
+#[derive(Default)]
+struct Notes;
+exact_app::export!(Notes: fetch_note);
+impl Notes {
+    async fn fetch_note(&self) -> Result<String, Error> { Ok("ok".into()) }
+}
+"#,
+    )
+    .unwrap();
+    let compiled_plain = plan(
+        vec![],
+        "  resource note = fetch_note() as shape string\n",
+        "text note",
+    );
+    assert!(
+        compiled_plain.contains("<key>com.apple.security.app-sandbox</key><true/>"),
+        "{compiled_plain}"
+    );
+    assert_eq!(compiled_plain.matches("<key>").count(), 1);
+    let compiled_http = plan(
+        vec!["net.fetch https://example.org"],
+        "  resource note = fetch_note() as shape string\n",
+        "text note",
+    );
+    assert!(
+        compiled_http.contains("<key>com.apple.security.app-sandbox</key><true/>")
+            && compiled_http.contains("<key>com.apple.security.network.client</key><true/>")
+            && !compiled_http.contains("network.server"),
+        "{compiled_http}"
+    );
+    assert_eq!(compiled_http.matches("<key>").count(), 2);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! `resize` in a collection, including a presenter without commands.
+//! `resize` and `truncationchange` in a collection, including a presenter without commands.
 use super::*;
 
 #[test]
@@ -44,4 +44,21 @@ fn seeded_collection_hears_the_size_that_a_reply_changes() {
             });
         },
     );
+}
+
+#[test]
+fn seeded_collection_hears_once_that_a_text_is_cut() {
+    let saved = saved_by_controls(
+        r#"  action check(truncated: bool):
+    write notes.add(Note(title=`cut ${truncated}`, updatedAt=1))"#,
+        r#"column inert=true:
+          text "One two three four five" width=40 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" truncationchange=check"#,
+        |list, input| {
+            for next in 1..=2 {
+                let shown = Action::Presented(list.receipt.id + next);
+                input.send(shown).unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["cut true"]);
 }

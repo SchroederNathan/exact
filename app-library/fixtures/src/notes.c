@@ -932,6 +932,15 @@ static bool hear(app_t *app, in_t *in, const exact_batch *events) {
         return replied(app, in, events->views, events->view_count, false);
     case EXACT_KEPT:
         return kept(app, in);
+    case EXACT_CLOCK: {
+        (void)take_number(in);
+        (void)take_number(in);
+        (void)take_number(in);
+        (void)take_number(in);
+        uint32_t words = take_count(in, EXACT_LIST);
+        for (uint32_t i = 0; i < words; i++) (void)take_number(in);
+        return !in->wrong;
+    }
     default:
         return false;
     }

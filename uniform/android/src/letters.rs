@@ -85,6 +85,23 @@ impl Font {
     }
 }
 
+/// Reads the edges of a letter: for each contour the number of its points, and then those, with straight lines
+/// between them.
+pub fn form(mut edges: &[f32]) -> Vec<Seg> {
+    let mut form = vec![];
+    while let Some((count, rest)) = edges.split_first() {
+        let (points, rest) = rest.split_at((*count as usize * 2).min(rest.len()));
+        let [first, others @ ..] = points.as_chunks::<2>().0 else {
+            return form;
+        };
+        form.push(Seg::Move(first[0], first[1]));
+        form.extend(others.iter().map(|[x, y]| Seg::Line(*x, *y)));
+        form.push(Seg::Close);
+        edges = rest;
+    }
+    form
+}
+
 fn coloured(picture: &BitmapGlyph<'_>, size: f32) -> Option<Drawn> {
     let BitmapData::Png(png) = picture.data else {
         return None;
@@ -193,6 +210,29 @@ mod tests {
         let named = edges(&format!("{INTER}#0?{axes}"), 'I', 100.);
         assert_eq!(ink(&font, 'I', 100.), named);
         assert!(Font::of(Arc::new(vec![0; 9]), 0, "").is_err());
+    }
+
+    #[test]
+    fn the_edges_of_a_letter_are_closed_contours() {
+        let edges = [3., 0., 0., 4., 0., 4., -8., 2., 1., -2., 3., -2.];
+        let sides = |form: &[Seg]| {
+            form.iter()
+                .map(|seg| format!("{seg:?}"))
+                .collect::<Vec<_>>()
+        };
+        let shown = [
+            "Move(0.0, 0.0)",
+            "Line(4.0, 0.0)",
+            "Line(4.0, -8.0)",
+            "Close",
+        ];
+        assert_eq!(sides(&form(&edges))[..4], shown);
+        assert_eq!(
+            sides(&form(&edges))[4..],
+            ["Move(1.0, -2.0)", "Line(3.0, -2.0)", "Close"]
+        );
+        assert_eq!(form(&edges[..6]).len(), 3);
+        assert!(form(&[]).is_empty());
     }
 
     #[test]

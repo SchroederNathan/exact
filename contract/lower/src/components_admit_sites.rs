@@ -396,3 +396,14 @@ pub(crate) fn attr_is_literal(
         .and_then(|rows| rows.iter().rev().find(|a| a.name == name))
         .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == expected))
 }
+
+/// Whether a `list` lowers by the element at the root of its rows, which a call hides: a
+/// virtualized list reads its size and margins, and `reorderdrop` the size of a tile.
+pub(crate) fn reads_rows(tag: &str, attrs: &[Attr]) -> bool {
+    tag == "list"
+        && attrs.iter().any(|a| match a.name.as_str() {
+            "virtualized" => !matches!(a.value, Expr::Bool(false, _)),
+            "reorderdrop" => true,
+            _ => false,
+        })
+}

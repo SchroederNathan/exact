@@ -729,7 +729,8 @@ fn styles_cases_for_the_browser() {
         .filter_map(|id| match disposition(*id) {
             Disposition::Behaviour(why) => Some(json!({"style": id.name(), "behaviour": why})),
             Disposition::NotYet(why) => Some(json!({"style": id.name(), "not_yet": why})),
-            Disposition::RemovalOrLayout => Some(json!({"style": id.name(), "behaviour": "checked outside the CSS printer"})),
+            Disposition::Attribute => Some(json!({"style": id.name(), "behaviour": "an attribute that a script of the page reads"})),
+            Disposition::RemovalOrLayout | Disposition::AnimationStart => Some(json!({"style": id.name(), "behaviour": "checked outside the CSS printer"})),
             Disposition::MergedInto(owner) => Some(json!({"style": id.name(), "behaviour": format!("printed with {}", super::styles::css_name(owner))})),
             Disposition::Print(..) => None,
         })
@@ -1434,7 +1435,7 @@ fn a_press_changes_opacity_and_scale() {
         let (before, _) = page.split_once(&format!("{{{css}}}")).unwrap();
         let selector = before.rsplit(['}', '>']).next().unwrap();
         assert!(
-            selector.starts_with(":active[data-exact-control="),
+            selector.starts_with(":active[data-exact-control-"),
             "{selector}"
         );
         assert!(

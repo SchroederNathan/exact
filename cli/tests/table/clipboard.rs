@@ -30,20 +30,8 @@ fn clipboard_reads_answer_on_supported_hosts() {
             "exact check windows",
             &[files[0], ("app.contract", entry.as_bytes())],
         );
-        let [refusal] = &out.findings[..] else {
-            panic!("{:?}", out.findings)
-        };
-        let text = format!("{refusal:?}");
-        for part in [
-            "contract-module-target-unsupported",
-            "`readText` from `@exact/clipboard`",
-            "iOS, macOS, Android, Linux and the web",
-            "paste into",
-        ] {
-            assert!(text.contains(part), "{text}");
-        }
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
     }
-    // A saved plan is refused with the sentence of its source, whatever host it was built for.
     let app = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../modules/packages/clipboard/tests/paste/app.contract");
     for built in ["android", "web"] {
@@ -52,24 +40,13 @@ fn clipboard_reads_answer_on_supported_hosts() {
         else {
             panic!()
         };
-        let errors = contract::check_plan_target(&plan, "windows", None, &app).unwrap_err();
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        let refusal = "`readText` from `@exact/clipboard` is not available on `windows`";
-        assert!(error.message.contains(refusal), "{}", error.message);
-        for host in ["ios", "macos", "android", "linux"] {
+        for host in ["ios", "macos", "android", "linux", "windows"] {
             assert!(contract::check_plan_target(&plan, host, None, &app).is_ok());
         }
     }
     let ungranted = manifest.replace(r#""clipboard.read", "#, "");
-    // A host that refuses the call must not ask for its grant.
     let ungranted = [("app.json", ungranted.as_bytes()), files[1]];
-    let (out, _) = run("exact check windows", &ungranted);
-    let findings = format!("{:?}", out.findings);
-    assert_eq!(out.findings.len(), 1, "{findings}");
-    assert!(!findings.contains("manifest-grant-missing"), "{findings}");
-    for host in ["ios", "macos", "android", "linux", "web"] {
+    for host in ["ios", "macos", "android", "linux", "web", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), &ungranted);
         let refusal = format!("{:?}", out.findings);
         assert!(refusal.contains("clipboard.read"), "{host}: {refusal}");
@@ -90,11 +67,17 @@ fn rich_clipboard_calls_answer_on_supported_hosts() {
         "exact check ios",
         "exact check macos",
         "exact check linux",
+        "exact check android",
         "exact test",
     ] {
         let (out, _) = run(op, &files);
         assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
     }
+    let plain = entry
+        .replace(", sensitive=true", "")
+        .replace(", sensitive=false", "")
+        .replace(", localOnly=true", "");
+    refuses("exact check windows", manifest.as_bytes(), &plain, &[]);
     let writes = r#"use writeHtml, writeUrl from "@exact/clipboard"
 component App:
   mutation copied as shape string
@@ -106,7 +89,7 @@ component App:
 "#;
     let ungranted =
         r#"{"app":{"id":"dev.exact.copy","name":"Copy"},"packages":["@exact/clipboard"]}"#;
-    for host in ["ios", "macos", "linux", "web"] {
+    for host in ["ios", "macos", "android", "linux", "web", "windows"] {
         let check = |manifest: &str| {
             let files = [
                 ("app.json", manifest.as_bytes()),
@@ -126,41 +109,31 @@ component App:
     else {
         panic!()
     };
-    for (host, refused, instead) in [
-        ("android", 2, "`readText`"),
-        ("windows", 3, "`copyText`"),
-        ("web", 1, "asking to read it"),
+    let (out, _) = run("exact check web", &files[..2]);
+    let errors = contract::check_plan_target(&plan, "web", None, &app).unwrap_err();
+    for text in [
+        out.findings
+            .iter()
+            .map(|f| f.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
     ] {
-        let check = format!("exact check {host}");
-        let (out, _) = run(&check, &files[..2]);
-        let findings: Vec<_> = out.findings.iter().map(|f| f.message.clone()).collect();
-        let errors = contract::check_plan_target(&plan, host, None, &app).unwrap_err();
-        let saved: Vec<_> = errors.iter().map(|e| e.message.clone()).collect();
-        for reports in [findings, saved] {
-            let text = reports.join("\n");
-            let calls = ["clipboardKinds", "writeHtml", "writeUrl"];
-            let named = calls.iter().filter(|call| {
-                let refusal =
-                    format!("`{call}` from `@exact/clipboard` is not available on `{host}`");
-                text.matches(&refusal).count() == 1
-            });
-            let total = text
-                .matches("from `@exact/clipboard` is not available")
-                .count();
-            assert_eq!((named.count(), total), (refused, refused), "{host}: {text}");
-            assert!(text.contains(instead), "{host}: {text}");
-        }
-        // A host that refuses the calls must not ask for their grant.
-        if refused == 3 {
-            let files = [
-                ("app.json", ungranted.as_bytes()),
-                ("app.contract", writes.as_bytes()),
-            ];
-            let (out, _) = run(&check, &files);
-            let text = format!("{:?}", out.findings);
-            assert_eq!(out.findings.len(), 2, "{host}: {text}");
-            assert!(!text.contains("manifest-grant-missing"), "{host}: {text}");
-        }
+        assert_eq!(
+            text.matches("from `@exact/clipboard` is not available")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            text.contains("`clipboardKinds` from `@exact/clipboard`"),
+            "{text}"
+        );
+        assert!(text.contains("asking to read it"), "{text}");
     }
 }
 
@@ -202,10 +175,10 @@ export async function linked(): Promise<boolean> {
             assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
         }
         for (host, instead) in [
-            ("android", "call `readText`"),
+            ("android", "`clipboardKinds`"),
             ("linux", "`clipboardKinds`"),
             ("web", "asking to read it"),
-            ("windows", "paste into"),
+            ("windows", "`clipboardKinds`"),
         ] {
             let (out, _) = run(&format!("exact check {host}"), files);
             let report = format!("{:?}", out.findings);
@@ -283,8 +256,11 @@ fn each_host_refuses_the_clipboard_writes_that_it_lacks() {
     for host in ["android", "ios", "macos", "linux", "web"] {
         copies(&format!("exact check {host}"), COPY, &[]);
     }
-    let html = "`writeHtml` from `@exact/clipboard` is not available on";
-    copies("exact check windows", COPY, &[&[html, "with `copyText`"]]);
+    copies(
+        "exact check windows",
+        COPY,
+        &[&["Remove `sensitive` from `writeText`"]],
+    );
 
     let text = r#"use writeText as put from "@exact/clipboard"
 component App:
@@ -294,6 +270,28 @@ component App:
   view:
     button "Copy" press=copy
 "#;
+    copies("exact check windows", &text.replace("OPTION", ""), &[]);
+    for option in ["localOnly", "sensitive", "expiresIn"] {
+        let value = if option == "expiresIn" {
+            "60000"
+        } else {
+            "true"
+        };
+        let call = text.replace("OPTION", &format!(", {option}={value}"));
+        copies(
+            "exact check windows",
+            &call,
+            &[&[&format!("Remove `{option}` from `writeText`")]],
+        );
+    }
+    copies(
+        "exact check windows",
+        &text.replace(
+            "OPTION",
+            ", sensitive=true, localOnly=true, expiresIn=60000",
+        ),
+        &[&["`sensitive`", "`localOnly`", "`expiresIn`", "`writeText`"]],
+    );
     let secret = text.replace("OPTION", ", sensitive=hide");
     for host in ["android", "ios", "macos", "linux", "web"] {
         copies(&format!("exact check {host}"), &secret, &[]);

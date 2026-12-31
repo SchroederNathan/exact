@@ -236,3 +236,21 @@ component App:
     p.strings.push("#ff0000");
     assert_eq!(admitted(&p).get("value.style.placeholder_color"), Some(&1));
 }
+
+#[test]
+fn a_start_rounds_to_the_nearest_millisecond_and_refuses_what_an_f64_cannot_count() {
+    let last = 9_007_199_254_740_992.;
+    for (at, ms) in [
+        (999.6, Some(1000)),
+        (999.4, Some(999)),
+        (-0.4, Some(0)),
+        (-0.6, Some(u32::MAX)),
+        (last, Some(0)),
+        (last * 2., None),
+        (-1e300, None),
+        (f64::INFINITY, None),
+        (f64::NAN, None),
+    ] {
+        assert_eq!(session_ms(at), ms, "{at}");
+    }
+}

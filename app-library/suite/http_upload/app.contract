@@ -1,0 +1,11 @@
+component App:
+  mutation step as shape string
+  action run(op: string):
+    send step = uploadOp(op)
+  view:
+    column:
+      text match step { case some(v) => v, case none => "none" } testId="step"
+      button "StreamUpload" press=run("stream") testId="stream"
+      button "FileUpload" press=run("file") testId="file"
+      button "RangeUpload" press=run("range") testId="range"
+      button "DownloadFile" press=run("download") testId="download"

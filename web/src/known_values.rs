@@ -253,6 +253,24 @@ struct Local {
     value: Option<Value>,
 }
 
+/// The first side of a live choice can drop an outer local or hide its value
+/// inside a shared call. The second side needs just that suffix restored.
+#[derive(Default)]
+struct SavedLocals {
+    prefix: usize,
+    tail: Vec<Local>,
+}
+
+impl SavedLocals {
+    fn preserve_from(&mut self, locals: &[Local], at: usize) {
+        if at < self.prefix {
+            self.tail
+                .extend(locals[at..self.prefix].iter().rev().cloned());
+            self.prefix = at;
+        }
+    }
+}
+
 /// A local as the body binds it. One that nothing reads is left out.
 struct Bound {
     outer: Option<usize>,
@@ -281,6 +299,7 @@ struct Body {
     labels: usize,
     stack: Vec<Entry>,
     locals: Vec<Local>,
+    saved: SavedLocals,
     /// For each instruction, the first item written for it and after it.
     places: Vec<usize>,
     /// Where each noted call ends, and its start.
@@ -304,31 +323,33 @@ impl Body {
     /// `None` for code that is not one expression or action in the shape the lowerer writes.
     fn read(plan: &Plan, code: &[u8], notes: &[Expansion], derives: &mut Derives) -> Option<Self> {
         let cx = &mut Context { plan, derives };
-        let body = Self::settle(cx, code, notes, Vec::new())?;
+        let ops: Vec<_> = instructions(code).collect::<Result<_, _>>().ok()?;
+        let last = ops.len().checked_sub(1)?;
+        (ops[last].op == Opcode::Return).then_some(())?;
+        let body = Self::settle(cx, ops, notes, Vec::new())?;
         let mut shared: Vec<_> = notes.iter().filter_map(|note| body.shares(note)).collect();
         if shared.is_empty() {
             return Some(body);
         }
         // Where two calls begin together, the outer one holds their arguments back until it ends.
-        shared.sort_by_key(|call| std::cmp::Reverse(call.range.end));
-        Self::settle(cx, code, notes, shared)
+        shared.sort_by_key(|call| (call.range.start, std::cmp::Reverse(call.range.end)));
+        Self::settle(cx, body.ops, notes, shared)
     }
 
     fn settle(
         cx: &mut Context<'_>,
-        code: &[u8],
+        ops: Vec<Instruction>,
         notes: &[Expansion],
         shared: Vec<Shared>,
     ) -> Option<Self> {
-        let ops: Vec<_> = instructions(code).collect::<Result<_, _>>().ok()?;
-        let last = ops.len().checked_sub(1)?;
-        (ops[last].op == Opcode::Return).then_some(())?;
+        let last = ops.len() - 1;
         let mut body = Self {
             items: Vec::with_capacity(ops.len()),
             bounds: Vec::new(),
             labels: 0,
             stack: Vec::new(),
             locals: Vec::new(),
+            saved: SavedLocals::default(),
             places: vec![0; ops.len()],
             ends: BTreeSet::new(),
             known: BTreeSet::new(),
@@ -384,15 +405,22 @@ impl Body {
     /// Reach the instruction `at`, which ends the calls that began at `from` or later.
     fn arrive(&mut self, at: usize, from: usize) {
         while let Some((_, id, value)) = self.hidden.pop_if(|(end, ..)| *end <= at) {
+            self.saved.preserve_from(&self.locals, id);
             self.locals[id].value = Some(value);
         }
         self.end_calls(at, from);
         self.places[at] = self.items.len();
-        if let Some(locals) = self.starts.get_mut(&at) {
-            *locals = Some(self.locals.clone());
-        }
-        for call in self.shared.iter().filter(|call| call.range.start == at) {
+        let Some(locals) = self.starts.get_mut(&at) else {
+            return;
+        };
+        *locals = Some(self.locals.clone());
+        let first = self.shared.partition_point(|call| call.range.start < at);
+        for call in self.shared[first..]
+            .iter()
+            .take_while(|call| call.range.start == at)
+        {
             for &id in &call.params {
+                self.saved.preserve_from(&self.locals, id);
                 if let Some(value) = self.locals[id].value.take() {
                     self.hidden.push((call.range.end, id, value));
                 }
@@ -470,11 +498,35 @@ impl Body {
             (Opcode::JumpIfNone, Value::Option(value)) => Some(value.is_some()),
             _ => None,
         };
+        let same_literal = || {
+            if jump != at + 2 || end != other + 1 {
+                return false;
+            }
+            let (a, b) = (self.ops[at + 1], self.ops[other]);
+            matches!(
+                a.op,
+                Opcode::Bool | Opcode::Str | Opcode::Number | Opcode::None
+            ) && a.op == b.op
+                && a.args == b.args
+                && a.number.to_bits() == b.number.to_bits()
+        };
         let taken = match &self.stack[base] {
             Entry::Known(value, _) => test(value),
             Entry::Input(values, _) => {
                 let first = test(&values[0]);
                 first.filter(|_| values.iter().all(|value| test(value) == first))
+            }
+            // A plain read cannot refuse. Keep earlier operands and their checks.
+            Entry::Live(Some(start))
+                if i.op == Opcode::JumpIfFalse
+                    && matches!(self.items[*start], Item::Op(_))
+                    && self.items[*start + 1..]
+                        .iter()
+                        .all(|item| matches!(item, Item::Op(op) if op.op == Opcode::Field))
+                    && same_literal() =>
+            {
+                self.items[*start..].fill_with(|| Item::Gone);
+                Some(true)
             }
             Entry::Live(_) => None,
         };
@@ -498,8 +550,10 @@ impl Body {
         // An arm consumes only operands from base up. Dropping a local can
         // also clear the plain-read marker on the operand just below base.
         let keep = base.saturating_sub(1);
-        let saved = self.stack[keep..].to_vec();
-        let held = self.locals.clone();
+        let below = base.checked_sub(1).map(|i| self.stack[i].clone());
+        let option = self.stack.get(base).cloned();
+        let outer = std::mem::take(&mut self.saved);
+        self.saved.prefix = self.locals.len();
         let first_inner = self.bounds.len();
         self.run(cx, at + 1..jump, base)?;
         self.arrive(jump, 0);
@@ -507,19 +561,22 @@ impl Body {
         self.push(Item::Label(otherwise));
         let stack = self.stack.len();
         self.stack.truncate(keep);
-        self.stack.extend(saved);
-        let locals = std::mem::replace(&mut self.locals, held);
+        self.stack.extend(below);
+        self.stack.extend(option);
+        // Binding IDs increase. An outer binding on top identifies an
+        // unchanged prefix, including its depth, on both sides.
+        let top = |locals: &[Local]| locals.last().map(|local| local.bound);
+        let left = top(&self.locals);
+        left.is_none_or(|id| id < first_inner).then_some(())?;
+        let held = std::mem::replace(&mut self.saved, outer);
+        self.locals.truncate(held.prefix);
+        self.locals.extend(held.tail.into_iter().rev());
         self.run(cx, other..end, base)?;
         self.end_calls(end, other);
         self.push(Item::Label(done));
-        // Locals are a stack and binding IDs increase. If the top predates
-        // the choice, the whole stack is a prefix of the original one.
-        let outer = |locals: &[Local]| locals.last().is_none_or(|local| local.bound < first_inner);
         let level = [base, base + 1].contains(&stack)
             && stack == self.stack.len()
-            && locals.len() == self.locals.len()
-            && outer(&locals)
-            && outer(&self.locals);
+            && left == top(&self.locals);
         level.then_some(())?;
         if let Some(value) = self.stack.get_mut(base) {
             *value = Entry::Live(None);
@@ -627,6 +684,8 @@ impl Body {
             }
             DropLocal => {
                 let item = self.push(Item::Drop);
+                self.saved
+                    .preserve_from(&self.locals, self.locals.len().checked_sub(1)?);
                 let bound = self.locals.pop()?.bound;
                 self.bounds[bound].steps.push(item);
                 if let Some(Entry::Live(start)) = self.stack.last_mut() {
@@ -655,7 +714,19 @@ impl Body {
                 let (taken, leaves) = crate::plan::stack_effect(cx.plan, &i)?;
                 let from = self.stack.len().checked_sub(taken)?;
                 (from >= floor).then_some(())?;
-                if let Some(value) = self.alike(cx.plan, i, from).filter(|_| leaves) {
+                // A record with one short, literal text field cannot refuse.
+                // Keep the constructor in place until a comparison consumes it.
+                if i.op == Opcode::Record && taken == 1 {
+                    if let Entry::Known(text, start) = &self.stack[from] {
+                        if text.is_str() && writable(text) && *start + 1 == self.items.len() {
+                            self.stack[from] = live(*start);
+                            self.push(Item::Op(i));
+                            return Some(());
+                        }
+                    }
+                }
+                let known = self.alike(cx.plan, i, from).filter(|_| leaves);
+                if let Some(value) = known.or_else(|| self.compare_tags(cx.plan, i, from)) {
                     self.changed = true;
                     self.discard(from);
                     self.know(value);
@@ -669,6 +740,31 @@ impl Body {
             }
         }
         Some(())
+    }
+
+    /// A later write can still read a tag through the same local.
+    fn compare_tags(&mut self, plan: &Plan, i: Instruction, from: usize) -> Option<Value> {
+        if !matches!(i.op, Opcode::Eq | Opcode::Ne) {
+            return None;
+        }
+        let [Entry::Live(Some(a)), Entry::Live(Some(b))] = self.stack[from..] else {
+            return None;
+        };
+        let tag = |range: Range<usize>| {
+            let mut items = self.items.get(range)?;
+            if let [Item::Load(id)] = items {
+                items = self.items.get(self.bounds[*id].simple.clone()?)?;
+            }
+            match items {
+                [Item::Known(text), Item::Op(make)] if make.op == Opcode::Record => {
+                    Some(Value::record(vec![text.clone()]))
+                }
+                _ => None,
+            }
+        };
+        let result = value(plan, i, &[tag(a..b)?, tag(b..self.items.len())?])?;
+        self.omit(a..self.items.len());
+        Some(result)
     }
 
     /// What an operation makes of the operands from `from`, when they are known and it makes the
@@ -695,6 +791,14 @@ impl Body {
             .then_some(first)
     }
 
+    fn omit(&mut self, items: impl Iterator<Item = usize>) {
+        for item in items {
+            if let Item::Load(read) = std::mem::replace(&mut self.items[item], Item::Gone) {
+                self.bounds[read].loads -= 1;
+            }
+        }
+    }
+
     /// Leave out each local that no side taken reads. A local's value can read an earlier one.
     fn omit_unread(&mut self) {
         for id in (0..self.bounds.len()).rev() {
@@ -703,11 +807,8 @@ impl Body {
                 continue;
             };
             bound.gone = true;
-            for item in items.chain(std::mem::take(&mut bound.steps)) {
-                if let Item::Load(read) = std::mem::replace(&mut self.items[item], Item::Gone) {
-                    self.bounds[read].loads -= 1;
-                }
-            }
+            let steps = std::mem::take(&mut bound.steps);
+            self.omit(items.chain(steps));
         }
         // Each outer binding precedes its children. Number the remaining
         // locals once instead of walking back to the root at every read.

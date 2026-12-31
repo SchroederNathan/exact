@@ -45,8 +45,9 @@ impl Default for EmbedBuild {
 /// - `HistoryMode::Hash` reads the entries of its own visits from the Navigation API, where the
 ///   browser has it, so that Back can find one. The browser withholds the address of an entry whose
 ///   document says `no-referrer`. It enforces a single active hash mount per window via
-///   `Symbol.for('exact.hash')`, preserves inner `#fragment`, guards async `hashchange`
-///   re-entry with `lastStampedHash`, and never calls host `history.replaceState`.
+///   `Symbol.for('exact.hash')`, preserves inner `#fragment` and never calls host `history.replaceState`.
+///   Several pending `hashchange` events can see the same final address. Ignore that address
+///   until the browser moves to a different one.
 pub fn embed_adapter(mode: HistoryMode, initial_url: &str) -> String {
     let initial = serde_json::to_string(initial_url).unwrap_or_else(|_| "\"/\"".into());
     match mode {
@@ -79,10 +80,10 @@ const routeHashFull=(hash=location.hash)=>{{const h=hash.slice(1);return h.start
 const routeHashEntry=e=>({{key:e.key,index:e.index,url:location.origin+routeHashFull(e.url?new URL(e.url).hash:''),getState:()=>routeHashStates.get(e.key)??null}});\
 const routeHashRead=()=>routeHashFull().split('#',1)[0];\
 const routeNavApi={{get currentEntry(){{return routeHashEntry(routeHashNav?.currentEntry??{{key:'h0',index:0,url:location.href}});}},\
-entries(){{return routeHashNav?routeHashNav.entries().map(routeHashEntry):[this.currentEntry];}},\
+entries(){{return this.traverseTo?routeHashNav.entries().map(routeHashEntry):[this.currentEntry];}},\
 updateCurrentEntry(o){{routeHashStates.set(this.currentEntry.key,o?.state??null);}},\
-addEventListener(t,f){{if(t==='currententrychange')window.addEventListener('hashchange',()=>{{if(location.hash===routeLastStampedHash){{routeLastStampedHash=null;return;}}routeLastStampedHash=null;f({{navigationType:'traverse'}});}},{{signal:routeEmbedAc.signal}});}},\
-removeEventListener(){{}},traverseTo(k){{return routeHashNav?.traverseTo(k);}}}};\
+addEventListener(t,f){{if(t==='currententrychange')window.addEventListener('hashchange',()=>{{if(location.hash===routeLastStampedHash)return;routeLastStampedHash=null;f({{navigationType:'traverse'}});}},{{signal:routeEmbedAc.signal}});}},\
+removeEventListener(){{}},traverseTo:routeHashNav?.traverseTo?.bind(routeHashNav)}};\
 const routeEmbedAddress=routeHashRead;\
 function routeEmbedStamp(url,push){{const f=typeof routeTop==='function'?routeTop()?.[5]:'';const full=url+(f?'#'+f:'');const target='#'+full;if(location.hash!==target){{routeLastStampedHash=target;if(push)location.hash=target;else try{{location.replace(location.pathname+location.search+target);}}catch{{location.hash=target;}}}}}}\
 r.exactDestroy=()=>{{routeEmbedAc.abort();}};"

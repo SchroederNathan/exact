@@ -93,7 +93,9 @@ pub(super) fn link(
     args: &mut Vec<String>,
 ) -> Result<()> {
     let calls = ctx.own.packages.has_module("ExactCalls");
-    if calls || ctx.own.config.uikit.push_wakes || ctx.own.tools.is_some() {
+    if calls && ctx.origin.is_some_and(|o| o.account.is_some()) {
+        sources.push(root().join("apple/intents/AccountCallSession.swift"));
+    } else if calls || ctx.own.config.uikit.push_wakes || ctx.own.tools.is_some() {
         let folder = root().join("apple/intents");
         if ctx.own.tools.is_none() {
             sources.push(folder.join("Windowless.swift"));

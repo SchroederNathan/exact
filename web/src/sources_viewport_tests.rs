@@ -19,7 +19,7 @@ component App:
     for seed in ["", "keep", "index", "page"] {
         let mut plan = contract::compile(source).unwrap();
         if seed != "keep" {
-            omit_unread_viewport(&mut plan);
+            omit_unread_viewport(&mut plan, &mut Default::default());
         }
         if seed == "index" {
             plan.mutation_refreshes[0].resource.0 += 1;
@@ -52,7 +52,7 @@ component App:
 "#;
     let mut plan = contract::compile(source).unwrap();
     crate::viewport_pointer::Sheet::default().lower_media_styles(&mut plan, false);
-    omit_unread_viewport(&mut plan);
+    omit_unread_viewport(&mut plan, &mut Default::default());
     assert_eq!(plan.resources.len(), 1);
     let plan = Plan::new(&plan);
     let fields = crate::wall_time::reads(&plan).iter().collect::<Vec<_>>();
@@ -76,7 +76,7 @@ component App:
 "#;
     let mut plan = contract::compile(source).unwrap();
     assert_eq!(plan.route_guard_resources(&plan.route_guards[0]), [1]);
-    omit_unread_viewport(&mut plan);
+    omit_unread_viewport(&mut plan, &mut Default::default());
     assert_eq!(plan.resources.len(), 1);
     assert_eq!(plan.route_guard_resources(&plan.route_guards[0]), [0]);
 }
@@ -98,7 +98,7 @@ component Home:
 "#;
     let mut plan = contract::compile(source).unwrap();
     assert_eq!(plan.visit_inputs[0].resource.0, 1);
-    omit_unread_viewport(&mut plan);
+    omit_unread_viewport(&mut plan, &mut Default::default());
     assert_eq!(plan.resources.len(), 1);
     assert_eq!(plan.visit_inputs[0].resource.0, 0);
     plan.redecode().unwrap();
@@ -234,4 +234,39 @@ component App:
     let page = crate::tests::publish(app.path(), &app.path().join("site"));
     assert!(page.contains("enabled:false,pending:false"));
     assert!(!page.contains("gate:()=>true"));
+}
+
+#[test]
+fn removing_an_unread_source_keeps_calls_in_a_renumbered_action() {
+    let source = r#"routes nav:
+  home "/"
+    item "/items/:id"
+  notfound render=build
+
+type Window = { width: number }
+source load() -> string:
+  url "https://catalog.example/key"
+fn address(id: string) -> string = path("item", id)
+
+component App:
+  resource viewport = exactViewport() as shape Window
+  resource key = load() as shape string
+  state links: string[] = []
+  action open:
+    links = [address(key), address(key + "a"), address(key + "b")]
+  view:
+    column:
+      button "Show links" press=open
+      text links.join(" ")
+"#;
+    let html = crate::expr_tests::build(source).unwrap();
+    assert_eq!(html.matches("PathParameter:").count(), 1);
+    assert_eq!(
+        html,
+        crate::expr_tests::build(&source.replace(
+            "  resource viewport = exactViewport() as shape Window\n",
+            ""
+        ))
+        .unwrap()
+    );
 }

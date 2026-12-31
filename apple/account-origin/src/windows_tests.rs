@@ -224,6 +224,62 @@ fn seeded(scenario: impl Fn(Seed), seeds: &[(Seed, &str)]) {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_collection_divider_resizes_the_signed_in_view() {
+    use crate::view::{
+        exact_account_view_open, exact_account_view_resize, exact_account_view_set_split_width,
+    };
+    let actions = r#"  action hide:
+    hidePane("notes")
+  action show:
+    showPane("notes")
+"#;
+    let panes = r#"      button "Hide" press=hide testId="hide"
+      button "Show" press=show testId="show"
+      text `${paneHidden(nav, "notes")}`
+"#;
+    let world = World::local().with(
+        true,
+        &[
+            (
+                ":\n    note \"/notes/:id\"",
+                " split width=320 minPane=240 maxPane=400 minWidth=600",
+            ),
+            ("  action home:", actions),
+            ("      if !signedIn && !pending(signInAttempt):", panes),
+        ],
+    );
+    let mut app = App::signed_in(&world, Seed::None);
+    let view = app.view(A);
+    let url = b"/notes/1";
+    // SAFETY: the origin owns the live view throughout and the URL spans the supplied length.
+    unsafe {
+        assert!(exact_account_view_resize(view, 960., 800., 16.));
+        assert!(exact_account_view_open(view, url.as_ptr(), url.len()));
+    }
+    let check = |app: &mut App, width| {
+        app.settle();
+        app.engine(A).measured(|core| {
+            let columns = core.column_rects();
+            assert_eq!(columns[0].visible.then_some(columns[0].width_px), width);
+            Verdict::Idle
+        });
+    };
+    check(&mut app, Some(320));
+    for (report, width) in [(336, Some(336)), (0, None), (u32::MAX, Some(336))] {
+        // SAFETY: the view is live and exclusively borrowed for the report.
+        assert!(unsafe { exact_account_view_set_split_width(view, 1, report) } >= 0);
+        check(&mut app, width);
+    }
+    app.press(A, "hide");
+    check(&mut app, None);
+    app.press(A, "show");
+    check(&mut app, Some(336));
+    // SAFETY: the view is no longer used.
+    unsafe { exact_account_view_free(view) };
+}
+
 /// The editor with a button `hush`, after which its window asks for no profile.
 fn hushing() -> World {
     let added = [
@@ -607,7 +663,8 @@ fn both_windows_restore_the_account_preference_after_relaunch() {
 #[cfg(feature = "app-sources")]
 pub(crate) mod kept_secrets {
     use super::*;
-    use exact_js_ibex::{capsec_secrets::SecretStore, IbexAppCarrier};
+    use exact_js_ibex::IbexAppCarrier;
+    use exact_service_secrets::SecretStore;
 
     struct Kept;
 
@@ -719,7 +776,10 @@ fn sign_out_during_a_socket_turn_discards_the_unsent_messages() {
     ) -> *mut c_void {
         let head = std::str::from_utf8(std::slice::from_raw_parts(bytes, len)).unwrap();
         let (address, auth) = head.split_once('\0').unwrap();
-        let port = address.split_once('\n').unwrap().1;
+        let mut lines = address.lines();
+        let url = url::Url::parse(lines.next().unwrap()).unwrap();
+        assert_eq!(lines.next().unwrap(), url.authority());
+        let port = lines.next().unwrap();
         let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
         stream.set_read_timeout(Some(BOUND)).unwrap();
         event(out, 0, 0, port.as_ptr(), port.len());

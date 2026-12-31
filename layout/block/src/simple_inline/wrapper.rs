@@ -83,7 +83,7 @@ pub(super) fn solve_wrappers(
     let solved = match reused {
         Ok((id, _))
             if slot.is_none() && simple_child(tree, ch, &cinfo, cold).is_none()
-                || !reusable_child_style_ok(cs, &cinfo) =>
+                || !reusable_child_style_ok(cs, &cinfo, cold) =>
         {
             arena.release(id);
             None

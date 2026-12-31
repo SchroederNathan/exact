@@ -276,8 +276,14 @@ fn duo_lab_app_rs_matches_reference_digests() {
     let root = app.parent().unwrap().parent().unwrap();
     let plan = contract::compile_path(&app.join("app.contract")).unwrap();
     let plans = contract::app_code_plans(&app, Some(&plan), None).unwrap();
-    let built = exact_library_build::build_host_library(&app, root, Some(&plans)).unwrap();
-    let entry = exact_library_session::load_dynamic_entry(&built.library).unwrap();
+    let built = exact_library_build::build_host_libraries(&app, root, Some(&plans))
+        .unwrap()
+        .remove(0);
+    let entry = exact_library_session::load_dynamic_entry_named(
+        &built.library,
+        built.language.entry_symbol(),
+    )
+    .unwrap();
     let mut evaluator = exact_library_session::bake::Evaluator::new(entry, &plan).unwrap();
 
     fn canonical(value: &Value, orders: &[&[&str]]) -> Json {
@@ -397,25 +403,26 @@ fn a_literal_popover_fits_its_byte_ceiling() {
     let app = temp.path().join("popover");
     fs::create_dir(&app).unwrap();
     fs::write(app.join("app.json"), "{\"name\":\"Popover\",\"app\":{\"id\":\"org.exact.fixture.popover\",\"name\":\"Popover\"},\"host\":{}}\n").unwrap();
-    fs::write(
-        app.join("app.contract"),
-        r#"component App
+    for (role, mode, development, max_raw, max_brotli) in [
+        // P9 exception (LLP 1172.011 E6). A closed menu with its own display was visible.
+        // A column supplies display:flex, so it needs the 52-byte guard.
+        ("", "release", false, 570, 218),
+        ("", "development", true, 35717, 10086),
+        // A menu carries its place and its look. A panel pays for neither.
+        (r#" role="menu""#, "release", false, 880, 373),
+        (r#" role="menu""#, "development", true, 36255, 9248),
+    ] {
+        let page = r#"component App
   view
     main
       button popovertarget="menu"
         text "Show menu"
-      column id="menu" popover="auto" role="menu"
+      column id="menu" popover="auto"
         text "Menu"
-"#,
-    )
-    .unwrap();
-    for (mode, development, max_raw, max_brotli) in [
-        // P9 exception (LLP 1172.011 E6). A closed menu with its own display was visible.
-        // A column supplies display:flex, so it needs the 52-byte guard.
-        ("release", false, 570, 218),
-        ("development", true, 35717, 10086),
-    ] {
-        let out = temp.path().join(mode);
+"#
+        .replace(r#"popover="auto""#, &format!(r#"popover="auto"{role}"#));
+        fs::write(app.join("app.contract"), page).unwrap();
+        let out = temp.path().join(format!("{mode}{}", role.len()));
         let result = build(&Build {
             app: app.clone(),
             out: out.clone(),

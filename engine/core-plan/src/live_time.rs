@@ -32,7 +32,7 @@ struct TimeRequest<'a> {
 }
 
 /// Contract dates have Gregorian years 1 through 9999.
-pub(crate) fn instant(n: f64) -> bool {
+pub fn instant(n: f64) -> bool {
     n.is_finite() && (-62_135_596_800_000.0..=253_402_300_799_999.0).contains(&n)
 }
 
@@ -328,15 +328,22 @@ impl Interval {
     }
 }
 
+#[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+mod panels;
+
 /// Staged with the turn so a refusal preserves the committed presentation and deadlines.
 #[derive(Clone)]
 pub(crate) struct LiveTimes {
+    #[cfg(any(test, exact_preview_clock))]
+    preview_now: Option<f64>,
     pub(crate) context: Rc<TimeContext>,
     pub(crate) context_changed: bool,
     columns: &'static crate::ColumnLink,
     nodes: Ordered<SlotId, LiveNode>,
     intervals: Rc<BTreeMap<SlotId, Interval>>,
     next_due: Option<f64>,
+    #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+    panels: Option<alloc::boxed::Box<panels::Panels>>,
 }
 
 impl LiveTimes {
@@ -346,16 +353,74 @@ impl LiveTimes {
     ) -> Self {
         let context = facts.map(TimeContext::from_host_facts).unwrap_or_default();
         Self {
+            #[cfg(exact_preview_clock)]
+            preview_now: facts.and_then(|facts| facts.preview_now),
+            #[cfg(all(test, not(exact_preview_clock)))]
+            preview_now: None,
             context_changed: false,
             context: Rc::new(context),
             columns,
             nodes: Ordered::default(),
             intervals: Rc::new(BTreeMap::new()),
             next_due: None,
+            #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+            panels: None,
         }
     }
 
+    #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+    pub(crate) fn with_panels(
+        mut self,
+        p: &exact_plan::Plan,
+        order: &[exact_plan::NodesId],
+        paint: Option<&crate::paint::PaintRows>,
+    ) -> Result<Self, &'static str> {
+        self.panels = Some(alloc::boxed::Box::new(panels::Panels::new(
+            p, order, paint,
+        )?));
+        Ok(self)
+    }
+
+    #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+    pub(crate) fn preferences(&mut self, bits: u32) -> u32 {
+        self.panels.as_mut().map_or(0, |panels| {
+            u32::from(core::mem::replace(&mut panels.reduced, bits & 1 != 0))
+        })
+    }
+
+    #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+    pub(crate) fn finish_reduced(
+        &self,
+        turn: &mut Turn<'_>,
+        now: f64,
+    ) -> Result<Option<Self>, CoreFault> {
+        if !self
+            .panels
+            .as_ref()
+            .is_some_and(|p| p.reduced && p.due().is_some())
+        {
+            return Ok(None);
+        }
+        let mut next = self.clone();
+        if let Some(panels) = &mut next.panels {
+            panels.stage(turn, self.columns, now, false)?;
+        }
+        Ok(Some(next))
+    }
+
     pub(crate) fn due(&self) -> Option<f64> {
+        #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+        if let Some(at) = self.panels.as_ref().and_then(|panels| panels.due()) {
+            return Some(self.text_due().map_or(at, |other| at.min(other)));
+        }
+        self.text_due()
+    }
+
+    fn text_due(&self) -> Option<f64> {
+        #[cfg(any(test, exact_preview_clock))]
+        if self.preview_now.is_some() {
+            return None;
+        }
         self.next_due
     }
 
@@ -377,6 +442,13 @@ impl LiveTimes {
         Some((node.datetime?, format?))
     }
 
+    pub(crate) fn interval(&self, id: SlotId) -> Option<(f64, f64, bool)> {
+        let interval = self.intervals.get(&id)?;
+        // An invalid pair keeps its inputs for a later edit but publishes no value.
+        interval.value?;
+        Some((interval.start?, interval.end?, interval.countdown))
+    }
+
     pub(crate) fn stage(
         &self,
         turn: &mut Turn<'_>,
@@ -384,10 +456,30 @@ impl LiveTimes {
         now_ms: f64,
         context: &TimeContext,
     ) -> Result<(Self, bool), CoreFault> {
+        self.stage_update(turn, names, now_ms, context, false)
+    }
+
+    pub(crate) fn stage_update(
+        &self,
+        turn: &mut Turn<'_>,
+        names: &mut exact_core::scene_names::Names,
+        now_ms: f64,
+        context: &TimeContext,
+        _still: bool,
+    ) -> Result<(Self, bool), CoreFault> {
         if !cfg!(exact_live_time) {
             return Err(CoreFault::InvalidPlan);
         }
         let mut next = self.clone();
+        let mut mutated = false;
+        #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+        if let Some(panels) = &mut next.panels {
+            mutated = panels.stage(turn, self.columns, now_ms, _still)?;
+        }
+        #[cfg(any(test, exact_preview_clock))]
+        let now_ms = self
+            .preview_now
+            .map_or(now_ms, |now| now - context.epoch_at_zero);
         let replace_context = *self.context != *context;
         let reset = self.context_changed || replace_context;
         next.context_changed = false;
@@ -437,7 +529,6 @@ impl LiveTimes {
             },
         );
 
-        let mut mutated = false;
         let needs_refresh =
             |id, due: Option<f64>| reset || !turn.is_live(id) || due.is_some_and(|at| at <= now_ms);
         let intervals_need_work = reset
@@ -453,7 +544,7 @@ impl LiveTimes {
         });
         let nodes_written = !next.nodes.ptr_eq(&self.nodes);
         if !intervals_need_work && !nodes_written && dirty.is_empty() {
-            return Ok((next, false));
+            return Ok((next, mutated));
         }
         if intervals_need_work {
             let intervals = Rc::make_mut(&mut next.intervals);

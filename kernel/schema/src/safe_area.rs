@@ -165,6 +165,20 @@ pub enum InsetValue {
     Edges([f32; 4]),
 }
 
+/// The sibling scroll ID and optional gap after its last row (LLP 1263.000 D5.1).
+pub fn bottom_bar(value: &str) -> Option<(&str, f32)> {
+    let mut words = value.split_ascii_whitespace();
+    if words.next()? != "bottom" {
+        return None;
+    }
+    let id = words.next()?.strip_prefix('#')?;
+    let gap = match words.next() {
+        Some(length) => lengths(length, false, None)?[0],
+        None => 0.,
+    };
+    (!id.is_empty() && gap >= 0. && words.next().is_none()).then_some((id, gap))
+}
+
 /// Parse the same language for literal declarations and reactive updates.
 pub fn inset_value(prop: crate::PropId, value: &str) -> Option<InsetValue> {
     use crate::PropId::*;

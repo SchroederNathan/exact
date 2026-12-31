@@ -1,0 +1,20 @@
+// Typed Blood 0.0.28 suite program for `action` (LLP 1279 D2, D6).
+namespace app
+
+pub const EXACT_SOURCES: str = "saveItem"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn saveItem(mut app: App, call: exact.Call, item: str) needs { exact.Host } {
+    if item == "bad" {
+        exact.fail(call, "E_REFUSED", "bad item")
+        return
+    }
+    exact_types.answer_saveItem(call, "saved:${item}")
+}

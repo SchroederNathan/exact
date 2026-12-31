@@ -300,3 +300,19 @@ fn a_screen_of_an_outlet_cannot_take_the_key_of_the_open_visit() {
         assert_eq!(refused(screen), expected, "{screen}");
     }
 }
+
+#[test]
+fn outlet_rejects_unused_content_at_its_source() {
+    for (suffix, name, line, col) in [
+        (" padding=20", "padding", 3, 12),
+        (" e", "argument", 3, 12),
+        (" nav padding=20", "argument", 3, 12),
+        (":\n      text \"Child\"", "child", 4, 7),
+    ] {
+        let source = format!("component App:\n  view:\n    outlet{suffix}\n");
+        let error = crate::parse(&source).err().expect("unused outlet content");
+        assert_eq!(error.id, "syntax-outlet-content");
+        assert_eq!((error.span.line, error.span.col), (line, col));
+        assert!(error.message.contains(name) && error.message.contains("box around"));
+    }
+}

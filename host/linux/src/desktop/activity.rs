@@ -584,11 +584,13 @@ pub(super) fn show(
         activities: Some(display),
         hint_delays,
         ..super::Options::of(&plan)
-    };
+    }
+    .linked_motion(&plan);
+    let reorder = options.reorder;
     super::window(name, options, move |font, channels| {
-        super::worker::work_session::<false, _>(
+        super::worker::work_session::<{ super::LINKED_MOTION }, _>(
             plan,
-            false,
+            reorder,
             (calls, ()),
             Default::default(),
             images,

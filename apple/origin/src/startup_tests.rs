@@ -148,7 +148,7 @@ type Start = fn(
     Duration,
     Box<dyn Fn() + Send + Sync>,
     Box<dyn FnOnce() -> Product>,
-) -> Result<Starting<OriginEngine>, StartRefused>;
+) -> Result<Starting<Boot>, StartRefused>;
 
 #[cfg(not(feature = "startup-probe"))]
 fn started_with(

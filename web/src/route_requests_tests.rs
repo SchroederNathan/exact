@@ -454,6 +454,37 @@ fn assert_launch(plan: &Plan, path: &str, args: &str) {
 }
 
 #[test]
+fn an_early_request_sends_an_empty_string_for_another_routes_parameter() {
+    let compiled = detail(
+        r#"source item(id: string) -> Reply:
+  url "https://requests.example/api/item?id={id}"
+component App:
+  derive route = top(nav)
+  resource answer = item(route.params.id) when route.name == "list" as shape Reply else empty()"#,
+        "",
+    );
+    let plan = Plan::new(&compiled);
+    let runner = crate::projection::boot(compiled.clone(), "/").unwrap();
+    let launch = document(&plan, &runner, &LaunchSet::derive(&plan), false, false).unwrap();
+    let script = launch
+        .html
+        .strip_prefix("<script data-exact-route-requests>")
+        .unwrap()
+        .strip_suffix("</script>")
+        .unwrap();
+    let sent = crate::tests::run_js(&format!(
+        r#"const location=new URL("https://app.example/"),document={{body:{{}},currentScript:{{}}}};
+globalThis.navigation={{currentEntry:{{getState:()=>null}}}};
+const addEventListener=()=>{{}},fetch=url=>{{console.log(url);return new Promise(()=>{{}})}};
+{script}"#
+    ));
+    assert_eq!(
+        String::from_utf8(sent).unwrap(),
+        "https://requests.example/api/item?id=\n"
+    );
+}
+
+#[test]
 fn cold_split_keyed_and_typed_param_sources_emit_launch_sets() {
     let list = r#"            if visit.name == "list":
               link href="/items/7":

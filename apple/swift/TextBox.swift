@@ -5,10 +5,13 @@ import UIKit
 // lines lose leading, even when the paragraph wraps or ends in an ellipsis.
 private struct TextBoxCuts {
   let top, bottom: CGFloat
+  let line, pitch: CGFloat?
 
   init(_ trim: UInt32, _ edge: UInt32, _ font: UIFont, _ height: CGFloat?) {
-    let height = fixedLine(height) ?? normalLineHeight(font)
-    let baseline = typographyBaseline(font, height)
+    let leading = fontLine(height, font)
+    line = leading?.height ?? fixedLine(height) ?? normalLineHeight(font)
+    pitch = leading?.pitch ?? line.map { $0 + lineRoom(height) }
+    let baseline = leading?.first ?? typographyBaseline(font, line)
     let over: CGFloat
     switch SceneKernelTextBoxEdge(rawValue: edge) {
     case .cap, .capalphabetic: over = font.capHeight
@@ -22,7 +25,7 @@ private struct TextBoxCuts {
     }
     let t = SceneKernelTextBoxTrim(rawValue: trim)
     top = t == .trimstart || t == .trimboth ? baseline - over : 0
-    bottom = t == .trimend || t == .trimboth ? (height ?? font.lineHeight) - baseline - under : 0
+    bottom = t == .trimend || t == .trimboth ? (line ?? font.lineHeight) - baseline - under : 0
   }
 }
 
@@ -89,11 +92,9 @@ class TextBoxLabel: TypographyLabel {
   // The scene rounds heights to 1/64 point. Recover a complete line when
   // that rounding alone would make UILabel drop the last one.
   let restored = max(0, box.height - padding + cuts.top + cuts.bottom)
-  let gap = lineRoom(height)
-  let line = fixedLine(height) ?? normalLineHeight(label.font)
   // Without a line height of its own, the label's lines end on a pixel.
-  let unit = line.map { $0 + gap } ?? (1 / max(1, label.traitCollection.displayScale))
-  let last = line == nil ? 0 : gap
+  let unit = cuts.pitch ?? (1 / max(1, label.traitCollection.displayScale))
+  let last = unit - (cuts.line ?? unit)
   let complete = unit > 0 ? ((restored + last) / unit).rounded() * unit - last : restored
   let drawn = abs(complete - restored) <= 1.0 / 64 ? complete : restored
   return CGRect(x: box.minX, y: box.minY - cuts.top, width: box.width, height: drawn + padding)

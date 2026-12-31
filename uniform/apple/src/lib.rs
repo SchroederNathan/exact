@@ -3,6 +3,7 @@
 #![cfg(target_vendor = "apple")]
 #![allow(clippy::missing_safety_doc)] // `include/Uniform.h` says what a caller keeps to.
 
+mod courses;
 pub mod display;
 mod encoded;
 mod fonts;
@@ -19,8 +20,8 @@ use objc2::rc::Retained;
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGColorSpace, CGImage};
 use objc2_quartz_core::CALayer;
-use std::{ffi::c_void, slice};
-use view::{Again, View};
+use std::{ffi::c_void, ptr::null, slice};
+use view::{Again, RaisedPair, SystemColour, View, Views};
 
 /// Gives an array of a revision, and writes its count.
 type Rows = unsafe extern "C" fn(*const c_void, u32, *mut usize) -> *const c_void;
@@ -55,6 +56,10 @@ unsafe fn bytes<'a>(at: *const u8, count: usize) -> &'a [u8] {
 unsafe fn given(layer: *mut c_void) -> Option<Retained<CALayer>> {
     // SAFETY: The header says that this is a CALayer or null.
     unsafe { Retained::retain(layer.cast::<CALayer>()) }
+}
+
+unsafe fn both(layer: *mut c_void, whole: *mut c_void) -> Option<[Retained<CALayer>; 2]> {
+    unsafe { Some([given(layer)?, given(whole)?]) }
 }
 
 #[unsafe(no_mangle)]
@@ -109,8 +114,39 @@ pub unsafe extern "C" fn exact_uniform_drawings(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_colours(view: *mut c_void, ask: SystemColour) {
+    unsafe { held(view) }.colours(ask);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_contrast(
+    view: *mut c_void,
+    context: *mut c_void,
+    pair: Option<RaisedPair>,
+) {
+    unsafe { held(view) }.contrast(pair.map(|pair| (context, pair)));
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn exact_uniform_fonts(view: *mut c_void, context: *mut c_void, lend: Lend) {
     unsafe { held(view) }.fonts(Fonts { context, lend });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_views(
+    view: *mut c_void,
+    context: *mut c_void,
+    layer: unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void,
+) {
+    unsafe { held(view) }.views(Views { context, layer });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn exact_uniform_own_font(face: u32, size: u32) -> *const c_void {
+    let font = fonts::own(face, f32::from_bits(size));
+    font.map_or(null(), |font| {
+        CFRetained::into_raw(font).as_ptr().cast_const().cast()
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -129,6 +165,11 @@ pub unsafe extern "C" fn exact_uniform_picture(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_arrives(view: *mut c_void, node: u32, seconds: f32) {
+    unsafe { held(view) }.arrives(node, seconds);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn exact_uniform_scroll(
     view: *mut c_void,
     node: u32,
@@ -143,13 +184,14 @@ pub unsafe extern "C" fn exact_uniform_carry(
     view: *mut c_void,
     node: u32,
     layer: *mut c_void,
+    whole: *mut c_void,
     left: f32,
     top: f32,
     right: f32,
     bottom: f32,
 ) {
     let wider = [left, top, right, bottom];
-    unsafe { held(view).carry(node, given(layer), wider) };
+    unsafe { held(view).carry(node, both(layer, whole), wider) };
 }
 
 #[unsafe(no_mangle)]
@@ -157,22 +199,18 @@ pub unsafe extern "C" fn exact_uniform_part(
     view: *mut c_void,
     top: u32,
     layer: *mut c_void,
+    whole: *mut c_void,
     moves: bool,
 ) {
-    unsafe { held(view).part(top, given(layer), moves) };
+    unsafe { held(view).part(top, both(layer, whole), moves) };
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn exact_uniform_moving(
-    view: *mut c_void,
-    nodes: *mut u32,
-    most: usize,
-) -> usize {
-    let moving = unsafe { held(view) }.moving();
-    let count = moving.len().min(most);
-    // SAFETY: the header says that `most` numbers fit there.
-    unsafe { moving.as_ptr().copy_to(nodes, count) };
-    count
+pub unsafe extern "C" fn exact_uniform_apart(view: *mut c_void, count: *mut usize) -> *const u32 {
+    let apart = unsafe { held(view) }.apart();
+    // SAFETY: the header says that a number fits there.
+    unsafe { count.write(apart.len()) };
+    apart.as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -186,13 +224,14 @@ pub unsafe extern "C" fn exact_uniform_state(
     state: u32,
     node: u32,
     on: bool,
+    moves: bool,
 ) -> bool {
     let state = match state {
         0 => State::Over,
         1 => State::Keyed,
         _ => State::Held,
     };
-    unsafe { held(view) }.state(state, node, on)
+    unsafe { held(view) }.state(state, node, on, moves)
 }
 
 #[unsafe(no_mangle)]
@@ -206,8 +245,38 @@ pub unsafe extern "C" fn exact_uniform_hide(view: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_idle(view: *mut c_void, top: u32, idle: bool) {
+    unsafe { held(view) }.idle(top, idle);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_bordered(view: *mut c_void, bordered: bool) {
+    unsafe { held(view) }.bordered(bordered);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn exact_uniform_draw(view: *mut c_void) {
     unsafe { held(view) }.draw()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_uniform_still(
+    view: *mut c_void,
+    node: u32,
+    width: u32,
+    height: u32,
+    scale: f32,
+    dark: bool,
+    whole: bool,
+) -> *const CGImage {
+    if width == 0 || height == 0 {
+        return null();
+    }
+    let scheme = if dark { Scheme::Dark } else { Scheme::Light };
+    let size = Size { width, height };
+    let still = unsafe { held(view) }.still(node, size, scale, scheme, whole);
+    let image = still.and_then(|still| encoded::image(&still, size));
+    image.map_or(null(), |image| CFRetained::into_raw(image).as_ptr())
 }
 
 #[unsafe(no_mangle)]
@@ -236,5 +305,6 @@ pub unsafe extern "C" fn exact_uniform_refresh(
         Again::No => 0,
         Again::Next => 1,
         Again::Later => 2,
+        Again::Moves => 3,
     }
 }

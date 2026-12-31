@@ -57,12 +57,21 @@ fn walk_images(source: &str) -> (Vec<String>, Visits) {
         .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
         .map(|b| (b.expr, None))
         .collect();
+    assert!(map_images(&plan).is_empty());
     let mut walker = AssetWalker::new(&plan, &seeds);
+    assert!(walker.sources.stores.get().is_none());
     let images = walker.run();
+    let writers = &plan.facts.publication_work.asset_writers;
+    let reached = writers.get();
     let single = |(code, arm)| literals(&plan, code, arm);
     let mut paths = seeds.into_iter().flat_map(single);
     assert!(paths.all(|path| images.contains(&path)));
     assert_eq!(plan.facts.publication_work.asset_indexes.get(), 1);
+    assert_eq!(
+        writers.get(),
+        reached,
+        "each action body is read once across images"
+    );
     (images, walker.visits)
 }
 
@@ -226,7 +235,9 @@ component App:
         assert!(html.contains(&format!(
             r#"mask="url(/{asset}) center/var(--exact-mask-size) no-repeat""#
         )));
-        assert!(html.contains(&format!(r#"<image href="/{asset}""#)));
+        // Only the second badge can turn off its tint.
+        let original = format!(r#"<image href="/{asset}" crossorigin="""#);
+        assert_eq!(html.matches(&original).count(), 1);
         assert!(!html.contains("<circle"));
     }
     options.out = dir.path().join("refused");
@@ -725,7 +736,7 @@ fn images_keep_their_own_choices() {
     .unwrap();
     let mut plan = Plan::new(&compiled);
     plan.facts.data_symbols = true;
-    let badge = template("assets/badge.svg", (8, 8));
+    let badge = template("/assets/badge.svg", (8, 8));
     let names = ["stamp", "seal"].map(|name| (name.to_owned(), badge.clone()));
     plan.facts.templates = std::sync::Arc::new(names.into());
     let images: Vec<_> = plan

@@ -5,6 +5,7 @@ use exact_plan::{Opcode, TypeKind};
 use image::{metadata::Orientation, ImageDecoder, ImageFormat};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod colours;
 #[cfg(feature = "photos")]
 mod copied;
 #[cfg(feature = "photos")]
@@ -13,6 +14,25 @@ pub use copied::{copied_png, copied_raster};
 pub mod pasted;
 
 const MIB: usize = 1024 * 1024;
+
+#[cfg(feature = "saved-pictures")]
+/// Files the app can show, and the decoder of each module that owns them.
+#[derive(Clone)]
+pub struct Saved {
+    /// None if the session has no folder for the app's data.
+    pub root: Option<std::path::PathBuf>,
+    /// The window's picture grants when it has a query worker.
+    pub reads: Option<std::sync::Arc<str>>,
+    #[cfg(feature = "providers")]
+    pub decoders: std::collections::BTreeMap<String, providers::Decoder>,
+}
+
+#[cfg(feature = "saved-pictures")]
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Saved").field(&self.root).finish()
+    }
+}
 
 /// What the address of a picture that a source answered starts with (LLP 1162.003 D3).
 pub const SOURCE_PICTURE: &str = "picture:";
@@ -30,10 +50,10 @@ pub struct Images {
     #[cfg(feature = "pasted")]
     #[serde(skip)]
     pub pasted: Option<pasted::Pasted>,
-    /// The app's folder, once a presenter with the app's own modules opens the package.
-    #[cfg(feature = "providers")]
+    /// The data folder opened by the presenter for worker or module pictures.
+    #[cfg(feature = "saved-pictures")]
     #[serde(skip)]
-    pub folder: Option<Box<providers::Saved>>,
+    pub folder: Option<Box<Saved>>,
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
@@ -78,6 +98,24 @@ pub fn origin(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?']).next()?;
     Some(&url[..scheme.len() + 3 + authority.len()])
+}
+
+/// The servers that the app reads, where an address from data can name a picture or a video.
+pub(super) fn origins(plan: &Plan) -> BTreeSet<String> {
+    let urls = plan.fetches.iter().map(|f| plan.str(f.url));
+    let read = urls.filter(|url| read_url(url)).filter_map(origin);
+    read.map(str::to_owned).collect()
+}
+
+const POSTER: &str =
+    "On Linux, a `poster` cannot be a symbol. Name a picture, such as \"assets/cover.jpg\".";
+
+/// Whether `binding` names a picture that shows only for a while: the placeholder of an image or
+/// the poster of a video. An empty one names none.
+pub fn stand_in(binding: &exact_plan::BindingsRow) -> bool {
+    [PropId::ImagePlaceholder, PropId::Poster]
+        .iter()
+        .any(|&prop| exact_core_plan::BindingKey::is_prop(binding, prop))
 }
 
 // Prove the whole domain of a direct row.field over a fixed list. The
@@ -195,11 +233,20 @@ pub fn own_file(source: &str) -> bool {
     source.starts_with("app:/data/")
 }
 
+#[cfg(feature = "providers")]
+pub(super) fn saving_modules(plan: &Plan) -> impl Iterator<Item = &str> {
+    use exact_module_schema::local;
+    plan.modules
+        .iter()
+        .map(|m| plan.str(m.package))
+        .filter(|id| local::app_owned(id))
+        .filter_map(|id| local::slug(id).ok())
+}
+
 /// Whether the app has a module of its own, which can save a picture.
 fn saves_files(_plan: &Plan) -> bool {
     #[cfg(feature = "providers")]
-    return (_plan.modules.iter())
-        .any(|m| exact_module_schema::local::app_owned(_plan.str(m.package)));
+    return saving_modules(_plan).next().is_some();
     #[cfg(not(feature = "providers"))]
     false
 }
@@ -225,6 +272,9 @@ fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
     *remaining = remaining.checked_sub(len).ok_or("images exceed 16 MiB")?;
     Ok(())
 }
+
+/// An app's data, and whether the uniform renderer draws its pictures.
+type Of<'a> = (Option<&'a Payload>, bool);
 
 impl Images {
     fn checked(&mut self, path: &str, fit: Option<(u32, u32)>) -> Option<Checked> {
@@ -307,9 +357,10 @@ impl Images {
     /// Let an app with a module of its own show what the module saves in `folder`.
     #[cfg(feature = "providers")]
     pub fn open_saved(&mut self, plan: &Plan, folder: Option<std::path::PathBuf>) {
-        self.folder = folder.filter(|_| saves_files(plan)).map(|root| {
+        self.folder = saves_files(plan).then(|| {
             Box::new(providers::Saved {
-                root,
+                reads: None,
+                root: folder,
                 decoders: Default::default(),
             })
         });
@@ -317,6 +368,12 @@ impl Images {
 
     pub fn remote(&self) -> bool {
         !self.urls.is_empty() || !self.origins.is_empty()
+    }
+
+    /// Whether a picture comes from an `https` address.
+    pub fn secure(&self) -> bool {
+        let mut places = self.urls.iter().chain(&self.origins);
+        places.any(|place| place.starts_with("https://"))
     }
 
     pub fn permits(&self, url: &str) -> bool {
@@ -341,32 +398,52 @@ impl Images {
         self.files.is_empty() && self.documents.is_empty() && !self.remote()
     }
 
-    fn required(plan: &Plan, mut first: Option<&mut FirstFrame>) -> Result<Self, String> {
+    fn required(
+        plan: &Plan,
+        (payload, uniform): Of,
+        mut first: Option<&mut FirstFrame>,
+    ) -> Result<Self, String> {
         let mut images = Self::default();
         let saves = saves_files(plan);
+        let queries = match payload {
+            #[cfg(feature = "queries")]
+            Some(Payload::Queries(_)) => true,
+            #[cfg(feature = "providers")]
+            Some(Payload::Providers(data)) => data.has_queries(),
+            _ => false,
+        };
         let pastes = pastes(plan);
         #[cfg(feature = "pasted")]
         {
             images.pasted = pastes.then(Default::default);
         }
         let inline = exact_core_plan::run_images(plan);
+        // GTK's theme shows some symbols, but not in a line of text and not with the uniform renderer.
+        let drawn_here = |value: &str| match value.strip_prefix("symbol:") {
+            Some(name) => uniform && exact_schema::symbol_path(name).is_some(),
+            None => false,
+        };
         for (index, node) in plan.nodes.iter().enumerate() {
             for item in node.bindings.iter().map(|id| plan.binding(id)) {
-                let stand_in = item.id == PropId::ImagePlaceholder as u16;
-                if item.kind != BindingKind::Prop
-                    || !(stand_in || item.id == PropId::ImageSource as u16)
-                {
+                let stand_in = stand_in(&item);
+                let poster = exact_core_plan::BindingKey::is_prop(&item, PropId::Poster);
+                let drawn = |path: &str| match poster && path.starts_with("symbol:") {
+                    true => Err(POSTER),
+                    false => Ok(()),
+                };
+                if !stand_in && !exact_core_plan::BindingKey::is_prop(&item, PropId::ImageSource) {
                     continue;
                 }
                 if let Some(id) = direct(plan.code(item.expr), Opcode::Str) {
                     let path = plan.str(exact_plan::StrId(id));
+                    drawn(path)?;
                     let resolved = icons::resolve_source(plan, path);
                     let path = resolved.as_deref().unwrap_or(path);
                     if saves && own_file(path) || stand_in && path.is_empty() {
                         continue;
                     }
                     // Inline images have no icon widget. Both presenters draw their vector path.
-                    images.require(path, true, inline.contains(&index))?;
+                    images.require(path, true, inline.contains(&index) || drawn_here(path))?;
                     if let Some(slots) = first.as_deref_mut() {
                         if !stand_in && node.arm.is_none() && images.files.contains_key(path) {
                             slots.entry(path.into()).or_default();
@@ -378,19 +455,25 @@ impl Images {
                 let remote = |keys: &BTreeSet<String>| keys.iter().any(|s| read_url(s));
                 if domain.as_ref().is_none_or(remote) {
                     // Only an authored fetch can authorize a computed URL.
-                    let urls = plan.fetches.iter().map(|f| plan.str(f.url));
-                    for url in urls.filter(|url| read_url(url)) {
-                        images.origins.insert(origin(url).unwrap().to_owned());
+                    if images.origins.is_empty() {
+                        images.origins = origins(plan);
                     }
-                    // A module can answer the address of a picture that it saved or read.
-                    if images.origins.is_empty() && !((saves || pastes) && domain.is_none()) {
+                    // A worker or module may return a local picture without authorizing a URL.
+                    if images.origins.is_empty()
+                        && !((queries || saves || pastes) && domain.is_none())
+                    {
                         let reason = "Linux needs a declared data origin for dynamic image URLs";
                         return Err(reason.into());
                     }
                 }
+                if poster && domain.is_none() {
+                    // The icons of the app are no posters.
+                    continue;
+                }
                 for value in packaged_sources(plan, domain) {
+                    drawn(&value)?;
                     if !(saves && own_file(&value) || stand_in && value.is_empty()) {
-                        images.require(&value, false, false)?;
+                        images.require(&value, false, drawn_here(&value))?;
                     }
                 }
             }
@@ -398,10 +481,10 @@ impl Images {
         Ok(images)
     }
 
-    fn require(&mut self, value: &str, direct: bool, inline: bool) -> Result<(), String> {
+    fn require(&mut self, value: &str, direct: bool, drawn: bool) -> Result<(), String> {
         let allowed =
             !direct && read_url(value) && origin(value).is_some_and(|o| self.origins.contains(o));
-        if !inline && symbol(value).is_some() || allowed {
+        if !drawn && symbol(value).is_some() || allowed {
             return Ok(());
         }
         let local = if let Some(name) = value.strip_prefix("symbol:") {
@@ -429,8 +512,8 @@ impl Images {
         Ok(())
     }
 
-    fn baked(plan: &Plan) -> Result<Self, String> {
-        let mut images = Self::required(plan, None)?;
+    fn baked(plan: &Plan, of: Of) -> Result<Self, String> {
+        let mut images = Self::required(plan, of, None)?;
         let mut remaining = 16 * MIB;
         for (key, data) in &mut images.files {
             if let Some(name) = key.strip_prefix("symbol:") {
@@ -445,26 +528,26 @@ impl Images {
 
     /// Embedded trials supply a plan without a project directory.
     pub fn symbols(plan: &Plan) -> Result<Self, String> {
-        let mut images = Self::baked(plan)?;
+        let mut images = Self::baked(plan, (None, false))?;
         if images.remote() || images.files.keys().any(|key| !key.starts_with("symbol:")) {
             return Err("the world HUD requires self-contained symbols".into());
         }
-        images.check(plan)?;
+        images.check(plan, (None, false))?;
         Ok(images)
     }
 
     /// A source drawing trial reads the same files as the packager.
     pub fn bundled(root: &Path, plan: &Plan) -> Result<Self, String> {
-        let mut images = Self::collect(root, plan)?;
+        let mut images = Self::collect(root, plan, (None, false))?;
         if images.remote() {
             return Err("Use only bundled images in a Linux drawing.".into());
         }
-        images.check(plan)?;
+        images.check(plan, (None, false))?;
         Ok(images)
     }
 
-    pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
-        let mut images = Self::baked(plan)?;
+    pub(super) fn collect(root: &Path, plan: &Plan, of: Of) -> Result<Self, String> {
+        let mut images = Self::baked(plan, of)?;
         #[cfg(feature = "photos")]
         {
             images.photos = photos::Photos::collect(root, plan)?;
@@ -519,8 +602,8 @@ impl Images {
         Ok(images)
     }
 
-    pub(super) fn check(&mut self, plan: &Plan) -> Result<(), String> {
-        let required = Self::required(plan, self.first.as_deref_mut())?;
+    pub(super) fn check(&mut self, plan: &Plan, of: Of) -> Result<(), String> {
+        let required = Self::required(plan, of, self.first.as_deref_mut())?;
         let same_keys = self.files.keys().eq(required.files.keys());
         if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
@@ -822,10 +905,14 @@ fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Baked, String> {
     Ok((data, reduced))
 }
 
-/// The PNG again with its pixels turned, or `None` if it is upright. The presenters then
+/// The PNG again with its pixels turned and in sRGB, or `None` if they are. The presenters then
 /// decode a packaged PNG as it is.
 fn upright_png(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    if orientation(png_reader(bytes)?.info()) == Orientation::NoTransforms {
+    let reader = png_reader(bytes)?;
+    let profile = reader.info().icc_profile.as_deref();
+    if orientation(reader.info()) == Orientation::NoTransforms
+        && profile.and_then(colours::Colours::read).is_none()
+    {
         return Ok(None);
     }
     let photo = png(bytes)?;
@@ -839,6 +926,15 @@ fn upright_png(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
 }
 
 impl Raster {
+    /// The picture in sRGB, as the windows draw it, from the colours that the profile of its file
+    /// describes.
+    pub fn in_srgb(mut self, profile: Option<&[u8]>) -> Self {
+        if let Some(colours) = profile.and_then(colours::Colours::read) {
+            colours.show(&mut self.rgba);
+        }
+        self
+    }
+
     /// The picture as a file, for a renderer that keeps files.
     pub fn png(&self) -> Result<Vec<u8>, String> {
         pack(self, png::ColorType::Rgba, &self.rgba)
@@ -933,16 +1029,16 @@ pub fn still_size(bytes: &[u8]) -> Result<(u32, u32), String> {
 /// The upright size of a complete file that `still` decodes whole, without decoding it. `None`
 /// for any other, whose limits and errors only decoding tells.
 pub fn plain_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let complete = match image::guess_format(bytes).ok()? {
-        ImageFormat::Jpeg => jpeg_picture(bytes).is_some(),
-        ImageFormat::Png => {
-            let plain = Orientation::NoTransforms;
-            png_ends(bytes) && orientation(png_reader(bytes).ok()?.info()) == plain
+    let size = match image::guess_format(bytes).ok()? {
+        ImageFormat::Jpeg => jpeg_picture(bytes).and_then(jpeg_size)?,
+        ImageFormat::Png if png_ends(bytes) => {
+            let reader = png_reader(bytes).ok()?;
+            let info = reader.info();
+            (orientation(info) == Orientation::NoTransforms).then_some((info.width, info.height))?
         }
-        _ => false,
+        _ => return None,
     };
-    let size = still_size(bytes).ok()?;
-    (complete && bytes.len() <= 8 * MIB && valid_dimensions(size.0, size.1)).then_some(size)
+    (bytes.len() <= 8 * MIB && valid_dimensions(size.0, size.1)).then_some(size)
 }
 
 /// Whether the file has every chunk of its picture (PNG, section 5.3).
@@ -1060,6 +1156,7 @@ fn reduced<const OWN: bool>(
     debug_assert_eq!(scaled, (rw as u16, rh as u16));
     decoder.set_max_decoding_buffer_size((rw * rh * 3) as usize);
     let data = decoder.decode().map_err(damaged)?;
+    let profile = decoder.icc_profile();
     drop(decoder);
     let pixels = match info.pixel_format {
         PixelFormat::L8 => GrayImage::from_raw(rw, rh, data).map(DynamicImage::ImageLuma8),
@@ -1074,7 +1171,8 @@ fn reduced<const OWN: bool>(
             width: pixels.width(),
             height: pixels.height(),
             rgba: pixels.into_rgba8().into_raw(),
-        },
+        }
+        .in_srgb(profile.as_deref()),
         natural: upright((w, h)),
         more: steps().any(|larger| larger > step),
         large: true,
@@ -1147,6 +1245,19 @@ fn jpeg_picture(bytes: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// The upright size of a JPEG, without a copy of its file.
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(bytes));
+    decoder.decode_headers().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    let turn = decoder
+        .exif()
+        .and_then(|exif| Orientation::from_exif_chunk(exif));
+    let turned = turn.is_some_and(|turn| turn.to_exif() >= 5);
+    let (w, h) = (w as u32, h as u32);
+    Some(if turned { (h, w) } else { (w, h) })
+}
+
 /// A JPEG of luma and chroma, as a camera writes one, decoded straight to the channels of a
 /// raster. `photograph` decodes to RGB, which it then converts. `None` leaves it any other
 /// JPEG, and a damaged one, whose error it names.
@@ -1177,7 +1288,7 @@ fn coloured<const OWN: bool>(bytes: &[u8]) -> Option<Raster> {
         .and_then(|exif| Orientation::from_exif_chunk(exif));
     let pixels = image::RgbaImage::from_raw(w, h, decoder.decode().ok()?)?;
     let turn = turn.unwrap_or(Orientation::NoTransforms);
-    Some(upright(pixels.into(), turn))
+    Some(upright(pixels.into(), turn).in_srgb(decoder.icc_profile().as_deref()))
 }
 
 fn photograph<const OWN: bool>(mut decoder: impl ImageDecoder) -> Result<Raster, String> {
@@ -1188,8 +1299,9 @@ fn photograph<const OWN: bool>(mut decoder: impl ImageDecoder) -> Result<Raster,
         return Err("expected an image within 8192 pixels per side and 4 megapixels".into());
     }
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
+    let profile = decoder.icc_profile().map_err(|e| e.to_string())?;
     let pixels = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    Ok(upright(pixels, orientation))
+    Ok(upright(pixels, orientation).in_srgb(profile.as_deref()))
 }
 
 fn upright(mut pixels: image::DynamicImage, turn: Orientation) -> Raster {
@@ -1292,17 +1404,20 @@ pub fn png(bytes: &[u8]) -> Result<Raster, String> {
 fn png_of<const OWN: bool>(bytes: &[u8]) -> Result<Raster, String> {
     let reader = png_reader_of::<OWN>(bytes)?;
     let turn = orientation(reader.info());
+    let profile = reader.info().icc_profile.as_deref().map(<[u8]>::to_vec);
     let (width, height, rgba) =
         read_png(reader, |[r, g, b]| [r, g, b, 255], std::convert::identity)?;
-    if turn == Orientation::NoTransforms {
-        return Ok(Raster {
+    let raster = if turn == Orientation::NoTransforms {
+        Raster {
             width,
             height,
             rgba,
-        });
-    }
-    let pixels = image::RgbaImage::from_raw(width, height, rgba).ok_or("invalid PNG size")?;
-    Ok(upright(pixels.into(), turn))
+        }
+    } else {
+        let pixels = image::RgbaImage::from_raw(width, height, rgba).ok_or("invalid PNG size")?;
+        upright(pixels.into(), turn)
+    };
+    Ok(raster.in_srgb(profile.as_deref()))
 }
 
 /// Expand opaque rows in the destination layout. Only images with alpha

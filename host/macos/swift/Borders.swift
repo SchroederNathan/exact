@@ -286,6 +286,8 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   var edgeLayers: MacBorderLayers? { get set }
 }
 
+@inline(__always) func macShadowBackground<T>(_: T) -> CALayer? { nil }
+
 @MainActor final class MacBorderLayers {
   private var border: MacBoxBorder
   var curve: CALayerCornerCurve = .continuous
@@ -310,7 +312,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       border = next
       bounds = .null
     }
-    guard let layer = view.layer else { return }
+    guard let layer = macShadowBackground(view) ?? view.layer else { return }
     let nextScale =
       view.window.map { macRasterScale(view, $0.backingScaleFactor) } ?? layer.contentsScale
     guard owner !== layer || bounds != view.bounds || scale != nextScale else { return }
@@ -352,7 +354,7 @@ extension MacBorderSurface {
     _ paint: ExactScenePaint?, dark: Bool, clampRadius: Bool = false,
     curve: CALayerCornerCurve = .continuous
   ) {
-    guard let layer else { return }
+    guard let layer = macShadowBackground(self) ?? self.layer else { return }
     #if MAC_SYSTEM_BACKGROUNDS
       watchBackground(self, paint)
     #endif
@@ -422,7 +424,8 @@ extension MacBorderSurface {
         box.invalidateLayer()
         box.needsDisplay = true
       } else {
-        view.layer?.backgroundColor = macBackground(view, paint, dark: macViewIsDark(view))
+        let layer = macShadowBackground(view) ?? view.layer
+        layer?.backgroundColor = macBackground(view, paint, dark: macViewIsDark(view))
       }
     }
     let observations: [Any] = [

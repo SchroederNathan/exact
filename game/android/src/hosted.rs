@@ -84,6 +84,21 @@ impl Registered {
         readings: Option<Readings>,
         prepare: impl FnOnce(&mut HostedWorld) + 'a,
     ) -> impl FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<DeviceEvent>, Refusal> + 'a {
+        self.try_make_with_assets(bundle, assets, capabilities, readings, move |world| {
+            prepare(world);
+            Ok(())
+        })
+    }
+
+    /// Like `make_with_assets`, but a refusal stops the launch before save restoration.
+    pub fn try_make_with_assets<'a>(
+        &self,
+        bundle: Option<&'a [u8]>,
+        assets: Option<&'a [u8]>,
+        capabilities: exact_gpu_device::Capabilities,
+        readings: Option<Readings>,
+        prepare: impl FnOnce(&mut HostedWorld) -> Result<(), Refusal> + 'a,
+    ) -> impl FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<DeviceEvent>, Refusal> + 'a {
         self.make_with_all(
             bundle,
             assets,
@@ -107,7 +122,10 @@ impl Registered {
             bundle,
             None,
             exact_gpu_device::Capabilities::default(),
-            prepare,
+            move |world| {
+                prepare(world);
+                Ok(())
+            },
             wrap,
         )
     }
@@ -117,7 +135,7 @@ impl Registered {
         bundle: Option<&'a [u8]>,
         assets: Option<&'a [u8]>,
         capabilities: exact_gpu_device::Capabilities,
-        prepare: impl FnOnce(&mut HostedWorld) + 'a,
+        prepare: impl FnOnce(&mut HostedWorld) -> Result<(), Refusal> + 'a,
         wrap: impl FnOnce(Box<dyn World<DeviceEvent>>) -> Box<dyn World<DeviceEvent>> + 'a,
     ) -> impl FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<DeviceEvent>, Refusal> + 'a {
         let hosted = self.hosted;
@@ -131,7 +149,7 @@ impl Registered {
             if let Some(hex) = bundle_sha256 {
                 world = world.with_bundle_sha256_hex(hex)?;
             }
-            prepare(&mut world);
+            prepare(&mut world)?;
             Ok(match world.into_made(kept, now)? {
                 Made::Ready { world, occupancy } => Made::Ready {
                     world: wrap(world),
@@ -385,4 +403,25 @@ impl World<DeviceEvent> for Observed {
     fn save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
         self.world.save(at)
     }
+}
+
+#[cfg(all(feature = "models", any(target_os = "android", test)))]
+pub(crate) fn check_places(game_count: usize, has_places: bool) -> Result<(), Refusal> {
+    if has_places && game_count != 1 {
+        return Err(Refusal(
+            "Library::PLACES requires one game. Register only the preview or omit PLACES.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "models", test))]
+#[test]
+fn model_places_belong_to_one_game() {
+    check_places(1, true).unwrap();
+    check_places(2, false).unwrap();
+    assert!(check_places(2, true)
+        .unwrap_err()
+        .0
+        .contains("Library::PLACES"));
 }

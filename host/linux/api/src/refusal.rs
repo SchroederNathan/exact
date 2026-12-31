@@ -7,9 +7,27 @@ pub(super) const BORDER_REPAIR: &str = r#"Linux draws only solid borders. Keep t
 
 pub(super) const CURSOR_REPAIR: &str = "Linux keeps the pointer of the desktop. Write `cursor` as `auto`, `default` or `pointer`, which change nothing here, or remove it from the Linux entry.";
 
-pub(super) const SPLIT_REPAIR: &str = r#"Without a split route, this `navigationSplit` splits only a web page. Write `navigationSplit="none"`, remove it from the Linux entry, or add `split` to the route."#;
-
-pub(super) const SPLIT_PANE_REPAIR: &str = "In an app with a split route, Linux reads `navigationSplit` on the keyed pane of a route, and `navigationSplit=\"placeholder\"` on a box inside it. Remove it from this element.";
+/// Linux and Windows lay out the same split columns (LLP 1212.003).
+pub fn navigation_split(
+    plan: &Plan,
+    binding: &BindingsRow,
+    pane: bool,
+) -> Result<(), &'static str> {
+    let value = exact_core_plan::literal_value(plan, binding);
+    match (
+        plan.route_splits.is_empty(),
+        value.as_ref().and_then(Value::as_str),
+    ) {
+        (true, Some("none")) | (false, Some("placeholder")) => Ok(()),
+        (false, _) if pane => Ok(()),
+        (true, _) => Err(
+            r#"Without a split route, this `navigationSplit` splits only a web page. Write `navigationSplit="none"`, remove it, or add `split` to the route."#,
+        ),
+        (false, _) => Err(
+            r#"Put `navigationSplit` on the keyed pane of a split route. On a box inside it, use only `navigationSplit="placeholder"`."#,
+        ),
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Refusal {
@@ -98,7 +116,7 @@ impl From<Refusals> for String {
     }
 }
 
-fn only(p: &Plan, b: &BindingsRow, words: &[&str]) -> bool {
+pub(super) fn only(p: &Plan, b: &BindingsRow, words: &[&str]) -> bool {
     let known = |v: Value| match v {
         // An arm without the declaration leaves the initial value.
         Value::Option(None) => Some(()),

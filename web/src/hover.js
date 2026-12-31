@@ -1,9 +1,8 @@
 if(!r._hover)addEventListener('pageshow',restoreHover);
-const hover=r._hover??={active:new Map(),queue:new Map(),removed:[]};
+const hover=r._hover??={active:new Set(),queue:new Map(),removed:[]};
 let retiredHover;
 function retireHover(node,owner){
-  const sample=hover.active.get(node);
-  if(sample)(retiredHover??=[]).push({...sample,owns:owner?.()});
+  if(hover.active.has(node))(retiredHover??=[]).push({node,owns:owner?.()});
 }
 function releaseHover(){
   if(!retiredHover?.length)return;
@@ -29,35 +28,43 @@ function flushHover(reset){
   hover.pending=undefined;
   if(reset||!r.isConnected){
     queue.clear();
-    removed.push(...[...active.values()].reverse());
+    for(const node of [...active].reverse())removed.push({node});
     active.clear();
   }
   if(removed.length){
-    for(const {node,deliver,owns} of removed.splice(0)){
-      if(r.isConnected&&(!owns||owns()))deliver({type:'pointerleave',target:node,stopPropagation(){}});
+    for(const {node,owns} of removed.splice(0)){
+      if(r.isConnected&&(!owns||owns()))node._hoverRun({type:'pointerleave',target:node,stopPropagation(){}});
     }
   }else{
-    const batch=[...queue.values()];
+    const batch=[...queue];
     queue.clear();
-    for(const {node,deliver,event} of batch){
+    for(const [node,event] of batch){
       if(node._retired||!r.contains(node))continue;
-      const old=active.get(node);
-      if(event.type==='pointerenter')active.set(node,{node,deliver});
+      const old=active.has(node);
+      if(event.type==='pointerenter')active.add(node);
       else active.delete(node);
-      const result=deliver(event);
+      const result=node._hoverRun(event);
       if(result==='CommitRefused'||result==='Dropped'||result==='OwnerGone'){
-        if(old)active.set(node,old);
+        if(old)active.add(node);
         else active.delete(node);
       }
     }
   }
   if(removed.length||queue.size)hoverFrame();
 }
-function queueHover(node,deliver,event){
+function attachHover(node,row){
+  if(!node._hoverRun){
+    node.addEventListener(row.event[0],queueHover);
+    node.addEventListener('pointerleave',queueHover);
+  }
+  node._hoverRun=row.press;
+}
+function queueHover(event){
+  const node=event.currentTarget;
   const {active,queue}=hover;
   if(node._retired||!r.contains(node)||event.pointerType==='touch'&&(event.type!=='pointerleave'||!active.has(node)))return;
   const enter=event.type==='pointerenter';
   if(enter===active.has(node))return queue.delete(node);
-  queue.set(node,{node,deliver,event});
+  queue.set(node,event);
   hoverFrame();
 }

@@ -47,7 +47,7 @@ fn standard_package_roster_validates_generates_and_builds_pure_host_support_tabl
             .iter()
             .filter(|p| p.tier == RosterTier::Tier1B)
             .count(),
-        8
+        9
     );
     assert_eq!(
         roster

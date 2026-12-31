@@ -44,3 +44,20 @@ impl ImageStyle {
         Some(row)
     }
 }
+
+#[test]
+fn a_snapshot_accepts_draw_and_gradient_together() {
+    use crate::{Item, Kind, Node, Producer, Sides, Snapshot, Tables};
+
+    let modes = (2 << 5) | (2 << 7);
+    let style =
+        ImageStyle::for_image(1, 0, 0, None, 0, (modes, 0.5f32.to_bits() + 1, &[])).unwrap();
+    let mut sides = Sides::default();
+    sides.imagery.insert(1, (style, String::new()));
+    let node = Node::new(1, 1, Kind::Image as u32, 0, 0., 0., 32., 32.);
+    let tables = Tables { roots: vec![1], items: vec![Item { node, children: vec![] }], sides };
+    let revision = Producer::new(1, 1).unwrap().walked(tables).unwrap().unwrap();
+    let mut scene = Snapshot::default();
+    scene.apply(&revision).unwrap();
+    assert_eq!(scene.row::<ImageStyle>(1).unwrap().0.symbol_rendering, modes);
+}

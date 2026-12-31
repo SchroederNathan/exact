@@ -6,6 +6,13 @@ fn signed_out() -> (World, Host) {
 }
 
 fn client(target: &str, fetch: &str) -> (World, Host) {
+    let (world, ibc) = compiled_client(target, fetch);
+    let mut host = world.begin_with_script(Some(ibc));
+    host.settle();
+    (world, host)
+}
+
+fn compiled_client(target: &str, fetch: &str) -> (World, Vec<u8>) {
     let mut world = World::new();
     let dir = tempfile::tempdir().unwrap();
     let manifest = std::fs::read_to_string(root().join("apps/notes/release/app.json"))
@@ -46,6 +53,7 @@ export function plain(): number { return 7 }
   mutation first as shape number then enqueue
   mutation second as shape number then resetOnly
   mutation changed as shape number
+  derive status = match changed { case some(n) => n, case none => 0 }
   derive refused = match failure(visits) { case some(f) => f.message, case none => "" }
   derive outcome = match failure(changed) { case some(f) => f.message, case none => "" }
   action replied:
@@ -106,9 +114,7 @@ export function plain(): number { return 7 }
     )
     .unwrap();
     world.app = app;
-    let mut host = world.begin_with_script(Some(ibc));
-    host.settle();
-    (world, host)
+    (world, ibc)
 }
 
 #[test]
@@ -149,8 +155,10 @@ fn login_changes(target: &str) {
     check(&mut host, 1.);
     assert_eq!(host.profile().as_deref(), Some(ACCOUNTS[1]));
     let sent = host.carrier.bearers();
-    assert_eq!(sent.len(), 3);
-    assert!(sent[0] != sent[1] && !sent[..2].contains(&sent[2]));
+    // Restarting asks for the profile again under the same login.
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[1], sent[2]);
+    assert!(sent[0] != sent[1] && !sent[..3].contains(&sent[3]));
 }
 
 fn queue_replies(host: &mut Host, button: &str) {
@@ -197,7 +205,6 @@ fn reset_by_second_reply_retires_the_mutation_queued_by_the_first() {
     host.origin.pump();
     assert_ne!(host.engine().navigation_epoch(), epoch);
     host.settle();
-    host.press("read");
     check_retired(&mut host);
 }
 
@@ -207,7 +214,6 @@ fn two_actions_before_one_pump_keep_their_own_epochs() {
     post(host.engine(), "issue", None);
     post(host.engine(), "reset", None);
     host.settle();
-    host.press("read");
     check_reset(&mut host);
 
     // A mutation in the reset action itself belongs to the new realm.
@@ -695,5 +701,277 @@ fn issuer_fragments_are_local_on_direct_and_redirected_hops() {
             ]
         );
         assert_eq!(host.engine().resource("visits"), Some(&Value::Number(200.)));
+    }
+}
+
+const CHAT_READER: &str = r#"
+import { fetch } from "exact:fetch"
+import { fetch as request } from "exact:http"
+export const grants = "net.fetch http://127.0.0.1:PORT"
+export async function change(): Promise<number> {
+  const response = await request("http://127.0.0.1:PORT/api/me", {})
+  return response.status
+}
+export function visit(draft: string) {
+  return draft === "follow" || draft === "lazy" ? follow(draft) : 0
+}
+function follow(draft: string): AsyncIterator<number> {
+  const open = () => fetch("http://127.0.0.1:PORT/chat", {}).then(reply => reply.body.getReader())
+  let ended = false
+  let pending = draft === "lazy" ? undefined : open()
+  let count = 0
+  return {
+    async next() {
+      if (!pending) pending = open()
+      const reader = await pending.catch(error => {
+        if (!ended) throw error
+        return undefined
+      })
+      if (!reader) return { done: true as const, value: undefined }
+      const part = await reader.read()
+      if (part.done) return { done: true as const, value: undefined }
+      count += part.value.length
+      return { done: false as const, value: count }
+    },
+    async return() {
+      ended = true
+      if (pending) {
+        const reader = await pending.catch(() => undefined)
+        if (reader) await reader.cancel()
+      }
+      return { done: true as const, value: undefined }
+    }
+  }
+}
+"#;
+
+#[test]
+fn account_reader_updates_before_eof_and_stops_with_its_resource_or_login() {
+    for target in ["ios", "macos"] {
+        let (_world, mut host) = client(target, CHAT_READER);
+        host.sign_in(ACCOUNTS[0]);
+        for leave in [true, false] {
+            let (request, done) = hold(&mut host, "follow");
+            assert!(request.headers.iter().any(|(k, _)| k == "Authorization"));
+            let (parts, body) = std::sync::mpsc::sync_channel(4);
+            let (closed, stopped) = std::sync::mpsc::channel::<()>();
+            let (stream, task) = request.stream.unwrap();
+            stream.send((body, Box::new((task, closed)))).unwrap();
+            done(response(vec![], vec![]));
+            for n in 1..=3 {
+                parts.send(vec![b'x']).unwrap();
+                wait_value(&mut host, n as f64);
+            }
+            if leave {
+                post(host.engine(), "draft", Some("left"));
+            } else {
+                post(host.engine(), "sign-out", None);
+            }
+            host.settle();
+            assert!(matches!(
+                stopped.recv_timeout(Duration::from_secs(10)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ));
+            assert!(host.carrier.cancels().contains(&request.id));
+            // A pending read may still take the last bytes buffered by the delegate.
+            let _ = parts.send(b"late".to_vec());
+            drop(parts);
+            host.settle();
+            assert_eq!(host.engine().resource("visits"), Some(&Value::Number(0.)));
+        }
+        host.sign_in(ACCOUNTS[1]);
+        for draft in ["follow", "lazy"] {
+            hold_requests(&mut host, draft, 1);
+            let id = host.carrier.held_ids()[0];
+            post(host.engine(), "draft", Some("left"));
+            pump_until(
+                &mut host,
+                &format!("cancel {draft} before headers"),
+                |host| host.carrier.cancels().contains(&id),
+            );
+            host.carrier.release();
+            host.settle();
+        }
+    }
+}
+
+#[path = "../../src/ffi/stream.rs"]
+mod stream;
+use exact_apple_account_origin::{Answer, SendDone};
+
+#[test]
+fn account_reader_retries_then_follows_a_redirect_and_rejects_a_split_echo() {
+    for target in ["ios", "macos"] {
+        let (world, mut host) = client(
+            target,
+            r#"
+import { fetch } from "exact:fetch"
+export const grants = "net.fetch http://127.0.0.1:PORT"
+export function change(): number { return 0 }
+export async function visit(draft: string) {
+  if (draft !== "chat") return 0
+  const reader = (await fetch("http://127.0.0.1:PORT/chat", {})).body.getReader()
+  const first = await reader.read()
+  if (first.done || first.value.length !== 1 || first.value[0] !== 65) return -1
+  try {
+    await reader.read()
+    return -2
+  } catch {
+    return 1
+  }
+}
+"#,
+        );
+        host.sign_in(ACCOUNTS[0]);
+        hold_requests(&mut host, "chat", 1);
+        let mut original = None;
+        for status in [401, 307, 200] {
+            wait_held(&mut host, 1);
+            let (request, done) = host.carrier.held.lock().unwrap().pop().unwrap();
+            let mut stream = stream::Stream::new(request.stream.unwrap(), &request.headers);
+            let mut headers = vec![];
+            match status {
+                401 => original = stream.bearer.clone(),
+                307 => {
+                    assert_ne!(original, stream.bearer);
+                    headers.push(("Location".into(), "/final".into()));
+                }
+                _ => assert!(request.url.ends_with("/final")),
+            }
+            assert_eq!(
+                stream.head(
+                    Answer::Response {
+                        status,
+                        headers,
+                        body: vec![]
+                    },
+                    done
+                ),
+                status != 401
+            );
+            if status == 200 {
+                let token = stream.bearer.clone().unwrap();
+                let (start, end) = token.as_bytes().split_at(token.len() / 2);
+                assert!(stream.write(&[b"A".as_slice(), start].concat()));
+                assert!(!stream.write(end));
+            }
+            stream.finish();
+        }
+        host.carrier.release();
+        wait_value(&mut host, 1.);
+        assert_eq!(world.provider().refreshes(), 1);
+    }
+}
+
+#[test]
+fn account_readers_follow_their_window_and_login() {
+    use exact_auth_door::Many;
+    for target in ["ios", "macos"] {
+        let (world, ibc) = compiled_client(target, CHAT_READER);
+        let (mut origin, carrier, signal) = world.begins::<Many>(Some(ibc));
+        let (a, b, c) = (3, 4, 5);
+        origin.open_window(a, "/");
+        origin.open_window(b, "/");
+        macro_rules! engine {
+            ($id:expr) => {
+                origin.engine_for(origin.mount_in($id)).unwrap()
+            };
+        }
+        macro_rules! until {
+            ($ready:expr) => {{
+                let end = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let seen = signal.count();
+                    origin.pump();
+                    if origin.leaving() {
+                        origin.views_gone();
+                    }
+                    for id in [a, b, c] {
+                        if origin.mount_in(id) != 0 {
+                            acknowledge(engine!(id));
+                        }
+                    }
+                    if $ready {
+                        break;
+                    }
+                    assert!(Instant::now() < end, "{}", stringify!($ready));
+                    let soon = Instant::now() + Duration::from_millis(5);
+                    signal.after(seen, origin.deadline().unwrap_or(soon).min(soon));
+                }
+            }};
+        }
+        until!(origin.mount_in(a) != 0 && origin.mount_in(b) != 0);
+        carrier.pick(ACCOUNTS[0]);
+        post(engine!(a), "sign-in", None);
+        until!(
+            origin.mount_in(a) != 0
+                && origin.mount_in(b) != 0
+                && account(engine!(b)).0 == "signed-in"
+                && origin.outstanding() == 0
+                && origin.settled()
+        );
+        carrier.hold.store(true, SeqCst);
+        macro_rules! follow {
+            ($id:expr,$draft:expr) => {{
+                post(engine!($id), "draft", Some($draft));
+                until!(carrier.held() == 1);
+                let (request, done) = carrier.held.lock().unwrap().pop().unwrap();
+                let (parts, body) = mpsc::sync_channel(4);
+                let (stream, task) = request.stream.unwrap();
+                stream.send((body, task)).unwrap();
+                done(response(vec![], vec![]));
+                (parts, request.id)
+            }};
+        }
+        macro_rules! shows {
+            ($id:expr,$n:expr) => {
+                engine!($id).resource("visits") == Some(&Value::Number($n))
+            };
+        }
+        let (first, id) = follow!(a, "follow");
+        let (other, peer) = follow!(b, "follow");
+        first.send(vec![1]).unwrap();
+        other.send(vec![2, 3]).unwrap();
+        until!(shows!(a, 1.) && shows!(b, 2.));
+
+        world.provider().expire_access();
+        post(engine!(a), "write", None);
+        post(engine!(b), "write", None);
+        until!(carrier.held() == 2);
+        carrier.release();
+        until!([a, b]
+            .into_iter()
+            .all(|id| engine!(id).derive("status") == Some(&Value::Number(200.))));
+        assert_eq!(world.provider().refreshes(), 1);
+        first.send(vec![7]).unwrap();
+        other.send(vec![8]).unwrap();
+        until!(shows!(a, 2.) && shows!(b, 3.));
+
+        post(engine!(a), "restart", None);
+        until!(carrier.cancels().contains(&id) && shows!(a, 0.));
+        carrier.hold.store(true, SeqCst);
+        let (next, second) = follow!(a, "lazy");
+        next.send(vec![4]).unwrap();
+        until!(shows!(a, 1.));
+        origin.close_window(a);
+        until!(carrier.cancels().contains(&second));
+        other.send(vec![5]).unwrap();
+        until!(shows!(b, 4.));
+        carrier.hold.store(false, SeqCst);
+        origin.open_window(c, "/");
+        until!(origin.mount_in(c) != 0 && origin.outstanding() == 0 && origin.settled());
+        carrier.hold.store(true, SeqCst);
+        let (last, third) = follow!(c, "follow");
+        last.send(vec![6]).unwrap();
+        until!(shows!(c, 1.));
+        post(engine!(b), "sign-out", None);
+        until!(
+            carrier.cancels().contains(&peer)
+                && carrier.cancels().contains(&third)
+                && origin.mount_in(b) != 0
+                && origin.mount_in(c) != 0
+                && account(engine!(b)).0 == "signed-out"
+                && account(engine!(c)).0 == "signed-out"
+        );
     }
 }

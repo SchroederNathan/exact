@@ -19,6 +19,7 @@ mod selectors;
 mod store;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
 pub use leaves::{LeafBinding, LeafBindingPlan, RetainedLabel};
+pub use selectors::{over_tabs, same_tab};
 pub(crate) use store::{eval_literal, ExecBody};
 
 type Body = Vec<Step>;

@@ -137,28 +137,25 @@ pub fn rust_with_options(
             reach(plan, TypesId(i as u32), &mut named)?;
         }
     }
-    let mut app_sources = Vec::new();
-    for row in &plan.sources {
-        let name = plan.str(row.name);
-        if exact_plan::runner_owned_source(name)
-            || plan.module_named(name).is_some()
-            || plan.fetch_named(name).is_some()
-        {
-            continue;
-        }
+    let app_sources: Vec<_> = plan.app_sources().collect();
+    for row in &app_sources {
         reach(plan, row.ty, &mut named)?;
         for param in row.params.iter() {
             reach(plan, plan.source_params[param.0 as usize].ty, &mut named)?;
         }
-        app_sources.push(row);
     }
+    let emit_sources = opts.emit_sources && !app_sources.is_empty();
+    let emit_bytes = emit_sources && opts.value_crate == ValueCrate::Plan;
     let mut reserved = Vec::new();
     if opts.emit_value {
         reserved.push("ContractValue");
     }
-    if opts.emit_sources && !app_sources.is_empty() {
+    if emit_sources {
         reserved.push("Sources");
         reserved.push("dispatch_source");
+        if emit_bytes {
+            reserved.extend(["SourceError", "dispatch_value", "dispatch_source_bytes"]);
+        }
     }
     if opts.emit_json {
         reserved.push("ContractJson");
@@ -274,14 +271,24 @@ pub fn rust_with_options(
             writeln!(
                 out,
                 "        let {v}::Record(fields) = value else {{ return None }};\n        \
-                 if fields.len() != {} {{ return None; }}\n        Some(Self {{",
+                 if fields.len() != {} {{ return None; }}",
                 fields.len()
             )
             .unwrap();
+            // A fallible struct initializer needs a cleanup path for each prefix
+            // of initialized fields. Locals let Rust share those paths on wide records.
+            for k in 0..fields.len() {
+                writeln!(
+                    out,
+                    "        let field{k} = ContractValue::from_value(&fields[{k}])?;"
+                )
+                .unwrap();
+            }
+            out.push_str("        Some(Self {\n");
             for (k, f) in fields.iter().enumerate() {
                 writeln!(
                     out,
-                    "            {}: ContractValue::from_value(&fields[{k}])?,",
+                    "            {}: field{k},",
                     field_name(plan.str(f.name))
                 )
                 .unwrap();
@@ -300,6 +307,25 @@ pub fn rust_with_options(
                  }}"
             )
             .unwrap();
+        }
+        if emit_bytes {
+            writeln!(
+                out,
+                "impl ::exact_plan::value::EncodeValue for {name} {{\n    \
+                    fn write_value(&self, out: &mut ::std::vec::Vec<::core::primitive::u8>) {{\n        \
+                        ::exact_plan::value::record_header({}, out);",
+                fields.len()
+            )
+            .unwrap();
+            for field in fields {
+                writeln!(
+                    out,
+                    "        ::exact_plan::value::EncodeValue::write_value(&self.{}, out);",
+                    field_name(plan.str(field.name))
+                )
+                .unwrap();
+            }
+            out.push_str("    }\n}\n");
         }
         if opts.emit_json {
             writeln!(out, "impl ContractJson for {name} {{").unwrap();
@@ -321,8 +347,8 @@ pub fn rust_with_options(
             out.push_str("        out.write_str(\"}\")\n    }\n}\n");
         }
     }
-    if opts.emit_sources && !app_sources.is_empty() {
-        emit_sources_trait(plan, &app_sources, v, &mut out)?;
+    if emit_sources {
+        emit_sources_trait(plan, &app_sources, v, emit_bytes, &mut out)?;
     }
     Ok(out)
 }
@@ -406,6 +432,7 @@ fn emit_sources_trait(
     plan: &Plan,
     sources: &[&exact_plan::SourcesRow],
     v: &str,
+    emit_bytes: bool,
     out: &mut String,
 ) -> Result<(), String> {
     check_fields("Sources", sources.iter().map(|s| plan.str(s.name)))?;
@@ -425,13 +452,83 @@ fn emit_sources_trait(
         .unwrap();
     }
     out.push_str("}\n");
+    if emit_bytes {
+        out.push_str(
+            r#"
+#[derive(Debug, PartialEq)]
+pub enum SourceError {
+    UnknownSource(::std::string::String),
+    BadArguments(::std::string::String),
+    Unavailable(::std::string::String),
+}
+
+pub fn dispatch_source<S: Sources>(
+    sources: &mut S,
+    name: &::core::primitive::str,
+    args: &[::exact_plan::Value],
+) -> ::core::result::Result<::exact_plan::Value, ::std::string::String> {
+    dispatch_value(sources, name, args).map_err(|error| match error {
+        SourceError::UnknownSource(s) => ::std::format!("unknown source `{s}`"),
+        SourceError::BadArguments(s) | SourceError::Unavailable(s) => s,
+    })
+}
+"#,
+        );
+    }
+    emit_dispatch(plan, sources, v, emit_bytes, false, out)?;
+    if emit_bytes {
+        emit_dispatch(plan, sources, v, true, true, out)?;
+    }
+    Ok(())
+}
+
+fn emit_dispatch(
+    plan: &Plan,
+    sources: &[&exact_plan::SourcesRow],
+    v: &str,
+    typed: bool,
+    bytes: bool,
+    out: &mut String,
+) -> Result<(), String> {
+    let (function, result, convert) = if bytes {
+        (
+            "dispatch_source_bytes",
+            "::std::vec::Vec<::core::primitive::u8>",
+            "::exact_plan::value::EncodeValue::value_bytes",
+        )
+    } else {
+        (
+            if typed {
+                "dispatch_value"
+            } else {
+                "dispatch_source"
+            },
+            v,
+            "ContractValue::to_value",
+        )
+    };
+    let (error, bad, failed, unknown) = if typed {
+        (
+            "SourceError",
+            "SourceError::BadArguments",
+            ".map_err(SourceError::Unavailable)",
+            "SourceError::UnknownSource(other.into())",
+        )
+    } else {
+        (
+            "::std::string::String",
+            "::core::convert::identity",
+            "",
+            "::std::format!(\"unknown source `{other}`\")",
+        )
+    };
     writeln!(
         out,
-        "pub fn dispatch_source<S: Sources>(\n    \
+        "pub fn {function}<S: Sources>(\n    \
              sources: &mut S,\n    \
              name: &::core::primitive::str,\n    \
              args: &[{v}],\n\
-         ) -> ::core::result::Result<{v}, ::std::string::String> {{\n    \
+         ) -> ::core::result::Result<{result}, {error}> {{\n    \
              match name {{"
     )
     .unwrap();
@@ -443,7 +540,7 @@ fn emit_sources_trait(
         writeln!(
             out,
             "            if args.len() != {arity} {{\n                \
-                 return ::core::result::Result::Err(::std::format!(\"source `{raw}` expects {arity} args, got {{}}\", args.len()));\n            \
+                 return ::core::result::Result::Err({bad}(::std::format!(\"source `{raw}` expects {arity} args, got {{}}\", args.len())));\n            \
              }}"
         )
         .unwrap();
@@ -452,7 +549,7 @@ fn emit_sources_trait(
             writeln!(
                 out,
                 "            let arg{idx}: {pty} = ContractValue::from_value(&args[{idx}])\n                \
-                 .ok_or_else(|| ::std::string::String::from(\"source `{raw}` arg {idx} type mismatch\"))?;"
+                 .ok_or_else(|| {bad}(::std::string::String::from(\"source `{raw}` arg {idx} type mismatch\")))?;"
             )
             .unwrap();
         }
@@ -463,11 +560,17 @@ fn emit_sources_trait(
             }
             write!(out, "arg{idx}").unwrap();
         }
-        out.push_str(")?;\n            ::core::result::Result::Ok(ContractValue::to_value(&answer))\n        }\n");
+        writeln!(
+            out,
+            "){failed}?;\n            ::core::result::Result::Ok({convert}(&answer))\n        }}"
+        )
+        .unwrap();
     }
-    out.push_str(
-        "        other => ::core::result::Result::Err(::std::format!(\"unknown source `{other}`\")),\n    }\n}\n",
-    );
+    writeln!(
+        out,
+        "        other => ::core::result::Result::Err({unknown}),\n    }}\n}}"
+    )
+    .unwrap();
     Ok(())
 }
 
@@ -537,18 +640,15 @@ pub fn app_code_plans(
     whole_sources.allow_web_options = true;
     let has_selection = sources.selected.is_some();
     let (mut whole, mut host) = if watch_target {
-        let whole = crate::compile_loaded(
+        let whole = crate::lowered::compile_loaded_plan(
             &path,
             &app_root,
             file.clone(),
             whole_sources.clone(),
-            contract_lower::CaptureSites::None,
-            false,
-            contract_lower::Profile::Web,
             None,
+            true,
         )
-        .map_err(format_errs)?
-        .0;
+        .map_err(format_errs)?;
         let host = match host_plan {
             Some(plan) => Some(plan.clone()),
             None => match manifest.as_ref().and_then(|m| m.watch().ok().flatten()) {
@@ -560,45 +660,38 @@ pub fn app_code_plans(
     } else if !has_selection {
         let whole = match host_plan {
             Some(plan) => plan.clone(),
-            None => {
-                crate::compile_loaded(
-                    &path,
-                    &app_root,
-                    file.clone(),
-                    whole_sources.clone(),
-                    contract_lower::CaptureSites::None,
-                    false,
-                    contract_lower::Profile::Web,
-                    None,
-                )
-                .map_err(format_errs)?
-                .0
-            }
+            None => crate::lowered::compile_loaded_plan(
+                &path,
+                &app_root,
+                file.clone(),
+                whole_sources.clone(),
+                None,
+                true,
+            )
+            .map_err(format_errs)?,
         };
         (whole, None)
     } else {
-        let whole = crate::compile_loaded(
+        let whole = crate::lowered::compile_loaded_plan(
             &path,
             &app_root,
             file.clone(),
             whole_sources.clone(),
-            contract_lower::CaptureSites::None,
-            false,
-            contract_lower::Profile::Web,
             None,
+            true,
         )
-        .map_err(format_errs)?
-        .0;
+        .map_err(format_errs)?;
         let host = match host_plan {
             Some(plan) => plan.clone(),
             None => {
                 sources.allow_web_options = target == Some("web");
-                crate::lowered::compile_loaded_for_target(
+                crate::lowered::compile_loaded_plan(
                     &path,
                     &app_root,
                     file.clone(),
                     sources,
                     target,
+                    true,
                 )
                 .map_err(format_errs)?
             }

@@ -1,0 +1,12 @@
+[package]
+name = "exact-game-glb-web"
+description = "The GLB converter as a WebAssembly module of its own, for a worker of a page that takes a person's models."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+exact-game-glb.workspace = true

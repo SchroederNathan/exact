@@ -11,6 +11,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_multi_touch)'] 
 
 # A development build that reads each tick (LLP 1183.014 N14).
 [features]
+models = ["exact-android-shell/models"]
+gles-fallback = ["dep:exact-gpu-gles"]
 surface-ime = ["surfaces", "exact-android-shell/surface-ime", "exact-game-surface/edits"]
 readings = ["exact-game-hosted/dev-observer"]
 # The canvas that an app's own `Surface` draws (LLP 1009).
@@ -29,6 +31,9 @@ exact-game-session.workspace = true
 exact-game-surface = { path = "../surface", features = ["device"], optional = true }
 exact-gpu-surface = { path = "../../gpu/surface", optional = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+exact-gpu-gles = { path = "../../gpu/gles", features = ["frame-pacing"], optional = true }
+
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 exact-gpu-vulkan = { path = "../../gpu/vulkan", features = ["frame-pacing"] }
@@ -38,10 +43,14 @@ exact-game-hosted = { workspace = true, features = ["dev-observer"] }
 
 [dev-dependencies]
 exact-game-2d = { path = "../2d" }
+exact-game-asset-bake.workspace = true
 exact-game-audio = { path = "../audio" }
 exact-game-audio-player = { path = "../player" }
+exact-game-glb.workspace = true
+exact-game-model-preview = { path = "../fixtures/model-preview" }
 exact-game-render-core.workspace = true
 exact-game-sound = { path = "../sound" }
+exact-game-web.workspace = true
 
 # Either build machine: the JVM checks, and the games' Vulkan bundles (`examples/bake_shaders.rs`).
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]

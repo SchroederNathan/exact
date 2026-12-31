@@ -145,6 +145,8 @@ fn leading(kind: LeadingKind) -> u8 {
         LeadingKind::Normal => 2 | 16,
         LeadingKind::FallbackGap => 32,
         LeadingKind::Gap => 2 | 32,
+        #[cfg(exact_font_leading)]
+        LeadingKind::Font => 2 | 64,
     }
 }
 
@@ -209,7 +211,7 @@ pub fn read(s: &CoreSession) -> Scene {
                 display: l.display as u8,
                 presentation: shown.then_some((flags, text.alignment, appearance, text.weight)),
                 start: (shown && start != Default::default()).then_some((
-                    u8::from(start.weight_said) | leading(start.leading_kind),
+                    u8::from(start.weight_said()) | leading(start.leading_kind),
                     start.weight,
                     start.leading,
                 )),

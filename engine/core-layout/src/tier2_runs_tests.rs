@@ -204,3 +204,59 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
         "changing multi-run text to empty Container must drop synthetic run_children"
     );
 }
+
+/// In a flex container or a grid the runs are items, each with a layout of its own. As a block the
+/// text holds them in its lines, and new words of a run reach these.
+#[test]
+fn new_words_of_a_run_that_was_an_item_reach_the_lines() {
+    use exact_core::style_ir::Display;
+    let source = TextSource::default();
+    let words = |first: &str| {
+        let runs: Box<[_]> = Box::new([first, "beautiful world"].map(|text| OwnedTextRun {
+            text: text.into(),
+            size: 16.,
+            weight: 400,
+            ..Default::default()
+        }));
+        Some(runs)
+    };
+    let styled = |display| {
+        let mut style = ComputedStyle::default();
+        style.display = display;
+        style.font_size = 16 * 64;
+        style
+    };
+    let (root, text) = (SlotId::initial(1), SlotId::initial(2));
+    let turn = |driver: &mut Box<dyn LayoutDriver>| {
+        driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+        while !driver.commit() {}
+        driver.begin();
+    };
+    let mounted = |display, first| {
+        let shaper = Rc::new(RefCell::new(DeterministicShaper::default()));
+        let mut driver = driver_all_with_inline(shaper);
+        let space = Some(Constraints::new(120 * 64, 400 * 64));
+        driver.begin();
+        let (page, style) = (styled(Display::Block), styled(display));
+        (driver.mount(root, None, LayoutKind::Container, &page, "", space)).unwrap();
+        (driver.mount(text, Some(root), LayoutKind::Text, &style, "", None)).unwrap();
+        driver.set_text_runs(text, words(first)).unwrap();
+        turn(&mut driver);
+        driver
+    };
+    let shown = |driver: &dyn LayoutDriver| driver.glyph_lines(text).expect("lines");
+    let fresh = mounted(Display::Block, "Bye ");
+    for display in [Display::Flex, Display::Grid] {
+        let mut driver = mounted(display, "Hello ");
+        let any = &*driver as &dyn core::any::Any;
+        let layout = any.downcast_ref::<CoreLayoutDriver>().unwrap();
+        let (job, key) = layout.solver_box(text).unwrap();
+        assert_eq!(job.tree().children(key).len(), 2);
+        assert_ne!(job.tree().style(key).display, exact_layout::Display::Block);
+        driver.set_style(text, &styled(Display::Block)).unwrap();
+        turn(&mut driver);
+        driver.set_text_runs(text, words("Bye ")).unwrap();
+        turn(&mut driver);
+        assert_eq!(shown(&*driver), shown(&*fresh), "{display:?}");
+    }
+}

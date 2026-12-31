@@ -42,6 +42,6 @@ A path to the network says nothing about your server. See how to
 and how to [call an operation](../../../../modules/PACKAGES.md#call-an-operation).
 The package has no `getBattery`, `connection` or `powerState` operation.
 
-**Linux and Windows** refuse the package. For the platform alone, all five
+**Linux and Windows** refuse the package. For the platform alone, all six
 targets support the built-in
 [`exactPage()`](../../../../modules/BUILTINS.md#read-the-time-the-screen-and-the-page).

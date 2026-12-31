@@ -530,6 +530,11 @@ fn arguments(list: &mut [Node], rewrite: &mut impl FnMut(&mut Expr)) {
 /// refused and dropped.
 fn rows(list: &mut Vec<Attr>, tokens: &Tokens, out: &mut Rewritten) {
     list.retain_mut(|a| {
+        if a.name == crate::dataset::HINT_SIZE {
+            // Leave unknown names for the field's target and length checks.
+            value(&mut a.value, tokens, Mode::Whole, out, &mut None);
+            return true;
+        }
         if !tags::style(&a.name) {
             return true;
         }

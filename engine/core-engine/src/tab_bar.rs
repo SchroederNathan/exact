@@ -167,7 +167,7 @@ impl Navigation {
         update.route.as_ref() == self.routes.get(&node)
             && self.nodes.get(&node).map_or_else(
                 || !self.watches(update.props.name.as_deref()),
-                |old| *old == update.props,
+                |old| **old == update.props,
             )
     }
 }

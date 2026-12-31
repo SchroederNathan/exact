@@ -40,7 +40,8 @@ impl Table {
         plan: &exact_plan::Plan,
         map: &contract::SourceMap,
     ) -> Result<(), String> {
-        if !self.streams.is_empty() {
+        // A reload keeps the events of the test.
+        if std::mem::replace(&mut self.streams_prepared, true) {
             return Ok(());
         }
         let mut add = |name: &str, provider, hinge| {
@@ -64,6 +65,10 @@ impl Table {
                 Provider::Module(shape),
                 contract::is_hinge(plan, plan.str(row.source)),
             );
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            self.loops = crate::scripts::loops::fixtures(plan)?;
         }
         self.set_hinge(None);
         Ok(())
@@ -91,12 +96,20 @@ impl Table {
     }
 
     pub fn arm_stream(&mut self, name: &str, events: &[(u32, StreamEvent)]) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let looped = {
+            let source = self.plan_name(name);
+            (self.loops.get_mut(&source)).map(|fixture| fixture.events = Arc::from(events))
+        };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let looped = None;
         match self.streams.get_mut(name) {
             Some(fixture) => {
                 fixture.events = Arc::from(events);
                 (fixture.given, fixture.played) = (true, false);
             }
-            None => self.error(format!("No stream resource named {name:?}. Use a resource declared in event_streams or backed by a local module stream.")),
+            None if looped.is_some() => {}
+            None => self.error(format!("No stream resource named {name:?}. Use a resource declared in event_streams or backed by a local module stream, or the name of the stream that app.ts reads.")),
         }
     }
 
@@ -222,17 +235,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let Some(row) = local_stream(plan, source) else {
             return self.engine.test_matches(path, comparison);
         };
-        let mut calls = self
-            .books
-            .held
-            .values()
-            .filter(|(_, w)| w.method == CALL && w.url == source);
+        let held = (self.books.held.iter())
+            .filter(|(_, (_, w))| w.method == CALL && w.url == source)
+            .map(|(ticket, (_, w))| (*ticket, &w.body));
+        let read = (self.reads.iter())
+            .filter(|(_, read, _)| read == source)
+            .map(|(ticket, _, args)| (*ticket, args));
+        let calls = held.chain(read);
         if let Some(argument) = parts.next() {
             // Tickets increase with each call, even if an earlier subscription outlives it.
-            let (_, call) = calls
-                .next_back()
+            let (_, args) = calls
+                .max_by_key(|(ticket, _)| *ticket)
                 .ok_or_else(|| format!("no subscription to {name}"))?;
-            return crate::test_value::stream_argument(plan, row, argument, &call.body, expected);
+            return crate::test_value::stream_argument(plan, row, argument, args, expected);
         }
         let api::TestValue::Number(expected) = expected else {
             return Err(format!("use a number in `expect sent {name} times == N`"));

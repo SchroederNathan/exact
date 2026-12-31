@@ -87,7 +87,7 @@ export const sections: NavSection[] = [
         route: 'packages',
         path: '/docs/packages',
         source: '@main/modules/PACKAGES.md',
-        description: 'Call standard packages from Contract and follow changes such as the angle of a folding screen.',
+        description: 'Call standard packages from Contract to check age requirements on iOS or follow the angle of a folding screen.',
       },
       {
         route: 'builtins',
@@ -177,10 +177,16 @@ export const sections: NavSection[] = [
         description: 'Trace a checkout across screens and requests, investigate hangs and replay a masked screen in Sentry.',
       },
       {
+        route: 'softwear',
+        path: '/docs/examples/softwear',
+        source: 'site/pages/softwear.md',
+        description: 'Run Exact’s e-commerce showcase, filter a clothing catalog, check live stock and place a demo order.',
+      },
+      {
         route: 'shop',
         path: '/docs/examples/shop',
         source: 'site/pages/shop.md',
-        description: 'Browse a shop app with collections, search, products and a cart, and answer its requests from files.',
+        description: 'Test paginated collections, search and cart updates against recorded storefront replies.',
       },
       {
         route: 'sdui',
@@ -248,6 +254,48 @@ export const sections: NavSection[] = [
         path: '/docs/learn/rust',
         source: 'site/pages/rust.md',
         description: 'Write app logic in Rust: answer resources, send requests, keep state, use crates and call Rust from TypeScript.',
+      },
+      {
+        route: 'c',
+        path: '/docs/learn/c',
+        source: 'site/pages/c.md',
+        description: 'Write app logic in C11: answer resources, read and build tables in place, send concurrent requests and call C from TypeScript.',
+      },
+      {
+        route: 'cpp',
+        path: '/docs/learn/cpp',
+        source: 'site/pages/cpp.md',
+        description: 'Write app logic in C++20: use coroutines, RAII tables, strict JSON and direct functions from TypeScript.',
+      },
+      {
+        route: 'zig',
+        path: '/docs/learn/zig',
+        source: 'site/pages/zig.md',
+        description: 'Write app logic in Zig 0.15.2: use explicit allocators, zero-copy tables, strict JSON and direct functions from TypeScript.',
+      },
+      {
+        route: 'laserS',
+        path: '/docs/learn/laser-s',
+        source: 'site/pages/laser-s.md',
+        description: 'Write app logic in Laser S: checked slices and arithmetic, single-owner lists, zero-copy tables, strict JSON and direct functions from TypeScript.',
+      },
+      {
+        route: 'blood',
+        path: '/docs/learn/blood',
+        source: 'site/pages/blood.md',
+        description: 'Write app logic in Blood 0.0.28: algebraic effects, checked failure rows, zero-copy tables, strict JSON and direct functions from TypeScript.',
+      },
+      {
+        route: 'swift',
+        path: '/docs/learn/swift',
+        source: 'site/pages/swift.md',
+        description: 'Write app logic in Swift: async sources, zero-copy tables, strict JSON, Swift packages, system frameworks and direct functions.',
+      },
+      {
+        route: 'kotlin',
+        path: '/docs/learn/kotlin',
+        source: 'site/pages/kotlin.md',
+        description: 'Write app logic in Kotlin on Android and the web: suspend sources, Android SDK, kotlinx.coroutines, Maven packages, zero-copy tables and direct functions.',
       },
       {
         route: 'forma',
@@ -320,7 +368,7 @@ export const sections: NavSection[] = [
         route: 'interactions',
         path: '/docs/learn/interactions',
         source: 'site/pages/interactions.md',
-        description: 'Handle forms, focus, keys, dialogs, menus, lists, drags and gestures. Center short answers in a scroll view. Keep rows and the scroll indicator above a bottom bar on iOS.',
+        description: 'Handle forms, focus, keys, dialogs, menus, lists, drags and gestures. Center short answers in a scroll view. Keep rows and the scroll indicator above a bottom bar on iOS and macOS.',
       },
       {
         route: 'webInteractions',
@@ -411,13 +459,13 @@ export const sections: NavSection[] = [
         route: 'platformLinux',
         path: '/docs/platforms/linux',
         source: 'site/pages/platforms/linux.md',
-        description: 'Check an app against the Linux alpha, then run it in a GTK 4 window and package it for Debian.',
+        description: 'Check an app against the Linux alpha, then run it in a GTK 4 window, show reminders and package it for Debian.',
       },
       {
         route: 'platformWindows',
         path: '/docs/platforms/windows',
         source: 'site/pages/platforms/windows.md',
-        description: 'Run an app in a Win32 window, package it for Windows and save files to the user’s Screenshots folder.',
+        description: 'Run an app in a Win32 window, package it for Windows, show reminders and save files to the user’s Screenshots folder.',
       },
       {
         route: 'platformTerminal',

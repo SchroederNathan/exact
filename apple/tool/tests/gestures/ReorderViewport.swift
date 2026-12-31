@@ -9,6 +9,10 @@
 
 final class GripTouch: UITouch {
   let grip: UIView
+  var point = CGPoint(x: 22, y: 22)
+  var device = UITouch.TouchType.direct
+
+  override var type: UITouch.TouchType { device }
 
   init(_ grip: UIView) {
     self.grip = grip
@@ -18,7 +22,7 @@ final class GripTouch: UITouch {
   override var view: UIView? { grip }
 
   override func location(in view: UIView?) -> CGPoint {
-    grip.convert(CGPoint(x: 22, y: 22), to: view)
+    grip.convert(point, to: view)
   }
 }
 
@@ -34,10 +38,12 @@ final class GripTouch: UITouch {
   var sample: (() -> Bool)!
   var cancelled = false
   var location: CGPoint?
+  var input: UInt32?
 
   func feedReorder(_ id: UInt64, _ phase: UInt32, _ point: CGPoint, _ now: Double, pointer: UInt32)
     -> UInt32
   {
+    input = phase
     location = point
     return 2
   }
@@ -55,8 +61,13 @@ final class GripTouch: UITouch {
 }
 
 struct ExactSceneReorder { let flags, role: UInt32 }
-enum SceneTable { case reorder }
+struct ExactSceneTransform { let touch_action: UInt32 }
+enum SceneTable { case reorder, transform }
 struct TileSnapshot {
+  func row(_ id: UInt32, _: SceneTable) -> ExactSceneTransform? {
+    // The card allows horizontal scrolling. The outer page blocks both axes.
+    [40: UInt32(1), 41: UInt32(2)][id].map(ExactSceneTransform.init)
+  }
   func row(_ id: UInt32, _: SceneTable) -> ExactSceneReorder? {
     ExactSceneReorder(flags: [10: 4, 12: 8, 13: 24][id] ?? 0, role: id == 11 ? 1 : 0)
   }
@@ -77,6 +88,45 @@ func reorderCredit(_ host: SessionView, _ id: UInt32) -> UIEdgeInsets {
 }
 
 @main struct Probe {
+  @MainActor static func checkPanPolicy() {
+    let host = SessionView()
+    let page = UIView()
+    let list = UIScrollView()
+    let card = UIView()
+    let grip = UIView()
+    host.addSubview(page)
+    page.addSubview(list)
+    list.addSubview(card)
+    card.addSubview(grip)
+    list.contentSize = CGSize(width: 500, height: 500)
+    page.tag = 40
+    card.tag = 41
+    grip.tag = 42
+    host.views = [40: page, 41: card, 42: grip]
+    let session = GestureSessionHost()
+    session.sessionView = host
+    session.reorder.grips = [42: .init(list: 1, view: grip)]
+    func move(_ dx: CGFloat, _ dy: CGFloat, device: UITouch.TouchType = .direct) -> UInt32? {
+      let touches = ReorderTouches(list: 1, host: session)
+      list.addGestureRecognizer(touches)
+      let touch = GripTouch(grip)
+      touch.device = device
+      touches.touchesBegan([touch], with: UIEvent())
+      touch.point.x += dx
+      touch.point.y += dy
+      touches.touchesMoved([touch], with: UIEvent())
+      let input = session.input
+      touches.touchesCancelled([touch], with: UIEvent())
+      list.removeGestureRecognizer(touches)
+      return input
+    }
+    precondition(move(12, 0) == 6, "the outer page blocked a scrolling descendant")
+    precondition(move(0, 12) == 1, "the grip missed the card's pan-x")
+    precondition(move(12, 0, device: .indirectPointer) == 1, "a mouse had to wait for a hold")
+    list.contentSize.width = 0
+    precondition(move(12, 0) == 1, "a fitting list hid the page's touch-action")
+  }
+
   @MainActor static func checkPresentation() {
     let root = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 840))
     let host = SessionView(frame: root.bounds)
@@ -240,6 +290,7 @@ func reorderCredit(_ host: SessionView, _ id: UInt32) -> UIEdgeInsets {
     checkStrip()
     checkGrid()
     checkPresentation()
+    checkPanPolicy()
     let root = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 840))
     let parent = UIScrollView(frame: CGRect(x: 10, y: 30, width: 360, height: 500))
     parent.contentSize = CGSize(width: 360, height: 1200)

@@ -222,6 +222,7 @@ fn the_queue_reuses_worktree_receipts_after_an_unrelated_main_change() {
         message: "The package inputs hold.".into(),
         owner: "fixture".into(),
         owner_override: None,
+        checker: None,
         cache: repo.cache.path().into(),
         deny: Some(repo.cache.path().join("deny.txt")),
     });

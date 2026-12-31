@@ -251,6 +251,7 @@ impl Library {
             minimum,
             &self.calls(module),
             true,
+            false,
             &object,
         )?;
         let mut link = vec![object.display().to_string()];
@@ -335,10 +336,12 @@ pub(in crate::build) fn isolate(
     minimum: &str,
     calls: &[String],
     rust_unwinder: bool,
+    keep_debug: bool,
     object: &Path,
 ) -> Result<(), String> {
-    // The linker would otherwise add the absolute archive path to its debug map.
-    let mut select = vec!["-S"];
+    // Strip debug map entries unless dsymutil will extract line tables before the final binary is
+    // stripped (`keep_debug`), avoiding leaking absolute archive paths when no dSYM is produced.
+    let mut select: Vec<&str> = if keep_debug { Vec::new() } else { vec!["-S"] };
     if rust_unwinder {
         select.extend(["-exported_symbol", UNWINDER]);
     }
@@ -400,6 +403,7 @@ pub(in crate::build) fn isolate(
     _: &str,
     _: &str,
     _: &[String],
+    _: bool,
     _: bool,
     _: &Path,
 ) -> Result<(), String> {

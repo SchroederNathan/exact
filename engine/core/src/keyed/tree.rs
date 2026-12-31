@@ -527,17 +527,18 @@ fn same_prefix<V>(node: &Node<V>, prior: &[(Field, Option<V>)], n: usize, same: 
 
 struct Prepared {
     id: SlotId,
+    index: usize,
     count: usize,
     inline: InlineStyle,
 }
 
 impl Prepared {
-    fn matches<V>(&self, node: &Node<V>, next: &Instances<V>, same: Same<V>) -> bool {
+    fn matches<V>(&self, node: &Node<V>, prior: &[(Field, Option<V>)], same: Same<V>) -> bool {
         !node
             .fields
             .get(self.count)
             .is_some_and(|(f, _)| metadata(*f))
-            && same_prefix(node, next.fields(self.id), self.count, same)
+            && same_prefix(node, prior, self.count, same)
     }
 }
 
@@ -999,14 +1000,26 @@ fn descend<V: Clone>(
             ids.clear();
             if fresh {
                 begin_children(turn, parent, &nodes, text)?;
-                for node in &mut nodes {
+                for index in 0..nodes.len() {
+                    let (before, rest) = nodes.split_at_mut(index);
+                    let node = &mut rest[0];
                     let at = node.declaration as usize;
-                    let peer = peers[at % peers.len()];
+                    let mut peer = peers[at % peers.len()];
                     let block = &mut blocks[at % blocks.len()];
-                    let (mut inline, skip) = match (literals, block.as_ref()) {
-                        (_, Some(held))
-                            if peer == Some(held.id) && held.matches(node, next, same) =>
-                        {
+                    let ready = block.as_ref().filter(|held| {
+                        // The parent publishes fields only after all its children mount.
+                        let prior = if ids.get(held.index) == Some(&held.id) {
+                            &before[held.index].fields[..]
+                        } else if peer == Some(held.id) {
+                            next.fields(held.id)
+                        } else {
+                            return false;
+                        };
+                        held.matches(node, prior, same)
+                    });
+                    let (mut inline, skip) = match (literals, ready) {
+                        (_, Some(held)) => {
+                            peer = Some(held.id);
                             (held.inline.clone(), held.count)
                         }
                         (Some(read), _) => prepare(turn, node, read, true)?,
@@ -1020,6 +1033,7 @@ fn descend<V: Clone>(
                     if skip > 0 {
                         *block = Some(Prepared {
                             id,
+                            index,
                             count: skip,
                             inline,
                         });

@@ -1,9 +1,10 @@
 //! Which components draw their `children` in a `list` or a `scroll`, and which calls of one lower
 //! by the scroller around their `children` (`LLP 1243.002` D4).
 
-use crate::components_admit_sites::holding_slot_wrappers;
+use crate::components_admit_sites::{attrs_of, holding, holding_slot_wrappers};
 use crate::components_frames::is_scroller;
-use contract_syntax::{Attr, Component, Node};
+use contract_syntax::{Attr, Component, Expr, File, Node};
+use exact_kernel_style::StyleId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The components with `children` in a scroller or a sized box, of their own or of a component that
@@ -14,10 +15,39 @@ pub(crate) struct Scrolled<'a> {
     lists: BTreeSet<&'a str>,
     /// Those with `children` in a box that the call sizes.
     sized: BTreeSet<&'a str>,
+    /// In a native build, those with `children` in boxes that place an element with a `position`
+    /// differently, and those that have such an element.
+    repeated: BTreeSet<&'a str>,
+    positioned: BTreeSet<&'a str>,
+    windows: std::cell::OnceCell<BTreeSet<&'a str>>,
+    file: &'a File,
 }
 
 impl<'a> Scrolled<'a> {
-    pub(crate) fn new(components: &'a [Component]) -> Self {
+    pub(crate) fn new(file: &'a File, native: bool) -> Self {
+        let components = if native { &file.components[..] } else { &[] };
+        let slots = |c: &Component| {
+            Node::walk(&c.view)
+                .filter(|n| matches!(n, Node::Children { .. }))
+                .count()
+        };
+        let style = |name: &str| style_of(file, name);
+        let mut repeated = holding_slot_wrappers(components, |c| slots(c) > 1);
+        repeated.retain(|name| {
+            let c = components.iter().find(|c| c.name == *name);
+            let places = c.map(|c| places(c, components, &style)).unwrap_or_default();
+            let mut heights = places.iter().map(|place| place.height);
+            let first = heights.next().flatten();
+            first.is_none() || !heights.all(|height| height == first)
+        });
+        let positioned = if repeated.is_empty() {
+            BTreeSet::new()
+        } else {
+            holding(components, |c| {
+                Node::walk(&c.view).any(|n| has_position(n, file))
+            })
+        };
+        let components = &file.components;
         let around = |holds: fn(&Component, &str, &[Attr]) -> bool| {
             holding_slot_wrappers(components, |c| {
                 Node::walk(&c.view).any(|n| {
@@ -32,6 +62,10 @@ impl<'a> Scrolled<'a> {
                 tag == "list" && !attrs.iter().any(|a| a.name == "listStyle")
             }),
             sized: around(|c, _, attrs| crate::scroll_bounds::sized_by_call(c, attrs)),
+            repeated,
+            positioned,
+            windows: std::cell::OnceCell::new(),
+            file,
         }
     }
 
@@ -45,32 +79,82 @@ impl<'a> Scrolled<'a> {
         self.lists.contains(name)
     }
 
+    /// Keep nested windows visible to the depth check in collection lowering.
+    pub(crate) fn has_window(&self, name: &str) -> bool {
+        self.windows
+            .get_or_init(|| holding(&self.file.components, |c| Node::walk(&c.view).any(windowed)))
+            .contains(name)
+    }
+
     /// Whether the scroller of `name` lowers by these `children`, or they by the scroller: a row
     /// with `delete=`, a `section` that ends the platform's rows, or a virtualized list, which
-    /// scrolls with the page only where no box around it scrolls.
+    /// scrolls with the page only where no box around it scrolls. A native host checks an element
+    /// with a `position` by the boxes around it, at the first place of the `children` only.
     pub(crate) fn reads_children(&self, name: &str, children: &[Node]) -> bool {
-        let windowed = |n: &Node| {
-            matches!(n, Node::Element { tag, attrs, .. }
-                if crate::collection::is_virtual_list(tag, attrs))
+        let positioned = |n: &Node| match n {
+            Node::Use { name, .. } => self.positioned.contains(name.as_str()),
+            _ => has_position(n, self.file),
         };
         self.scrollers.contains(name)
             && (children.iter().any(crate::swipe_rows::says)
                 || self.in_list(name) && crate::cells::sectioned(children)
-                || Node::walk(children).any(windowed))
+                || Node::walk(children).any(windowed)
+                || self.repeated.contains(name) && Node::walk(children).any(positioned))
     }
 }
 
+fn windowed(n: &Node) -> bool {
+    matches!(n, Node::Element { tag, attrs, .. }
+        if crate::collection::is_virtual_list(tag, attrs))
+}
+
+fn style_of<'a>(file: &'a File, name: &str) -> Option<&'a [Attr]> {
+    let style = file.styles.iter().find(|s| s.name == name)?;
+    Some(&style.attrs[..])
+}
+
+/// Whether `n` has a `position` other than a literal `static`, also from its class. The others are
+/// attributes that lower to one.
+fn has_position(n: &Node, file: &File) -> bool {
+    let style = |name: &str| style_of(file, name);
+    let attrs: Vec<_> = attrs_of(n).cloned().collect();
+    let class = crate::class::rows(&attrs, &style, &[]).ok().flatten();
+    let class = class.into_iter().flat_map(|(_, rows)| rows);
+    attrs.iter().cloned().chain(class).any(|a| {
+        let name = a.name.rsplit(' ').next();
+        matches!(name, Some("multiple" | "toolbarPlacement"))
+            || name == Some("position") && !matches!(&a.value, Expr::Str(v, _) if v == "static")
+    })
+}
+
 /// Whether one lowering of the `children` of `c` fits every scroller that holds them: they are the
-/// platform's rows at each place or at none. Only a web build may share such a body: a native host
-/// finds the list of a row in the plan, where the `children` of a call have no parent, and would
-/// omit the row's padding and layout checks.
+/// platform's rows at each place or at none.
 pub(crate) fn one_scroller(
     c: &Component,
     components: &[Component],
     styles: &BTreeMap<&str, &[Attr]>,
 ) -> bool {
-    let places = places(c, components, &|name| styles.get(name).copied());
+    alike(&places(c, components, &|name| styles.get(name).copied()))
+}
+
+fn alike(places: &BTreeSet<Place>) -> bool {
     places.iter().all(|place| place.rows) || !places.iter().any(|place| place.rows)
+}
+
+/// Whether a native host can read the `children` of `c` at one place. It gives a declaration one
+/// inset, from the first place (`Plan::layout_parents`), and checks the rows of a list by the
+/// first element there that holds them.
+pub(crate) fn one_place(
+    c: &Component,
+    components: &[Component],
+    styles: &BTreeMap<&str, &[Attr]>,
+) -> bool {
+    let places = places(c, components, &|name| styles.get(name).copied());
+    let mut held = BTreeMap::new();
+    let mut once = |place: &Place| {
+        (place.list).is_none_or(|list| *held.entry(list).or_insert(place.element) == place.element)
+    };
+    alike(&places) && places.iter().all(&mut once)
 }
 
 fn draws(nodes: &[Node]) -> bool {
@@ -84,6 +168,12 @@ pub(crate) struct Place<'n> {
     tag: Option<&'n str>,
     /// Whether it is a list with the platform's rows.
     pub(crate) rows: bool,
+    /// The element itself, and the outermost list around the place.
+    element: Option<*const Node>,
+    list: Option<*const Node>,
+    /// Whether the element has a fixed height, if it is a scroller without a `position`. Such a
+    /// scroller contains the absolute children of a shared call.
+    height: Option<bool>,
 }
 
 /// Each place where `c` draws its `children`, also through a component that it calls.
@@ -96,6 +186,9 @@ pub(crate) fn places<'n, 's>(
     let outside = Place {
         tag: None,
         rows: false,
+        element: None,
+        list: None,
+        height: None,
     };
     let calls = &mut vec![c.name.as_str()];
     visit(&c.view, outside, components, style, calls, &mut found);
@@ -139,6 +232,18 @@ fn visit<'n, 's>(
                 let place = Place {
                     tag: Some(tag),
                     rows: crate::cells::rows(tag, &all, children, false),
+                    element: Some(node),
+                    list: place.list.or((tag == "list").then_some(node)),
+                    height: (is_scroller(tag) && !all.iter().any(|a| a.name == "position"))
+                        .then(|| {
+                            all.iter()
+                                .rfind(|a| crate::tags::rows(a).contains(&StyleId::Height))
+                        })
+                        .and_then(|a| match a.map(|a| &a.value) {
+                            None => Some(false),
+                            Some(Expr::Number(..)) => Some(true),
+                            Some(_) => None,
+                        }),
                 };
                 visit(children, place, components, style, calls, found);
             }

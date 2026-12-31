@@ -81,6 +81,14 @@ impl Sidebar {
                 self.extend(port);
                 None
             }
+            // The renderer's surface is over what GDI paints. The system shows its material where that is black
+            // (https://learn.microsoft.com/windows/win32/dwm/customframe).
+            WM_ERASEBKGND if cfg!(feature = "uniform") => {
+                let mut area = RECT::default();
+                GetClientRect(port.hwnd, &mut area);
+                FillRect(wparam as HDC, &area, GetStockObject(BLACK_BRUSH));
+                Some(1)
+            }
             WM_SETCURSOR if (lparam & 0xffff) as u32 == HTCLIENT => {
                 if self.dragging.get() || self.cursor_on_divider(port) {
                     SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));

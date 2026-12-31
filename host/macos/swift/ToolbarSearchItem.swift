@@ -21,6 +21,7 @@
     return false
   }
   // The toolbar can install the shared editor before the field's editing delegate is called.
+  field.watchChoices()
   if notifyEngine { host.deliverFieldFocus(nodeId: id, focused: true) }
   return true
 }

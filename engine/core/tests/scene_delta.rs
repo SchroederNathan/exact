@@ -985,6 +985,13 @@ fn directed_bitmap_child_orders_published_rows_and_idle_release_preserve_scene_e
     assert_eq!(reader.child_order(wide).len(), 4);
     assert_eq!(reader.len(), 11);
 
+    let mut stack = vec![root];
+    for &slot in &all_nodes {
+        assert_eq!(stack.pop(), Some(slot));
+        reader.append_children(slot, &mut stack).reverse();
+    }
+    assert!(stack.is_empty());
+
     let mut rows = PublishedRows::default();
     let reused = SlotId {
         slot: 3,

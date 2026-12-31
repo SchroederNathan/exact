@@ -1,0 +1,10 @@
+check = "cargo test -p exact-service-files"
+measured_ms = 250
+budget_ms = 500
+readings_ms = [250, 233, 231, 235, 208]
+
+gate = true
+
+package = "exact-service-files"
+
+reason = "Engine-free app folders, bundled assets, picked-file leases, OPFS-compatible private files, and OS file watchers (LLP 1279.000 D4)."

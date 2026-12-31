@@ -88,19 +88,26 @@ fn property_program(
 /// script for the agent driver (`scripts/agent.mjs --test`), and its steps
 /// are the eight operations plus `expect` lines that read their replies.
 /// The file's top-level launch lines lead each test's steps, unless the test
-/// names the same fact itself.
+/// names the same fact itself. An `on` block stays whole, so where the shared
+/// line or the test's own is in one, both are listed and the test's own is last.
 pub fn tests(src: &str) -> Result<Vec<TestDecl>, CompileError> {
     let file = contract_syntax::parse(src)?;
     contract_lower::check_collection_port(&file)?;
     Ok(launched(file))
 }
 
-/// [`tests`] to run against the app whose entry is `entry`: `{env:NAME}` in a request
-/// address is the API base that the app's own `url` would read. The caller opens the
-/// collections of the app.
-pub fn app_tests(src: &str, entry: &Path) -> Result<Vec<TestDecl>, CompileError> {
+/// [`tests`] to run on `platform` against the app whose entry is `entry`, each with the steps of
+/// that platform. `{env:NAME}` in a request address is the API base that the app's own `url`
+/// would read. The caller opens the collections of the app.
+pub fn app_tests(src: &str, entry: &Path, platform: &str) -> Result<Vec<TestDecl>, CompileError> {
     let mut file = contract_syntax::parse(src)?;
     let root = crate::app_root(entry).map_err(|mut errors| errors.remove(0))?;
+    let skipped = Step::select(&mut file.launch, platform);
+    for test in &mut file.tests {
+        test.skipped = skipped.clone();
+        test.skipped.extend(Step::select(&mut test.steps, platform));
+    }
+    // A skipped step may name a setting that the app has on another platform only.
     crate::sources::resolve_test_addresses(&mut file, &root)?;
     Ok(launched(file))
 }

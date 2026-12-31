@@ -887,7 +887,7 @@ fn bound_scroll_overflow_keeps_invalid_literals_out_of_the_computed_path() {
 }
 
 #[test]
-fn apple_and_android_present_authored_snap_stops() {
+fn every_native_host_presents_authored_snap_stops() {
     use exact_core_plan::AdmissionHost::*;
     let plan = compile(
         r#"component App:
@@ -900,8 +900,8 @@ fn apple_and_android_present_authored_snap_stops() {
         let report = exact_core_link::DYNAMIC
             .admit_on(host, &plan, |_, _| {})
             .unwrap();
-        let expected =
-            (!matches!(host, UIKit | AppKit | AndroidCanvas | AndroidHybrid)).then_some(&1);
+        // Windows is a portable host with a display of its own.
+        let expected = (host == Portable).then_some(&1);
         assert_eq!(
             report.missing.get("style.scroll_snap_stop"),
             expected,

@@ -38,5 +38,5 @@ pub use streams::ActorRead;
 pub use streams::Unopened;
 pub use windows::{Account, Asked, Engines, Many, One, Select, WindowOpener, Windows};
 #[cfg(feature = "account-actor")]
-pub use work::ActorFetch;
+pub use work::{ActorBody, ActorFetch};
 pub use work::{DoorWork, Outgoing};

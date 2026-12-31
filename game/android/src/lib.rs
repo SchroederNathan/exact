@@ -60,3 +60,29 @@ pub use vulkan::{
     detach_surface, select_capabilities, DetachDevice, Owner, VulkanSurface, CAPABILITIES,
     OPTIONAL_CAPABILITIES, SURFACE,
 };
+
+#[cfg(all(target_os = "android", feature = "gles-fallback"))]
+pub use product::GlesSurface;
+
+/// A single game's reservation for an embedded preview.
+#[cfg(feature = "models")]
+pub type Places = fn(
+    &mut exact_game_session::Session,
+) -> Result<exact_game_session::Uploads, exact_game_session::Refusal>;
+
+/// Connect the view's workers and return the mount's draw cancellation hook.
+#[cfg(feature = "models")]
+pub fn publish_models(
+    port: &exact_android_shell::models::ModelPort,
+    models: exact_game_hosted::Models,
+) -> impl Fn() {
+    let pending = models.clone();
+    port.publish(std::sync::Arc::new(move |place, bundle| {
+        match bundle {
+            Some(bytes) => models.load_model(place, bytes),
+            None => models.unload_model(place),
+        }
+        .map_err(|why| why.0)
+    }));
+    move || pending.retry_draw()
+}

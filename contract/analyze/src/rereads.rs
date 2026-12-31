@@ -40,6 +40,8 @@ struct Walk<'a> {
     binders: Vec<(&'a str, Span)>,
     statement: Span,
     updating: Option<&'a str>,
+    /// The state that the action's own statement assigns.
+    assigning: Option<&'a str>,
     /// Substituted child derives retain their declaration spans.
     origins: &'a BTreeMap<Span, String>,
     uses: &'a BTreeMap<(Span, Span), Span>,
@@ -75,6 +77,10 @@ impl<'a> Walk<'a> {
         for stmt in stmts {
             self.statement = stmt.span();
             self.updating = None;
+            self.assigning = match stmt {
+                Stmt::Assign { target, .. } if self.calls.is_empty() => Some(target),
+                _ => None,
+            };
             self.derived.clear();
             match stmt {
                 Stmt::Let { name, expr, span } => {
@@ -179,20 +185,25 @@ impl<'a> Walk<'a> {
                     // A condition is a read even when a write's guard decides
                     // its snapshot result (a chain of phases).
                     self.reads(cond, guard, written, bound, None, &[], None);
-                    let mut inner = guard.clone();
-                    inner.extend(scoped_facts(cond, &self.binders));
+                    let held = scoped_facts(cond, &self.binders);
                     let mut other = written.clone();
                     let mut outer = guard.clone();
+                    // The conditions around this one can rule its first branch out.
+                    let runs = !exclusive(guard, &held);
+                    let mut inner = guard.clone();
+                    inner.extend(held);
                     let choice =
                         field_choice(stmt, |n| self.slots.contains(n) && !bound.contains(&n))
                             .is_some();
-                    self.sequence(
-                        if choice { block } else { then },
-                        then,
-                        &mut inner,
-                        written,
-                        bound,
-                    );
+                    if runs {
+                        self.sequence(
+                            if choice { block } else { then },
+                            then,
+                            &mut inner,
+                            written,
+                            bound,
+                        );
+                    }
                     self.sequence(
                         if choice { block } else { otherwise },
                         otherwise,
@@ -411,6 +422,7 @@ impl<'a> Walk<'a> {
             return;
         }
         let combining = self.updating == Some(slot);
+        let again = self.assigning == Some(slot);
         let slot = shown(slot);
         // An assignment to a dialog's bound item calls a generated action. The author wrote no call.
         let authored = |calls: &[(&'a str, Span)]| match calls {
@@ -505,6 +517,18 @@ impl<'a> Walk<'a> {
         } else {
             ", pass `was` the same way and read the argument"
         };
+        // Every read sees the same values, so an assignment can follow the lines that read. Two
+        // assignments of one state, or two calls of one action, stay in the wrong order.
+        let same_call = writer
+            .first()
+            .is_some_and(|(first, _)| reads.get(common).is_some_and(|(read, _)| read == first));
+        let below = if branched || again || same_call {
+            String::new()
+        } else {
+            let line = writer.first().map_or(w.span, |(_, at)| *at).line;
+            let read = derive.unwrap_or(slot);
+            format!("move line {line} below the lines that read `{read}`, or ")
+        };
         let hint = if w.fields.is_some() && combining {
             " To combine field edits, list them in a single `with`."
         } else {
@@ -514,7 +538,7 @@ impl<'a> Walk<'a> {
             "`{slot}` is read here{via} after action `{assigner}` assigns it at line {}. \
              Every read sees the value from before the action. \
              For the new value, {bind}{pass} {read} here. \
-             For the old value, write `let was = {}` at the start of `{holder}`{old} here.{hint}",
+             For the old value, {below}write `let was = {}` at the start of `{holder}`{old} here.{hint}",
             w.span.line,
             derive.unwrap_or(slot),
         );
@@ -776,6 +800,7 @@ fn check_component_rereads(
             binders: Vec::new(),
             statement: a.span,
             updating: None,
+            assigning: None,
             origins: &origins,
             uses: &uses,
             out,

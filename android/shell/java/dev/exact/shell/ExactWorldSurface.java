@@ -76,8 +76,8 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
     private final Map<Object, Long> holders = new IdentityHashMap<>();
     private long nextHolder = 0;
     long handle = 0;
-    private volatile boolean ready = false;
-    private volatile boolean destroyed = false;
+    volatile boolean ready = false;
+    volatile boolean destroyed = false;
     private boolean terminalFailureReported = false;
     private volatile long lastSurfaceDestroyMs = -1;
     private SurfaceView view;

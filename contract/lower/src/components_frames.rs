@@ -178,14 +178,15 @@ pub(crate) type Signatures<'a> = BTreeMap<&'a str, Vec<Ty>>;
 
 /// Return whether the body needs a frame, and what each retained use must bind its bare
 /// `action` props to. `draws` tells that the host can draw an `svg` that reads the call, and
-/// `scrolled` that a scroller of the body can hold its `children`.
+/// `scrolled` that a scroller of the body can hold its `children`, and `placed` that the host can
+/// read them at one place.
 pub(crate) fn framed_candidate<'a>(
     c: &'a Component,
     (types, ct): (&Types, &ComponentTypes),
     signatures: &AllSignatures<'a>,
     classes: Option<&BTreeSet<&str>>,
     styles: &BTreeMap<&str, &[Attr]>,
-    (keyed, strict, draws, scrolled): (bool, bool, bool, bool),
+    (keyed, strict, draws, scrolled, placed): (bool, bool, bool, bool, bool),
     tied: &BTreeSet<&str>,
     views: &BTreeMap<String, crate::DeclaredView>,
 ) -> Result<(bool, Signatures<'a>), &'static str> {
@@ -270,6 +271,9 @@ pub(crate) fn framed_candidate<'a>(
                 saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
                 if is_scroller(tag) && !in_svg {
                     framed_scroller(attrs)?;
+                    if crate::collection::is_virtual_list(tag, attrs) && holds() {
+                        return Err("placed-scroller");
+                    }
                     if holds() && !(scrolled && plain_scroller(attrs)) {
                         return Err("scrolled-children");
                     }
@@ -304,6 +308,9 @@ pub(crate) fn framed_candidate<'a>(
             Node::Use { children, .. } if Node::has_local_id_calls(children) => {
                 return Err("slot-local-id")
             }
+            // The caller lowers `children`, and shapes need the `svg` around them.
+            Node::Children { .. } if in_svg => return Err("svg-children"),
+            Node::Children { .. } if !placed => return Err("scrolled-children"),
             Node::Use { .. } | Node::Children { .. } | Node::WithStyle { .. } => {
                 saw_framed_feature = true;
             }
@@ -330,11 +337,14 @@ pub(crate) fn framed_candidate<'a>(
     Ok((saw_framed_feature || scrolls || placed_views, untyped))
 }
 
-/// Refuse a `list` or a `scroll` that reads its place or its call: a window of rows, a grouped
-/// list, or the page's own scroll.
+/// Refuse a `list` or a `scroll` that reads its place or its call: a window sized by its
+/// parent, a grouped list, or the page's own scroll.
 fn framed_scroller(attrs: &[Attr]) -> Result<(), &'static str> {
     let reads = |a: &Attr| match a.name.as_str() {
         "listStyle" => !matches!(&a.value, Expr::Str(style, _) if style == "none"),
+        "virtualized" if matches!(a.value, Expr::Bool(true, _)) => !attrs
+            .iter()
+            .any(|a| a.name == "height" && matches!(a.value, Expr::Number(n, _) if n > 0.)),
         "virtualized" | "document" => !matches!(a.value, Expr::Bool(false, _)),
         "appearance" | "bind" | "refresh" => true,
         name => name.starts_with("reorder"),
@@ -345,7 +355,7 @@ fn framed_scroller(attrs: &[Attr]) -> Result<(), &'static str> {
 
 /// Whether a scroller lowers alike whatever it holds. A zoom, a swipe and a clip margin read the
 /// elements directly inside it.
-fn plain_scroller(attrs: &[Attr]) -> bool {
+pub(crate) fn plain_scroller(attrs: &[Attr]) -> bool {
     !attrs.iter().any(|a| {
         matches!(
             a.name.as_str(),
@@ -1119,42 +1129,34 @@ fn collect_expr_idents<'a>(e: &'a Expr, names: &mut BTreeSet<&'a str>) {
 
 fn collect_stmt_idents<'a>(stmts: &'a [Stmt], names: &mut BTreeSet<&'a str>) {
     for s in stmts {
+        for expr in s.exprs() {
+            collect_expr_idents(expr, names);
+        }
         match s {
-            Stmt::Assign { expr, .. } | Stmt::Let { expr, .. } => {
-                collect_expr_idents(expr, names);
-            }
-            Stmt::Command { args, .. } => {
-                for arg in args {
-                    collect_expr_idents(arg, names);
-                }
-            }
             Stmt::If {
-                cond,
-                then,
-                otherwise,
-                ..
+                then, otherwise, ..
             } => {
-                collect_expr_idents(cond, names);
                 collect_stmt_idents(then, names);
                 collect_stmt_idents(otherwise, names);
             }
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                ..
-            } => {
-                collect_expr_idents(subject, names);
+            Stmt::Match { some, none, .. } => {
                 collect_stmt_idents(&some.1, names);
                 collect_stmt_idents(none, names);
             }
-            Stmt::MatchArms { subject, arms, .. } => {
-                collect_expr_idents(subject, names);
+            Stmt::MatchArms { arms, .. } => {
                 for arm in arms {
                     collect_stmt_idents(&arm.body, names);
                 }
             }
-            _ => {}
+            // Each action's own declaration accounts for its body.
+            Stmt::Call { .. }
+            | Stmt::Command { .. }
+            | Stmt::Send { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Let { .. }
+            | Stmt::Refresh { .. }
+            | Stmt::More { .. }
+            | Stmt::Retry { .. } => {}
         }
     }
 }

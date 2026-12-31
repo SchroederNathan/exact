@@ -140,9 +140,8 @@ impl Inbox {
             .iter()
             .filter_map(|b| Some((b.package, b.present?)))
             .collect();
-        // A view command reaches its view only while the window is in front.
         if factories.is_empty()
-            && !calls.commands_views()
+            && !calls.needs_focus()
             && !cfg!(any(feature = "clipboard", feature = "clipboard-read"))
         {
             return Ok(None);

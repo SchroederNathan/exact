@@ -276,7 +276,7 @@ fn a_new_window_reads_each_repeated_declaration_once() {
     {
         let core = engine.session.as_ref().unwrap().core();
         let before = core.counters().reader_row_reads;
-        let replay = engine.extract_terminal_companion::<true>(next.revision);
+        let replay = engine.extract_terminal_companion::<true>(next.revision, None);
         let reads = core.counters().reader_row_reads - before;
         assert_eq!(replay, next);
         let items = engine.view.last.as_ref().unwrap().tables.items.len();

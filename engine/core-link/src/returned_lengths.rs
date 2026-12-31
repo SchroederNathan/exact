@@ -76,8 +76,8 @@ impl Scope for Known<'_> {
     }
 
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
-        let row = self.plan.derives.get(id as usize)?;
-        lower(&self.plan.code_at(row.body)).ok().map(Rc::from)
+        let body = exact_core_eval::executable_code(self.plan, id)?;
+        lower(&self.plan.code_at(body)).ok().map(Rc::from)
     }
 
     fn cut(&self, _: Option<u32>) -> Option<u16> {

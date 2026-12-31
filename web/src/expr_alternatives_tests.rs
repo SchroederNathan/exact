@@ -257,7 +257,20 @@ fn finite_rows_charge_intermediate_choices_to_the_probe() {
     };
     run(&scope).unwrap();
     assert_eq!(rows.replace(0), 32);
-    // The final expression fits in 4 KiB. Reprinting every prefix costs more.
+
+    let probe = scope.clone().probe();
+    let result = item_alternatives(&plan, &probe, 0, entry("x".into(), true)).unwrap();
+    let expected = (1..32).fold(r#""item-0""#.to_owned(), |tail, i| {
+        format!(r#"((x==="item-{i}")?"item-{i}":{tail})"#)
+    });
+    assert_eq!(result.js, expected);
+    let mut arm = &result;
+    while let Some((_, _, no)) = arm.choice.as_deref() {
+        assert!(no.choice.is_none() || no.js.is_empty());
+        arm = no;
+    }
+
+    // The final expression fits in 4 KiB. The probe charges every prefix.
     scope.budget = Some(Default::default());
     scope.spend(BUDGET - 4096).unwrap();
     assert_eq!(run(&scope).unwrap_err(), EXHAUSTED);
@@ -358,6 +371,37 @@ fn guard_probes_fold_shared_derives_and_keep_dynamic_arms() {
     use crate::projection::props::idref::reserved_alert_id;
     assert!(!reserved_alert_id(&plan, &scope, None, code));
     assert!((1..first).contains(&(spent.get() - first)));
+}
+
+#[test]
+fn only_retry_a_guard_derive_when_its_budget_or_inputs_improve() {
+    let source = r#"component App:
+  derive input = true && true && true && true && true && true && true && true
+  derive ready = input
+  view:
+    column:
+      if ready:
+        text "Ready"
+      if input:
+        text "Input"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let scan = Scope::guard_scan();
+    let read = |id: usize, spent| {
+        let guard = scan.clone().probe();
+        guard.spend(spent).unwrap();
+        let value = constant(&plan, plan.regions[id].subject, &guard);
+        (value, guard.budget.unwrap().get())
+    };
+    let tight = BUDGET - 32;
+    let (answer, spent) = read(0, tight);
+    assert_eq!(answer, None);
+    assert!(spent > BUDGET && spent < usize::MAX);
+    assert_eq!(read(0, tight), (None, usize::MAX));
+    // A fresh probe can settle the input. Reading it by name makes ready fit.
+    assert_eq!(read(1, 0).0, Some(Value::Bool(true)));
+    assert_eq!(read(0, tight).0, Some(Value::Bool(true)));
 }
 
 #[test]

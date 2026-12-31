@@ -113,10 +113,23 @@ internal class Waiter<T> {
     }
 }
 
+/**
+ * Optional bridge supplied by `exact-coroutines.jar` when an app uses `kotlinx.coroutines`.
+ * Keeps apps without `kotlinx.coroutines` free of any coroutines dependency (P9).
+ */
+interface CoroutinesBridge {
+    fun createCallContext(
+        enqueue: (() -> Unit) -> Unit,
+        isOnTurnThread: () -> Boolean,
+        registerCancel: (() -> Unit) -> Unit,
+    ): CoroutineContext
+}
+
 internal class CallState(val id: Long) {
     var cancelled: Boolean = false
     val waiters = LinkedHashSet<Waiter<*>>()
-    val children = ArrayList<Deferred<*>>()
+    val children = ArrayList<Task<*>>()
+    val onCancelHooks = ArrayList<() -> Unit>()
 
     fun cancel() {
         if (cancelled) return
@@ -127,6 +140,14 @@ internal class CallState(val id: Long) {
             val current = stack.removeLast()
             if (current.cancelled) continue
             current.cancelled = true
+            val hookSnapshot = current.onCancelHooks.toList()
+            current.onCancelHooks.clear()
+            for (hook in hookSnapshot) {
+                try {
+                    hook()
+                } catch (_: Throwable) {
+                }
+            }
             val childSnapshot = current.children.toList()
             current.children.clear()
             for (child in childSnapshot) {
@@ -146,6 +167,7 @@ internal class CallState(val id: Long) {
 internal class OutView(
     val bytes: ByteArray,
     val ownedTable: Boolean,
+    val mainClosure: Boolean = false,
 )
 
 private class WorkItem(
@@ -154,9 +176,12 @@ private class WorkItem(
     val fields: MutableList<Value>,
     val body: ByteArray? = null,
     val timeout: Http.Timeout? = null,
+    val viewIndex: Int? = null,
     val tableBytes: ByteArray? = null,
     val answerHandle: Long? = null,
     val keptTable: Kept? = null,
+    val mainClosureId: Long? = null,
+    val autoHold: PlatformAutoHold? = null,
 )
 
 private class ReplyEntry(val call: Long, val waiter: Waiter<Http.Reply>)
@@ -170,8 +195,32 @@ private class KeepEntry(
 /** Per-opening runtime state. Nothing is shared across openings (P12). */
 internal class Runtime(val shared: SharedState) {
     val dispatcher = LibraryDispatcher(shared)
+    private val coroutinesBridge: CoroutinesBridge? = discoverCoroutinesBridge()
+
+    private fun callContextFor(callId: Long, state: CallState): CoroutineContext {
+        val callCtx = CallContext(this, callId)
+        val bridge = coroutinesBridge
+        if (bridge != null) {
+            return bridge.createCallContext(
+                enqueue = { task -> shared.enqueue(task) },
+                isOnTurnThread = { shared.isOnTurnThread() },
+                registerCancel = { hook -> state.onCancelHooks.add(hook) },
+            ) + callCtx
+        }
+        return dispatcher + callCtx
+    }
+
+    private suspend fun ensureTurnThread() {
+        if (!shared.isOnTurnThread()) {
+            suspendCoroutineUninterceptedOrReturn<Unit> { cont ->
+                shared.enqueue { cont.resume(Unit) }
+                COROUTINE_SUSPENDED
+            }
+        }
+    }
 
     var currentTurn: Long = 0L
+    var afterFailure: Boolean = false
     var lastTurnJobCount: Int = 0
     var reopenRequested: Boolean = false
     var turnFailed: Boolean = false
@@ -185,6 +234,24 @@ internal class Runtime(val shared: SharedState) {
     private var nextRequest: Long = 0L
     private val replies = LinkedHashMap<Long, ReplyEntry>()
     private val keeping = LinkedHashMap<Long, KeepEntry>()
+
+    internal var wallSecs: Long = 0L
+    internal var wallNanos: Long = 0L
+    internal var monoSecs: Long = 0L
+    internal var monoNanos: Long = 0L
+    internal val random = ChaChaRandom()
+    private var nextTimer: Long = 0L
+    private val timers = LinkedHashMap<Long, Pair<Long, Waiter<Unit>>>()
+    internal var lifeState: LifeState = LifeState.FOREGROUND
+    private val lifeQueue = ArrayDeque<LifeEvent>()
+    private val lifeWaiters = ArrayDeque<Waiter<LifeEvent>>()
+    private val secretWaiters = LinkedHashMap<Long, Pair<Long, Waiter<ServiceDataReply>>>()
+    private val fileWaiters = LinkedHashMap<Long, Pair<Long, Waiter<ServiceDataReply>>>()
+    private val bgWaiters = LinkedHashMap<Long, Pair<Long, Waiter<Value>>>()
+    private val platformMainWaiters = LinkedHashMap<Long, Pair<Long, Waiter<Unit>>>()
+    private val mainClosuresLock = PlatformLock()
+    private var nextMainClosure: Long = 0L
+    private val mainClosures = LinkedHashMap<Long, (Int, Any?, Any?, Any?) -> Unit>()
 
     fun requestReopen() {
         reopenRequested = true
@@ -228,17 +295,17 @@ internal class Runtime(val shared: SharedState) {
         }
     }
 
-    internal fun <T> startChild(parentCallId: Long, block: suspend () -> T): Deferred<T> {
+    internal fun <T> startChild(parentCallId: Long, block: suspend () -> T): Task<T> {
         val parentState = callState(parentCallId) ?: throw CallCancelledException()
         if (parentState.cancelled) throw CallCancelledException()
         val rootCallId = rootCallIdOf(parentCallId)
         val childId = nextChildId--
         val childState = CallState(rootCallId)
         childCalls[childId] = childState
-        val deferred = Deferred<T>(this, childState, parentState)
+        val deferred = Task<T>(this, childState, parentState)
         parentState.children.add(deferred)
         val completion = object : Continuation<T> {
-            override val context: CoroutineContext = dispatcher + CallContext(this@Runtime, childId)
+            override val context: CoroutineContext = callContextFor(childId, childState)
             override fun resumeWith(result: Result<T>) {
                 childCalls.remove(childId)
                 childState.cancel()
@@ -264,12 +331,13 @@ internal class Runtime(val shared: SharedState) {
         val state = CallState(Abi.SESSION)
         childCalls[spawnedId] = state
         val completion = object : Continuation<Unit> {
-            override val context: CoroutineContext = dispatcher + CallContext(this@Runtime, spawnedId)
+            override val context: CoroutineContext = callContextFor(spawnedId, state)
             override fun resumeWith(result: Result<Unit>) {
+                val wasCancelled = state.cancelled
                 childCalls.remove(spawnedId)
                 state.cancel()
                 result.onFailure { error ->
-                    if (error !is CallCancelledException) {
+                    if (!wasCancelled && error !is CallCancelledException) {
                         turnFailed = true
                     }
                 }
@@ -293,6 +361,7 @@ internal class Runtime(val shared: SharedState) {
         body: ByteArray?,
         timeout: Http.Timeout = Http.Timeout.Idle,
     ): Http.Reply {
+        ensureTurnThread()
         val rootId = rootCallIdOf(callId)
         val state = callState(callId)
         if (state == null || state.cancelled || (rootId != Abi.SESSION && !calls.containsKey(rootId))) {
@@ -323,12 +392,207 @@ internal class Runtime(val shared: SharedState) {
         return awaitWaiter(callId, waiter)
     }
 
+    internal fun updateClock(ws: Long, wn: Long, ms: Long, mn: Long, entropy: LongArray) {
+        wallSecs = ws
+        wallNanos = wn
+        monoSecs = ms
+        monoNanos = mn
+        random.reseed(entropy)
+    }
+
+    internal suspend fun sleep(callId: Long, seconds: Long, nanos: Long) {
+        val rootId = rootCallIdOf(callId)
+        checkNotCancelled(callId)
+        val tid = ++nextTimer
+        val waiter = Waiter<Unit>()
+        timers[tid] = Pair(rootId, waiter)
+        work.addLast(
+            WorkItem(
+                call = rootId,
+                request = null,
+                fields = mutableListOf(
+                    Value.Number(Abi.WORK_TIMER_SET.toDouble()),
+                    Value.Number(rootId.toDouble()),
+                    Value.Number(tid.toDouble()),
+                    Value.Number(seconds.toDouble()),
+                    Value.Number(nanos.toDouble()),
+                ),
+                body = null,
+            )
+        )
+        awaitWaiter(callId, waiter)
+    }
+
+    internal suspend fun nextLifeEvent(callId: Long): LifeEvent {
+        checkNotCancelled(callId)
+        if (lifeQueue.isNotEmpty()) return lifeQueue.removeFirst()
+        val waiter = Waiter<LifeEvent>()
+        lifeWaiters.addLast(waiter)
+        return awaitWaiter(callId, waiter)
+    }
+
+    internal suspend fun secretOp(
+        callId: Long,
+        action: Int,
+        key: String,
+        data: ByteArray?,
+        options: Value,
+    ): ServiceDataReply {
+        val rootId = rootCallIdOf(callId)
+        checkNotCancelled(callId)
+        val number = ++nextRequest
+        val waiter = Waiter<ServiceDataReply>()
+        secretWaiters[number] = Pair(rootId, waiter)
+        work.addLast(
+            WorkItem(
+                call = rootId,
+                request = number,
+                fields = mutableListOf(
+                    Value.Number(Abi.WORK_SECRET.toDouble()),
+                    Value.Number(rootId.toDouble()),
+                    Value.Number(number.toDouble()),
+                    Value.Number(action.toDouble()),
+                    Value.Text(key),
+                    Value.none,
+                    options,
+                ),
+                body = data,
+                viewIndex = 5,
+            )
+        )
+        return awaitWaiter(callId, waiter)
+    }
+
+    internal suspend fun fileOp(
+        callId: Long,
+        action: Int,
+        arg: String,
+        data: ByteArray?,
+        extra: Value,
+    ): ServiceDataReply {
+        val rootId = rootCallIdOf(callId)
+        checkNotCancelled(callId)
+        val number = ++nextRequest
+        val waiter = Waiter<ServiceDataReply>()
+        fileWaiters[number] = Pair(rootId, waiter)
+        work.addLast(
+            WorkItem(
+                call = rootId,
+                request = number,
+                fields = mutableListOf(
+                    Value.Number(Abi.WORK_FILE.toDouble()),
+                    Value.Number(rootId.toDouble()),
+                    Value.Number(number.toDouble()),
+                    Value.Number(action.toDouble()),
+                    Value.Text(arg),
+                    Value.none,
+                    extra,
+                ),
+                body = data,
+                viewIndex = 5,
+            )
+        )
+        return awaitWaiter(callId, waiter)
+    }
+
+    internal suspend fun bgOp(callId: Long, action: Int, taskId: String, extra: Value): Value {
+        val rootId = rootCallIdOf(callId)
+        checkNotCancelled(callId)
+        val number = ++nextRequest
+        val waiter = Waiter<Value>()
+        bgWaiters[number] = Pair(rootId, waiter)
+        work.addLast(
+            WorkItem(
+                call = rootId,
+                request = number,
+                fields = mutableListOf(
+                    Value.Number(Abi.WORK_BG.toDouble()),
+                    Value.Number(rootId.toDouble()),
+                    Value.Number(number.toDouble()),
+                    Value.Number(action.toDouble()),
+                    Value.Text(taskId),
+                    extra,
+                ),
+                body = null,
+            )
+        )
+        return awaitWaiter(callId, waiter)
+    }
+
+    internal fun deliverTimerFired(timerId: Long) {
+        timers.remove(timerId)?.second?.resolve(Result.success(Unit))
+    }
+
+    internal fun deliverLife(kind: Int, taskId: Long) {
+        if (kind == Abi.LIFE_FOREGROUND) lifeState = LifeState.FOREGROUND
+        else if (kind == Abi.LIFE_BACKGROUND) lifeState = LifeState.BACKGROUND
+        val ev = LifeEvent(kind, taskId)
+        if (lifeWaiters.isNotEmpty()) {
+            lifeWaiters.removeFirst().resolve(Result.success(ev))
+        } else {
+            lifeQueue.addLast(ev)
+        }
+    }
+
+    internal fun deliverSecret(request: Long, result: Result<ServiceDataReply>) {
+        secretWaiters.remove(request)?.second?.resolve(result)
+    }
+
+    internal fun deliverFile(request: Long, result: Result<ServiceDataReply>) {
+        fileWaiters.remove(request)?.second?.resolve(result)
+    }
+
+    internal fun deliverBg(request: Long, result: Result<Value>) {
+        bgWaiters.remove(request)?.second?.resolve(result)
+    }
+
+    internal suspend fun platformMain(
+        callId: Long,
+        invoke: (Int, Any?, Any?, Any?) -> Unit,
+    ) {
+        val rootId = rootCallIdOf(callId)
+        checkNotCancelled(callId)
+        val number = ++nextRequest
+        val waiter = Waiter<Unit>()
+        val closureId = mainClosuresLock.withLock {
+            val id = ++nextMainClosure
+            mainClosures[id] = invoke
+            id
+        }
+        platformMainWaiters[number] = Pair(rootId, waiter)
+        val idBytes = ByteArray(8)
+        for (i in 0 until 8) idBytes[i] = ((closureId ushr (i * 8)) and 0xffL).toByte()
+        work.addLast(
+            WorkItem(
+                call = rootId,
+                request = number,
+                fields = mutableListOf(
+                    Value.Number(Abi.WORK_PLATFORM_MAIN.toDouble()),
+                    Value.Number(rootId.toDouble()),
+                    Value.Number(number.toDouble()),
+                    Value.Number(0.0),
+                ),
+                body = idBytes,
+                mainClosureId = closureId,
+            )
+        )
+        awaitWaiter(callId, waiter)
+    }
+
+    internal fun deliverPlatformMain(request: Long, result: Result<Unit>) {
+        platformMainWaiters.remove(request)?.second?.resolve(result)
+    }
+
+    internal fun takeMainClosure(closureId: Long): ((Int, Any?, Any?, Any?) -> Unit)? =
+        mainClosuresLock.withLock { mainClosures.remove(closureId) }
+
     internal suspend fun keep(
         callId: Long,
         handle: Long,
         length: Int,
         raw: PlatformView,
     ): Kept {
+        ensureTurnThread()
         checkNotCancelled(callId)
         val waiter = Waiter<Kept>()
         val existing = keeping[handle]
@@ -348,7 +612,7 @@ internal class Runtime(val shared: SharedState) {
         app: App,
         source: String,
         args: List<Value>,
-        tables: List<Table>,
+        tables: List<RawTable>,
     ) {
         val state = CallState(id)
         calls[id] = state
@@ -357,7 +621,7 @@ internal class Runtime(val shared: SharedState) {
             else app.call(source, args, tables)
         }
         val completion = object : Continuation<Value> {
-            override val context: CoroutineContext = dispatcher + CallContext(this@Runtime, id)
+            override val context: CoroutineContext = callContextFor(id, state)
             override fun resumeWith(result: Result<Value>) {
                 val removed = calls.remove(id)
                 if (removed == null || removed.cancelled) return
@@ -394,6 +658,17 @@ internal class Runtime(val shared: SharedState) {
                                 ),
                                 answerHandle = value.kept.handle,
                                 keptTable = value.kept,
+                            )
+                            is Value.AutoHeldTable -> WorkItem(
+                                call = id,
+                                request = null,
+                                fields = mutableListOf(
+                                    Value.Number(Abi.WORK_ANSWER_HANDLE.toDouble()),
+                                    Value.Number(id.toDouble()),
+                                    Value.Number(value.hold.handle.toDouble()),
+                                ),
+                                answerHandle = value.hold.handle,
+                                autoHold = value.hold,
                             )
                             else -> WorkItem(
                                 call = id,
@@ -454,7 +729,14 @@ internal class Runtime(val shared: SharedState) {
 
     internal fun dropCall(id: Long) {
         val state = calls.remove(id)
-        work.removeAll { it.call == id }
+        val workIter = work.iterator()
+        while (workIter.hasNext()) {
+            val item = workIter.next()
+            if (item.call == id) {
+                item.mainClosureId?.let { cid -> mainClosuresLock.withLock { mainClosures.remove(cid) } }
+                workIter.remove()
+            }
+        }
         val stopped = ArrayList<Waiter<Http.Reply>>()
         val iter = replies.entries.iterator()
         while (iter.hasNext()) {
@@ -468,6 +750,32 @@ internal class Runtime(val shared: SharedState) {
             ExactError("E_NETWORK", "the call that sent it was dropped")
         )
         for (waiter in stopped) waiter.resolve(err)
+        val dropErr = ExactError("E_CANCELLED", "the call was dropped")
+        val tIter = timers.entries.iterator()
+        while (tIter.hasNext()) {
+            val e = tIter.next()
+            if (e.value.first == id) { tIter.remove(); e.value.second.resolve(Result.failure(dropErr)) }
+        }
+        val sIter = secretWaiters.entries.iterator()
+        while (sIter.hasNext()) {
+            val e = sIter.next()
+            if (e.value.first == id) { sIter.remove(); e.value.second.resolve(Result.failure(dropErr)) }
+        }
+        val fIter = fileWaiters.entries.iterator()
+        while (fIter.hasNext()) {
+            val e = fIter.next()
+            if (e.value.first == id) { fIter.remove(); e.value.second.resolve(Result.failure(dropErr)) }
+        }
+        val bIter = bgWaiters.entries.iterator()
+        while (bIter.hasNext()) {
+            val e = bIter.next()
+            if (e.value.first == id) { bIter.remove(); e.value.second.resolve(Result.failure(dropErr)) }
+        }
+        val pmIter = platformMainWaiters.entries.iterator()
+        while (pmIter.hasNext()) {
+            val e = pmIter.next()
+            if (e.value.first == id) { pmIter.remove(); e.value.second.resolve(Result.failure(dropErr)) }
+        }
         state?.cancel()
     }
 
@@ -477,23 +785,30 @@ internal class Runtime(val shared: SharedState) {
     }
 
     internal fun deliverKept(handle: Long, ok: Boolean): Boolean {
-        val entry = keeping.remove(handle) ?: return false
-        if (ok) {
-            shared.addHolds(handle, entry.waiters.size)
-            for (waiter in entry.waiters) {
-                val kept = Kept(shared, handle, entry.length, entry.raw)
-                // If the waiter was already cancelled, close `kept` at once so its hold releases.
-                if (!waiter.resolve(Result.success(kept))) {
-                    kept.close()
+        val entry = keeping.remove(handle)
+        if (entry != null) {
+            if (ok) {
+                shared.addHolds(handle, entry.waiters.size)
+                for (waiter in entry.waiters) {
+                    val kept = Kept(shared, handle, entry.length, entry.raw)
+                    // If the waiter was already cancelled, close `kept` at once so its hold releases.
+                    if (!waiter.resolve(Result.success(kept))) {
+                        kept.close()
+                    }
                 }
+            } else {
+                val err = Result.failure<Kept>(
+                    ExactError("E_MEMORY", "Exact cannot keep another table")
+                )
+                for (waiter in entry.waiters) waiter.resolve(err)
             }
-        } else {
-            val err = Result.failure<Kept>(
-                ExactError("E_MEMORY", "Exact cannot keep another table")
-            )
-            for (waiter in entry.waiters) waiter.resolve(err)
+            return true
         }
-        return true
+        if (shared.consumeAutoKeepAck(handle)) {
+            if (!ok) turnFailed = true
+            return true
+        }
+        return false
     }
 
     private fun refuse(
@@ -503,7 +818,18 @@ internal class Runtime(val shared: SharedState) {
         why: String = "WebAssembly memory limit: payload exceeds 16 MiB batch limit",
     ) {
         if (request != null) {
-            deliverReply(request, Result.failure(ExactError("E_NETWORK", why)))
+            val err = ExactError(code, why)
+            if (replies.containsKey(request)) {
+                deliverReply(request, Result.failure(ExactError("E_NETWORK", why)))
+            } else if (secretWaiters.containsKey(request)) {
+                deliverSecret(request, Result.failure(err))
+            } else if (fileWaiters.containsKey(request)) {
+                deliverFile(request, Result.failure(err))
+            } else if (bgWaiters.containsKey(request)) {
+                deliverBg(request, Result.failure(err))
+            } else if (platformMainWaiters.containsKey(request)) {
+                deliverPlatformMain(request, Result.failure(err))
+            }
         } else {
             work.addFirst(
                 WorkItem(
@@ -541,6 +867,22 @@ internal class Runtime(val shared: SharedState) {
         for (entry in pendingKeeps) {
             for (waiter in entry.waiters) waiter.resolve(cancelKeep)
         }
+        val cancelUnit = Result.failure<Unit>(CallCancelledException())
+        for (entry in timers.values.toList()) entry.second.resolve(cancelUnit)
+        timers.clear()
+        val cancelLife = Result.failure<LifeEvent>(CallCancelledException())
+        while (lifeWaiters.isNotEmpty()) lifeWaiters.removeFirst().resolve(cancelLife)
+        val cancelData = Result.failure<ServiceDataReply>(CallCancelledException())
+        for (entry in secretWaiters.values.toList()) entry.second.resolve(cancelData)
+        secretWaiters.clear()
+        for (entry in fileWaiters.values.toList()) entry.second.resolve(cancelData)
+        fileWaiters.clear()
+        val cancelVal = Result.failure<Value>(CallCancelledException())
+        for (entry in bgWaiters.values.toList()) entry.second.resolve(cancelVal)
+        bgWaiters.clear()
+        for (entry in platformMainWaiters.values.toList()) entry.second.resolve(cancelUnit)
+        platformMainWaiters.clear()
+        mainClosuresLock.withLock { mainClosures.clear() }
 
         work.clear()
         keeps.clear()
@@ -562,6 +904,13 @@ internal class Runtime(val shared: SharedState) {
         val maxBytes = PlatformLimits.maxBatchBytes
         val spare = 64
 
+        shared.pollAutoHolds()
+        val autoKeeps = shared.takePendingAutoKeeps()
+        for (handle in autoKeeps) {
+            appendControlRecord(Abi.WORK_KEEP, handle, recordsOut)
+            count++
+        }
+
         if (keeps.isNotEmpty()) {
             for (handle in keeps) {
                 appendControlRecord(Abi.WORK_KEEP, handle, recordsOut)
@@ -580,19 +929,27 @@ internal class Runtime(val shared: SharedState) {
             }
             val item = work.removeFirstOrNull() ?: break
             val start = recordsOut.size
-            if (item.request != null) {
+            if (item.viewIndex != null) {
+                item.fields[item.viewIndex] = if (item.body != null) {
+                    Value.some(Value.Number(viewsOut.size.toDouble()))
+                } else {
+                    Value.none
+                }
+            } else if (item.request != null && item.timeout != null) {
                 val place = if (item.body != null) {
                     Value.some(Value.Number(viewsOut.size.toDouble()))
                 } else {
                     Value.none
                 }
                 item.fields.add(place)
-                val encodedTimeout = when (val t = item.timeout ?: Http.Timeout.Idle) {
+                val encodedTimeout = when (val t = item.timeout) {
                     Http.Timeout.Idle -> Value.none
                     Http.Timeout.None -> Value.some(Value.Number(0.0))
                     is Http.Timeout.Milliseconds -> Value.some(Value.Number(t.ms.toDouble()))
                 }
                 item.fields.add(encodedTimeout)
+            } else if (item.mainClosureId != null) {
+                item.fields[3] = Value.Number(viewsOut.size.toDouble())
             } else if (item.tableBytes != null) {
                 item.fields.add(Value.Number(viewsOut.size.toDouble()))
             }
@@ -614,9 +971,13 @@ internal class Runtime(val shared: SharedState) {
                 }
                 if (count >= room || recordsOut.size + viewBytesTotal + viewLen + spare > maxBytes) {
                     recordsOut.truncate(start)
-                    if (item.request != null) {
+                    if (item.viewIndex != null) {
+                        item.fields[item.viewIndex] = Value.none
+                    } else if (item.request != null && item.timeout != null) {
                         item.fields.removeAt(item.fields.lastIndex)
                         item.fields.removeAt(item.fields.lastIndex)
+                    } else if (item.mainClosureId != null) {
+                        item.fields[3] = Value.Number(0.0)
                     } else if (item.tableBytes != null) {
                         item.fields.removeAt(item.fields.lastIndex)
                     }
@@ -630,7 +991,7 @@ internal class Runtime(val shared: SharedState) {
             emittedWork++
             viewBytesTotal += viewLen
             if (item.body != null) {
-                viewsOut.add(OutView(item.body, ownedTable = false))
+                viewsOut.add(OutView(item.body, ownedTable = false, mainClosure = item.mainClosureId != null))
             } else if (item.tableBytes != null) {
                 viewsOut.add(OutView(item.tableBytes, ownedTable = true))
             }
@@ -694,6 +1055,8 @@ internal class OpenSession(
      */
     fun turn(eventsReader: ByteReader, views: List<IncomingView>): Int {
         runtime.shared.beginTurn()
+        runtime.shared.pollAutoHolds()
+        val prevAfterFailure = pushAfterFailureFlag(runtime.afterFailure)
         try {
             val decoded = Value.decode(eventsReader) as? Value.List ?: run {
                 runtime.shared.endTurn()
@@ -724,7 +1087,8 @@ internal class OpenSession(
             runtime.shared.endTurn()
             return 1
         } finally {
-            // Invalidate this turn's Table handles before returning and before any later close.
+            popAfterFailureFlag(prevAfterFailure)
+            // Invalidate this turn's RawTable handles before returning and before any later close.
             runtime.currentTurn++
         }
     }
@@ -761,9 +1125,11 @@ internal class OpenSession(
             }
         }
 
-        // Wait for every thread started through `exact.app.thread`, then wait until no thread
-        // holds any `Kept` table (draining any continuations whose cleanup closes `Kept`).
+        // Wait for every thread started through `exact.app.thread`, then release GC-managed
+        // auto-holds (so unclosed Table<T> values never deadlock close), and wait until no thread
+        // holds any explicit `Kept` table.
         runtime.shared.joinAllThreads()
+        runtime.shared.releaseAllAutoHoldsOnClose()
         runtime.shared.waitForAllHoldsReleased { batch ->
             for (task in batch) {
                 try {
@@ -782,7 +1148,13 @@ internal class OpenSession(
             Abi.EVENT_OPENED -> {
                 if (fields.size != 2) return false
                 val afterFailure = fields[1].bool ?: return false
-                app = makeApp(afterFailure)
+                runtime.afterFailure = afterFailure
+                val prev = pushAfterFailureFlag(afterFailure)
+                try {
+                    app = makeApp(afterFailure)
+                } finally {
+                    popAfterFailureFlag(prev)
+                }
                 true
             }
             Abi.EVENT_CALL -> {
@@ -792,13 +1164,13 @@ internal class OpenSession(
                 val source = fields[2].text ?: return false
                 val args = (fields[3] as? Value.List)?.items ?: return false
                 val places = (fields[4] as? Value.List)?.items ?: return false
-                val tables = ArrayList<Table>(places.size)
+                val tables = ArrayList<RawTable>(places.size)
                 for (placeVal in places) {
                     val place = placeVal.wholeInt ?: return false
                     if (place < 0 || place >= views.size) return false
                     val view = views[place]
                     tables.add(
-                        Table(
+                        RawTable(
                             runtime = runtime,
                             turn = runtime.currentTurn,
                             handle = view.handle,
@@ -853,6 +1225,79 @@ internal class OpenSession(
                 val ok = fields[2].bool ?: return false
                 runtime.deliverKept(handle, ok)
             }
+            Abi.EVENT_CLOCK -> {
+                if (fields.size != 6) return false
+                val ws = fields[1].whole ?: return false
+                val wn = fields[2].whole ?: return false
+                val ms = fields[3].whole ?: return false
+                val mn = fields[4].whole ?: return false
+                val words = (fields[5] as? Value.List)?.items ?: return false
+                if (words.size != 8) return false
+                val entropy = LongArray(8)
+                for (i in 0 until 8) entropy[i] = words[i].whole ?: return false
+                runtime.updateClock(ws, wn, ms, mn, entropy)
+                true
+            }
+            Abi.EVENT_TIMER_FIRED -> {
+                if (fields.size != 2) return false
+                val tid = fields[1].whole ?: return false
+                runtime.deliverTimerFired(tid)
+                true
+            }
+            Abi.EVENT_LIFE -> {
+                if (fields.size != 3) return false
+                val k = fields[1].wholeInt ?: return false
+                val tid = fields[2].whole ?: return false
+                runtime.deliverLife(k, tid)
+                true
+            }
+            Abi.EVENT_LIFE_TASK_RESULT -> fields.size == 7
+            Abi.EVENT_SECRET_RESULT, Abi.EVENT_FILE_RESULT -> {
+                if (fields.size != 7) return false
+                val req = fields[1].whole ?: return false
+                val ok = fields[2].bool ?: return false
+                val optPlace = fields[3] as? Value.Option ?: return false
+                var data: ByteArray? = null
+                if (optPlace.value != null) {
+                    val place = optPlace.value.wholeInt ?: return false
+                    if (place < 0 || place >= views.size) return false
+                    val view = views[place]
+                    data = view.raw.copyAll(view.handle, view.length) ?: return false
+                }
+                val code = fields[5].text ?: return false
+                val msg = fields[6].text ?: return false
+                val res = if (ok) {
+                    Result.success(ServiceDataReply(data, fields[4]))
+                } else {
+                    Result.failure(ExactError(code, msg))
+                }
+                if (kind == Abi.EVENT_SECRET_RESULT) runtime.deliverSecret(req, res)
+                else runtime.deliverFile(req, res)
+                true
+            }
+            Abi.EVENT_FILE_CHANGED -> fields.size == 4
+            Abi.EVENT_BG_RESULT -> {
+                if (fields.size != 6) return false
+                val req = fields[1].whole ?: return false
+                val ok = fields[2].bool ?: return false
+                val code = fields[4].text ?: return false
+                val msg = fields[5].text ?: return false
+                val res = if (ok) Result.success(fields[3]) else Result.failure(ExactError(code, msg))
+                runtime.deliverBg(req, res)
+                true
+            }
+            Abi.EVENT_PLATFORM_MAIN_RESULT -> {
+                if (fields.size != 5) return false
+                val req = fields[1].whole ?: return false
+                val ok = fields[2].bool ?: return false
+                val code = fields[3].text ?: return false
+                val msg = fields[4].text ?: return false
+                val res = if (ok) Result.success(Unit) else Result.failure(ExactError(code, msg))
+                runtime.deliverPlatformMain(req, res)
+                true
+            }
+            Abi.EVENT_PACKAGE_RESULT, Abi.EVENT_PACKAGE_EVENT -> fields.size == 7
+            Abi.EVENT_STREAM_DEMAND -> fields.size == 3
             else -> false
         }
     }

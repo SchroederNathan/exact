@@ -191,11 +191,13 @@ import UIKit
     let traits = host.traitCollection
     let yellow = controlColour(0xffdd_88ff, 0xffdd_88ff).resolvedColor(with: traits)
     let match = NSRange(location: 4, length: 5)
-    func bold(_ index: Int) -> Bool {
-      let font = markdown.attribute(.font, at: index, effectiveRange: nil) as? UIFont
+    func bold(_ text: NSAttributedString, _ index: Int) -> Bool {
+      let font = text.attribute(.font, at: index, effectiveRange: nil) as? UIFont
       return font?.fontDescriptor.symbolicTraits.contains(.traitBold) == true
     }
-    if markdown.string != line.uppercased() || !bold(4) || bold(7) {
+    if markdown.string != line.uppercased() || !bold(markdown, 4) || bold(markdown, 7)
+      || !bold(rich, 4) || bold(rich, 7)
+    {
       failures.append("wrong Markdown text or font boundary")
     }
     if stage == 8 {

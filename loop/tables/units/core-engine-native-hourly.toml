@@ -1,4 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_positions --cfg exact_tab_images --cfg exact_popover_anchor --cfg exact_later_rows --cfg exact_motion_results' cargo test -p exact-core-engine -p exact-core-plan -p exact-core-products -p exact-scene --lib --test apply --test selection --test scroll_allocation"
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_visible_visits --cfg exact_positions --cfg exact_tab_images --cfg exact_popover_anchor --cfg exact_later_rows --cfg exact_motion_results' cargo test -p exact-core-engine -p exact-core-plan -p exact-core-products -p exact-scene --lib --test apply --test selection --test scroll_allocation"
 gate = false
 platform = "linux"
 package = "exact-core-engine"

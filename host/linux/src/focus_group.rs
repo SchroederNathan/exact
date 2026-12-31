@@ -1,6 +1,11 @@
-//! The members of a toolbar or a grid, and where each stands (LLP 1172.011 E6).
-use exact_core_engine::recovery::{FocusCell, Step};
-use exact_scene::Role;
+//! The members of a keyboard group, and where each stands (LLP 1172.011 E6).
+use exact_core_engine::recovery::{key_order, FocusCell, GroupKeys, Step};
+use exact_scene::{Kind, Role};
+
+/// A button with a custom face reaches the scene as a pressable.
+pub(crate) fn radio_button(role: Role, kind: Kind) -> bool {
+    role == Role::Radio && matches!(kind, Kind::Button | Kind::Pressable)
+}
 
 /// The roles that have keys of their own, so a group inside another is no part of it.
 pub(crate) fn boundary(role: Role) -> bool {
@@ -57,22 +62,22 @@ impl Place {
     }
 }
 
-/// The controls of a toolbar or a grid that keys reach, in order.
+/// The controls of a keyboard group that keys reach, in order.
 pub(crate) struct Group<T> {
-    grid: bool,
+    role: Role,
     pub cells: Vec<FocusCell>,
     last: Option<u32>,
     pub stops: Vec<T>,
     /// The members that `aria-hidden` keeps from the keys and from Tab.
     pub hidden: Vec<T>,
-    /// The first stop of a grid that shows as selected.
-    pub selected: Option<usize>,
+    /// The first selected grid cell or checked radio.
+    selected: Option<usize>,
 }
 
 impl<T> Group<T> {
-    pub fn new(grid: bool) -> Self {
+    pub fn new(role: Role) -> Self {
         Self {
-            grid,
+            role,
             cells: Vec::new(),
             last: None,
             stops: Vec::new(),
@@ -81,9 +86,39 @@ impl<T> Group<T> {
         }
     }
 
+    pub fn radio(&self) -> bool {
+        self.role == Role::Radiogroup
+    }
+
+    /// With no checked radio, Tab always enters at the first enabled button.
+    pub fn entry(&self) -> Option<usize> {
+        self.selected
+            .or_else(|| (self.radio() && !self.stops.is_empty()).then_some(0))
+    }
+
+    pub fn order(
+        &self,
+        at: usize,
+        keys: GroupKeys,
+        step: Step,
+        control: bool,
+        rtl: bool,
+    ) -> Option<Vec<usize>> {
+        let keys = if self.radio() {
+            match step {
+                Step::Home | Step::End => return None,
+                Step::Up | Step::Down => GroupKeys::Column,
+                Step::Left | Step::Right => GroupKeys::Row,
+            }
+        } else {
+            keys
+        };
+        key_order(&self.cells, at, keys, step, control, rtl)
+    }
+
     /// Add the control `node`. In a grid, one outside the cells is no member.
     pub fn add(&mut self, place: Place, node: u32, target: T, hidden: bool) {
-        let (row, (id, (left, right))) = match (self.grid, place.row, place.cell) {
+        let (row, (id, (left, right))) = match (self.role == Role::Grid, place.row, place.cell) {
             (true, Some(row), Some(cell)) => (row, cell),
             (true, ..) => return,
             (false, ..) => (0, (node, (0., 0.))),
@@ -102,7 +137,10 @@ impl<T> Group<T> {
             self.last = Some(id);
         }
         self.cells.last_mut().unwrap().count += 1;
-        if self.grid && place.selected && self.selected.is_none() {
+        if matches!(self.role, Role::Grid | Role::Radiogroup)
+            && place.selected
+            && self.selected.is_none()
+        {
             self.selected = Some(self.stops.len());
         }
         self.stops.push(target);

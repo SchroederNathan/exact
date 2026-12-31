@@ -1,0 +1,17 @@
+test "streams request bodies and uploads or downloads straight from and to files":
+  answer fetch "https://api.example.test/stream-up" method POST with 201 "stream-ok"
+  answer fetch "https://api.example.test/file-up" method PUT with 200 "file-ok"
+  answer fetch "https://api.example.test/range-up" method PUT with 200 "range-ok"
+  answer fetch "https://api.example.test/download" method GET with 200 "saved-payload"
+  tap "stream"
+  expect request POST "https://api.example.test/stream-up" {"part": "A-B"}
+  expect text "step" == "201:stream-ok"
+  tap "file"
+  expect request PUT "https://api.example.test/file-up" {"v": 123456}
+  expect text "step" == "200:file-ok"
+  tap "range"
+  expect request PUT "https://api.example.test/range-up" 123456
+  expect text "step" == "200:range-ok"
+  tap "download"
+  expect text "step" == "13:saved-payload"
+  expect no failures

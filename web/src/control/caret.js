@@ -13,23 +13,22 @@ function watchCaret(n){
   if(n===n.getRootNode().activeElement)start();
 }
 function caretView(n){
-  const mirror=document.createElement('div'),style=getComputedStyle(n),{clientWidth:width,clientHeight:height}=n;
-  for(const name of ['fontFamily','fontSize','fontStyle','fontWeight','lineHeight','letterSpacing','wordSpacing','tabSize','direction','textAlign','textIndent','textTransform','whiteSpace','wordBreak','overflowWrap','padding'])mirror.style[name]=style[name];
-  // Only fall back to the rounded client width for a scrollbar. A fraction can wrap every row.
-  const border=parseFloat(style.borderLeftWidth)+parseFloat(style.borderRightWidth);
-  const sameBox=Math.abs(n.offsetWidth-width-border)<1;
+  const mirror=document.createElement('div'),s=getComputedStyle(n),{clientWidth:width,clientHeight:height}=n;
+  for(const name of ['fontFamily','fontSize','fontStyle','fontWeight','lineHeight','letterSpacing','wordSpacing','tabSize','direction','textAlign','textIndent','textTransform','whiteSpace','wordBreak','overflowWrap','padding'])mirror.style[name]=s[name];
+  // The padding box keeps the fraction that can wrap a whole row. Only the scrollbar is rounded.
+  const px=parseFloat,inner=px(s.width)+(s.boxSizing==='border-box'?
+    -px(s.borderLeftWidth)-px(s.borderRightWidth):px(s.paddingLeft)+px(s.paddingRight));
   Object.assign(mirror.style,{position:'fixed',visibility:'hidden',display:'block',border:0,margin:0,left:0,top:0,
-    boxSizing:sameBox?style.boxSizing:'border-box',width:sameBox?style.width:width+'px'});
-  if(sameBox&&border)Object.assign(mirror.style,{borderInlineStyle:'solid',borderInlineWidth:style.borderInlineWidth});
+    boxSizing:'border-box',width:inner-Math.round(inner-width)+'px'});
   return {mirror,width,height,top:n.scrollTop,extent:n.scrollHeight,value:n.value};
 }
 function caretLine(n,{mirror,height,extent,value}){
   const at=n.selectionDirection==='backward'?n.selectionStart:n.selectionEnd,rest=document.createElement('span');
-  // At the end, measure up from the field's own bottom instead of wrapping the text again.
-  const end=at&&extent>height&&at===value.length&&value===n.value;
-  // Later paragraphs cannot move the caret line. The rest of its own can: a word wraps as a whole.
-  rest.append(end?'\u200b':n.value.slice(at).split('\n',1)[0]+'\n\u200b');
-  mirror.replaceChildren(end?'':n.value.slice(0,at),rest);
+  // A whole word can wrap. Keep the rest of this paragraph even after the caret.
+  // Measure the last paragraph from the bottom unless the first line would get an indent.
+  const tail=n.value.slice(at).split('\n',1)[0],end=extent>height&&at+tail.length===value.length&&value===n.value&&(!tail||mirror.style.textIndent==='0px');
+  rest.textContent=tail+(end?'':'\n')+'\u200b';
+  mirror.replaceChildren(n.value.slice(end?tail?value.lastIndexOf('\n')+1:at:0,at),rest);
   r.append(mirror);
   const line=rest.getClientRects()[0],box=mirror.getBoundingClientRect(),scale=box.height/mirror.offsetHeight;
   mirror.remove();

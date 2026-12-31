@@ -271,8 +271,9 @@ impl Hooks {
             });
             let queue = self.stage();
             let (list, drain) = self.local_queue();
+            let opening = self.skip_opening_edit();
             script.push_str(&format!(
-                "{list}function controlAdopt(n,value){{n.model=value;const p=controlRead(n),read=n._input{disabled};{samples}if(p.value===value){{if(n.composing)n._heard=value;return;}}\
+                "{list}function controlAdopt(n,value){{n.model=value;{opening}const p=controlRead(n),read=n._input{disabled};{samples}if(p.value===value){{if(n.composing)n._heard=value;return;}}\
                  const cold={absent}p.value===n.defaultValue{or_disabled};\
                  if(!cold){{{remember}if(n===document.activeElement)textHold(n,p);}}\
                  const run=refused=>{{if(cold)controlRepair(n);else textEarly(n,p,read,refused);}};{queue};}}{drain}"

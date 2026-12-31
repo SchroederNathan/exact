@@ -22,10 +22,14 @@ fn two_roots() -> (LayoutSession, Vec<NodeKey>) {
         let words = text(style(Display::Block), 6);
         node(row.clone(), vec![node(held.clone(), vec![words])])
     };
+    let root = || node(style(Display::Flex), vec![list()]);
+    job_of(&[root(), root()])
+}
+
+fn job_of(roots: &[Node]) -> (LayoutSession, Vec<NodeKey>) {
     let (mut tree, mut all) = (SimpleTree::default(), vec![]);
-    for _ in 0..2 {
-        let root = node(style(Display::Flex), vec![list()]);
-        insert(&mut tree, None, &root, &mut all);
+    for root in roots {
+        insert(&mut tree, None, root, &mut all);
     }
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
     registry.flex = exact_layout_flex::flex_factory;
@@ -41,14 +45,17 @@ fn turn(job: &mut LayoutSession, all: &[NodeKey], changes: &[(Change, [i32; 2])]
     job.begin_txn();
     changes.iter().for_each(|(change, _)| change(job, all));
     let widths = changes.last().unwrap().1;
-    let roots = [(all[0], widths[0]), (all[4], widths[1])].map(|(root, width)| {
+    // The last of the two, as a box may have been removed from the first.
+    let second = all.iter().rfind(|&&at| job.tree().parent(at).is_none());
+    let roots = [(all[0], widths[0]), (*second.unwrap(), widths[1])].map(|(root, width)| {
         let space = ConstraintSpace {
             available: [Available::Definite(units(width)), Available::MaxContent],
             percent_basis: [Some(units(width)), None],
             new_formatting_context: true,
             ..Default::default()
         };
-        (root, space, Solver::Flex)
+        let solver = job.tree().style(root).display.child_solver();
+        (root, space, solver)
     });
     let slices = LayoutCheckpoints::default();
     let mut task = job.txn_revalidate_roots(&roots, &slices);
@@ -104,6 +111,106 @@ fn a_root_resized_after_the_other_shows_an_edit_made_before() {
                 turn(&mut new, &all, &changes[..=n]),
                 "{after}, turn {n}"
             );
+        }
+    }
+}
+
+/// A turn that resizes both roots records at once what they ask. What the resize before it asked
+/// is recorded first, or the edit would take the older layout of the row for its last one.
+#[test]
+fn a_turn_that_resizes_both_roots_comes_after_the_resize_before_it() {
+    let window = |height| BoxStyle {
+        size: [LengthValue::Auto, px(height)],
+        ..flex(FlexDirection::Column)
+    };
+    let row = BoxStyle {
+        size: [LengthValue::Auto, LengthValue::Percent(0.5)],
+        ..style(Display::Flex)
+    };
+    let roots = || {
+        let words = text(style(Display::Block), 60);
+        job_of(&[
+            node(window(120.), vec![node(row.clone(), vec![words])]),
+            block(vec![]),
+        ])
+    };
+    let resize = |height| change(move |job, all| job.txn_set_style(all[0], window(height)));
+    let words = change(|job, all| job.txn_set_leaf(all[2], Some(Rc::new(Words(1)))));
+    let changes = [
+        (change(|_, _| {}), [320, 320]),
+        (resize(700.), [320, 320]),
+        (resize(60.), [320, 300]),
+        (words, [320, 300]),
+    ];
+    let (mut job, all) = roots();
+    for n in 0..changes.len() {
+        let edited = turn(&mut job, &all, &changes[n..=n]);
+        let (mut new, all) = roots();
+        assert_eq!(edited, turn(&mut new, &all, &changes[..=n]), "turn {n}");
+    }
+}
+
+/// Every three turns of these: one window or both take another width in place, or a text in one of
+/// them changes, alone or as the window is resized.
+#[test]
+fn two_windows_resized_in_place_keep_their_waiting_records_apart() {
+    let window = |width: i32, words| {
+        let half = BoxStyle {
+            size: [LengthValue::Percent(0.5), LengthValue::Auto],
+            ..style(Display::Flex)
+        };
+        let held = BoxStyle {
+            flex_grow: 1.,
+            ..sized(px(60.), px(50.))
+        };
+        let inner = node(held, vec![text(style(Display::Block), words)]);
+        let words = text(style(Display::Block), 9);
+        node(
+            sized(px(width as f32), px(300.)),
+            vec![node(half, vec![inner]), words],
+        )
+    };
+    let job_at = |widths: [i32; 2], words: [i32; 2]| {
+        job_of(&[window(widths[0], words[0]), window(widths[1], words[1])])
+    };
+    // Which windows are resized, and in which a text changes.
+    let steps = [
+        ([true, false], [false; 2]),
+        ([false, true], [false; 2]),
+        ([true; 2], [false; 2]),
+        ([false; 2], [true, false]),
+        ([false; 2], [false, true]),
+        ([true, false], [true, false]),
+        ([true, false], [false, true]),
+    ];
+    for order in 0..steps.len().pow(3) {
+        let (mut widths, mut words) = ([300; 2], [6; 2]);
+        let (mut job, all) = job_at(widths, words);
+        turn(&mut job, &all, &[(change(|_, _| {}), widths)]);
+        for n in 0..3 {
+            let (resized, edited) = steps[order / steps.len().pow(n) % steps.len()];
+            for i in 0..2 {
+                if resized[i] {
+                    widths[i] = 500 - widths[i];
+                }
+                if edited[i] {
+                    words[i] = 7 - words[i];
+                }
+            }
+            let changes = change(move |job, all| {
+                for i in 0..2 {
+                    if resized[i] {
+                        assert!(job.txn_resize_root(all[5 * i], [widths[i] as f32, 300.]));
+                    }
+                    if edited[i] {
+                        job.txn_set_leaf(all[5 * i + 3], Some(Rc::new(Words(words[i]))));
+                    }
+                }
+            });
+            let kept = turn(&mut job, &all, &[(changes, widths)]);
+            let (mut new, all) = job_at(widths, words);
+            let fresh = turn(&mut new, &all, &[(change(|_, _| {}), widths)]);
+            assert_eq!(kept, fresh, "{order}, turn {n}");
         }
     }
 }

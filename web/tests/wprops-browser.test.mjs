@@ -72,10 +72,20 @@ test('a live symbol changes its SVG paths on the same row', async () => {
     const icon = () => document.querySelector('[data-testid="symbol-1"]');
     const before = icon();
     const paths = before.innerHTML;
+    const second = document.querySelector('[data-testid="symbol-2"]');
+    const html = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    let reads = 0, writes = 0;
+    for (const node of [before, second]) Object.defineProperty(node, 'innerHTML', {
+      configurable: true,
+      get() { reads++; return html.get.call(this); },
+      set(value) { writes++; html.set.call(this, value); },
+    });
     document.querySelector('[data-testid="change-symbol"]').click();
-    return [icon() === before, icon().localName, icon().querySelectorAll('path').length > 0, icon().innerHTML !== paths];
+    for (const node of [before, second]) delete node.innerHTML;
+    return [icon() === before, icon().localName, icon().querySelectorAll('path').length > 0,
+      icon().innerHTML !== paths, second.innerHTML === icon().innerHTML, reads, writes];
   })()`);
-  expect(reading).toEqual([true, 'svg', true, true]);
+  expect(reading).toEqual([true, 'svg', true, true, true, 0, 1]);
 });
 
 test('only named portable glyphs ship and their tinted paths match literal SVG',async()=>{

@@ -2094,6 +2094,7 @@
     {"id": 366, "name": "writingSuggestions", "kind": "str"},
     {"id": 367, "name": "accessibilitySpeakAs", "kind": "str", "_comment": "CSS Speech's `speak-as` on a text."},
     {"id": 368, "name": "accessibilityDetails", "kind": "str"},
+    {"id": 409, "name": "preventsAppTermination", "kind": "bool"},
     {"id": 369, "name": "severity", "kind": "str", "_comment": "LLP 1258.001. `-exact-severity` on an alert: `critical`, which macOS shows with its caution symbol."},
     {"id": 370, "name": "scrollClipMargin", "kind": "float", "_comment": "LLP 1172.002 E7. -exact-scroll-clip-margin: the points past the edges beside the scroll axis where a `scroll` still draws its content."},
     {"id": 371, "name": "textAxis", "kind": "str", "_comment": "LLP 1245.001 D4. `-exact-text-axis=\"vertical\"` on an `input`: its one value wraps, and `field-sizing` measures the lines."},
@@ -2130,7 +2131,12 @@
     {"id": 403, "name": "scrollerStyle", "kind": "str", "_comment": "LLP 1172.002 E7. AppKit scrollbar preference for a scroll view."},
     {"id": 404, "name": "confirmLeave", "kind": "bool", "_comment": "LLP 1212.001. The routed content root requests native Keep Editing and Discard actions before user navigation removes its visit."},
     {"id": 405, "name": "visibilityPriority", "kind": "str"},
-    {"id": 407, "name": "videoStart", "kind": "str"}
+    {"id": 407, "name": "videoStart", "kind": "str"},
+    {"id": 408, "name": "writingTools", "kind": "bool"},
+    {"id": 410, "name": "accessibilityDragPoints", "kind": "str"},
+    {"id": 411, "name": "accessibilityDropPoints", "kind": "str"},
+    {"id": 412, "name": "videoCuts", "kind": "str"},
+    {"id": 413, "name": "frameNavigation", "kind": "str", "_comment": "LLP 1247.000. Report automatic navigation attempts in an Android inline reader."}
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
   "enums": {
@@ -2673,6 +2679,23 @@
       ],
       "default": "normal"
     },
+    "SymbolVariableValueMode": {
+      "values": [
+        "auto",
+        "color",
+        "draw"
+      ],
+      "default": "auto"
+    },
+    "SymbolColorRenderingMode": {
+      "values": [
+        "auto",
+        "flat",
+        "gradient",
+        "preferred"
+      ],
+      "default": "auto"
+    },
     "SymbolScale": {
       "_comment": "The optical size of a symbol beside its text, as SwiftUI's `imageScale` sets it. `auto` keeps the platform's own.",
       "values": [
@@ -2682,6 +2705,14 @@
         "large"
       ],
       "default": "auto"
+    },
+    "ViewThatFits": {
+      "_comment": "The axis in which a box picks the first child that fits, as SwiftUI's `ViewThatFits(in:)` does.",
+      "values": [
+        "none",
+        "horizontal"
+      ],
+      "default": "none"
     },
     "SymbolVariant": {
       "_comment": "The variant of a symbol whose name states none: `fill` adds `.fill` to its name where the system has that symbol.",
@@ -5533,6 +5564,36 @@
       "codec": "enum:SymbolScale",
       "cold": true,
       "_comment": "@ref LLP 1077: not CSS. Selects a symbol's small, medium or large drawing at the same font size."
+    },
+    {
+      "bit": 269,
+      "field": "symbol_variable_value_mode",
+      "codec": "enum:SymbolVariableValueMode",
+      "cold": true,
+      "_comment": "@ref LLP 1258.003: not CSS. Selects the native symbol variable value mode."
+    },
+    {
+      "bit": 270,
+      "field": "symbol_color_rendering_mode",
+      "codec": "enum:SymbolColorRenderingMode",
+      "cold": true,
+      "_comment": "@ref LLP 1258.003: not CSS. Selects the native symbol color rendering mode."
+    },
+    {
+      "bit": 271,
+      "field": "animation_start_time",
+      "codec": "f32",
+      "default": 0,
+      "cold": true,
+      "_comment": "@ref LLP 1055.003: not CSS. The `startTime` of the node's animations (Web Animations 1 §4.4.2) on the clock of `performanceNow()`, in milliseconds. A box without it starts them when it first shows them."
+    },
+    {
+      "bit": 272,
+      "field": "view_that_fits",
+      "codec": "enum:ViewThatFits",
+      "layout": true,
+      "cold": true,
+      "_comment": "@ref LLP 1186.009: not CSS. `horizontal` lays out the first child whose natural width fits the box's content width, or else the last one, and gives the others no box."
     }
   ],
   "_transitions": "The `transition` row is CSS `transition` (LLP 1002): count u8 (≤8), then per declaration property u8 (0 all, then 1 + `Property`: 1 translate, 2 scale, 3 rotate, 4 opacity, 5 height, 6 stroke-dashoffset, 7 r, 8 color, 9 background-color, 10 fill, 11 stroke, 12 cx, 13 cy, 14 x, 15 y, 16 rx, 17 ry, 18 border-top-color, 19 border-right-color, 20 border-bottom-color, 21 border-left-color, 22 -exact-tint-color, 23 box-shadow — LLP 1062; 24, box-shadow's colour alone, is refused; 25 font-weight, 26 font-stretch, 27 font-variation-settings — LLP 1019 §13 D10; 28 is CSS's `border-color` shorthand; 29 is a path's `d`, LLP 1055.000 D15; 30 is CSS `filter` and 31 is CSS `transform`, which only the web plays; 32 is CSS `visibility`), duration f32 s, delay f32 s, easing u8 (0 linear, 1 ease, 2 ease-in, 3 ease-out, 4 ease-in-out, 5 cubic-bezier + 4×f32, 6 steps + u16 count + u8 position, 7 spring + f32 stiffness/damping/mass, 8 linear() + u8 count + count×(f32 input, f32 output)). Its Rust type lives in exact-motion; the kernel owns the bytes.",

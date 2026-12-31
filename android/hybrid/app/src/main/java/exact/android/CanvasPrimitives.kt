@@ -368,14 +368,16 @@ internal class CanvasPrimitives(
     ) {
         val caption = scene.buttonCaption(node)
         val symbol = caption.symbol
-        val face = caption.face ?: symbol ?: return
         fun tint(part: SceneNode): Int {
             val color = captionInk(node, part, fallbackInk)
             val alpha = (color ushr 24) * (if (node.isDisabled) 0.38f else 1f)
             return (alpha.roundToInt() shl 24) or (color and 0xffffff)
         }
+        val menu = SELECT_MENUS && scene.isSelect(node.id) && !node.isFieldBare
+        if (menu) canvas.drawArrow(node, wPx, hPx, density, fillPaint.apply { color = tint(node) })
+        val face = caption.face ?: symbol ?: return
         val paint = measurer.drawPaintFor(face, tint(face))
-        val hints = node.fieldHints
+        val hints = if (menu) besideArrow(node) else node.fieldHints
         val packed = hints?.traits ?: 0
         val placement = packed and 7
         val faceFlags = packed ushr 3
@@ -459,20 +461,24 @@ internal class CanvasPrimitives(
 
     fun drawBackground(canvas: Canvas, scene: SceneState, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
         if (!EXACT_GRADIENTS_ENABLED || (node.bgColor != 0 && !scene.gradients.isOpaque(node.id))) {
-            val blurred = MATERIAL_BACKDROPS && node.backdrop != null && drawBackdrop(
-                canvas, node, density, wPx, hPx, if (hasRadius) roundPath(node, wPx, hPx) else null,
-            )
-            if (!blurred) {
-                val paint = if (hasRadius) fillPaint else rectFillPaint
-                paint.color = if (MATERIAL_BACKDROPS) node.paintedBackground else node.bgColor
-                drawFill(canvas, paint, node, wPx, hPx, hasRadius)
-            }
+            drawColour(canvas, node, wPx, hPx, hasRadius)
         }
         if (EXACT_GRADIENTS_ENABLED) {
             val gradient = scene.gradients.paintFor(node.id, wPx, hPx) ?: return
             drawFill(canvas, gradient, node, wPx, hPx, hasRadius)
             gradient.shader = null
         }
+    }
+
+    /** Draws the background of a box beneath its gradient: the page behind it, blurred and tinted, or a colour. */
+    fun drawColour(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
+        val blurred = MATERIAL_BACKDROPS && node.backdrop != null && drawBackdrop(
+            canvas, node, density, wPx, hPx, if (hasRadius) roundPath(node, wPx, hPx) else null,
+        )
+        if (blurred) return
+        val paint = if (hasRadius) fillPaint else rectFillPaint
+        paint.color = if (MATERIAL_BACKDROPS) node.paintedBackground else node.bgColor
+        drawFill(canvas, paint, node, wPx, hPx, hasRadius)
     }
 
     internal fun canUseBelowPage(scene: SceneState, page: SceneNode, width: Int, hasGesture: Boolean): Boolean =

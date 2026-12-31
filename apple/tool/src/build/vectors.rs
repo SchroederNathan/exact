@@ -1,64 +1,77 @@
-//! Vector data is baked before linking; only a reached SVG selects either archive.
-use super::*;
-use std::collections::BTreeSet;
+//! Swift sources and defines for reading baked SVGs on UIKit.
+use super::{swift_flags::swift_defines, *};
 
-pub(super) fn swift(
-    out: &Path,
-    sdk: &str,
-    triple: &str,
-    development: bool,
-    [clips, gradients, motion, loops]: [bool; 4],
-    colours: &BTreeSet<u8>,
-    cache: &Path,
-    host: Option<&mut Vec<String>>,
-) -> Result<PathBuf> {
-    let archive = out.join("libExactVectors.a");
-    let source = |name: &str| {
-        root()
-            .join(format!("apple/vectors/swift/{name}.swift"))
-            .display()
-            .to_string()
-    };
-    let mut args = swift_link::optimized_module("ExactVectors", "5", sdk, triple);
-    args.extend(strings(&["-emit-library", "-static"]));
-    if let Some(host) = host {
-        let dir = native_views::reuse::sdk_directory(out, "ExactVectors", host)?;
-        swift_link::emit_module(&mut args, &dir, "ExactVectors");
-        args.extend(native_views::reuse::cache_flags(cache)?);
-    } else {
-        swift_link::emit_module(&mut args, out, "ExactVectors");
-    }
-    if clips {
-        args.extend(strings(&["-D", "VECTOR_CLIPS"]));
-    }
-    if gradients {
-        args.extend(strings(&["-D", "VECTOR_GRADIENTS"]));
-        args.push(source("VectorGradients"));
-    }
+/// Add the reader to the app or ExactVectors module and return its defines.
+pub(super) fn reader(
+    uikit: &core_archive::UIKitFeatures,
+    hooks: &swift_hooks::SwiftHooks,
+    shared: bool,
+    files: &mut Vec<PathBuf>,
+    swift: &mut String,
+) -> [(bool, &'static str); 4] {
+    let gradients = shared || uikit.vector_gradients;
+    let motion = shared || hooks.vector_motion;
+    let colours = &hooks.vector_colours;
+    files.group("vectors/swift", &["VectorRecord", "VectorView"]);
+    files.swift(gradients, "vectors/swift/VectorGradients");
+    files.swift(shared || hooks.vector_loops, "vectors/swift/VectorLoops");
     if motion {
-        args.extend(strings(&["-D", "VECTOR_MOTION", "-D", "VECTOR_DASHES"]));
-        args.extend(["VectorMotion", "VectorDashes"].map(source));
-    }
-    if loops {
-        args.extend(strings(&["-D", "VECTOR_LOOPS"]));
-        args.push(source("VectorLoops"));
+        files.group("vectors/swift", &["VectorMotion", "VectorDashes"]);
     }
     if !colours.is_empty() {
-        let path = out.join("VectorSystemColours.swift");
-        fs::write(&path, system_colours::swift(colours))?;
-        args.extend(strings(&["-D", "VECTOR_SYSTEM_COLOURS"]));
-        args.push(path.display().to_string());
+        *swift += &system_colours::swift(colours);
     }
-    if development {
+    [
+        (shared || uikit.vector_clips, "VECTOR_CLIPS"),
+        (gradients, "VECTOR_GRADIENTS"),
+        (motion, "VECTOR_DASHES"),
+        (!colours.is_empty(), "VECTOR_SYSTEM_COLOURS"),
+    ]
+}
+
+pub(super) fn swift(
+    ctx: &swift_link::SwiftLinkInputs<'_>,
+    host: Option<&mut Vec<String>>,
+) -> Result<PathBuf> {
+    let archive = ctx.out.join("libExactVectors.a");
+    let mut args = swift_link::optimized_module("ExactVectors", "5", ctx.sdk, ctx.triple);
+    args.extend(strings(&["-emit-library", "-static"]));
+    if let Some(host) = host {
+        let dir = native_views::reuse::sdk_directory(ctx.out, "ExactVectors", host)?;
+        swift_link::emit_module(&mut args, &dir, "ExactVectors");
+        args.extend(native_views::reuse::cache_flags(ctx.swift_cache_root)?);
+    } else {
+        swift_link::emit_module(&mut args, ctx.out, "ExactVectors");
+    }
+    let mut files = Vec::new();
+    let mut generated = String::new();
+    args.extend(swift_defines(reader(
+        &ctx.own.config.uikit,
+        &ctx.hooks,
+        ctx.shared_host,
+        &mut files,
+        &mut generated,
+    )));
+    // In an embedded host, host_defines sets these two.
+    args.extend(swift_defines([
+        (ctx.shared_host || ctx.hooks.vector_motion, "VECTOR_MOTION"),
+        (ctx.shared_host || ctx.hooks.vector_loops, "VECTOR_LOOPS"),
+    ]));
+    if !generated.is_empty() {
+        let path = ctx.out.join("VectorSystemColours.swift");
+        fs::write(&path, generated)?;
+        files.push(path);
+    }
+    if ctx.options.development {
         args.extend(strings(&["-D", "VECTOR_SEEDS"]));
     } else {
         args.extend(strings(swift_link::embedded_release_flags()));
     }
-    source_paths(&mut args, cache, sdk);
+    source_paths(&mut args, ctx.swift_cache_root, ctx.sdk);
     super::paths::link_paths(&mut args);
-    args.extend(["VectorRecord", "VectorView"].map(source));
+    args.extend(files.iter().map(|file| file.display().to_string()));
     args.extend(["-o".into(), archive.display().to_string()]);
-    run_swift(&args, cache)?;
+    run_swift(&args, ctx.swift_cache_root)?;
     Ok(archive)
 }
 

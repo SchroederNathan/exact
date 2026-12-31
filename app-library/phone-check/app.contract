@@ -1,0 +1,72 @@
+type ProbeResult = {
+  status: string,
+  detail: string,
+}
+
+type ProbeLine = {
+  id: string,
+  line: string,
+}
+
+type Price = {
+  amount: number,
+  currency: string,
+  rate: string,
+}
+
+type StreamRow = {
+  id: number,
+  label: string,
+}
+
+component App:
+  resource auto = runAuto() as shape ProbeLine[] else empty()
+  resource streamPrice = priceStream() as shape Price
+  resource streamObserved = observeStream(streamPrice.amount) as shape number else empty()
+  resource streamEvery = everyStream() as shape number
+  resource streamTable = tableStream() as shape StreamRow[] else empty()
+  resource streamBytes = bytesStream() as shape string else empty()
+  resource eachValues = eachStream(id) for id in ["a", "bb"] as shape number
+  resource eachShown = observeEach(`${eachValues.join(",")} ${failed(emptyValue)}`) as shape string else empty()
+  resource emptyValue = emptyStream() as shape number
+  resource refreshCount = refreshProbe() as shape number else empty()
+  derive lastStreamLabel = match streamTable.at(-1) { case some(r) => r.label, case none => "" }
+  mutation output as shape ProbeResult
+  mutation bgRefreshOut as shape string
+  mutation bgProcessOut as shape string
+  derive problem = match failure(output) { case some(f) => `${f.code}: ${f.message}`, case none => "" }
+  action run(probe: string):
+    send output = runProbe(probe)
+  action runBgRefresh:
+    send bgRefreshOut = bgRefresh()
+  action runBgProcess:
+    send bgProcessOut = bgProcess()
+  view:
+    scroll width="100%" height="100%":
+      column gap=10 padding=16:
+        text "Exact Step 5a + 5c Phone Check"
+        text `Stream: ${streamPrice.rate} ${streamPrice.amount} ${streamPrice.currency} (obs=${streamObserved}) | every=${streamEvery} | rows=${streamTable.length}:${lastStreamLabel} | bytes=${streamBytes} | refresh=${refreshCount}` testId="stream-summary"
+        if auto.length == 0:
+          text "RUNNING AUTO PROBES..." testId="auto-running"
+        for row in auto key=row.id:
+          text row.line
+        text match output { case some(v) => v.status, case none => "IDLE" } testId="status"
+        text match output { case some(v) => v.detail, case none => "Tap any probe below" } testId="detail"
+        if problem != "":
+          text problem testId="problem"
+        button "1. Timers & Random" press=run("timers") testId="timers"
+        button "2. App Life & Finish Task" press=run("life") testId="life"
+        button "3. Keychain / Keystore (80 KiB)" press=run("secret") testId="secret"
+        button "4. Face / Biometric Unlock Prompt" press=run("face") testId="face"
+        button "5. Secure Enclave / StrongBox Keys" press=run("enclave") testId="enclave"
+        button "6. Files, Assets, Blocking & Watch" press=run("files") testId="files"
+        button "7. Register & Inspect Background Tasks" press=run("background") testId="background"
+        button "8. Document Picker (SAF / UIDocumentPicker)" press=run("picker") testId="picker"
+        button "9. Device Packages + Timing" press=run("packages") testId="packages"
+        button "10. Platform Battery & Brightness" press=run("platform") testId="platform"
+        button "11. Present System Share Sheet" press=run("share") testId="share"
+        button "12. Refresh Resource Wake" press=run("refresh") testId="refresh"
+        button "Run bgRefresh directly" press=runBgRefresh testId="bg-refresh"
+        button "Run bgProcess directly" press=runBgProcess testId="bg-process"
+        text match bgRefreshOut { case some(v) => v, case none => "" } testId="bg-refresh-out"
+        text match bgProcessOut { case some(v) => v, case none => "" } testId="bg-process-out"

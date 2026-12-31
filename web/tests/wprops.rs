@@ -355,7 +355,7 @@ component App:
             assert_eq!(result.exit_code, 0, "{:?}", result.findings);
             let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
             assert!(html.contains(&format!(r#""{caption}""#)));
-            assert!(html.contains("else if(row.attrs['data-symbol'])"));
+            assert!(html.contains("else if(row.attrs['data-symbol']!=null)"));
             assert_eq!(
                 html.contains("rows.flatMap(v=>{$work.rowVisits++;"),
                 development
@@ -404,7 +404,11 @@ fn wprops_live_symbol_rows_publish_beside_a_blur_handler() {
     let (temp, result) = build(&source);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
-    assert_eq!(html.matches("else if(row.attrs['data-symbol'])").count(), 1);
+    assert_eq!(
+        html.matches("else if(row.attrs['data-symbol']!=null)")
+            .count(),
+        1
+    );
     assert!(html.contains("else patchRows(node,row.children);"));
 }
 #[test]

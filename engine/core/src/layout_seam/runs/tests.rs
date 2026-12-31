@@ -163,19 +163,34 @@ fn a_host_measures_the_room_in_front_of_the_text() {
             .extend(request.runs.iter().map(|r| String::from(r.text)));
         [10., 20., 15.]
     }));
-    let runs =
-        [("a ", [0., 0.]), ("b", [2.5, 4.]), ("", [1., 1.])].map(|(text, room)| OwnedTextRun {
+    let measure = |texts: &[(&str, [f32; 2])]| {
+        let run = |&(text, room): &(&str, _)| OwnedTextRun {
             text: text.into(),
             room,
             ..Default::default()
-        });
-    let font = MeasureFont {
-        size: font_size(LayoutKind::Text, &ComputedStyle::default()),
-        typography: None,
-        runs: Some(&runs),
+        };
+        let runs: Vec<_> = texts.iter().map(run).collect();
+        let font = MeasureFont {
+            size: font_size(LayoutKind::Text, &ComputedStyle::default()),
+            typography: None,
+            runs: Some(&runs),
+        };
+        platform.unwrapped("", font, i32::MAX).unwrap();
+        seen.take()
     };
-    platform.unwrapped("", font, i32::MAX).unwrap();
-    assert_eq!(*seen.borrow(), ["a ", "\u{FDD0}2.5 4\u{FDD0}b", ""]);
+    let texts = measure(&[("a ", [0., 0.]), ("b", [2.5, 4.]), ("", [1., 1.])]);
+    assert_eq!(texts, ["a ", "\u{FDD0}2.5 4\u{FDD0}b", ""]);
+    // Room alone is a line too, which a sign without width gives its height.
+    for (padded, beside) in [("", ""), (" ", " "), ("", " "), (" ", "")] {
+        for at in [0, 1] {
+            let mut runs = [(beside, [0., 0.]); 2];
+            runs[at] = (padded, [1., 1.]);
+            let texts = measure(&runs);
+            assert_eq!(texts[1 - at], "", "{runs:?}");
+            let sign = texts[at].strip_prefix("\u{FDD0}1 1\u{FDD0}").unwrap();
+            assert!(["\u{2060}", "\u{FEFF}"].contains(&sign), "{runs:?}");
+        }
+    }
 }
 
 #[test]

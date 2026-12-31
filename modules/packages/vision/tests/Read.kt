@@ -15,6 +15,7 @@ import exact.modules.exact_vision.eyeProbability
 import exact.modules.exact_vision.faceMeasurement
 import exact.modules.exact_vision.detectFaces
 import exact.modules.exact_vision.cropImage
+import exact.modules.exact_vision.resizeImage
 import exact.modules.exact_vision.VisionBox
 import java.io.DataInputStream
 import java.io.File
@@ -31,6 +32,7 @@ import kotlin.math.abs
 
 // Run off main with the visitor bindings, AppFiles and loopback HTTP enabled. Put wall.png, oversize.png
 // (a blank 16000×9000 one-bit PNG) and the public-domain 512 px portrait in files/data.
+// Put sideways.jpg there too.
 // Save https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.astronaut as portrait.png.
 internal suspend fun readFaces(app: android.content.Context) {
     val path = "app:/data/portrait.png"
@@ -88,6 +90,7 @@ internal suspend fun readFaces(app: android.content.Context) {
         val front = read("portrait.png")
         val rotated = read("turned.jpg")
         checkUpload(app, context, file, rotated.faces.single().boundingBox)
+        checkResize(app, context)
         for (page in listOf(front, rotated)) {
             check(page.width == 512.0 && page.height == 512.0)
             val face = page.faces.single()
@@ -303,4 +306,53 @@ private suspend fun checkUpload(app: android.content.Context, context: ExactModu
     check(growth < 4000 * 3000 * 4 / 2) { "Native heap grew by $growth bytes" }
     val result = BitmapFactory.decodeFile(small.path)
     check(result.width == box.width.toInt() && result.height == box.height.toInt())
+}
+
+private suspend fun checkResize(app: android.content.Context, context: ExactModuleContext) {
+    val photo = "app:/data/sideways.jpg"
+    val picked = File(app.cacheDir, "tmp/picked")
+    val before = picked.list().orEmpty().size
+    suspend fun refused(code: String, crop: VisionBox? = null, side: Long? = null, bytes: Long? = null, quality: Double? = null) {
+        val error = runCatching { resizeImage(context, photo, crop, side, bytes, quality) }.exceptionOrNull()
+        check(error is ExactCallFailure && error.code == code) { "Expected $code, got $error" }
+    }
+    refused("OperationError", bytes = 1)
+    refused("invalidArgument", bytes = 0)
+    refused("invalidArgument", side = 0)
+    refused("invalidArgument", side = 4097)
+    refused("invalidArgument", quality = 1.1)
+    refused("invalidArgument", crop = VisionBox(240.0, 0.0, 10.0, 10.0))
+    check(picked.list().orEmpty().size == before)
+
+    suspend fun copy(crop: VisionBox? = null, side: Long? = null, bytes: Long? = null): Bitmap {
+        val made = resizeImage(context, photo, crop, side, bytes, null)
+        val file = checkNotNull(AppFiles.forApp(app.filesDir, app.cacheDir).path(made.path)).toFile()
+        check(file.length() == made.size && made.size <= (bytes ?: Long.MAX_VALUE))
+        val text = file.readText(Charsets.ISO_8859_1)
+        for (tag in listOf("Exif", "Test camera", "ns.adobe.com")) check(tag !in text) { "The copy holds $tag" }
+        // This decoder ignores orientation, so the pixels themselves must be upright.
+        return BitmapFactory.decodeFile(file.path).also {
+            check(it.width.toLong() == made.width && it.height.toLong() == made.height)
+        }
+    }
+    fun corners(copy: Bitmap) = listOf(3 to 3, copy.width - 4 to 3, 3 to copy.height - 4, copy.width - 4 to copy.height - 4)
+        .map { (x, y) ->
+            val color = copy.getPixel(x, y)
+            // JPEG changes flat colors slightly.
+            listOf(16, 8, 0).joinToString("") { if ((color shr it and 255) > 127) "1" else "0" }
+        }
+    val upright = listOf("100", "010", "001", "110")
+    copy().also { check(it.width == 240 && it.height == 320 && corners(it) == upright) }
+    copy(side = 160, bytes = 2500).also {
+        // Lower quality alone does not fit 120 × 160 in the limit.
+        check(it.width < 120 && abs(it.width * 4 - it.height * 3) <= 4 && corners(it) == upright)
+    }
+    copy(crop = VisionBox(120.0, 0.0, 120.0, 160.0)).also {
+        check(it.width == 120 && it.height == 160 && corners(it).all { color -> color == "010" })
+    }
+    val clear = File(app.filesDir, "data/clear.png")
+    clear.outputStream().use { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+    val white = resizeImage(context, "app:/data/clear.png", null, null, null, null)
+    val file = checkNotNull(AppFiles.forApp(app.filesDir, app.cacheDir).path(white.path)).toFile()
+    check(BitmapFactory.decodeFile(file.path).getPixel(4, 4) == android.graphics.Color.WHITE)
 }

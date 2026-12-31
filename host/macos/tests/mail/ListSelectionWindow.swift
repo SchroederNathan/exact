@@ -14,14 +14,14 @@ extension ExactMacAppDelegate {
     }
     waitFor("count", "200 loaded")
     window.becomeKey()
-    func click(_ id: Int, _ flags: NSEvent.ModifierFlags, _ count: Int) {
+    func click(_ id: Int, _ flags: NSEvent.ModifierFlags, _ count: Int, clicks: Int = 1) {
       let row = host.views[find("thread-\(id)")!] as! SceneControlView
       let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
       for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
         let event = NSEvent.mouseEvent(
           with: type, location: point, modifierFlags: flags,
           timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: clicks,
           pressure: 0)!
         if type == .leftMouseDown { row.mouseDown(with: event) } else { row.mouseUp(with: event) }
       }
@@ -80,5 +80,23 @@ extension ExactMacAppDelegate {
         isARepeat: false, keyCode: 14)!)
     waitFor("count", "193 loaded")
     precondition(find("thread-6") == nil)
+    click(7, [], 1)
+    click(9, .shift, 3)
+    click(8, [], 3)
+    click(8, [], 0, clicks: 2)
+    waitFor("count", "190 loaded")
+    for id in 7...9 { precondition(find("thread-\(id)") == nil) }
+    click(10, [], 1)
+    click(11, .shift, 2)
+    window.firstResponder?.keyDown(
+      with: NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, characters: "\r",
+        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+    waitFor("count", "188 loaded")
+    let row = host.views[find("thread-12")!] as! SceneControlView
+    precondition(row.accessibilityPerformPress())
+    waitFor("count", "187 loaded")
   }
 }

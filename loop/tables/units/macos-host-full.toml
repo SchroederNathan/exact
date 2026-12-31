@@ -3,5 +3,9 @@ check = "cargo test -p exact-macos"
 gate = false
 platform = "macos"
 package = "exact-macos"
+paths = [
+    "apple/tool/tests/fixtures/surface_asset.rs",
+    "apple/tool/tests/fixtures/widget-bundle/ios/Widgets/Assets.xcassets",
+]
 
 reason = "Run every default macOS host test, including the Swift and AppKit probes and formatting of all host and benchmark sources. The signed window suite runs separately in macos-host-appkit."

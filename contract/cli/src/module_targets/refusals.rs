@@ -83,9 +83,21 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
     },
     AppleOnly {
         hosts: IOS,
+        used: exact_core_plan::title_menu,
+        site: |sites| sites.title_menu,
+        message: r#"cannot use toolbarPlacement="title-menu". Use a button with a popovertarget that opens a menu"#,
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::customizable_bar,
+        site: |sites| sites.bar_customization,
+        message: r#"cannot use toolbarPlacement="customizable". Remove the placement to keep the header buttons in their declared order"#,
+    },
+    AppleOnly {
+        hosts: IOS,
         used: exact_core_plan::bar_placement,
         site: |sites| sites.bar_placement,
-        message: r#"cannot use toolbarPlacement="pinned-trailing" or toolbarPlacement="overflow". On macOS prefer -exact-visibility-priority="high" for a pin. For overflow use a button that opens a menu"#,
+        message: r#"cannot use toolbarPlacement="editor", "browser", "center", "pinned-trailing" or "overflow". Remove toolbarPlacement to keep actions on either side of the heading. On macOS prefer -exact-visibility-priority="high" for a pin. For overflow use a button that opens a menu"#,
     },
     AppleOnly {
         hosts: IOS,
@@ -226,9 +238,27 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
     },
     AppleOnly {
         hosts: IOS,
+        used: exact_core_plan::drag_points,
+        site: |sites| sites.drag_points,
+        message: "cannot name drag points for VoiceOver. Remove `-exact-accessibility-drag-points`",
+    },
+    AppleOnly {
+        hosts: IOS,
+        used: exact_core_plan::drop_points,
+        site: |sites| sites.drop_points,
+        message: "cannot name drop points for VoiceOver. Remove `-exact-accessibility-drop-points`",
+    },
+    AppleOnly {
+        hosts: IOS,
         used: exact_core_plan::activation_point,
         site: |sites| sites.activation_point,
         message: "has no touch of VoiceOver to place. Remove `-exact-accessibility-activation-point`",
+    },
+    AppleOnly {
+        hosts: (&["macos"], "a macOS"),
+        used: exact_core_plan::alert_quit,
+        site: |sites| sites.alert_quit,
+        message: "cannot set Quit behavior for an alert. Remove `-exact-prevents-app-termination`",
     },
     AppleOnly {
         hosts: APPLE,
@@ -259,6 +289,19 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         used: exact_core_plan::app_region,
         site: |sites| sites.app_region,
         message: "moves a window by its title bar alone. Remove `app-region`",
+    },
+    AppleOnly {
+        hosts: APP_HOSTS,
+        used: exact_core_plan::access_actions,
+        site: |sites| sites.access_actions,
+        message: "cannot offer another button's press on an element. Remove `aria-actions`. The buttons it names stay available on their own",
+    },
+    // GTK tells AT-SPI of one action on a button, its click. The entry above refuses tvOS.
+    AppleOnly {
+        hosts: (&["web", "ios", "macos", "android", "windows", "tvos"], "a web, iOS, macOS, Android or Windows"),
+        used: exact_core_plan::pressed_access_actions,
+        site: |sites| sites.pressed_access_actions,
+        message: "cannot offer another button's press on an element that has its own `press` or `href`. Move `aria-actions` to a `text` or a merged group beside it",
     },
     AppleOnly {
         hosts: APPLE_WEB_LINUX,
@@ -305,14 +348,6 @@ impl AppleOnly {
             .into()
         })
     }
-}
-
-pub(crate) fn access_actions_refusal(target: &str, span: Span) -> Option<CompileError> {
-    (!matches!(target, "web" | "ios" | "macos" | "android")).then(|| contract_lower::LowerError {
-        id: "lower-attr-tag",
-        span,
-        message: format!("`{target}` cannot offer another button's press on an element. Remove `aria-actions`. The buttons it names stay available on their own."),
-    }.into())
 }
 
 pub(crate) fn text_language_refusal(target: &str, span: Span) -> Option<CompileError> {
@@ -383,12 +418,19 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
     let actions = local::reminds_with(plan, local::REMINDER_ACTIONS);
     let message = if local::push_messages(plan) && target != "ios" {
         local::PUSH_MESSAGE_REFUSAL.into()
-    } else if actions && !matches!(target, "ios" | "macos") {
-        format!("Remove actions from scheduleLocal on {target}. Only iOS and macOS support local reminder buttons.")
+    } else if actions && !matches!(target, "ios" | "macos" | "linux" | "windows") {
+        format!("Remove actions from scheduleLocal on {target}. iOS, macOS, Linux and Windows support local reminder buttons.")
+    } else if target == "linux" && local::reminds_with(plan, local::REMINDER_REPLIES) {
+        "Set `placeholder=none` in each ReminderAction on linux, and open a page with a text field from the button. Only iOS, macOS and Windows put a text field in a reminder.".into()
     } else if actions && !clicks {
         "Bind notificationclick on the root to receive scheduleLocal actions.".into()
-    } else if clicks && !matches!(target, "ios" | "macos" | "android" | "web") {
-        format!("Remove notificationclick on {target}. Use tapUrl on Linux. iOS, macOS, Android and the web deliver reminder clicks.")
+    } else if clicks
+        && !matches!(
+            target,
+            "ios" | "macos" | "android" | "linux" | "windows" | "web"
+        )
+    {
+        format!("Remove notificationclick on {target}. iOS, macOS, Android, Linux, Windows and the web deliver reminder clicks.")
     } else if (clicks
         || matches!(target, "ios" | "macos") && local::hears_reminders(plan).is_some())
         && !plan.modules.iter().any(|m| {
@@ -402,16 +444,17 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
             local::NOTIFICATION_SHOW
         };
         format!("Use {name} with scheduleLocal in the same app.")
-    } else if !matches!(target, "ios" | "macos" | "android" | "linux" | "web")
-        && local::routed_reminders(plan)
+    } else if !matches!(
+        target,
+        "ios" | "macos" | "android" | "linux" | "windows" | "web"
+    ) && local::routed_reminders(plan)
     {
-        format!("Remove tapUrl from scheduleLocal on {target}. Use iOS, macOS, Android, Linux or the web to open reminder paths.")
+        format!("Remove tapUrl from scheduleLocal on {target}. Use iOS, macOS, Android, Linux, Windows or the web to open reminder paths.")
     } else {
         // Another target has no `scheduleLocal`, which its own refusal names.
-        let shows_at_once = matches!(target, "linux" | "web");
         let mut times = local::REMINDER_TIMES.iter();
-        let time = times.find(|option| shows_at_once && local::reminds_with(plan, option))?;
-        format!("Remove `{time}` from scheduleLocal on {target}, or make the call under `if page.platform == \"ios\":`, where `page` is the resource `exactPage()`. On {target} a reminder shows when the call runs.")
+        let time = times.find(|option| target == "web" && local::reminds_with(plan, option))?;
+        format!("Remove `{time}` from scheduleLocal on {target}, or make the call under `if page.platform != \"web\":`, where `page` is the resource `exactPage()`. On {target} a reminder shows when the call runs.")
     };
     Some(name_error(
         "contract-module-target-unsupported",
@@ -422,16 +465,7 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
 
 /// The remedy for a call on a host that answers other calls of its package or slice.
 pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Option<String> {
-    use local::clipboard::{CHANGES, HAS_WEB_URL, READ_TEXT, WRITE_HTML, WRITE_URL};
-    if (package, operation, target)
-        == (
-            local::media::PACKAGE_ID,
-            local::media::MUTE_VIDEO,
-            "android",
-        )
-    {
-        return Some(format!("`{operation}` from `{package}` is not available on `android` yet. It works on iOS, macOS and the web. On `android`, `startVideoRecording` records with sound from start to end."));
-    }
+    use local::clipboard::{CHANGES, HAS_WEB_URL};
     if package == local::background::PACKAGE_ID
         && local::background::CALLS.contains(&operation)
         && matches!(target, "macos" | "android" | "linux" | "windows")
@@ -445,24 +479,16 @@ pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Opti
         return Some(local::clipboard_items_refusal(target));
     }
     let paste = match target {
-        "windows" => "let a person paste into a text field",
-        "android" | "web" => "always show the button that pastes, and call `readText` from it",
-        "linux" => "follow `clipboardKinds`, which tells whether there is text to paste",
+        "web" => "always show the button that pastes, and call `readText` from it",
+        "android" | "linux" | "windows" => {
+            "follow `clipboardKinds`, which tells whether there is text to paste"
+        }
         // iOS and macOS answer every call.
         _ => return None,
     };
-    let copy = match target {
-        "windows" => "copy the text with `copyText`",
-        _ => "copy the text with `writeText`",
-    };
-    let (hosts, instead) = match (operation, target) {
-        (WRITE_HTML, "android" | "linux" | "web") => return None,
-        (WRITE_URL, "linux" | "web") | (CHANGES, "linux") => return None,
-        (HAS_WEB_URL, _) => ("iOS and macOS", paste),
-        (READ_TEXT, "windows") => ("iOS, macOS, Android, Linux and the web", paste),
-        (WRITE_HTML, _) => ("iOS, macOS, Android, Linux and the web", copy),
-        (WRITE_URL, _) => ("iOS, macOS, Linux and the web", copy),
-        (CHANGES, _) => ("iOS, macOS and Linux", paste),
+    let hosts = match (operation, target) {
+        (HAS_WEB_URL, _) => "iOS and macOS",
+        (CHANGES, "web") => "iOS, macOS, Android, Linux and Windows",
         _ => return None,
     };
     let yet = match target {
@@ -471,7 +497,7 @@ pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Opti
         _ => " yet",
     };
     Some(format!(
-        "`{operation}` from `@exact/clipboard` is not available on `{target}`{yet}. It works on {hosts}. On `{target}`, {instead}."
+        "`{operation}` from `@exact/clipboard` is not available on `{target}`{yet}. It works on {hosts}. On `{target}`, {paste}."
     ))
 }
 
@@ -484,8 +510,24 @@ pub(crate) fn option_refusals<'a>(
     let calls = plan.modules.iter().filter_map(move |row| {
         if target == "ios"
             || local::provider_interface(plan.str(row.package)) != CLIPBOARD
-            || !local::passes(plan.str(row.substitute), EXPIRES_IN)
         {
+            return None;
+        }
+        let passed = |option| local::passes(plan.str(row.substitute), option);
+        if target == "windows" {
+            let options = local::CLIPBOARD_OPTIONS
+                .into_iter()
+                .filter(|&option| passed(option))
+                .collect::<Vec<_>>()
+                .join("`, `");
+            if options.is_empty() {
+                return None;
+            }
+            let call = plan.str(row.declared);
+            let name = plan.str(plan.source(row.source).name);
+            return Some((name, format!("Remove `{options}` from `{call}` on Windows. Only copy content that may stay in clipboard history.")));
+        }
+        if !passed(EXPIRES_IN) {
             return None;
         }
         let why = match target {
@@ -500,17 +542,20 @@ pub(crate) fn option_refusals<'a>(
         matches!(target, "ios" | "android") && plan.str(v.package) == local::MEDIA_PROVIDER
     });
     calls.chain(preview.into_iter().flat_map(move |view| {
-        let report = target == "ios" && exact_core_plan::native_tables::handles_view_event(
-            plan, plan.str(view.tag), "settingschange",
-        );
-        let refusal = report.then(|| (local::media::VIEW,
-            "Remove `settingschange` from Viewfinder on iOS. Live camera settings are available on Android and the web.".to_owned()));
-        refusal.into_iter().chain(local::media::WEB_VIEW_PROPS.iter().filter_map(move |prop| {
+        local::media::WEB_VIEW_PROPS.iter().filter_map(move |prop| {
             uses_view_prop(plan, plan.str(view.tag), prop).then(|| {
                 (local::media::VIEW, format!("Viewfinder supports `{prop}` only on the web. Remove `{prop}` on `{target}` to use the default framing."))
             })
-        }))
+        })
     }))
+}
+
+pub(crate) fn bottom_bar_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "ios" | "macos")).then(|| contract_lower::LowerError {
+        id: "lower-attr-tag",
+        span,
+        message: format!("Only iOS and macOS reserve room for a bottom bar. On `{target}`, remove `-exact-scroll-content-inset` from the bar and place it in flow below the scroller."),
+    }.into())
 }
 
 pub(crate) fn scroller_style_refusal(target: &str, span: Span) -> Option<CompileError> {
@@ -539,15 +584,22 @@ pub(crate) fn drag_file_refusals(target: &str, sites: &contract_lower::Sites) ->
         }
         .into()
     };
-    if target == "android" {
-        let message = "`android` does not start drags yet, so `files` in a `DataTransfer` has no effect there. Remove the drag, or use it in an iOS, macOS or Linux entry.";
-        // A component that the app uses twice has two lists in one place.
+    let mut errors = Vec::new();
+    if !matches!(target, "ios" | "macos") {
+        // A component used twice has two lists at one source location.
         let lists = BTreeSet::from_iter(&sites.drag_files);
-        let lists = lists.into_iter();
-        return lists.map(|&span| refusal(span, message.into())).collect();
-    }
-    if !matches!(target, "ios" | "macos" | "linux") {
-        return Vec::new();
+        errors.extend(lists.into_iter().filter_map(|&(span, field)| {
+            let message = match (target, field) {
+                ("linux", Some(key)) => format!("`linux` cannot drag `files` with `{key}`. Remove `{key}` from the Linux entry."),
+                (_, Some(key)) => format!("`{target}` cannot drag `files` with `{key}`. Use this drag only in the iOS and macOS entries."),
+                ("android", None) => "`android` does not start drags yet, so `files` in a `DataTransfer` has no effect there. Remove the drag, or use it in an iOS, macOS or Linux entry.".into(),
+                _ => return None,
+            };
+            Some(refusal(span, message))
+        }));
+        if target != "linux" {
+            return errors;
+        }
     }
     let dragged = |path: &contract_lower::DragPath| {
         let text = path.text.as_str();
@@ -585,16 +637,14 @@ pub(crate) fn drag_file_refusals(target: &str, sites: &contract_lower::Sites) ->
     };
     let refused = sites.drag_paths.iter().filter(|path| !dragged(path));
     let refused: BTreeMap<_, _> = refused.map(|path| (path.span, path)).collect();
-    refused
-        .into_values()
-        .map(|path| {
-            let rest = if path.whole { "" } else { "…" };
-            refusal(
-                path.span,
-                format!("`{target}` cannot drag `{}{rest}`. {works}", path.text),
-            )
-        })
-        .collect()
+    errors.extend(refused.into_values().map(|path| {
+        let rest = if path.whole { "" } else { "…" };
+        refusal(
+            path.span,
+            format!("`{target}` cannot drag `{}{rest}`. {works}", path.text),
+        )
+    }));
+    errors
 }
 
 pub(crate) fn max_zoom_refusal(target: &str, span: Span) -> Option<CompileError> {
@@ -629,6 +679,14 @@ pub(crate) fn placement_refusal(target: &str, span: Span) -> Option<CompileError
     })
 }
 
+pub(crate) fn inspector_width_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "ios" | "macos")).then(|| name_error(
+        "route-sizing",
+        format!("`{target}` presents an inspector as a sheet. Remove `width`, `minPane` and `maxPane` from the inspector route."),
+        span,
+    ))
+}
+
 pub(crate) fn form_width_refusal(target: &str, span: Span) -> Option<CompileError> {
     (!matches!(target, "ios" | "macos" | "web")).then(|| name_error(
         "route-sizing",
@@ -654,6 +712,50 @@ pub(crate) fn list_selection_refusal(target: &str, span: Span) -> CompileError {
         message: format!("List `bind` is unavailable on `{target}`. Remove `bind`, keep selected IDs in app state and use a button to toggle each row."),
         span,
     }.into()
+}
+
+pub(crate) fn visible_visits_refusal(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+) -> Option<CompileError> {
+    use exact_core_plan::host_facts;
+    if target == "web" {
+        return None;
+    }
+    let id = host_facts::navigation_reader(plan)?;
+    // The navigation root owns the back action. Only a visit ID can match a scene entry.
+    let mut root = false;
+    let mut pane = false;
+    for node in plan.nodes.iter() {
+        let has = |prop| exact_core_plan::node_bindings(plan, &node).any(|b| b.is_prop(prop));
+        if has(PropId::NavigationKey) {
+            if has(PropId::NavigationBack) {
+                root = true;
+            } else {
+                pane |= exact_core_plan::literal_text(plan, &node, PropId::NavigationKey)
+                    .is_none_or(|key| key.parse::<u64>().is_ok());
+            }
+        }
+    }
+    let message = if !matches!(target, "ios" | "macos") {
+        format!("{target} {}", host_facts::NAVIGATION_REMEDY)
+    } else if plan.router.is_none() || !root || !pane {
+        format!("On {target}, `exact.navigation` needs a routed pane. Use an `outlet` or give the root a `navigationKey` and bind each pane’s `navigationKey` to its visit ID.")
+    } else if !host_facts::validate_surface_record(
+        plan,
+        host_facts::NAVIGATION_SURFACE,
+        r#"{"entries":[{"id":"0","interactive":true,"width":320}]}"#,
+    ) {
+        "The shape of `exact.navigation` does not match its record. Declare `entries` as a list of `{ id: string, interactive: bool, width: number }`.".into()
+    } else {
+        return None;
+    };
+    let span = map
+        .and_then(|m| m.resource_source(id))
+        .map(|(_, span)| span)
+        .unwrap_or_default();
+    Some(name_error("route-split-target", message, span))
 }
 
 /// Only the Apple hosts hide a split's pane and hear the system hide it.

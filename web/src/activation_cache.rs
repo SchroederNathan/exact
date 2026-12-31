@@ -32,7 +32,7 @@ pub(crate) struct ActivationInput {
     tx_constant_derives_hash: [u8; 32],
     mounted_shadows: BTreeSet<usize>,
     inline_ground: Option<u32>,
-    flags: [bool; 23],
+    flags: [bool; 24],
     /// What the page and earlier pages selected. The output holds the same flags after the
     /// script, so a page takes it only when it starts from the same ones.
     script_flags: ScriptFlags<bool>,
@@ -93,13 +93,14 @@ fn selections<'a>(page: &'a mut Page, census: &'a mut Census) -> [&'a mut bool; 
 }
 
 // Replay enables the flags captured for this script and preserves earlier selections.
-type ScriptFlags<T> = [T; 20];
+type ScriptFlags<T> = [T; 21];
 
 fn script_flags(facts: &Facts) -> ScriptFlags<&Cell<bool>> {
     [
         &facts.expr_finite,
         &facts.list_maximum,
         &facts.flat_view,
+        &facts.open_row_edits,
         &facts.view_each,
         &facts.covered_regions,
         &facts.member_collection,
@@ -259,6 +260,7 @@ impl ActivationCache {
                 plan.facts.tx_split,
                 plan.facts.release_single_session,
                 census.css_sheet.enabled,
+                crate::mutation::large_start(page),
             ],
         }
     }

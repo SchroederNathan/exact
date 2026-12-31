@@ -255,6 +255,9 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             Cause::Event(Event::Touch(t)) => Input::Other {
                 kind: format!("touch {:?} {} {:?}", t.phase, label(t.node), t.offset),
             },
+            Cause::Event(Event::Capture(reply)) => Input::Other {
+                kind: format!("capture {}", reply.id),
+            },
             Cause::Event(Event::View(sent)) => Input::Other {
                 kind: format!("emit {} {}", label(sent.node), sent.event),
             },
@@ -292,6 +295,13 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             },
             Cause::Event(Event::Field { .. }) => return other("field"),
             Cause::Event(Event::Shown { .. }) => return other("shown"),
+            Cause::Event(Event::MotionEnd { finished, .. }) => {
+                return other(if *finished {
+                    "motion finished"
+                } else {
+                    "motion cancelled"
+                })
+            }
             Cause::Event(Event::Observed { .. }) => return other("observed"),
             #[cfg(exact_native)]
             Cause::Event(Event::Native { .. }) => return other("native"),

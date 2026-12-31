@@ -173,9 +173,9 @@ impl Scope for ConstantScope<'_, '_> {
     }
 
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
-        let derive = self.node.views.plan.derives.get(id as usize)?;
-        let bytes = self.node.views.plan.code(derive.body);
-        constant_steps(bytes).ok().map(Rc::from)
+        let plan = self.node.views.plan;
+        let body = exact_core_eval::executable_code(plan, id)?;
+        constant_steps(plan.code(body)).ok().map(Rc::from)
     }
 
     fn cut(&self, region: Option<u32>) -> Option<u16> {

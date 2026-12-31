@@ -7,16 +7,17 @@ mod isolated;
 mod process;
 
 use exact_windows::{
-    clipboard::{self, Pictures},
+    clipboard::{self, ClipboardService},
     Artwork,
 };
 use std::{cell::Cell, fs};
 use windows::Win32::{
     Foundation::*,
+    Graphics::Gdi::{GetObjectW, BITMAP, HGDIOBJ},
     System::{
         DataExchange::*,
         Memory::*,
-        Ole::{CF_DIB, CF_UNICODETEXT},
+        Ole::{CF_BITMAP, CF_DIB, CF_UNICODETEXT},
         StationsAndDesktops::*,
         Threading::*,
     },
@@ -41,14 +42,27 @@ fn check_bitmap() -> Result<()> {
         assert!(!raw.is_null());
         let dib = std::slice::from_raw_parts(raw.cast::<u8>(), 56);
         assert_eq!(&dib[..8], &[40, 0, 0, 0, 2, 0, 0, 0]);
-        assert_eq!(&dib[8..12], &(-2i32).to_le_bytes());
+        assert_eq!(&dib[8..12], &2i32.to_le_bytes());
         assert_eq!(&dib[12..16], &[1, 0, 32, 0]);
+        assert_eq!(&dib[20..24], &16u32.to_le_bytes());
         assert_eq!(
             &dib[40..],
-            &[0, 0, 255, 0, 127, 127, 127, 0, 255, 0, 0, 0, 255, 255, 255, 0]
+            &[255, 0, 0, 0, 255, 255, 255, 0, 0, 0, 255, 0, 127, 127, 127, 0]
         );
         let _ = GlobalUnlock(block);
+
+        // Readers can ask Windows to synthesize a bitmap from the DIB.
+        let handle = GetClipboardData(CF_BITMAP.0.into())?;
+        let mut bitmap = BITMAP::default();
+        let size = size_of::<BITMAP>() as i32;
+        let read = GetObjectW(
+            HGDIOBJ(handle.0),
+            size,
+            Some(std::ptr::from_mut(&mut bitmap).cast()),
+        );
         CloseClipboard()?;
+        assert_eq!(read, size);
+        assert_eq!((bitmap.bmWidth, bitmap.bmHeight), (2, 2));
     }
     Ok(())
 }
@@ -111,7 +125,9 @@ fn a_bitmap_keeps_row_and_channel_order_and_survives_a_bad_copy() -> Result<()> 
         art.folder = Some(data_dir.clone());
         let asset = "assets/dots.png";
         art.pictures.insert(asset.into(), bytes.clone());
-        let mut pictures = Pictures::new(art.into());
+        let mut pictures = ClipboardService::new(art.into());
+        #[cfg(all(feature = "clipboard-read-text", feature = "clipboard-rich"))]
+        text_formats(window, &mut pictures)?;
         #[cfg(feature = "clipboard-rgba")]
         {
             let pixels = [255, 0, 0, 255, 0, 0, 0, 128, 0, 0, 255, 255, 255, 0, 0, 0];
@@ -240,5 +256,190 @@ fn a_bitmap_keeps_row_and_channel_order_and_survives_a_bad_copy() -> Result<()> 
         }
         DestroyWindow(window)?;
     }
+    Ok(())
+}
+
+#[cfg(all(feature = "clipboard-read-text", feature = "clipboard-rich"))]
+unsafe fn text_formats(window: HWND, service: &mut ClipboardService) -> Result<()> {
+    use exact_windows_editor::{tsf::Store, AfterReplacement, Document, Field};
+    clipboard::write(window, std::iter::once(""))?;
+    assert!(service.read_text(window, || true).unwrap()["text"].is_null());
+    #[cfg(feature = "clipboard-kinds")]
+    assert_eq!(clipboard::kinds::snapshot()["text"], true);
+    for active in [false, true] {
+        let focus = Cell::new(active);
+        let error = service
+            .read_text(window, || focus.replace(false))
+            .unwrap_err();
+        assert!(error.starts_with("PermissionDenied"), "{error}");
+    }
+    let before = GetClipboardSequenceNumber();
+    for operation in ["writeHtml", "writeUrl"] {
+        let error = service
+            .rich(window, operation, &Default::default(), || false)
+            .unwrap_err();
+        assert!(error.contains("active window"), "{error}");
+    }
+    let invalid = [
+        ("html".into(), "Tea".into()),
+        ("text".into(), "T\0ea".into()),
+    ]
+    .into();
+    assert_eq!(
+        service
+            .rich(window, "writeHtml", &invalid, || true)
+            .unwrap_err(),
+        "INVALID_TEXT"
+    );
+    assert_eq!(GetClipboardSequenceNumber(), before);
+    let html = "<b>Thé 🍵</b>";
+    let fields = [
+        (
+            "html".into(),
+            format!("{html}<script>bad()</script>").into(),
+        ),
+        ("text".into(), "Tea".into()),
+    ]
+    .into();
+    let live = Cell::new(true);
+    let error = service
+        .rich(window, "writeHtml", &fields, || live.replace(false))
+        .unwrap_err();
+    assert!(error.contains("active window"), "{error}");
+    assert_eq!(GetClipboardSequenceNumber(), before);
+    assert_eq!(
+        service.rich(window, "writeHtml", &fields, || true).unwrap(),
+        html
+    );
+    #[cfg(feature = "clipboard-kinds")]
+    assert_eq!(
+        clipboard::kinds::snapshot(),
+        serde_json::json!({"text":true,"url":false,"html":true,"image":false})
+    );
+    OpenClipboard(Some(window))?;
+    assert_eq!(
+        service.read_text(window, || true).unwrap_err(),
+        "UNAVAILABLE"
+    );
+    let block = HGLOBAL(GetClipboardData(RegisterClipboardFormatW(w!("HTML Format")))?.0);
+    let data = std::ffi::CStr::from_ptr(GlobalLock(block).cast())
+        .to_str()
+        .unwrap();
+    assert!(data.contains(html) && !data.contains("script"));
+    let _ = GlobalUnlock(block);
+    CloseClipboard()?;
+    let pasted = service.read_text(window, || true).unwrap();
+    assert_eq!(pasted["text"], "Tea");
+    let mut doc = Document::new(
+        Field {
+            session: 1,
+            generation: 1,
+            node: 1,
+        },
+        1,
+        "aXb",
+    )
+    .unwrap();
+    doc.select(1..2).unwrap();
+    let store = Store::new(window, doc);
+    store.enable_history();
+    assert!(store.replace_range(
+        0,
+        None,
+        pasted["text"].as_str().unwrap(),
+        AfterReplacement::End
+    )?);
+    assert_eq!(store.value()?, "aTeab");
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, "aXb");
+    assert!(!store.undo()?);
+    let url = "https://example.org/tea";
+    let fields = [("url".into(), url.into())].into();
+    service.rich(window, "writeUrl", &fields, || true).unwrap();
+    #[cfg(feature = "clipboard-kinds")]
+    assert_eq!(
+        clipboard::kinds::snapshot(),
+        serde_json::json!({"text":true,"url":true,"html":false,"image":false})
+    );
+    OpenClipboard(Some(window))?;
+    let block =
+        HGLOBAL(GetClipboardData(RegisterClipboardFormatW(w!("UniformResourceLocatorW")))?.0);
+    assert_eq!(
+        windows_core::PCWSTR(GlobalLock(block).cast())
+            .to_string()
+            .unwrap(),
+        url
+    );
+    let _ = GlobalUnlock(block);
+    CloseClipboard()?;
+    assert_eq!(service.read_text(window, || true).unwrap()["text"], url);
+    let titled = [
+        ("url".into(), url.into()),
+        ("title".into(), "Thé & tea".into()),
+    ]
+    .into();
+    service.rich(window, "writeUrl", &titled, || true).unwrap();
+    assert_eq!(service.read_text(window, || true).unwrap()["text"], url);
+    OpenClipboard(Some(window))?;
+    let block = HGLOBAL(GetClipboardData(RegisterClipboardFormatW(w!("HTML Format")))?.0);
+    let data = std::ffi::CStr::from_ptr(GlobalLock(block).cast())
+        .to_str()
+        .unwrap();
+    assert!(
+        data.contains(&format!(r#"<a href="{url}">Thé &amp; tea</a>"#)),
+        "{data}"
+    );
+    let _ = GlobalUnlock(block);
+    CloseClipboard()?;
+    #[cfg(feature = "clipboard-kinds")]
+    notifications(window)?;
+    Ok(())
+}
+
+#[cfg(feature = "clipboard-kinds")]
+#[path = "../src/clipboard_listener.rs"]
+mod listener;
+
+#[cfg(feature = "clipboard-kinds")]
+unsafe fn notifications(window: HWND) -> Result<()> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::Duration;
+    let desktop = isolated::follow()?;
+    let (events, rx) = mpsc::channel();
+    let (ready, hook) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let closed = stop.clone();
+    let (done, finished) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        desktop()?;
+        let result = listener::listen(
+            |wake| ready.send(wake).unwrap(),
+            || closed.load(Ordering::Acquire),
+            |message| events.send(message).is_ok(),
+        );
+        done.send(()).unwrap();
+        result
+    });
+    let wait = Duration::from_secs(5);
+    let wake = hook.recv_timeout(wait).unwrap();
+    assert_eq!(rx.recv_timeout(wait).unwrap(), WM_NULL);
+    clipboard::write(window, std::iter::once("Tea"))?;
+    assert_eq!(rx.recv_timeout(wait).unwrap(), WM_CLIPBOARDUPDATE);
+    listener::activated();
+    assert_eq!(rx.recv_timeout(wait).unwrap(), WM_NULL);
+    stop.store(true, Ordering::Release);
+    wake();
+    finished.recv_timeout(wait).unwrap();
+    thread.join().unwrap()?;
+    assert!(FindWindowExW(
+        Some(HWND_MESSAGE),
+        None,
+        w!("STATIC"),
+        w!("ExactClipboardKinds")
+    )
+    .is_err());
     Ok(())
 }

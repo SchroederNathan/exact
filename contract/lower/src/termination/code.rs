@@ -942,7 +942,7 @@ impl Pass<'_> {
             }
             // One UTF-16 unit becomes at most three, as `ΐ` does in uppercase.
             // The accent fold keeps at most three for each of U+1D160's two.
-            ToLowerCase | ToUpperCase | FoldAccents => {
+            ToLowerCase | ToUpperCase | FoldAccents | FoldLatinAccents => {
                 let three = self.graph.number(3);
                 let size = self.graph.pair(Op::Product, first.size, three);
                 Value::measured(size, Form::Text, input)

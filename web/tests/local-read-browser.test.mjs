@@ -4,7 +4,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {staticPublication} from '../serve/static-publication.mjs';
-import {webPublisher} from './support/browser.mjs';
+import {publishedPage, scriptIn, webPublisher, withBrowserApp} from './support/browser.mjs';
+import {registerScriptStreams} from './support/script-streams.mjs';
 
 const fixture = join(import.meta.dir, 'fixtures/local-read');
 
@@ -566,7 +567,7 @@ test('the host requires the policy of a client shell whose only script is a file
   try {
     writeFileSync(join(app, 'app.json'), JSON.stringify({app: {id: 'dev.exact.shell', name: 'Shell'}, name: 'Shell',
       web_live_markdown: true, web_routes: {client_shell: true}}));
-    // The button uses the route, so its press waits for the script and nothing inline records it.
+    // Focus starts the read without a button that needs an inline press recorder.
     writeFileSync(join(app, 'app.contract'), `routes nav:
   home "/"
 
@@ -582,13 +583,15 @@ component App:
     nav = select(nav, "home")
   view:
     column:
-      button "Ask" press=ask
+      input aria-label="Question" focus=ask
       text reply.text markup="markdown"
 `);
     const built = Bun.spawnSync([webPublisher(process.env.EXACT_WEB_PUBLISHER), '--static-web', 'build', app, '--out', out, '--json']);
     expect(built.exitCode, built.stdout.toString().slice(0, 1300)).toBe(0);
     writeFileSync(out + '.json', built.stdout);
     const record = JSON.parse(built.stdout);
+    const html = readFileSync(join(out, 'index.html'), 'utf8');
+    expect(html.match(/<script\b[^>]*>/g)).toEqual([expect.stringContaining(' src=')]);
     const policy = record.result.reader_policies['index.html'];
     expect(policy).toStartWith("script-src 'self' 'wasm-unsafe-eval';");
     expect((await staticPublication(out)('/')).found.policy).toBe(policy);
@@ -1171,3 +1174,261 @@ component App:
     expect(frames).toEqual([['004800480049', 'true']]);
     await shows('004800480049', 'true');
   }), 30000);
+
+test('app.ts pulls binary frames one at a time and closes each subscription', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'exact-script-stream-'));
+  const out = join(root, 'site');
+  const app = writeApp(root, {
+    'app.json': '{"app":{"id":"test.frames","name":"Frames"},"packages":["local/workspace"]}',
+    'app.contract': `component App:
+  state open = true
+  resource n = received("birds") as shape number
+  resource first = manual() as shape number
+  resource paused = pause() when open as shape number else empty()
+  resource reading = waitForFrame() as shape number
+  action close:
+    open = false
+  view:
+    column:
+      text \`received \${n}\`
+      button "Close" press=close
+      text \`first \${first}\`
+      text \`live \${reading} \${paused}\`
+`,
+    'modules/workspace/module.contract': `type Frame = { cbor: bytes }
+module:
+  stream frames(room: string): Frame lossless(2)
+  stream progress: number latest-value
+  stream counter(key: string): number lossless(1)
+  stream idle: number lossless(1)
+`,
+    'modules/workspace/web/index.mjs': `
+export async function* frames({room}) {
+  if (room !== "birds") throw Error("wrong room");
+  try {
+    for (let i = 0; i < 13; i++) {
+      globalThis.reads = (globalThis.reads ?? 0) + 1;
+      yield {cbor: new Uint8Array([255, 0, i])};
+    }
+  } finally { globalThis.frameStops = (globalThis.frameStops ?? 0) + 1; }
+}
+export async function* progress() { yield 1; yield 2; }
+export async function* counter({key}) {
+  globalThis[key] = 0;
+  try { yield 1; } finally { globalThis[key]++; }
+}
+export function idle({signal}) {
+  globalThis.stops = [0, 0];
+  signal.addEventListener("abort", () => stops[0]++);
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    next() { globalThis.waiting = true; return new Promise(() => {}); },
+    return() { stops[1]++; return {done:true}; }
+  };
+}
+`,
+    'app.ts': `import { frames, progress, counter, idle } from "local/workspace";
+export async function manual(): Promise<number> {
+  const start = counter({key:"manualStops"})[Symbol.asyncIterator];
+  const it = start();
+  await it.next();
+  return 1;
+}
+export async function pause(): Promise<number> {
+  for await (const value of counter({key:"pauseStops"})) await new Promise<void>(() => {});
+  return 0;
+}
+export async function waitForFrame(): Promise<number> {
+  for await (const value of idle()) return value;
+  return 0;
+}
+export async function received(room: string): Promise<number> {
+  let size = 0;
+  for await (const {cbor} of frames({room})) {
+    if (cbor[0] !== 255 || cbor[1] !== 0 || cbor[2] !== size / 3) throw Error("bad frame");
+    size += cbor.length;
+  }
+  for await (const frame of frames({room})) break;
+  try {
+    for await (const frame of frames({room})) throw Error("stop");
+  } catch {}
+  for await (const value of progress()) size += value;
+  return size;
+}
+`,
+  });
+  let browser, server;
+  try {
+    const built = Bun.spawnSync([webPublisher(process.env.EXACT_WEB_PUBLISHER), '--static-web', 'build',
+      app, '--out', out, '--json']);
+    expect(built.exitCode, built.stdout.toString() + built.stderr.toString()).toBe(0);
+    writeFileSync(out + '.json', built.stdout);
+    expect(readFileSync(join(out, 'index.html'), 'utf8')).not.toContain('$sourceResult');
+    const {modules} = await import(scriptIn(out, 'exact-modules.*.mjs'));
+    const host = modules({}, {'local/workspace': async () => ({
+      __exact: {streams: {idle: [{kind:'number'}, {kind:'lossless'}]}},
+      idle: () => ({
+        [Symbol.asyncIterator]() { return this; },
+        next: () => new Promise(() => {}),
+      }),
+    })});
+    const controller = new AbortController();
+    const reader = await host.call('local/workspace', '@stream idle', [{}], controller.signal);
+    const pending = reader.next();
+    controller.abort();
+    await expect(pending).rejects.toThrow('module-cancelled');
+    host.destroy();
+    server = serveSite(out);
+    browser = await suiteBrowser();
+    const page = await browser.newPage();
+    await page.goto(server.url.href);
+    await page.getByText('received 41', {exact: true}).waitFor({timeout: 5000});
+    expect(await page.evaluate(() => [window.reads, window.frameStops])).toEqual([15, 3]);
+    await page.getByText('first 1', {exact: true}).waitFor({timeout: 5000});
+    await page.waitForFunction(() => window.waiting && window.pauseStops === 0);
+    expect(await page.evaluate(() => window.manualStops)).toBe(1);
+    await page.getByRole('button', {name:'Close'}).click();
+    expect(await page.evaluate(() => [window.pauseStops, ...window.stops])).toEqual([1, 0, 0]);
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', {persisted:false})));
+    await page.waitForFunction(() => window.stops[1]);
+    expect(await page.evaluate(() => window.stops)).toEqual([1, 1]);
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(root, {recursive: true, force: true});
+  }
+}, 30000);
+
+test('the module host omits the stream adapter when no bundled script imports a stream', () => {
+  const root = mkdtempSync(join(tmpdir(), 'exact-unused-stream-'));
+  try {
+    const app = writeApp(root, {
+      'app.json': '{"app":{"id":"test.unused","name":"Unused"},"packages":["local/meter"]}',
+      'modules/meter/module.contract': 'module:\n  read currentCount() -> number\n  async count() -> number\n  stream ticks: number latest-value\n',
+      'modules/meter/web/index.mjs': `export async function currentCount() { return 1; }
+export async function count() { return 1; }
+export async function* ticks() { yield 2; }`,
+    });
+    for (const direct of [false, true]) {
+      writeApp(root, {
+        'app.contract': (direct ? 'use currentCount from "local/meter"\n' : '') +
+          'component App:\n  resource n = ' + (direct ? 'currentCount()' : 'total()') + ' as shape number\n  view:\n    text `total ${n}`\n',
+        'app.ts': direct ? `import { ticks } from "local/meter";
+export async function unused(): Promise<number> {
+  for await (const tick of ticks()) return tick;
+  return 0;
+}` : `import { count } from "local/meter";
+export async function total(): Promise<number> { return count(); }`,
+      });
+      const out = join(root, direct ? 'direct' : 'script');
+      const built = Bun.spawnSync([webPublisher(process.env.EXACT_WEB_PUBLISHER), '--static-web', 'build',
+        app, '--out', out, '--json']);
+      expect(built.exitCode, built.stdout.toString() + built.stderr.toString()).toBe(0);
+      expect(readFileSync(scriptIn(out, 'exact-modules.*.mjs'), 'utf8')).not.toContain('@stream ');
+      expect(readFileSync(join(out, 'index.html'), 'utf8')).not.toContain('$sourceResult');
+    }
+  } finally {
+    rmSync(root, {recursive: true, force: true});
+  }
+}, 30000);
+
+test('a resource shows each yield from app.ts and closes both iterators once', () =>
+  withBrowserApp('workspace', async (root, browser) => {
+    const app = writeApp(root, {
+      'app.json': '{"app":{"id":"test.frames","name":"Frames"},"packages":["local/workspace"]}',
+      'app.contract': `component App:
+  state workspace = "notes"
+  state open = true
+  resource latest = revision(workspace) when open as shape number else empty()
+  action move:
+    workspace = "logs"
+  action retry:
+    refresh latest
+  action close:
+    open = false
+  view:
+    column:
+      text \`Revision \${latest}\` testId="revision"
+      text (failed(latest) ? "failed" : pending(latest) ? "waiting" : "current")
+      button "Logs" press=move
+      button "Retry" press=retry
+      button "Close" press=close
+`,
+      'modules/workspace/module.contract': `type Frame = { workspace: string, cbor: bytes }
+module:
+  stream frames(workspace: string): Frame lossless(8)
+`,
+      'modules/workspace/web/index.mjs': `
+globalThis.feeds = [];
+export async function* frames({workspace}, {signal}) {
+  const feed = {workspace, seen: [], stops: 0};
+  const attempt = feeds.push(feed);
+  try {
+    if (attempt === 3) return;
+    for (let i = 1; i <= (attempt === 1 ? 20 : 1); i++) {
+      yield {workspace, cbor: new Uint8Array([0xa1, attempt === 6 ? 42 : i])};
+      feed.seen.push(document.querySelector('[data-testid="revision"]').textContent);
+    }
+    if (attempt === 2) throw Error("disconnected");
+    if (attempt >= 4) {
+      feed.waiting = true;
+      await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
+    }
+  } finally { feed.stops++; }
+}
+`,
+      'app.ts': `import { frames } from "local/workspace";
+export async function* revision(workspace: string) {
+  try {
+    for await (const { cbor } of frames({ workspace })) yield cbor[1];
+  } finally { console.log("finished " + workspace); }
+}
+`,
+    });
+    const page = await publishedPage(app, join(root, 'site'), browser, {init: () => {
+      window.finished = [];
+      const log = console.log;
+      console.log = line => line.startsWith('finished ') ? window.finished.push(line) : log(line);
+    }});
+    const click = name => page.getByRole('button', {name}).click();
+    const shows = text => page.getByText(text, {exact:true}).waitFor();
+    const ended = n => page.waitForFunction(n => window.finished.length === n, n);
+    await ended(1);
+    await shows('Revision 20');
+    await shows('current');
+    expect(await page.evaluate(() => feeds[0].seen)).toEqual(Array.from({length:20}, (_, i) => 'Revision ' + (i+1)));
+    await click('Retry');
+    await ended(2);
+    await shows('failed');
+    await shows('Revision 1');
+    await click('Retry');
+    await ended(3);
+    await shows('failed');
+    await click('Retry');
+    await page.waitForFunction(() => feeds[3]?.waiting);
+    await shows('current');
+    await click('Logs');
+    await page.waitForFunction(() => feeds[4]?.waiting);
+    await ended(4);
+    await shows('current');
+    // Close at yield, before the next read. Aborting a pending read alone cannot run this finally.
+    await page.evaluate(() => {
+      const close = new MutationObserver(() => {
+        if (document.querySelector('[data-testid="revision"]').textContent !== 'Revision 42') return;
+        close.disconnect();
+        Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Close').click();
+      });
+      close.observe(document.body, {subtree:true, childList:true, characterData:true});
+    });
+    await click('Retry');
+    await ended(6);
+    expect(await page.evaluate(() => feeds[5].seen)).toEqual([]);
+    expect(await page.evaluate(() => feeds.map(f => [f.workspace, f.stops]))).toEqual([
+      ['notes', 1], ['notes', 1], ['notes', 1], ['notes', 1], ['logs', 1], ['logs', 1],
+    ]);
+    expect(await page.evaluate(() => window.finished)).toEqual([
+      'finished notes', 'finished notes', 'finished notes', 'finished notes', 'finished logs', 'finished logs',
+    ]);
+  }), 30000);
+
+registerScriptStreams(writeApp);

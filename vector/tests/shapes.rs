@@ -6,7 +6,7 @@ use exact_engine_api::{
 use exact_vector::{
     lower::lower_catalogue,
     record::*,
-    shapes::{Drawing, Element},
+    shapes::{Drawing, Element, Now},
     Catalogue,
 };
 use std::sync::Arc;
@@ -239,6 +239,9 @@ fn a_baked_catalogue_gives_each_site_its_own_drawing() {
         rect width=12 height=8 fill="#f00"
       svg width=48 height=48 viewBox="0 0 24 24":
         circle cx=12 cy=12 r=r fill="#000"
+      svg width=24 height=24 viewBox="0 0 24 24":
+        for x in [2, 12] key=x:
+          circle cx=x cy=12 r=r fill="#000"
 "##,
     )
     .unwrap();
@@ -251,9 +254,93 @@ fn a_baked_catalogue_gives_each_site_its_own_drawing() {
         assert_eq!(*site, lowered.site);
         assert_eq!(drawing.rows(), lowered.record.rows);
         let alone = Drawing::read(&lowered.encode().unwrap()).unwrap();
-        assert_eq!(drawing.now(&[]).record, alone.now(&[]).record);
+        // The items of a loop are found by their site.
+        let shape = Default::default();
+        let part = |part: &Part| Element { node: part.site, parent: None, site: part.site, shape: &shape };
+        let items: Vec<_> = lowered.parts.iter().map(part).collect();
+        assert_eq!(drawing.now(&items).record, alone.now(&items).record);
+        assert_eq!(drawing.now(&items).record.nodes.len(), lowered.record.nodes.len());
     }
     for cut in 0..bytes.len() {
         assert!(Drawing::read_catalogue(&bytes[..cut]).is_err(), "{cut} bytes");
     }
+}
+
+/// A dot and a bar for each item, in a clip path and the item's gradient. The bar moves to another colour.
+const PAINTED: &str = r##"type Item = { id: string, ink: string }
+component App:
+  state items: Item[] = [Item(id="a", ink="red"), Item(id="b", ink="blue")]
+  state on = false
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24":
+      defs:
+        clipPath id="slot":
+          rect x=2 y=2 width=9 height=20
+          circle cx=17 cy=12 r=5
+        linearGradient id="still":
+          stop offset=0.25 stop-color="lime"
+          stop offset=1 stop-color="#ffffff" stop-opacity=0.5
+      rect width=24 height=4 fill=(on ? "red" : "blue") transition="fill 200ms ease"
+      g clip-path="url(#slot)":
+        for item in items key=item.id:
+          g color=item.ink:
+            linearGradient id="live":
+              stop offset=0.25 stop-color="currentColor"
+              stop offset=1 stop-color="#ffffff" stop-opacity=0.5
+            circle cx=12 cy=12 r=9 fill="url(#live)"
+      rect y=20 width=24 height=4 fill="none" stroke="url(#still)" clip-path="url(#slot)"
+"##;
+
+#[test]
+fn a_drawing_keeps_its_clips_and_the_gradients_of_each_item() {
+    let plan = contract::compile(PAINTED).unwrap();
+    let (lowered, refused) = lower_catalogue(&plan, None, Catalogue::Uikit);
+    assert!(refused.is_empty(), "{refused:?}");
+    let [lowered] = &lowered[..] else { panic!("one drawing") };
+    assert!(!lowered.motions.is_empty());
+    let bytes = exact_vector::bake_uikit(&plan).unwrap();
+    let [(_, drawing)] = &Drawing::read_catalogue(&bytes).unwrap()[..] else { panic!("one drawing") };
+
+    // Two items, each a group with a circle.
+    let shape = Default::default();
+    let [group, circle] = &lowered.parts[..] else { panic!("{:?}", lowered.parts) };
+    let element = |node, parent, part: &Part| Element { node, parent, site: part.site, shape: &shape };
+    let items =
+        [element(1, None, group), element(2, Some(1), circle), element(3, None, group), element(4, Some(3), circle)];
+    let Now { record, clips, gradients, from, .. } = drawing.now(&items);
+    let clipped: Vec<_> = clips.keys().map(|&node| record.nodes[usize::from(node)].shape.is_some()).collect();
+    assert_eq!(clipped, [false, false], "the group of the loop, and the group that a painted shape stands in");
+    assert!(clips.values().eq(lowered.clips.values()));
+    let [first, second, stroke] = &gradients[..] else { panic!("{gradients:?}") };
+    let own = &lowered.gradients;
+    for (gradient, from_build) in [(first, &own[0]), (second, &own[0]), (stroke, &own[1])] {
+        assert_eq!((gradient.radial, gradient.matrix), (from_build.radial, from_build.matrix));
+        assert_eq!(gradient.stops[1], from_build.stops[1]);
+        assert!(matches!(record.nodes[usize::from(gradient.node)].shape, Some(_)));
+    }
+    let ink = |gradient: &Gradient| match gradient.stops[0].paint {
+        Paint::Row(row) => from[usize::from(row)],
+        _ => None,
+    };
+    assert_eq!([ink(first), ink(second), ink(stroke)], [Some(0), Some(2), None]);
+    assert_eq!(stroke.stops[0].paint, Paint::Color { light: 0x00ff00ff, dark: 0x00ff00ff });
+
+    for cut in 0..bytes.len() {
+        assert!(Drawing::read_catalogue(&bytes[..cut]).is_err(), "{cut} bytes");
+    }
+}
+
+#[test]
+fn an_apps_own_drawing_can_be_larger_than_one_from_elsewhere() {
+    let mut body = String::from("component App:\n  view:\n    svg width=200 height=200:\n");
+    for level in 0..12 {
+        body += &format!("{}g:\n", "  ".repeat(level + 3));
+    }
+    for x in 0..300 {
+        body += &format!("{}path d=\"M{x} 0V9\" stroke=\"red\" stroke-width=100\n", "  ".repeat(15));
+    }
+    let bytes = exact_vector::bake_uikit(&contract::compile(&body).unwrap()).unwrap();
+    let read = Drawing::read_catalogue(&bytes).unwrap();
+    assert_eq!(read[0].1.now(&[]).record.nodes.len(), 312);
+    assert!(exact_vector::record::decode_runtime(&bytes[12..]).is_err());
 }

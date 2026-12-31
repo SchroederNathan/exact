@@ -25,6 +25,10 @@ final class TextControl: SceneControlBase {
     #else
       let colour = UIColor.label
     #endif
+    #if UNIFORM
+      // The renderer draws the words that the engine laid out.
+      label.isHidden = host.tier2TextViewType(id) != nil
+    #endif
     if label.textColor != colour { label.textColor = colour }
     host.applyLabel(label, id)
   }

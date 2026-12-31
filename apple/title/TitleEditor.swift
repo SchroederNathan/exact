@@ -86,15 +86,21 @@ func projectTitleEditor(
   if let old {
     if old.route == route, old.id == field?.node, old.generation == field?.generation { return }
     item.renameDelegate = nil
-    item.titleMenuProvider = nil
+    setRenameMenu(item, nil)
   }
   guard let field else { return }
   let editor = TitleEditor(host, page, route, field)
   item.renameDelegate = editor
   // The delegate is weak. The menu owns it for exactly this projection.
-  item.titleMenuProvider = { [editor] actions in
+  setRenameMenu(item) { [editor] actions in
     guard let page = editor.page, editor.navigationItemShouldBeginRenaming(page.navigationItem)
     else { return nil }
     return UIMenu(children: actions)
   }
+}
+
+@MainActor private func setRenameMenu(
+  _ item: some UINavigationItem, _ provider: (([UIMenuElement]) -> UIMenu?)?
+) {
+  item.titleMenuProvider = provider
 }

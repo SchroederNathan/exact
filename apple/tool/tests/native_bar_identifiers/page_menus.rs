@@ -413,11 +413,15 @@ fn filters_stay_open_across_accepted_changes() -> exact_apple_tool::Result<()> {
         r#"component App:
   state unseen = false
   state learning = false
+  state zoom = 0
+  action increase:
+    zoom = zoom + 1
   action toggleUnseen:
     unseen = !unseen
   action toggleLearning:
     learning = !learning
   action reset:
+    zoom = 0
     unseen = false
     learning = false
   view:
@@ -429,7 +433,9 @@ fn filters_stay_open_across_accepted_changes() -> exact_apple_tool::Result<()> {
             if !learning:
               button "Unseen" role="menuitemcheckbox" aria-checked=unseen press=toggleUnseen
             button "Learning" role="menuitemcheckbox" aria-checked=learning press=toggleLearning
+            button "Increase" role="menuitem" press=increase disabled=(zoom == 2)
             button "Reset" press=reset popovertarget=`filters-${id}` popovertargetaction="hide"
+      text (zoom == 0 ? "Normal" : zoom == 1 ? "Larger" : "Largest")
       text (unseen ? "On" : "Off")
       text (learning ? "Studying" : "All")
 "#,
@@ -473,8 +479,18 @@ final class Observe: XCTestCase {{
     filters.tap()
     let reset = app.buttons["Reset"]
     XCTAssertTrue(reset.waitForExistence(timeout: 10))
+    let increase = app.buttons["Increase"]
+    for size in ["Larger", "Largest"] {{
+      XCTAssertTrue(increase.isEnabled)
+      XCTAssertFalse(increase.isSelected)
+      increase.tap()
+      XCTAssertTrue(app.staticTexts[size].waitForExistence(timeout: 10), app.debugDescription)
+    }}
+    XCTAssertTrue(increase.wait(for: \.isEnabled, toEqual: false, timeout: 10))
+    XCTAssertTrue(increase.exists)
     reset.tap()
     XCTAssertTrue(reset.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Normal"].exists)
     XCTAssertTrue(app.staticTexts["Off"].exists && app.staticTexts["All"].exists)
   }}
 }}"#,

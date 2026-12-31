@@ -467,6 +467,10 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+pub(crate) fn allocation_count() -> Option<usize> {
+    ALLOCATIONS.with(|c| c.get().map(|(n, _)| n))
+}
+
 pub(crate) fn allocations(f: impl FnOnce()) -> usize {
     allocation_work(f).0
 }

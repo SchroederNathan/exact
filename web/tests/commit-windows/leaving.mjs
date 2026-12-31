@@ -83,14 +83,15 @@ export function leaving(add, {draft, recover, settled, developmentVerdict, modes
     const name = `a refused patch keeps the pane that leaves: ${fixture}`;
     add(name, fixture, run);
     add(name + ' rejects a removal by the refused patch', fixture, run, modes, {
-      from: 'catch(error){for(let [node,parent]of gone)', to: 'catch(error){dropGone();for(let [node,parent]of gone)',
+      ...(fixture === 'leaving-viewport' ? {from: 'finally{gone=held;}', to: 'finally{dropGone();gone=held;}'}
+        : {from: 'catch(error){for(let [node,parent]of gone)', to: 'catch(error){dropGone();for(let [node,parent]of gone)'}),
       // The others paint the pane again at once: for the blur of the draft or for the window's size.
       failures: fixture === 'leaving-large' ? [...lost, 'value'] : lost,
     });
   }
   add('a refused patch returns the pane to its list region', 'leaving-viewport', run, modes, {
-    from: 'owner._slots?.set(key,node);', to: '',
-    failures: ['draftNode', 'entered', 'left', 'pane', 'paneNode', 'popover', 'scroll', 'selection'],
+    from: 'function viewportReset(i){', to: 'function viewportReset(i){if(i)return;',
+    failures: ['draftNode', 'pane', 'paneNode', 'popover', 'scroll', 'selection'],
   });
   // A popover leaves in a turn that throws as it makes the next row.
   const popover = async (page, url, mode) => {

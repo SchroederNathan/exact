@@ -1,0 +1,20 @@
+component App:
+  mutation delayed as shape string
+  mutation raced as shape string
+  mutation clocked as shape string
+  action runWait:
+    send delayed = waitFor(250)
+  action runRace:
+    send raced = raceTimeout()
+  action runClock:
+    send clocked = checkClock()
+  view:
+    column:
+      text match delayed { case some(v) => v, case none => "none" } testId="delayed"
+      if pending(delayed):
+        text "Waiting" testId="delayed-pending"
+      text match raced { case some(v) => v, case none => "none" } testId="raced"
+      text match clocked { case some(v) => v, case none => "none" } testId="clocked"
+      button "Wait" press=runWait testId="wait"
+      button "Race" press=runRace testId="race"
+      button "Clock" press=runClock testId="clock"

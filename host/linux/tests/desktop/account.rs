@@ -272,7 +272,7 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
     let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
     let source = source.replace(
         "  action done:",
-        "  action sized(w: number, h: number):\n    opened = `${h}`\n  action done:",
+        "  action sized(w: number, h: number):\n    opened = `${h}`\n  action cut(truncated: bool):\n    opened = `${truncated}`\n  action done:",
     );
     let compile = |from: &str, to: &str| {
         let file = dir.join("app.contract");
@@ -303,8 +303,12 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
         "focusout=done",
         "intersect=done",
         "resize=sized",
+        "truncationchange=cut",
     ] {
-        let listener = format!("column gap=8 {event}:");
+        let listener = match event {
+            "truncationchange=cut" => format!("column gap=8:\n      text \"Notes\" {event}"),
+            _ => format!("column gap=8 {event}:"),
+        };
         let (app, plan) =
             origin::describe(dir, compile("column gap=8:", &listener), false).unwrap();
         assert!(origin::field_actions(&plan));

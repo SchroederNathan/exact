@@ -294,6 +294,14 @@ impl Model {
             }
             hit => Some(hit).filter(retained),
         });
+        // Tab goes on from the place of a control that has gone or is off.
+        let lost = focused.filter(|_| self.focused.is_none() && old.url == self.frame.url);
+        let own = match lost {
+            Some(Hit::Control(t)) => Some(places::Place::own(node(t))),
+            _ => None,
+        };
+        let start = own.or(self.start.filter(|_| old.url == self.frame.url));
+        self.start = start.map(|place| tabs::Order::read(&old).follow(place, controls));
         for c in controls {
             let Some(port) = &c.port else { continue };
             let top = self.offsets.entry(c.target).or_default();
@@ -354,18 +362,37 @@ impl Model {
         if let Some(Hit::Control(t)) = self.focused.filter(|_| self.focused != focused) {
             self.reveal(t);
         }
-        self.tell_page();
+        self.tell_places();
         self.follow_handlers();
     }
-    /// Tell an app that reads places how far its page has scrolled, when that changes.
-    fn tell_page(&mut self) {
-        let root = self.frame.controls.first();
-        let Some(root) = root.filter(|c| self.frame.observed && c.kind != Kind::Scroll) else {
-            return;
+    /// Tell the worker how far the page has scrolled, each step if the app reads places. For the
+    /// pictures of an app, tell each quarter of the window that the page or a scroller moves, and
+    /// where a new scroller is.
+    fn tell_places(&mut self) {
+        let quarter = (f64::from(self.viewport.1) * scroll::QUARTER).max(1.) as i32;
+        let step = match &self.frame {
+            frame if frame.observed => 1,
+            frame if frame.pictured => quarter,
+            _ => return,
         };
-        let top = self.top(root.target);
-        if std::mem::replace(&mut self.told_top, top) != top {
+        let controls = &self.frame.controls;
+        let page = controls.first().filter(|c| c.kind != Kind::Scroll);
+        let top = page.map_or(0, |c| self.top(c.target));
+        if (top - self.told_top).abs() >= step {
+            self.told_top = top;
             let _ = self.input.send(Action::Page([0., top as f32]));
+        }
+        let ports = controls.iter().filter(|c| c.kind == Kind::Scroll);
+        for c in ports.filter(|_| self.frame.pictured) {
+            let Some(port) = &c.port else { continue };
+            let top = self.top(c.target);
+            let told = self.told.get(&c.target);
+            if told.is_none_or(|told| (top - told).abs() >= quarter) {
+                self.told.insert(c.target, top);
+                // The worker does not know which rows a list shows that the window scrolls alone.
+                let at = port.program.is_none().then_some([0., top as f32]);
+                let _ = self.input.send(Action::Scrolled(c.target, at));
+            }
         }
     }
     /// A page taller than its window scrolls as a whole.
@@ -389,8 +416,10 @@ impl Model {
                 hide_bars: false,
                 leftward: false,
                 joins_press: false,
+                pictured: false,
                 quiet: None,
                 across: false,
+                end: Default::default(),
                 rows: None,
                 program: None,
                 snap: Default::default(),
@@ -724,9 +753,13 @@ impl Model {
     }
     pub fn focus(&mut self, hit: Option<Hit>) {
         self.suspended = None;
+        self.start = None;
         self.change_focus(hit);
     }
     fn change_focus(&mut self, hit: Option<Hit>) {
+        if hit.is_some() {
+            self.start = None;
+        }
         if self.focused == hit {
             return;
         }
@@ -982,7 +1015,7 @@ impl Model {
                 let _ = self.input.send(Action::Scroll(t, pos));
             }
         }
-        self.tell_page();
+        self.tell_places();
         self.moved = true;
         self.show_bar(t);
     }
@@ -1083,34 +1116,9 @@ impl Model {
             self.focus(Some(Hit::Row(t, i)));
             return;
         }
-        // A pinned box paints late and keeps its place in the page.
-        let passed = self.passed();
-        let mut placed: Vec<_> = self.placed.iter().map(|p| p.index).collect();
-        placed.sort_unstable();
-        let items: Vec<_> = placed
-            .into_iter()
-            .map(|i| &self.frame.controls[i])
-            .filter(|c| c.enabled && !c.passive && c.interactive())
-            .filter(|c| !passed.contains(&c.target))
-            .map(|c| Hit::Control(c.target))
-            .chain(self.back_button())
-            .collect();
-        let n = items.len();
-        if n == 0 {
-            return;
-        }
-        let i = items.iter().position(|h| Some(*h) == self.focused);
-        let next = if reverse {
-            (i.unwrap_or(0) + n - 1) % n
-        } else {
-            i.map_or(0, |j| (j + 1) % n)
-        };
-        self.focus(Some(items[next]));
-        if let Hit::Control(target) = items[next] {
-            self.reveal(target);
-        }
+        self.step_in_page(reverse);
     }
-    /// Move to the next of the tabs or radio buttons beside the focused one.
+    /// Move to the next of the tabs or ungrouped radios beside the focused one.
     fn choose_beside(&mut self, forward: bool) -> bool {
         use exact_scene::Role::{Radio, Tab};
         let controls = &self.frame.controls;
@@ -1119,6 +1127,12 @@ impl Model {
             .find(|c| self.focused == Some(Hit::Control(c.target)))
             .filter(|c| c.parent.is_some() && matches!(c.role, Radio | Tab));
         let Some(now) = focused else { return false };
+        if now.role == Radio
+            && recovery::owner(controls, now.target)
+                .is_some_and(|owner| owner.written == exact_scene::Role::Radiogroup)
+        {
+            return false;
+        }
         let beside = |c: &&Control| c.parent == now.parent && c.role == now.role && c.enabled;
         let group: Vec<_> = controls.iter().filter(beside).map(|c| c.target).collect();
         let at = group.iter().position(|t| *t == now.target).unwrap_or(0);

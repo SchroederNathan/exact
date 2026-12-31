@@ -1,12 +1,15 @@
 //! `app.exact`: a SHA-256 of the rest, one line of JSON, the plan, its functions, then
 //! its pictures and drawings (LLP 1271.000 D2).
-use crate::{admit, art, protocol, Art, Refusal};
+use crate::{admit, art, Art, Refusal};
 use exact_core_plan::native_tables::plan_uses_menu_placement;
 use exact_plan::Plan;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+#[path = "filename.rs"]
+mod filename;
 
 /// What kind of window an app opens.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -169,8 +172,7 @@ impl App {
             || !self.streams.is_empty()
             || self.local.is_some()
             || crate::writes(plan)
-            || self.uniform
-            || !plan.modules.is_empty()
+            || crate::needs_modules(plan)
             || !plan.surfaces.is_empty()
         {
             return Err("host.windows.pictureCache needs the standard window with declared GET sources. Remove pictureCache for this app.".into());
@@ -232,18 +234,13 @@ impl App {
     /// characters, a final dot or space, and the names of devices. An archiver
     /// reads a leading hyphen or at sign as an option.
     pub fn file_name(&self) -> String {
-        let name = self
-            .name
-            .replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "-");
-        let name = name.trim_start_matches(['-', '@', ' ']);
-        let name = name.trim_end_matches(['.', ' ']);
-        let (stem, rest) = name.split_at(name.find('.').unwrap_or(name.len()));
-        match stem.trim_end() {
-            _ if name.is_empty() => "app".into(),
-            // A device keeps its name before any extension.
-            stem if device(stem) => format!("{stem}-app{rest}"),
-            _ => name.into(),
-        }
+        filename::windows_name(&self.name)
+    }
+
+    /// The app's own folder under LOCALAPPDATA.
+    pub fn data_dir(&self, base: &Path) -> std::path::PathBuf {
+        let space = if self.dev { "dev" } else { "apps" };
+        base.join("Exact").join(space).join(&self.id)
     }
 }
 
@@ -252,11 +249,7 @@ pub(crate) const UNNAMED: &str = "local.exact.app";
 
 /// Read the app's identity and window from `app.json`.
 pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
-    let json = match std::fs::read(root.join("app.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("app.json: {e}"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(e) => return Err(format!("app.json: {e}")),
-    };
+    let json = exact_linux_api::manifest(root)?;
     let declared = json["app"]["id"].as_str();
     if !json.is_null() && declared.is_none() {
         return Err("set app.id in app.json to a unique dotted id".into());
@@ -323,15 +316,7 @@ fn valid_id(id: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
-        && !device(id.split('.').next().unwrap())
-}
-
-fn device(stem: &str) -> bool {
-    let stem = stem.to_ascii_lowercase();
-    let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
-    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-        || port.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-        || matches!(port, Some("¹" | "²" | "³"))
+        && !filename::device(id.split('.').next().unwrap())
 }
 
 /// Whether app.ts needs an HTTP client.
@@ -402,16 +387,27 @@ fn first(refusals: Vec<Refusal>) -> String {
     )
 }
 
+fn event_facts(plan: &Plan) -> bool {
+    plan.reads_event_facts()
+        || plan
+            .optional_fields("PointerEvent")
+            .any(|field| field != "isPrimary")
+}
+
 pub fn encode(app: &App, plan: &Plan, art: &Art) -> Result<Vec<u8>, String> {
     let runner = admit(plan, app).map_err(first)?;
     #[cfg(feature = "video")]
-    art.check_video(runner)?;
+    art.check_video(plan)?;
     if app.id == UNNAMED && exact_core_link::reader::web_pages(plan) {
         return Err("Set app.id in app.json, so that the cookies of the web pages in this app's iframe are its own.".into());
     }
     let encoded = plan.encode();
     let header = Header {
-        protocol: protocol(runner),
+        protocol: crate::package_protocol(
+            runner,
+            exact_core_plan::field_decorations(plan),
+            event_facts(plan),
+        ),
         app: app.clone(),
         plan: encoded.len(),
         module: app.module.len(),
@@ -447,7 +443,12 @@ pub fn decode(bytes: &[u8], runner: crate::Runner) -> Result<(App, Plan, Art), S
         .ok_or("app.exact has no header")?;
     let mut header: Header =
         serde_json::from_slice(&body[..split]).map_err(|e| format!("app.exact: {e}"))?;
-    if header.protocol != protocol(runner) {
+    let events = header.protocol.ends_with(crate::EVENT_FACTS);
+    let decorated = header.protocol != crate::package_protocol(runner, false, events);
+    if decorated
+        && (runner == crate::Runner::Plain
+            || header.protocol != crate::package_protocol(runner, true, events))
+    {
         return Err("app.exact was built for another version of this program. Build the app again with the installed toolchain.".into());
     }
     let (plan, rest) = body[split + 1..]
@@ -459,10 +460,20 @@ pub fn decode(bytes: &[u8], runner: crate::Runner) -> Result<(App, Plan, Art), S
     header.app.module = module.into();
     let art = Art::read(header.art, rest).ok_or("app.exact is incomplete. Build the app again.")?;
     let plan = Plan::decode(plan).map_err(|e| format!("app.exact: {e:?}"))?;
+    if event_facts(&plan) != events {
+        return Err(
+            "The event fields disagree with the package protocol. Build the app again.".into(),
+        );
+    }
+    if exact_core_plan::field_decorations(&plan) != decorated {
+        return Err(
+            "The field decorations disagree with the package protocol. Build the app again.".into(),
+        );
+    }
     if admit(&plan, &header.app).map_err(first)? != runner {
         return Err("app.exact names the wrong program for its plan".into());
     }
     #[cfg(feature = "video")]
-    art.check_video(runner)?;
+    art.check_video(&plan)?;
     Ok((header.app, plan, art))
 }

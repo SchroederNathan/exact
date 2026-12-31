@@ -24,7 +24,8 @@ pub(crate) enum Needs {
 impl Needs {
     #[inline(always)]
     pub fn of(Quad { outer, hole, .. }: &Quad, mask: u32) -> Self {
-        let whole = outer.edges.iter().all(|edge| *edge as i64 as f32 == *edge);
+        // What shows the atlas and has no hole is the box of a mask, whose edges are whole.
+        let whole = mask < DRAWN || outer.edges.iter().all(|edge| *edge as i64 as f32 == *edge);
         match *hole == Shape::default() && mask != DRAWN {
             true if whole && outer.corners == Corners::default() => Needs::None,
             true => Needs::Edges,

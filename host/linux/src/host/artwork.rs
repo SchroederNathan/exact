@@ -71,6 +71,7 @@ pub trait Artist {
 type Size = (f32, f32);
 
 /// How a symbol image looks now.
+#[derive(Clone)]
 pub(crate) struct Symbol {
     /// Its natural side, which `font` sets.
     pub side: f32,
@@ -92,6 +93,14 @@ fn button_over(scene: &Snapshot, node: u32) -> Option<u32> {
 #[cfg(feature = "provider-images")]
 type Measure = Box<dyn Fn(&Snapshot, &[ImageNodeRow], (f32, f32))>;
 
+/// Only the parts of a drawing that belong to a revision.
+#[derive(Default)]
+pub struct Drawings {
+    pub(crate) symbols: HashMap<u32, Symbol>,
+    /// The colour rows of each `svg` and its parts, with their parents, in document order.
+    pub(crate) vectors: HashMap<u32, Vec<(VectorNodeRow, Option<u32>)>>,
+}
+
 pub struct Artwork {
     #[cfg(feature = "provider-images")]
     measure: Option<Measure>,
@@ -100,9 +109,7 @@ pub struct Artwork {
     images: Vec<ImageNodeRow>,
     rows: Vec<VectorNodeRow>,
     turn: u64,
-    pub(crate) symbols: HashMap<u32, Symbol>,
-    /// The colour rows of each `svg` and its parts, with their parents, in document order.
-    pub(crate) vectors: HashMap<u32, Vec<(VectorNodeRow, Option<u32>)>>,
+    pub(crate) drawings: Drawings,
     /// What the engine has been told of each image and generation.
     told: HashMap<(u32, u32), (String, Option<Size>)>,
     /// The frame's pixels in a layout pixel, across and down.
@@ -121,8 +128,7 @@ impl Artwork {
             images: Vec::new(),
             rows: Vec::new(),
             turn: 0,
-            symbols: HashMap::new(),
-            vectors: HashMap::new(),
+            drawings: Drawings::default(),
             told: HashMap::new(),
             scale,
             near: HashMap::new(),
@@ -143,7 +149,7 @@ impl Artwork {
             role: row.tint_role,
             caption: button_over(scene, row.node).map(&axis),
         };
-        self.symbols = images
+        self.drawings.symbols = images
             .iter()
             .filter(|row| row.kind == 2)
             .map(|row| (row.node, symbol(row)))
@@ -153,7 +159,7 @@ impl Artwork {
             measure(scene, &images, self.scale);
         }
         self.images = images;
-        self.vectors.clear();
+        self.drawings.vectors.clear();
         for row in &rows {
             let root = std::iter::successors(Some(row.node), |&id| scene.parent(id)).find(|&id| {
                 scene
@@ -162,10 +168,10 @@ impl Artwork {
             });
             if let Some(root) = root {
                 let part = (row.clone(), scene.parent(row.node));
-                self.vectors.entry(root).or_default().push(part);
+                self.drawings.vectors.entry(root).or_default().push(part);
             }
         }
-        for (&root, rows) in &mut self.vectors {
+        for (&root, rows) in &mut self.drawings.vectors {
             rows.sort_by_key(|(row, _)| row.node != root);
         }
         self.rows = rows;
@@ -338,7 +344,7 @@ impl<
         let Some(artwork) = self.artwork.as_deref_mut() else {
             return Ok(());
         };
-        let empty = artwork.rows.is_empty() && artwork.symbols.is_empty();
+        let empty = artwork.rows.is_empty() && artwork.drawings.symbols.is_empty();
         if std::mem::replace(&mut artwork.turn, turn) == turn || empty {
             return Ok(());
         }
@@ -350,7 +356,10 @@ impl<
             side.is_none_or(|side| side == symbol.side)
                 && axis.is_none_or(|axis| Some(axis) == symbol.caption)
         };
-        if images != artwork.images || rows != artwork.rows || !artwork.symbols.iter().all(same) {
+        if images != artwork.images
+            || rows != artwork.rows
+            || !artwork.drawings.symbols.iter().all(same)
+        {
             self.follow_artwork()?;
             self.stale = true;
         }
@@ -374,8 +383,13 @@ impl<
             let Some(item) = self.snapshot.item(row.node) else {
                 continue;
             };
+            // Posters share the decoder, but only an image has a natural size and load events.
+            #[cfg(feature = "video-feed")]
+            if Kind::of(item.node.kind) == Some(Kind::Video) {
+                continue;
+            }
             let generation = item.node.generation;
-            let outcome = match artwork.symbols.get(&row.node) {
+            let outcome = match artwork.drawings.symbols.get(&row.node) {
                 Some(symbol) if symbol.caption.is_some() => None,
                 Some(symbol) => Some(Ok((symbol.side, symbol.side))),
                 None => artwork.artist.get_mut().outcome(&row.source),

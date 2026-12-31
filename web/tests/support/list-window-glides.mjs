@@ -115,10 +115,11 @@ export function registerGlides({ cli, engine }) {
     const result = Bun.spawnSync(args);
     expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
     const html = change(readFileSync(join(out, 'index.html'), 'utf8'));
-    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => {
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
       const path = new URL(request.url).pathname;
-      return new Response(path === '/' ? html : Bun.file(join(out, path)),
-        path === '/' ? { headers: { 'content-type': 'text/html' } } : undefined);
+      if (path === '/') return new Response(html, {headers: {'content-type': 'text/html'}});
+      const file = Bun.file(join(out, path));
+      return await file.exists() ? new Response(file) : new Response(null, {status: 404});
     } });
     const browser = await suiteBrowser(engine);
     const context = await browser.newContext({ viewport: { width: 420, height: 700 }, ...options });

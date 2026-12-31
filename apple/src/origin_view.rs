@@ -143,6 +143,10 @@ entry!(exact_origin_view_development_sites | exact_account_view_development_site
     v.call(|engine| engine.development_sites(table)).is_some()
 });
 
+entry!(exact_origin_view_set_split_width | exact_account_view_set_split_width(s, route: u32, width: u32) -> i32 {
+    s.report_layout(|engine| engine.set_split_width(route, width))
+});
+
 entry!(exact_origin_view_resize | exact_account_view_resize(s, width: f32, height: f32, font: f32) -> bool {
     s.verdict(
         "supply positive finite viewport and body font",

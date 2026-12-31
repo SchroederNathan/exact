@@ -240,22 +240,22 @@ impl Producer {
         Ok(self.commit_delta(made, Some(next)))
     }
 
-    /// Publish an incremental delta and mutate the acknowledged `Tables` in place without
-    /// cloning the entire `Tables` set (`O(changed)` instead of `O(total)`).
+    /// Validate the delta before moving its rows into the acknowledged tables.
+    /// The installer can reuse the strings borrowed for encoding.
     pub fn publish_delta_in_place<F, U>(
         &mut self,
         roots: &[u32],
         items: &[&Item],
-        rows: &Sides,
+        rows: Sides,
         removals: Vec<Removal>,
         attach_replaces: F,
         update_tables: U,
     ) -> Refused<Option<Revision>>
     where
         F: FnOnce(&Tables, &mut Revision),
-        U: FnOnce(&mut Tables),
+        U: FnOnce(&mut Tables, Sides),
     {
-        let Some(mut made) = self.encode_delta(roots, items, rows, removals)? else {
+        let Some(mut made) = self.encode_delta(roots, items, &rows, removals)? else {
             return Ok(None);
         };
         attach_replaces(
@@ -264,7 +264,7 @@ impl Producer {
         );
         self.walked.apply(&made)?;
         let mut tables = self.take_acknowledged_tables().expect("the checked base");
-        update_tables(&mut tables);
+        update_tables(&mut tables, rows);
         Ok(self.commit_delta(made, Some(tables)))
     }
 

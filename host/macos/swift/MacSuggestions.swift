@@ -28,6 +28,7 @@ final class MacSuggestions: NSTableView, NSTableViewDataSource, NSTableViewDeleg
   private var revision: UInt64?
   private var draft = ""
   private var dismissed: String?
+  private var submitted: [FieldSuggestion]?
   private(set) var rows = [FieldSuggestion]()
   private(set) var highlight: Int?
 
@@ -98,9 +99,13 @@ final class MacSuggestions: NSTableView, NSTableViewDataSource, NSTableViewDeleg
     dismissed = nil
     if revision != scene.header.revision || editor.string != draft {
       let old = draft == editor.string ? highlight.map { rows[$0] } : nil
+      if draft != editor.string { submitted = nil }
       draft = editor.string
       revision = scene.header.revision
       let next = scene.choices(for: field.nodeId, draft: draft, includingDisabled: true)
+      // Keep a pending or declined choice closed until the draft or the choices change.
+      if submitted == next { return }
+      submitted = nil
       if next != rows || old == nil && highlight != nil {
         rows = next
         highlight = old.flatMap { next.firstIndex(of: $0) }
@@ -207,6 +212,11 @@ final class MacSuggestions: NSTableView, NSTableViewDataSource, NSTableViewDeleg
       let scene = host.snapshot, scene.node(field.nodeId)?.generation == generation,
       scene.choices(for: field.nodeId, draft: draft).contains(rows[index])
     else { return false }
+    if let token = rows[index].token {
+      submitted = rows
+      hideList()
+      return addMacSearchToken(field, token.owner, token.generation, token.key)
+    }
     let value = rows[index].value
     dismissed = value
     hideList()
@@ -261,3 +271,6 @@ final class MacSuggestions: NSTableView, NSTableViewDataSource, NSTableViewDeleg
     return cell
   }
 }
+
+@inline(__always) private func addMacSearchToken<T>(_: T, _: UInt32, _: UInt32, _: [UInt8]) -> Bool
+{ false }

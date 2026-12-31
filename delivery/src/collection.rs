@@ -38,6 +38,9 @@ impl Delivery {
             retain_manifest(&mut keep, &directory, digest, Some(length))?;
         }
 
+        if releases.is_none() && blobs.is_none() && root.child("tmp")?.is_none() {
+            return Ok(0);
+        }
         let trash = Transfer::new(&self.root)?;
         self.collect_temps(&trash)?;
         if let Some(releases) = &releases {
@@ -171,7 +174,7 @@ fn retain_manifest(
     Ok(())
 }
 
-fn digest_name(name: &str) -> bool {
+pub(super) fn digest_name(name: &str) -> bool {
     name.len() == 64
         && name
             .bytes()

@@ -27,7 +27,7 @@ Build one feature at a time. After each one:
 
 At the end, run `exact fmt --canonical`, then `exact check <platform>` for each of `web`, `ios`, `macos`, `android`, `linux` and `windows` that the app runs on. Rerun `exact test`. On macOS or Linux, also rerun `exact verify`. Report what each command printed and explain any claim that `exact verify` lists as false or unknown.
 
-Show me the files to edit and how to open the app on each platform. Use `exact dev` for the web, iOS, macOS, Android, Linux and Windows. For the terminal, follow the platform guide at https://exact.expo.dev/docs/platforms/terminal.md.
+Show me the files to edit and how to open the app on each platform. Use `exact dev` for the web, iOS, macOS, Linux and Windows. For Android, use `exact dev android` with a CLI built from an Exact checkout on macOS or Linux. For the terminal, follow the platform guide at https://exact.expo.dev/docs/platforms/terminal.md.
 ```
 
 ## Install Exact
@@ -71,7 +71,7 @@ For the web, [create an app](#create-an-app) now. For other platforms, follow th
 | [Web](../../@main/web/AUTHORING.md) | Any computer | Nothing more |
 | [iOS](platforms/ios.md) | A Mac with Apple silicon | Xcode and the Rust target `aarch64-apple-ios-sim` |
 | [macOS](platforms/macos.md) | A Mac with Apple silicon | Xcode |
-| [Android](platforms/android.md) | A Mac or Linux computer | JDK 17 or later, the Android SDK and NDK, Kotlin and the Rust target `aarch64-linux-android` |
+| [Android](platforms/android.md) | macOS, Linux or Windows (plain development APKs on Windows) | JDK 17 or later, the Android SDK and NDK, Kotlin and the Rust target `aarch64-linux-android` |
 | [Linux](platforms/linux.md) | Linux x86-64 | GTK 4.14 development files, and the Linux presenters from the clone |
 | [Windows](platforms/windows.md) | Windows x64 or Arm | The Visual Studio C++ build tools, and the Windows programs from the clone |
 | [Terminal](platforms/terminal.md) | A Mac or Linux computer | `exact-tui-build` and `exact-tui-stub` from the clone |
@@ -117,7 +117,7 @@ cp apps/hello/app.json apps/hello/app.contract ../my-app
 cd ../my-app
 ```
 
-In `app.json`, replace `Hello` with your app's name and `com.exact.hello` with an identifier you own, such as `com.example.myapp`. The [app manifest](../../@main/contract/reference/APP-JSON.md#identity-and-install) lets you keep one `app.id` even if the stores use different identifiers. The table lists the files you can add as your app grows.
+In `app.json`, replace `Hello` with your app's name and `com.exact.hello` with an identifier you own, such as `com.example.myapp`. The [app manifest](../../@main/contract/reference/APP-JSON.md#identity-and-install) lets you keep one `app.id` even if the stores use different identifiers. To install a development build beside the released app, [declare a variant](../../@main/contract/reference/APP-JSON.md#install-a-development-build-beside-the-app). The table lists the files you can add as your app grows.
 
 | File | Contents |
 | --- | --- |
@@ -154,7 +154,7 @@ Run `exact dev` in the app's directory. It builds the app, serves the web build 
 | `?` | List the keys. |
 | `q` | Quit. |
 
-To start on one platform, name it. Use `exact dev web` for the browser, `exact dev ios` for the iOS Simulator or `exact dev android` for an Android phone or emulator. Use `exact dev macos`, `exact dev linux` or `exact dev windows` to open a native desktop window. The terminal has its own command in the [terminal guide](platforms/terminal.md).
+To start on one platform, name it. Use `exact dev web` for the browser, `exact dev ios` for the iOS Simulator or `exact dev android` for a connected Android phone or emulator. Android needs a CLI built from an Exact checkout on macOS or Linux. Use `exact dev macos`, `exact dev linux` or `exact dev windows` to open a native desktop window. The terminal has its own command in the [terminal guide](platforms/terminal.md).
 
 ## Edit, check and test
 
@@ -175,7 +175,7 @@ test "Hello greets the world":
   expect text "greeting" == "Hello world"
 ```
 
-In a second terminal, run these commands in the app's directory. They need no device, simulator or platform SDK. The last two commands require macOS or Linux.
+In a second terminal, run these commands in the app's directory. They need no device, simulator or platform SDK. Only `exact verify` requires macOS or Linux.
 
 ```sh
 exact check
@@ -203,7 +203,7 @@ In `app.contract`, change `Hello world` to `Hello Exact`. Check the new greeting
 | Web | `exact --static-web build . --out dist` | A static site in `dist`, ready to [serve and deploy](../../@main/web/AUTHORING.md#serve-and-deploy) |
 | iOS | `exact build ios --sdk simulator --host-pack ../ios-host-simulator` | An app bundle in `.exact/build/ios/simulator/`, after you [build the iOS host](platforms/ios.md#build-the-app) |
 | macOS | `exact build macos` | An app bundle in `.exact/build/macos/` |
-| Android | `exact build android`, with `--profile app-drop` for an APK to share | `.exact/build/android/app.apk`, to install with `adb install -r` |
+| Android | `exact build android` (add `--profile app-drop` on macOS or Linux for an APK to share) | `.exact/build/android/app.apk`, to install with `adb install -r` |
 | Linux | `exact build linux` | An executable in `target/exact-linux/build/`, and a Debian package with `--release` |
 | Windows | `exact build windows` | A folder with the app's program in `target/exact-windows/build/`, and a zip of it with `--release` |
 | Terminal | `exact tui build terminal.contract app.ts -o my-app` | One executable, after you [write the terminal view and data function](platforms/terminal.md#write-a-terminal-app) |

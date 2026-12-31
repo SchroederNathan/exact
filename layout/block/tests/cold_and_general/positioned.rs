@@ -594,6 +594,38 @@ fn an_absolute_box_with_a_height_and_a_ratio_is_as_wide_as_its_content() {
     );
 }
 
+/// The content is no minimum beside a written width if the box clips it, as in Chromium and Firefox.
+/// With a height alone it is one, as in Firefox.
+#[test]
+fn an_absolute_box_that_clips_keeps_the_width_it_is_given() {
+    let auto = LengthValue::Auto;
+    for display in [Display::Grid, Display::Flex, Display::Block] {
+        for (width, overflow, expected) in [
+            (px(10.), Overflow::Clip, 10.),
+            (px(10.), Overflow::Hidden, 10.),
+            (px(10.), Overflow::Visible, 44.),
+            (auto, Overflow::Clip, 44.),
+        ] {
+            let mut held = style(display);
+            (held.position, held.size) = (Position::Absolute, [width, px(20.)]);
+            held.aspect_ratio = Some(AspectRatio::new(1., 2.));
+            held.overflow = [overflow; 2];
+            let mut around = style(Display::Block);
+            around.position = Position::Relative;
+            let mut inner = style(Display::Block);
+            (inner.size, inner.flex_shrink) = ([px(44.), px(3.)], 0.);
+            assert_boxes(
+                node(around, vec![node(held, vec![node(inner, vec![])])]),
+                &[
+                    [0., 0., 320., 0.],
+                    [0., 0., expected, 20.],
+                    [0., 0., 44., 3.],
+                ],
+            );
+        }
+    }
+}
+
 /// An absolute image in a box of 100 by 80. Between two insets it keeps the size that its style, its
 /// natural size of 40 by 20 and its ratio give, where another box would fill the room (CSS 2 §10.3.8,
 /// §10.6.5). One that has not loaded is empty, and an SVG without a `viewBox`, 300 by 150, has

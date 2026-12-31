@@ -40,14 +40,15 @@ fn bar_titles(plan: &Plan, style: impl Fn(&NodesRow) -> bool, size: fn(f64) -> b
             .any(|id| bars.contains(&id))
 }
 
-pub(crate) fn prominent_header_button(plan: &Plan) -> bool {
+pub(crate) fn prominent_bar_button(plan: &Plan) -> bool {
     use exact_apple_stamp::popovers::last_prop;
 
-    let styled = plan.nodes.iter().filter(|node| {
+    let styled = |node: &NodesRow| {
         last_prop(plan, node, PropId::ButtonStyle)
             .is_some_and(|style| may_return_word(plan, &style, "bordered-prominent"))
-    });
-    in_header(plan, styled, false)
+    };
+    in_header(plan, plan.nodes.iter().filter(styled), false)
+        || in_bottom_toolbar(plan, plan.nodes.iter().filter(styled))
 }
 
 pub(super) fn bar_disabled(plan: &Plan, route: &NodesRow) -> bool {
@@ -107,7 +108,7 @@ pub fn header_search(plan: &Plan) -> bool {
 
 /// Whether a page can give its search field to UIKit, from its header or its bottom toolbar.
 pub fn uikit_search(plan: &Plan) -> bool {
-    header_search(plan) || plan.router.is_some() && toolbar_search(plan)
+    header_search(plan) || plan.router.is_some() && in_bottom_toolbar(plan, search_fields(plan))
 }
 
 /// Whether a row asks for the page's bottom toolbar, which the engine's `publish_toolbar` fills.
@@ -120,12 +121,12 @@ pub(super) fn bottom_toolbar(plan: &Plan, row: &NodesRow) -> bool {
             .is_some_and(|b| may_return_word(plan, &b, "bottom"))
 }
 
-/// Whether a search field can be a direct child of a bottom toolbar.
-fn toolbar_search(plan: &Plan) -> bool {
+/// Whether any of the nodes can be a direct child of a bottom toolbar.
+fn in_bottom_toolbar(plan: &Plan, mut nodes: impl Iterator<Item = NodesRow>) -> bool {
     let mut cache = ComponentCache::default();
     let mounts: Mounts = Mounts::new(plan, &mut cache);
-    search_fields(plan).any(|field| {
-        let parents = mounts.ancestors_until(field.parent, field.arm, None, |_, _, _| true);
+    nodes.any(|node| {
+        let parents = mounts.ancestors_until(node.parent, node.arm, None, |_, _, _| true);
         parents
             .into_iter()
             .any(|id| bottom_toolbar(plan, &plan.node(id)))
@@ -186,9 +187,15 @@ pub(crate) fn uikit_navigation_chrome(plan: &Plan) -> bool {
 }
 
 pub fn navigation_chrome(plan: &Plan) -> bool {
-    use PropId::{NavigationBar, NavigationScroll, ViewportFit};
+    (plan.router.is_some() && native_property(plan, &[PropId::ViewportFit]))
+        || navigation_controls(plan)
+}
+
+/// Extending content under the title bar alone needs no navigation controls.
+pub fn navigation_controls(plan: &Plan) -> bool {
+    use PropId::{NavigationBar, NavigationScroll};
     plan.router.is_some()
-        && (native_property(plan, &[NavigationBar, NavigationScroll, ViewportFit])
+        && (native_property(plan, &[NavigationBar, NavigationScroll])
             || exact_core_plan::native_tables::listeners(plan, EventKind::Navigate)
                 .any(|(_, node)| node.node_type != NodeType::WebView as u8)
             || back_title(plan)

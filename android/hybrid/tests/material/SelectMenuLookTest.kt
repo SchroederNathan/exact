@@ -1,6 +1,8 @@
 package exact.android
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.SystemClock
 import android.text.Spanned
@@ -24,6 +26,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The rows of an open select, as the platform draws them. */
 @RunWith(RobolectricTestRunner::class)
@@ -132,5 +135,33 @@ class SelectMenuLookTest {
         val row = list.getChildAt(1)
         list.adapter.getView(0, row, list)
         assertEquals(inkOf(title(list.getChildAt(0))), inkOf(title(row)))
+    }
+
+    /** Where the closed select on a white page has ink, from the left. */
+    private fun ink(look: SceneNode.() -> Unit): List<Int> {
+        scene.selects[1] = Choices(listOf(Choice(1, "Small", "s", true)), 0)
+        scene.nodes.getValue(1).run {
+            flags = FLAG_PRESSABLE
+            text = "II"
+            fontSize = 16f
+            look()
+        }
+        val image = Bitmap.createBitmap(200, 148, Bitmap.Config.ARGB_8888)
+        canvas.layout(0, 0, 400, 800)
+        canvas.draw(Canvas(image).apply { drawColor(Color.WHITE) })
+        return (0 until 200).filter { x -> (100 until 148).any { image.getPixel(x, it) != Color.WHITE } }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun aClosedSelectHasItsTitleAtTheStartAndTheArrowAtTheEnd() {
+        val plain = ink {}
+        assertTrue("$plain", plain.first() in 8..11 && plain.none { it in 40..180 } && plain.last() in 191..193)
+        val mirrored = ink { flags = flags or FLAG_LAYOUT_RTL }
+        assertTrue("$mirrored", mirrored.first() in 6..8 && mirrored.none { it in 20..160 } && mirrored.last() in 188..191)
+        // Without a choice there is still something to open.
+        assertTrue(ink { text = "" }.let { it.first() in 182..184 && it.last() in 191..193 })
+        // `appearance="none"` leaves the drawing to the app.
+        val bare = ink { flags = flags or FLAG_FIELD_BARE }
+        assertTrue("$bare", bare.first() > 80 && bare.last() < 120)
     }
 }

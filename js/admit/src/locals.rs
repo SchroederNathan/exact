@@ -1448,6 +1448,13 @@ pub fn check_actor_globals(src: &str) -> Result<(), String> {
     }
     let scopes = built.semantic.scoping();
     let nodes = built.semantic.nodes();
+    // Only the browser store reads this, and only apps that use it bundle it.
+    if scopes
+        .root_unresolved_references()
+        .contains_key("__exactLogin")
+    {
+        return Err(crate::CONVEX_KEPT_IN_PAGE.into());
+    }
     for name in ["fetch", "EventSource"] {
         let Some(reads) = scopes.root_unresolved_references().get(name) else {
             continue;

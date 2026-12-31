@@ -1,0 +1,276 @@
+use crate::common::*;
+use exact_layout::*;
+use exact_layout_block::anchor::{AnchorAxis, AnchorSizes};
+
+fn absolute() -> BoxStyle {
+    BoxStyle {
+        position: Position::Absolute,
+        ..block()
+    }
+}
+
+#[test]
+fn the_last_available_anchor_follows_tree_order_across_positioned_subtrees() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let early = tree.insert(Some(root), absolute());
+    let first = tree.insert(Some(root), sized(12., 25.));
+    let inner = tree.insert(Some(first), absolute());
+    let relative = tree.insert(
+        Some(root),
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let nested = tree.insert(
+        Some(relative),
+        BoxStyle {
+            position: Position::Absolute,
+            ..sized(19., 16.)
+        },
+    );
+    let late = tree.insert(Some(root), absolute());
+    let last = tree.insert(Some(late), sized(36., 24.));
+    let end = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 300, 3);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    let width = |target| {
+        scope
+            .resolve(target, &[last, first, nested], AnchorAxis::Width)
+            .unwrap()
+    };
+    assert_eq!(width(early), Some(px(19)));
+    assert_eq!(width(inner), Some(px(19)));
+    assert_eq!(width(late), Some(px(19)));
+    assert_eq!(width(end), Some(px(36)));
+    assert_eq!(scope.resolve(inner, &[late], AnchorAxis::Width), Ok(None));
+}
+
+#[test]
+fn logical_anchor_sizes_follow_the_target_and_its_container() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let anchor = tree.insert(
+        Some(root),
+        BoxStyle {
+            padding: [LengthValue::Px(2.); 4],
+            ..sized(31., 17.)
+        },
+    );
+    let mut target = absolute();
+    target.writing.mode = WritingMode::VerticalRl;
+    let child = tree.insert(Some(root), target);
+    let mut job = session(tree);
+    run(&mut job, root, 250, 5);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    use AnchorAxis::*;
+    for (axis, expected) in [
+        (Width, 35),
+        (Height, 21),
+        (Inline, 35),
+        (Block, 21),
+        (SelfInline, 21),
+        (SelfBlock, 35),
+    ] {
+        assert_eq!(
+            scope.resolve(child, &[anchor], axis),
+            Ok(Some(px(expected)))
+        );
+    }
+}
+
+#[test]
+fn anchor_sizes_keep_subpixel_edges_until_the_caller_reads_them() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let anchor = tree.insert(Some(root), sized(21.015625, 14.));
+    let query = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 200, 1);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    assert_eq!(
+        scope.resolve(query, &[anchor], AnchorAxis::Width),
+        Ok(Some(px(21) + LayoutUnit::from_raw(1)))
+    );
+}
+
+#[test]
+fn a_static_containing_block_limits_anchor_lookup_and_supplies_the_inline_axis() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let container = tree.insert(
+        Some(root),
+        BoxStyle {
+            contains_fixed: true,
+            writing: Writing {
+                mode: WritingMode::VerticalRl,
+                ..Writing::default()
+            },
+            ..sized(100., 150.)
+        },
+    );
+    let inside = tree.insert(Some(container), sized(20., 31.));
+    let target = tree.insert(Some(container), absolute());
+    let outside = tree.insert(Some(root), sized(80., 63.));
+    let mut job = session(tree);
+    run(&mut job, root, 250, 5);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    let anchors = [inside, outside];
+    assert_eq!(
+        scope.resolve(target, &anchors, AnchorAxis::Width),
+        Ok(Some(px(20)))
+    );
+    assert_eq!(
+        scope.resolve(target, &anchors, AnchorAxis::Inline),
+        Ok(Some(px(31)))
+    );
+}
+
+#[test]
+fn anchor_lookup_requires_a_complete_block_tree() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let child = tree.insert(Some(root), sized(20., 10.));
+    let mut job = session(tree);
+    assert_eq!(
+        AnchorSizes::from_layout(&job).err(),
+        Some("anchor layout root")
+    );
+    run(&mut job, child, 100, 2);
+    assert_eq!(
+        AnchorSizes::from_layout(&job).err(),
+        Some("anchor layout root")
+    );
+
+    let mut columns = block();
+    columns.column_style_mut().count = std::num::NonZeroU16::new(2);
+    let mut contained = block();
+    contained.size_containment_mut().block = Some(px(12));
+    for style in [columns, contained] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        tree.insert(Some(root), style);
+        let mut solvers = registry();
+        exact_layout_columns::register_columns(&mut solvers);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        run(&mut job, root, 100, 2);
+        assert_eq!(
+            AnchorSizes::from_layout(&job).err(),
+            Some("anchor block flow")
+        );
+    }
+}
+
+#[test]
+fn stale_anchor_fragments_cannot_supply_a_new_width() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let anchor = tree.insert(Some(root), sized(20., 10.));
+    let target = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 100, 2);
+    job.begin_txn();
+    job.txn_set_style(anchor, sized(36., 10.));
+    while !job.commit_txn(&mut Budget::new(64)) {}
+    assert!(AnchorSizes::from_layout(&job).is_err());
+    run(&mut job, root, 100, 2);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    assert_eq!(
+        scope.resolve(target, &[anchor], AnchorAxis::Width),
+        Ok(Some(px(36)))
+    );
+}
+
+#[test]
+fn the_winning_anchor_must_share_coordinates_with_the_containing_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let early = tree.insert(Some(root), sized(16., 15.));
+    let transformed = tree.insert(
+        Some(root),
+        BoxStyle {
+            contains_fixed: true,
+            ..sized(50., 50.)
+        },
+    );
+    let nested = tree.insert(Some(transformed), sized(20., 31.));
+    let late = tree.insert(Some(root), sized(45., 23.));
+    let target = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 250, 5);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    for anchor in [transformed, nested] {
+        assert_eq!(
+            scope.resolve(target, &[early, anchor], AnchorAxis::Width),
+            Err("anchor coordinate space")
+        );
+        assert_eq!(
+            scope.resolve(target, &[late, anchor], AnchorAxis::Width),
+            Ok(Some(px(45)))
+        );
+    }
+}
+
+#[test]
+fn a_partial_layout_cannot_define_an_anchor_scope() {
+    struct RootOnly;
+    impl SolverFrame for RootOnly {
+        fn step(&mut self, ctx: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
+            let root = ctx.arena.insert(Fragment {
+                node: ctx.node,
+                key: ctx.key.unwrap(),
+                ..Default::default()
+            });
+            FrameStep::Finish(FrameAnswer::Layout(root))
+        }
+    }
+
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    tree.insert(Some(root), sized(24., 13.));
+    let solvers = SolverRegistry::new(|_, _| Ok(Box::new(RootOnly)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    run(&mut job, root, 100, 2);
+    assert_eq!(
+        AnchorSizes::from_layout(&job).err(),
+        Some("missing anchor fragment")
+    );
+}

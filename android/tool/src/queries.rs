@@ -14,15 +14,24 @@ pub fn select(
     if crate::app_code::present(app) && exact_library_build::drawing_only_module(app) {
         return Ok(None);
     }
+    let app_code_owned: Vec<String> = if crate::app_code::present(app) {
+        crate::app_code::sources(app).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let remaining: Vec<String> = exact_core_plan::app_sources(plan)
+        .into_iter()
+        .filter(|name| !app_code_owned.iter().any(|s| s == name))
+        .collect();
     let Some(package) = manifest
         .json
         .pointer("/rust/module/package")
         .and_then(|v| v.as_str())
-        .filter(|_| exact_core_plan::has_app_sources(plan) && live::unanswered(app))
+        .filter(|_| !remaining.is_empty() && live::unanswered(app))
     else {
         return Ok(None);
     };
-    let sources = exact_core_plan::app_sources(plan).join(", ");
+    let sources = remaining.join(", ");
     if !standalone {
         return Err(format!(
             "rust.module.package `{package}` needs a standalone Android build for {sources}. Build from a checkout on macOS or Linux without a host pack or export the sources from app.ts."
@@ -112,7 +121,15 @@ crate-type = ["cdylib"]
     let inputs = Inputs::checkout(&selected.data, &selected.package, &root, &generated)?;
     let dir = query_stage(stage)?;
     fs::write(dir.join("Cargo.toml"), inputs.manifest()).map_err(|e| e.to_string())?;
-    let names = exact_core_plan::app_sources(&plan);
+    let app_code_owned: Vec<String> = if crate::app_code::present(app) {
+        crate::app_code::sources(app).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let names: Vec<String> = exact_core_plan::app_sources(&plan)
+        .into_iter()
+        .filter(|name| !app_code_owned.iter().any(|s| s == name))
+        .collect();
     let make = exact_engine_carrier::construct(&selected.constructor);
     let mut host = if selected.keeps_secrets() {
         format!("exact_android::query_secrets({:?})", selected.grants)

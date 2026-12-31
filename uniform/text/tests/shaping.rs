@@ -23,7 +23,8 @@ fn shape(text: &str, style: &FontStyle, target: Range<usize>) -> ShapedRun {
 fn shape_at(level: BidiLevel, text: &str, style: &FontStyle, target: Range<usize>) -> ShapedRun {
     let mut shaper = BundledShaper::default();
     let font = shaper.fallback(text, style, Lang(0))[0].1;
-    let first = text.chars().find(|ch| ch.is_alphabetic()).unwrap_or(' ');
+    let letter = |ch: &char| ch.is_alphabetic() && script(*ch) != exact_text_tables::Script::Common;
+    let first = text.chars().find(letter).unwrap_or(' ');
     let request = ShapeRequest {
         paragraph: text,
         shared: None,
@@ -150,6 +151,50 @@ fn digits_have_one_width_where_the_text_asks_for_it() {
 
 /// Letters that kern, that join and that have rules for what stands around them, with accents that
 /// have glyphs of their own.
+/// Shapes both sides of each place where the shaper allows a cut, which must give the glyphs of the
+/// whole. The number of those places, of clusters and of glyphs.
+fn cut_where_it_may_be(level: u8, text: &str, style: &FontStyle) -> (usize, usize, usize) {
+    let shape = |target| shape_at(BidiLevel(level), text, style, target);
+    let whole = shape(0..text.len());
+    let mut starts: Vec<_> = whole.glyphs.iter().map(|g| g.cluster as usize).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut cuts = 0;
+    if let Some(unsafe_at) = &whole.unsafe_to_break {
+        assert_eq!(unsafe_at.len(), starts.len(), "{text:?}");
+        for (&cut, _) in starts.iter().zip(unsafe_at).skip(1).filter(|(_, no)| !**no) {
+            cuts += 1;
+            let mut parts = [shape(0..cut), shape(cut..text.len())];
+            if level == 1 {
+                parts.reverse();
+            }
+            let parts = parts.iter().flat_map(|part| &part.glyphs);
+            assert!(parts.eq(&whole.glyphs), "{text:?} at {level} cut at {cut}");
+        }
+    }
+    (cuts, starts.len(), whole.glyphs.len())
+}
+
+#[test]
+fn a_mark_that_changes_letters_elsewhere_leaves_no_place_to_cut() {
+    let italic = FontStyle {
+        font: FontId::generic(0, true),
+        ..styled(400, 17.)
+    };
+    // The first letter has no glyph of its own; the second text begins with its mark.
+    for (level, style, text) in [
+        (0, &italic, "\u{1e1c}-q\u{302}"),
+        (1, &italic, "\u{1e1c}-q\u{302}"),
+        (0, &italic, "\u{1e1c}-q\u{903}"),
+        (1, &styled(400, 17.), "\u{306}\u{374}x"),
+    ] {
+        assert_eq!(cut_where_it_may_be(level, text, style).0, 0, "{text:?}");
+    }
+    // Without the mark, or from left to right, there are places.
+    assert!(cut_where_it_may_be(0, "\u{1e1c}-q", &italic).0 > 0);
+    assert!(cut_where_it_may_be(0, "x\u{306}\u{374}x", &styled(400, 17.)).0 > 0);
+}
+
 #[test]
 fn a_text_cut_where_it_may_be_has_the_same_glyphs() {
     let parts = [
@@ -165,23 +210,9 @@ fn a_text_cut_where_it_may_be_has_the_same_glyphs() {
     for level in [0, 1].repeat(300) {
         let text: String = (0..12).map(|_| parts[any(parts.len())]).collect();
         let style = styled([400, 500, 600, 700][any(4)], 17.);
-        let shape = |target| shape_at(BidiLevel(level), &text, &style, target);
-        let whole = shape(0..text.len());
-        let mut starts: Vec<_> = whole.glyphs.iter().map(|g| g.cluster as usize).collect();
-        starts.sort_unstable();
-        starts.dedup();
-        accents += usize::from(starts.len() < whole.glyphs.len());
-        let unsafe_at = whole.unsafe_to_break.as_ref().unwrap();
-        assert_eq!(unsafe_at.len(), starts.len(), "{text:?}");
-        for (&cut, _) in starts.iter().zip(unsafe_at).skip(1).filter(|(_, no)| !**no) {
-            cuts += 1;
-            let mut parts = [shape(0..cut), shape(cut..text.len())];
-            if level == 1 {
-                parts.reverse();
-            }
-            let parts = parts.iter().flat_map(|part| &part.glyphs);
-            assert!(parts.eq(&whole.glyphs), "{text:?} at {level} cut at {cut}");
-        }
+        let (allowed, clusters, glyphs) = cut_where_it_may_be(level, &text, &style);
+        cuts += allowed;
+        accents += usize::from(clusters < glyphs);
     }
     assert!(
         cuts > 2_000 && accents > 200,
@@ -339,6 +370,11 @@ fn the_platforms_fonts_stand_in_for_what_the_bundled_one_does_not_have() {
         ..style.clone()
     };
     assert_eq!(parts("slanted", &mono), row(&[("slanted", theirs)]));
+    let capitals = FontStyle {
+        features: FeatureSetId::SMALL_CAPS,
+        ..style.clone()
+    };
+    assert_eq!(parts("Small", &capitals), row(&[("Small", theirs)]));
     // The platform has the only other italic, and a word is in one font there too.
     let italic = FontStyle {
         font: FontId::generic(0, true),

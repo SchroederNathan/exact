@@ -44,13 +44,40 @@ preview "Long title"(width=320, height=400, scheme="dark", text-scale=1.5):
 
 The outline marks a 320 × 400 point viewport. Change `width` to `600` and save. If the example is wider than the screen, Exact lays it out at 600 points and scales it down to fit. Edit `scheme` or `text-scale` to see the same row change in place. A scale of 1.5 sets the root font to 24 points. Omit an option to follow the Simulator. The settings apply only to the preview window.
 
-Use `reduced-motion=true` to test a reduced motion media query. To check a countdown with a fixed `now`, run `contract previews app.contract --verify --json`. The Simulator uses its live clock.
+Use `reduced-motion=true` to test a reduced motion media query.
+
+To compare a row one millisecond before its deadline and at the deadline, run `exact dev ios --preview "Before"` and then `exact dev ios --preview "Due"` with this app.
+
+```contract
+type Clock = { epochAtZero: number }
+
+component ReviewRow:
+  resource clock = exactTime() as shape Clock
+  view:
+    text (clock.epochAtZero + performanceNow() >= 1800000000000 ? "Due" : "Later")
+
+component App:
+  view:
+    ReviewRow()
+
+preview "Before"(now=1799999999999):
+  ReviewRow()
+
+preview "Due"(now=1800000000000):
+  ReviewRow()
+```
+
+The first preview stays on “Later” and the second stays on “Due” across layout edits. `now` fixes the date in Unix milliseconds. Timers, animations and `performanceNow()` keep running. Changing `now` reopens the sample. Omit it to use the live clock.
+
+Read `clock.epochAtZero + performanceNow()` together for the date. In a fixed preview, `epochAtZero` moves backward as elapsed time increases. Using it alone near midnight can show the previous day.
 
 The preview leaves out the app root’s background tasks. A sample that makes no app calls can open even if `app.ts` imports `exact:secrets`.
 
 To call a Swift provider, [seed a Swift preview](#seed-a-swift-preview). A preview that needs a standalone build, such as one with `text-wrap="balance"`, cannot run here. For example, in `apps/shop`, try `exact dev ios --preview "Skeleton · Reduced Motion"`. Both `ProductCard` examples use balanced text. A split view needs a CLI built from an Exact checkout.
 
-In a single-window Contract app on the prebuilt Simulator host without a canvas or `app.ts`, save a change to `text "Hello world"` or to the words a condition displays. In this example, change `review` to `rating` in both branches, save, then tap One.
+In-place label edits work in a single-window Contract app on the prebuilt Simulator host without a canvas or `app.ts`. From a checkout, they also work in an [app linked whole](#link-the-whole-app-from-a-checkout) with a Swift module and `app.ts` if it uses a single window and a direct session and keeps the same executable, resources and bytecode.
+
+Save a change to `text "Hello world"` or to the words a condition displays. In this example, change `review` to `rating` in both branches, save, then tap One.
 
 ```contract
 component Reviews:
@@ -65,7 +92,7 @@ component Reviews:
 
 The label changes from “2 reviews” to “2 ratings” when you save. Tapping One shows “1 rating.” Your selected tab, scroll position and field contents stay in the running session.
 
-Changing the condition, an action or the view tree needs a rebuild. You may also need to rebuild if the text doubles as a state value or if the edit moves code the session still uses. The terminal tells you why and the current screen stays open. After each such save, press `r` to relaunch or run `exact dev ios` again. Without a terminal, as in a script or an agent’s background job, `exact dev ios` opens the app again by itself, on the page that was open. Apps with multiple windows, `app.ts`, a canvas or a separate native link still relaunch on changes. For saves on a development iPhone, use [the device build](#build-the-app). `--lan` shares the web preview.
+Changing the condition, an action or the view tree needs a rebuild. You may also need to rebuild if the text doubles as a state value or if the edit moves code the session still uses. The terminal tells you why and the current screen stays open. After each such save, press `r` to relaunch or run `exact dev ios` again. Without a terminal, as in a script or an agent’s background job, `exact dev ios` opens the app again by itself, on the page that was open. When a whole-linked app supports these edits, changing `app.ts` or linking a new executable relaunches it at its current URL. Apps with multiple windows, a canvas or a module SDK link still relaunch on changes. For saves on a development iPhone, use [the device build](#build-the-app). `--lan` shares the web preview.
 
 The app it installs has its own bundle ID, `org.exact.skeleton.<app.id>.development.dev-interactive`. The line that starts with `exact dev (iOS): running` shows it. Use that ID, not the one in `app.json`, for commands such as `xcrun simctl terminate` and for tools that drive the Simulator. An app that Exact [links whole](#link-the-whole-app-from-a-checkout) keeps the ID in `app.json`, and replaces an app that `exact build ios` installed with it.
 
@@ -94,10 +121,19 @@ The prebuilt development host cannot do everything a built app can. For most of 
 - [`notificationclick`](../../../@main/modules/PACKAGES.md#hear-a-reminder-tap), which runs an action when a person taps a reminder that has no `tapUrl`.
 - `keychainGroups`, `appGroups`, `mailClient` or `associatedDomains` under `host.ios` in an app that uses no Swift or Rust provider. The error names the build to run instead.
 - An `app.ts` that imports [`exact:secrets`](../typescript.md#keep-a-secret).
+- `"renderer": "uniform"` in `app.json`, which [draws the app with Exact’s renderer](../../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer), in an app that uses a Swift provider, including one from a standard package. An installed toolchain refuses every app with this setting. A [seeded Swift preview](#seed-a-swift-preview) has UIKit’s drawing.
 - `wakelock`, [`keep-mounted`](../interactions.md#long-and-grouped-lists) on a virtualized list, collections, declared game worlds or `surfaces`.
 - An [`iframe`](../contract-grammar.md#open-a-document-where-the-person-left-it) with a document of the app. `exact check ios` refuses it in an app that uses a collection, draws a canvas or declares a game world.
 - The [`resize`, `intersect` and `truncationchange` events](../contract-grammar.md#scrolling-and-layout) of an element. For the size of the window alone, read `exactViewport()`. To load more rows, use `reachend` on a virtualized list. `exact check ios` also refuses these events in an app that uses a collection, draws a canvas or declares a game world.
 - Text styles that need the standalone text renderer, such as `text-wrap="balance"` and `shape-outside`. `exact check ios` warns about each one and gives its line, and `--strict` leaves the warnings out because a standalone app draws them. `overflow-wrap="anywhere"` works on a `text` that is not inside another `text`.
+
+To balance a short heading, build the app with `exact build ios --sdk simulator`. Leave out `color` to use the system label colour in light and dark mode.
+
+```contract
+component App:
+  view:
+    text "Choose a time for your next visit" text-wrap-style="balance" width="12rem"
+```
 
 ### Seed a Swift preview
 
@@ -250,6 +286,10 @@ For a GPU canvas declared in `surfaces`, iOS shows the view behind transparent p
 
 For an app with a Swift provider and `surfaces` or `worlds`, Exact checks the Rust drawing on each save. A change to the compiled drawing triggers a new link. The Simulator runs only development builds, so measure drawing speed on a device with `exact build ios --sdk device --release`.
 
+Leave `.exact` out when you copy or back up an app's folder, as in `rsync -a --exclude .exact app/ copy/`. Exact makes it again. Xcode's compile cache in it holds sparse files: they take little room there, but `rsync -a` fills their holes, and for one app the copy took 38 GB.
+
+Only one build at a time can use `.exact/dev-ios/standalone`. If another holds it, such as one that went on after its terminal closed, `exact dev ios` stops and names the process. Wait until that build ends, or stop it with `kill` and the number.
+
 Exact links at every build for other apps with a canvas and for apps with a control, a share target, a watch app, `delivery.json`, a Swift package, a Rust module, a Metal shader or Swift files outside a declared module. An app with a collection, or one that draws a canvas and sends requests, still stops with `dev.refused`.
 
 ### Build a standalone Simulator app
@@ -271,6 +311,26 @@ cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.co
 ```
 
 If `apple.environment` reports a missing catalogue or a stale stamp, rerun the prebuild before building again. If the prebuild itself reports the same error, move `target/skelios/published/simulator/<hash>` aside and retry both commands. Use the hash after `inputs` in the message.
+
+For a large app, measure a fresh launch of the standalone build up to the first screen you can use. Record the time to open a second tab separately. Exact checks computed styles even in a closed tab. When the same property uses the same compiled expression many times, Exact can reuse the check during launch. Each view still reads the current value when it appears.
+
+When you build an iOS release with a Core host compiled for your app, Exact optimizes the plan reader for speed at 65,536 binding rows or more. Rebuild the app to pick up this change. Sending a new plan to an installed host leaves its reader unchanged.
+
+In this example, measure launch up to the “Details” button, then tap it to mount the two bars. You can keep both widths bound to the same state.
+
+```contract
+component App:
+  state open = false
+  state barWidth = 120
+  action show:
+    open = true
+  view:
+    column gap=8:
+      button "Details" press=show
+      if open:
+        view width=barWidth height=12 background-color="#2266aa"
+        view width=barWidth height=12 background-color="#118855"
+```
 
 ## App settings
 
@@ -527,7 +587,7 @@ component App:
     button "Open the plan" press=open
 ```
 
-`exact check ios` refuses `showFile` in an app with a collection, a Canvas drawer, `surfaces` or `worlds`. Offer a web link there.
+`exact check ios` refuses `showFile` in an app with a collection, a Canvas drawer or `worlds`. Offer a web link there.
 
 If Swift keeps the files, or the app has to know when the preview closes, use a module of your app. Take `app.json`, `module.contract`, `app.contract` and `Documents.swift` from [Preview a document on macOS](macos.md#preview-a-document) and add this provider. Tap a row to select it, then press **Preview**. The reply `true` comes when the person closes the preview, and an ID without a file sets `failed(opened)`.
 

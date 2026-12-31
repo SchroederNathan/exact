@@ -719,17 +719,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
             {
+                let role = exact_scene::ColourRole::of(layout.color)?;
                 let accent = match accent {
                     ScopeColor::Pair(pair) => Some(pair[usize::from(dark)]),
                     ScopeColor::Auto | ScopeColor::Role(_) => system_accent,
-                    ScopeColor::Inherit => None,
+                    // `AccentColor` is the system's unless the design has its own.
+                    ScopeColor::Inherit => system_accent.filter(|_| {
+                        use exact_scene::ColourRole::{AccentColor, AccentColorText};
+                        matches!(role, AccentColor | AccentColorText)
+                            && !exact_core_plan::designs_accent(&engine.plan)
+                    }),
                 };
-                TerminalCompanion::neutral_role(
-                    exact_scene::ColourRole::of(layout.color)?,
-                    dark,
-                    accent,
-                )
-                .map(u32::to_be_bytes)
+                TerminalCompanion::neutral_role(role, dark, accent).map(u32::to_be_bytes)
             }
         } else if layout.text.paired_ink() {
             Some(if dark { layout.dark } else { layout.color }.to_be_bytes())
@@ -937,7 +938,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if let Some(frame) = &frame {
             let revision = frame.scene.header.revision;
             if whole {
-                *display = self.core.extract_terminal_companion::<true>(revision);
+                *display = self.core.extract_terminal_companion::<true>(revision, None);
             } else {
                 display.revision = revision;
             }

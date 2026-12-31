@@ -143,7 +143,7 @@ extension SessionView: UIDragInteractionDelegate {
 
 extension LinkOffer {
   @MainActor func dragItems() -> [UIDragItem] {
-    if files { return linkFileItems(photos) }
+    if files { return linkFileItems(self) }
     let provider = NSItemProvider()
     let fallback = document == nil ? html : Data()
     for type in document?.types ?? (fallback.isEmpty ? [] : [.html]) {

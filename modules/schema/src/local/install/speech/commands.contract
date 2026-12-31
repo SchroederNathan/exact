@@ -1,6 +1,7 @@
-use startListening, stopListening from "local/speech"
+use speechAvailability, startListening, stopListening from "local/speech"
 
 component App:
+  resource recognizer = speechAvailability(locale="en-US") as shape string else empty()
   mutation started as shape bool
   mutation words as shape string
   action listen:
@@ -9,8 +10,6 @@ component App:
     send words = stopListening()
   view:
     column:
-      button "Listen" press=listen
+      button "Listen" press=listen disabled=(recognizer == "unavailable")
       button "Stop" press=finish
-      if started == some(false):
-        text "Listening unavailable"
-      text (words ?? "")
+      text (recognizer == "unavailable" ? "No speech recognizer here" : failed(started) || started == some(false) ? "Listening unavailable" : failed(words) ? "Listening failed" : words ?? "") testId="status"

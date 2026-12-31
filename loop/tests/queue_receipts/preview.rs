@@ -669,7 +669,13 @@ impl PreviewState {
     }
 
     fn assert_admission_state(&self, before: &Self) {
-        assert_eq!(self.worktrees, before.worktrees);
+        // Admission checks keep the one worktree that they share.
+        let others = |state: &Self| -> Vec<String> {
+            let entries = state.worktrees.split("\n\n").map(str::trim);
+            entries.filter(|w| !w.contains("/cache/admission/queue/")).map(String::from).collect()
+        };
+        assert_eq!(others(self), others(before));
+        assert!(self.worktrees.matches("worktree ").count() <= others(self).len() + 1);
         self.assert_unpublished(before);
         assert_eq!(self.receipts, before.receipts);
     }

@@ -139,8 +139,10 @@ pub(crate) fn check_root(
     for b in root.provider_bindings() {
         sink.keep(infer(&b.expr, &scope, &types.shapes));
     }
+    // The pages of an `outlet` are uses too, below the providers around it.
+    let routed = contract_syntax::inline::routes::expand_outlets(file, &root.view);
     sink.keep_unit(check_injects(
-        &root.view,
+        routed.as_deref().unwrap_or(&root.view),
         &root.provides,
         &scope,
         types,

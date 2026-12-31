@@ -22,17 +22,8 @@ pub(super) fn mutation_tables(plan: &Plan, js: &mut String) {
     js.push_str("];");
 }
 
-/// The row writer's care for split dividers and for nodes that retire.
-pub(super) fn retained_rows(
-    plan: &Plan,
-    dom: &mut String,
-    row_hooks: &RowHooks,
-    split: bool,
-    retire: bool,
-) -> Checked<()> {
-    if split && crate::routes::split::has_resizable(plan) {
-        crate::routes::split::keep_rails(dom, crate::viewport_list::enabled(plan))?;
-    }
+/// A button can first acquire a press when the window reuses its row.
+pub(super) fn press_door(dom: &mut String, row_hooks: &RowHooks, retire: bool) -> Checked<()> {
     let shared_door = row_hooks.text_input && row_hooks.control_dispatch == Some(true);
     if shared_door {
         dom.patch(
@@ -45,6 +36,21 @@ pub(super) fn retained_rows(
             "r.contains(node)&&!node._retired&&node._press?",
         )?;
     }
+    Ok(())
+}
+
+/// The row writer's care for split dividers and for nodes that retire.
+pub(super) fn retained_rows(
+    plan: &Plan,
+    dom: &mut String,
+    row_hooks: &RowHooks,
+    split: bool,
+    retire: bool,
+) -> Checked<()> {
+    if split && crate::routes::split::has_resizable(plan) {
+        crate::routes::split::keep_rails(dom, crate::viewport_list::enabled(plan))?;
+    }
+    press_door(dom, row_hooks, retire)?;
     if retire {
         let anchor = "if(row.text!==undefined){";
         let drop_child = row_hooks.drop_child();
@@ -114,8 +120,8 @@ pub(super) fn adopted_row(
         let page = crate::page_scroll::selected(plan);
         adopt_site.push_str(choose(
             page,
-            "scrollOffsets(node,row.attrs,true);",
-            "scrollOffsets(node,row.attrs);",
+            "if(row.offsets)scrollOffsets(node,row.attrs,true);",
+            crate::projection::props::PLACE_OFFSETS,
         ));
     }
     adopt_site.push_if(focus, "rememberFocusRow(node,row);");
@@ -171,7 +177,7 @@ pub(super) fn host_session(
     census: &mut Census,
     js: &mut String,
     reached: &[u32],
-    (routed, root_only, reply_cause): (bool, bool, bool),
+    (routed, reply_cause): (bool, bool),
 ) -> Checked<Option<std::ops::Range<usize>>> {
     use std::fmt::Write;
     let esc = |s: &str| crate::sanitize::escape_inline_script(s);
@@ -190,7 +196,7 @@ pub(super) fn host_session(
         "const hostSlots={slots_js},hostTargets={targets},hostStateSchema={state_schema};"
     );
     if plan.facts.test_hooks {
-        js.push_str(&crate::test_hooks::runtime(plan, reached, root_only)?);
+        js.push_str(&crate::test_hooks::runtime(plan, reached)?);
     }
     let inline = js.len();
     host::push_host_style_schema(plan, js);

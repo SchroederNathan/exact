@@ -72,8 +72,16 @@ fn run_probe_command(exec: &Path, cmd: &mut Command) -> std::process::ExitStatus
     wait_for_probe(exec, child)
 }
 
-fn wait_for_probe(exec: &Path, mut child: std::process::Child) -> std::process::ExitStatus {
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn wait_for_probe(exec: &Path, child: std::process::Child) -> std::process::ExitStatus {
+    wait_for_exit(exec, child, Duration::from_secs(20))
+}
+
+fn wait_for_exit(
+    exec: &Path,
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> std::process::ExitStatus {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return status;
@@ -463,7 +471,17 @@ fn exercise_window(
         WindowMode::Offscreen
     };
     let home = build_window_fixture(app, out, name, exercise, mode);
-    run_window(&home, name, (!visible).then_some("--exact-background"));
+    if name == "ListStrip" {
+        for style in ["Always", "WhenScrolling"] {
+            run_window(
+                &home,
+                name,
+                ["--exact-background", "-AppleShowScrollBars", style],
+            );
+        }
+    } else {
+        run_window(&home, name, (!visible).then_some("--exact-background"));
+    }
     home
 }
 
@@ -477,7 +495,7 @@ fn build_window_fixture(
     let live = matches!(mode, WindowMode::Live);
     let ws = workspace_root();
     let product = build_app(app, &release_in(out.to_owned())).unwrap();
-    let (plan, _) = exact_macos::build::compile_app_plan(app).unwrap();
+    let (plan, _, envelope) = exact_macos::build::compile_app_or_origin(app).unwrap();
     let config = exact_macos::MacosAppConfig::load(app).unwrap();
     let selected = exact_macos::select::select_for_plan(&plan, &config, true);
     let work = out.join("work");
@@ -696,6 +714,7 @@ private let macSendSplitWidth = ";
             "WorkspaceRules",
         ),
         (calls, "Calls"),
+        (envelope.is_some(), "OriginStartup"),
         (selected.scroll, "Scroll"),
         (selected.scroll, "ScrollReports"),
         (selected.scroll, "ListPlacement"),
@@ -726,7 +745,6 @@ private let macSendSplitWidth = ";
         (selected.vectors, "Vectors"),
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
-        (name == "ListCollected", "OriginStartup"),
         (selected.transport, "TransportHost"),
         (selected.video_controls, "VideoControls"),
         (selected.video_picture, "MacVideoPicture"),
@@ -790,6 +808,9 @@ private let macSendSplitWidth = ";
     }
     if selected.video_reports {
         compile.arg(ws.join("apple/video/VideoReports.swift"));
+    }
+    if selected.video_cuts {
+        compile.arg(ws.join("apple/video/VideoCuts.swift"));
     }
     if selected.video_start {
         compile.arg(ws.join("apple/video/VideoStart.swift"));
@@ -882,6 +903,10 @@ private let macSendSplitWidth = ";
     if selected.uniform {
         compile.args([host.join("Uniform.swift"), host.join("DrawnTexts.swift")]);
         compile.args([ws.join("apple/uniform/Pages.swift"), work.join("uniform.o")]);
+        if selected.paragraph_links {
+            compile.arg(host.join("DrawnParagraph.swift"));
+            compile.arg(ws.join("apple/selection/MeasuredLines.swift"));
+        }
         compile.arg("-I").arg(ws.join("uniform/apple/include"));
         for framework in ["Metal", "MetalPerformanceShaders", "Accelerate"] {
             compile.args(["-framework", framework]);

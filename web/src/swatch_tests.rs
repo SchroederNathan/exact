@@ -4,11 +4,15 @@ use crate::expr_tests::build;
 
 /// Rows whose fill is `a` until a press writes `b`.
 fn rows(a: &str, b: &str) -> String {
+    filled_rows(&format!(r#"(i == on ? "{a}" : "{b}")"#))
+}
+
+fn filled_rows(fill: &str) -> String {
     format!(
         r##"type Face = {{ id: number, fill: string }}
 component App:
   state on = 0
-  derive faces = range(2).map(i => Face(id=i, fill=(i == on ? "{a}" : "{b}")))
+  derive faces = range(2).map(i => Face(id=i, fill={fill}))
   action pick(i: number):
     on = i
   view:
@@ -57,4 +61,28 @@ fn seeded_a_string_that_is_not_a_colour_is_refused_before_a_press_meets_it() {
             "{refusal}"
         );
     }
+}
+
+#[test]
+fn palette_groups_keep_the_colour_and_its_declaration_together() {
+    let colours = (0..17)
+        .map(|n| format!(r##""#{n:06x}ff""##))
+        .collect::<Vec<_>>();
+    let html = build(&filled_rows(&format!(
+        r##"([{}].at(i * 16 + on) ?? "#ab45CD")"##,
+        colours.join(",")
+    )))
+    .unwrap();
+    assert_eq!(html.matches(".indexOf(v);if(i>=0)return [").count(), 2);
+    component_dom::run(
+        &component_dom::extract_scripts(&html),
+        r#"
+function fills() {
+  return buttons(root).map(b => b.getAttribute('style')).join(' ');
+}
+if (!/color:#000000ff.*color:#000010ff/.test(fills())) throw Error(fills());
+buttons(root)[1].onclick(ev());
+if (!/color:#000001ff.*color:#ab45CD/.test(fills())) throw Error(fills());
+"#,
+    );
 }

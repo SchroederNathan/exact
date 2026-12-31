@@ -113,9 +113,9 @@
     },
     "script": [
       62905,
-      17282
+      17402
     ],
-    "reason": "The measurement excludes the development host. The router keeps declared query parameters and ignores unrelated ones on incoming links."
+    "reason": "Back focuses the opener in the task that shows its page. The measurement excludes the development host. The router keeps declared query parameters and ignores unrelated ones on incoming links."
   },
   "stack-2 development /detail/a/more": {
     "style": {
@@ -159,9 +159,9 @@
     },
     "script": [
       66450,
-      18018
+      18070
     ],
-    "reason": "The measurement excludes the development host. The router keeps declared query parameters and ignores unrelated ones on incoming links."
+    "reason": "Back focuses the opener in the task that shows its page. The measurement excludes the development host. The router keeps declared query parameters and ignores unrelated ones on incoming links."
   },
   "awaited release /detail/a/more": {
     "cold": {

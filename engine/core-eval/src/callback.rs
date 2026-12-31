@@ -225,10 +225,13 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
     f.stack_base = c.caller_stack_base;
     f.callback_end = f.active_callback().map_or(usize::MAX, |c| c.end);
     // A filter that kept every item is that list, shared, as it is on the runner's VM.
-    f.stack.push(if kept_all {
+    let result = if kept_all {
         c.items
     } else {
+        drop(c.items);
         Value::list(c.out)
-    });
+    };
+    f.fuel.sizes.finish_list(&result, c.size);
+    f.stack.push(result);
     Ok(())
 }

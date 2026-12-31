@@ -29,6 +29,26 @@ fn bounded(job: &mut LayoutJob, budget: u32, steps: u32) -> Result<AcceptedLayou
     panic!("the layout did not finish in {steps} slices")
 }
 
+/// The fast path of blocks, which a large budget takes, leaves the text to its lines.
+#[test]
+fn a_text_that_holds_a_box_keeps_its_line() {
+    let height = |budget| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let text = tree.insert(Some(root), block());
+        tree.set_text(text, "A".into());
+        let mut inner = block();
+        inner.size[1] = LengthValue::Px(10.);
+        tree.insert(Some(text), inner);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        job.start(root, space(100), Solver::Block).unwrap();
+        let root = bounded(&mut job, budget, 10_000).unwrap().root;
+        job.arena().get(root).size.height
+    };
+    assert_eq!(height(u32::MAX), height(1));
+    assert!(height(1) > px(10));
+}
+
 #[test]
 fn an_undefined_central_baseline_refuses_the_paragraph() {
     let writing = Writing {
@@ -712,5 +732,78 @@ fn a_line_reads_the_baseline_of_a_measured_text_of_given_size() {
     for around in [None, Some(Display::InlineBlock), Some(Display::InlineFlex)] {
         let [high, low] = [px(8), px(3)].map(|baseline| top(baseline, around));
         assert_eq!(low - high, px(5), "{around:?}");
+    }
+}
+
+/// Two boxes that together are wider than the line. Chromium and Firefox break between them unless
+/// the box around them forbids it.
+#[test]
+fn a_line_breaks_between_two_boxes_unless_their_parent_forbids_it() {
+    let nowrap = [
+        TextStyle {
+            text_wrap: TextWrap::Nowrap,
+            ..Default::default()
+        },
+        TextStyle {
+            white_space: WhiteSpace::Nowrap,
+            ..Default::default()
+        },
+    ];
+    let lines = |nowrap: &TextStyle, on: [bool; 3], words: [&str; 2], gap: &str| {
+        let style = |on: bool| {
+            if on {
+                nowrap.clone()
+            } else {
+                Default::default()
+            }
+        };
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        tree.set_text_style(root, style(on[0]));
+        let mut add = |mut s: BoxStyle, on, text: &str| {
+            if !text.is_empty() {
+                (s.display, s.size) = (Display::Inline, Default::default());
+            }
+            let node = tree.insert(Some(root), s);
+            tree.set_text(node, text.into());
+            tree.set_text_style(node, style(on));
+        };
+        let atomic = |width| BoxStyle {
+            display: Display::InlineBlock,
+            ..sized(width, 10.)
+        };
+        add(atomic(20.), on[1], words[0]);
+        if !gap.is_empty() {
+            add(block(), on[0], gap);
+        }
+        add(atomic(40.), on[2], words[1]);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, all_solvers());
+        let root = run(&mut job, root, 50, 10_000).root;
+        let root = job.arena().get(root);
+        line_summaries(job.arena(), &root).len()
+    };
+    for (nowrap, words, gap) in nowrap.iter().flat_map(|nowrap| {
+        let words = [["", ""], ["", "bbbb"], ["aa", ""]];
+        words
+            .into_iter()
+            .flat_map(move |words| ["", " "].map(|gap| (nowrap, words, gap)))
+    }) {
+        for on in [
+            [false; 3],
+            [false, true, false],
+            [false, false, true],
+            [false, true, true],
+        ] {
+            assert_eq!(lines(nowrap, on, words, gap), 2, "{words:?} {gap:?} {on:?}");
+        }
+        assert_eq!(lines(nowrap, [true; 3], words, gap), 1, "{words:?} {gap:?}");
+        // The browsers do not agree after a word that wraps.
+        if words[0].is_empty() {
+            assert_eq!(
+                lines(nowrap, [true, false, false], words, gap),
+                1,
+                "{words:?} {gap:?}"
+            );
+        }
     }
 }

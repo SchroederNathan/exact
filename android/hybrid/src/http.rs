@@ -14,6 +14,9 @@ pub struct PendingHttp {
     pub limit: u32,
     /// The reply is a picture, which the host keeps (LLP 1162.003 D2). Also filled in then.
     pub picture: bool,
+    /// A mutation sent it with a method other than GET, so the host must not repeat it. Also
+    /// filled in then.
+    pub write: bool,
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -55,6 +58,7 @@ impl Transport for QueueTransport {
             id,
             limit: 0,
             picture: false,
+            write: false,
             method: request.method.clone(),
             url: request.url.clone(),
             headers: request.headers.clone(),
@@ -91,11 +95,13 @@ fn push_u64(buf: &mut Vec<u8>, v: u64) {
 }
 
 const PICTURE: u32 = 1 << 31;
+const WRITE: u32 = 1 << 30;
 
 /// Frame requests for the Android transport in one buffer `ExactActivity` reads: a count,
 /// then per request its id, limit, method, URL, headers and body, little-endian, strings and the
-/// body each prefixed with their byte length. The top bit of the limit marks a picture. A count
-/// or length past `u32` is refused by name, never truncated.
+/// body each prefixed with their byte length. The top bit of the limit marks a picture and the
+/// next one a write, so a limit past 12 days is sent as 12 days. A count or length past `u32` is
+/// refused by name, never truncated.
 pub fn encode_http_requests(requests: &[PendingHttp]) -> Result<Vec<u8>, String> {
     fn framed(buf: &mut Vec<u8>, what: &str, len: usize) -> Result<(), String> {
         let n = u32::try_from(len).map_err(|_| format!("http.frame-overflow: {what} is {len}"))?;
@@ -106,10 +112,9 @@ pub fn encode_http_requests(requests: &[PendingHttp]) -> Result<Vec<u8>, String>
     framed(&mut buf, "the request count", requests.len())?;
     for r in requests {
         push_u64(&mut buf, r.id);
-        push_u32(
-            &mut buf,
-            r.limit & !PICTURE | if r.picture { PICTURE } else { 0 },
-        );
+        let picture = if r.picture { PICTURE } else { 0 };
+        let write = if r.write { WRITE } else { 0 };
+        push_u32(&mut buf, r.limit.min(WRITE - 1) | picture | write);
         for (what, text) in [("a method", &r.method), ("a URL", &r.url)] {
             framed(&mut buf, what, text.len())?;
             buf.extend_from_slice(text.as_bytes());
@@ -152,9 +157,10 @@ pub fn decode_http_headers(bytes: &[u8]) -> Result<Vec<(String, String)>, String
             .map_err(|_| "http.header-frame: invalid UTF-8".to_owned())
     };
     let count = read_u32(&mut at)? as usize;
-    if count > 256 {
+    let remaining = bytes.len().saturating_sub(at);
+    if count > remaining / 8 {
         return Err(format!(
-            "http.header-frame: header count {count} exceeds 256"
+            "http.header-frame: header count {count} exceeds frame capacity"
         ));
     }
     let mut out = Vec::with_capacity(count);

@@ -1,7 +1,8 @@
 check = "cargo test -p exact-apple-tool --test defect_inactive_route_paint_through -- --ignored --exact ios_sim_inactive_route_does_not_paint_through --nocapture"
 hourly_seconds = 400.0
 
-exclusive = ["simulator"]
+builds = "Compile the generated core links of each app in its product directory."
+exclusive = ["simulator", "cache:apple-session"]
 simulator_slots = 1
 prebuilt = ["cache:apple-simulator"]
 # Exit 77 means an Xcode tool or the pinned simulator is missing.

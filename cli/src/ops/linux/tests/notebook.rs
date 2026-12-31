@@ -99,7 +99,7 @@ export const heading = (s: string) => s + fetch("https://a.test/", {}).status;"#
     } else {
         let reason = build().err().unwrap();
         assert!(
-            reason.contains("scheduleLocal") && reason.contains("account partition"),
+            reason.contains("@exact/notifications") && reason.contains("account partition"),
             "{reason}"
         );
         json["packages"] = serde_json::json!(["@exact/clipboard"]);

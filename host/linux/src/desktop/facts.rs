@@ -58,13 +58,15 @@ pub(super) fn show(
     catalogue: vector::Catalogue,
     calls: impl crate::Calls + Send + 'static,
     installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
-    mut options: Options,
+    options: Options,
 ) -> Result<(), String> {
+    let mut options = options.linked_motion(&plan);
     options.hint_delays = app.hint_delays;
+    let reorder = options.reorder;
     window(app.name, options, move |font, channels| {
-        worker::work_session::<false, _>(
+        worker::work_session::<LINKED_MOTION, _>(
             plan,
-            false,
+            reorder,
             (calls, ()),
             catalogue,
             app.images,

@@ -439,6 +439,9 @@ fn assemble_inner(
         compiled.classification.privacy_manifest.as_bytes(),
     )?;
     if let Some(launch) = compiled.map.preview_launch() {
+        if let Some(now) = launch.now {
+            write("preview.now", now.to_string().as_bytes())?;
+        }
         write_json(&bundle_path.join("preview.json"), &launch.display)?;
     }
     write("hello.plan", &compiled.plan_bytes)?;

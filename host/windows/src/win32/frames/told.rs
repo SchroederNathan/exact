@@ -161,11 +161,15 @@ impl Open {
         }
     }
 
-    /// The person has pressed a link of a document, which stays.
-    pub(super) unsafe fn presses(&self, link: String) {
-        let web = link.starts_with("https://") || link.starts_with("http://");
-        if web && !self.web.get() {
-            self.tell(Navigate, link, Default::default());
+    /// A link or submission that the window has already refused.
+    pub(super) unsafe fn presses(&self, uri: String, forms: Option<Forms>) {
+        let Some(forms) = forms else { return };
+        if uri.starts_with("https://") || uri.starts_with("http://") {
+            self.tell(
+                Navigate,
+                forms.sent(&uri).unwrap_or(uri),
+                Default::default(),
+            );
         }
     }
 

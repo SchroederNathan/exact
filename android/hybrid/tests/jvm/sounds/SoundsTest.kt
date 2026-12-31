@@ -49,6 +49,8 @@ private fun expect(name: String, voices: Int, streaming: Boolean, focus: Boolean
 }
 
 fun main() {
+    fastOutput()
+    resumeOutput()
     // Whatever takes the output away, both voices end at once, the engine hears of it with the next
     // turn, and nothing sounds before a new hit.
     val losses: List<Pair<String, Window.() -> Unit>> = listOf(
@@ -173,4 +175,101 @@ fun main() {
         check(SoundOutput.live == 0L && SoundOutput.opened == 1 && SoundOutput.starts == 1)
     }
     println("SoundsTest passed")
+}
+
+private fun fastOutput() {
+    val live = android.media.AudioTrack.live
+    for (stop in listOf("background", "pause", "route", "idle", "close", "equal", "worse", "unknown", "early")) {
+        Window().run {
+            SoundOutput.latency = 94000
+            hit()
+            Handler.advance(250)
+            check(live.isEmpty())
+            activity.onResume()
+            Handler.drain()
+            Handler.advance(750)
+            check(live == listOf(1)) { "expected low latency first, got $live" }
+            Handler.advance(59)
+            check(live == listOf(1))
+            if (stop == "early") {
+                activity.onPause()
+                Handler.drain()
+            } else {
+                Handler.advance(1)
+                check(live == listOf(1, 2))
+                check(SoundOutput.starts == 2)
+                SoundOutput.latency = when (stop) {
+                    "equal" -> 94000
+                    "worse" -> 160000
+                    "unknown" -> -1
+                    else -> 32000
+                }
+                Handler.advance(1500)
+                if (stop in listOf("equal", "worse", "unknown")) {
+                    check(SoundOutput.starts == 3)
+                } else {
+                    check(live == listOf(1, 2))
+                    when (stop) {
+                        "background" -> {
+                            activity.onPause()
+                            Handler.drain()
+                            activity.onStop()
+                            Handler.drain()
+                            check(SoundOutput.starts == 2) { "reopened before stop" }
+                        }
+                        "pause" -> activity.onPause()
+                        "route" -> SoundOutput.disconnected = true
+                        "idle" -> SoundOutput.voices = 0
+                        "close" -> activity.onDestroy()
+                    }
+                    Handler.drain()
+                }
+            }
+            Handler.advance(if (stop == "idle") 5500 else 500)
+            check(live.isEmpty()) { "$stop left $live" }
+            SoundOutput.disconnected = false
+        }
+    }
+    Window().run {
+        SoundOutput.latency = 0
+        activity.onResume()
+        hit()
+        Handler.advance(2000)
+        check(live.isEmpty() && SoundOutput.starts == 1)
+    }
+}
+
+private fun resumeOutput() {
+    for (polls in listOf(0, 2, 7)) Window().run {
+        activity.onResume()
+        SoundOutput.latency = 94000
+        if (polls != 0) hit()
+        Handler.advance(250L * minOf(polls, 3))
+        SoundOutput.latency = 32000
+        if (polls == 7) Handler.advance(1000)
+        activity.onPause()
+        Handler.drain()
+        activity.onResume()
+        hit()
+        if (polls == 7) {
+            Handler.advance(250)
+            check(SoundOutput.starts == 3)
+        }
+        fun sample(us: Int) {
+            SoundOutput.latency = us
+            Handler.advance(250)
+        }
+        sample(20000)
+        sample(94000)
+        check(android.media.AudioTrack.live.isEmpty())
+        sample(180000)
+        Handler.advance(60)
+        check(android.media.AudioTrack.live == listOf(1, 2)) { "no trial after $polls polls" }
+        sample(32000)
+        sample(25000)
+        sample(200000)
+        check("fastSound beforeUs=94000 afterUs=32000" in Log.lines) { Log.lines }
+        activity.onDestroy()
+        Handler.drain()
+    }
 }

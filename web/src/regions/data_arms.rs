@@ -232,11 +232,14 @@ impl RouteTargets {
 
     /// Whether any conditional tests a route's name, so that a route can have a view of its own.
     pub(crate) fn any(plan: &Plan) -> bool {
-        plan.regions.iter().enumerate().any(|(id, row)| {
-            row.kind == RegionKind::When
-                && (direct(plan, id).is_some()
-                    || super::route_name_guard(plan, row.subject, true).is_some())
-        })
+        (0..plan.regions.len()).any(|id| Self::candidate(plan, id))
+    }
+
+    pub(crate) fn candidate(plan: &Plan, id: usize) -> bool {
+        let row = &plan.regions[id];
+        row.kind == RegionKind::When
+            && (direct(plan, id).is_some()
+                || super::route_name_guard(plan, row.subject, true).is_some())
     }
 
     /// Only a false result independent of changing inputs rules out a route.

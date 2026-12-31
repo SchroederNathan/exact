@@ -2,7 +2,7 @@
 //! one reaches the account link, the sign-in flow or the credential store through its normal
 //! dependencies. The probe reads each manifest's path dependencies, the only way a workspace
 //! crate links another. The account link in turn names none of the crates that run `app.ts`.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const ACCOUNT: [&str; 4] = [
@@ -34,47 +34,71 @@ fn root() -> PathBuf {
         .unwrap()
 }
 
-/// A manifest's package name and the directories of its normal path dependencies.
-fn manifest(dir: &Path) -> (String, Vec<PathBuf>) {
+/// A normal path dependency: its directory and the features its line asks for.
+type Dep = (PathBuf, Vec<String>);
+
+/// The strings of an array, or none.
+fn strings(value: Option<&toml::Value>) -> Vec<String> {
+    let items = value.and_then(|v| v.as_array()).into_iter().flatten();
+    items.map(|v| v.as_str().unwrap().to_owned()).collect()
+}
+
+/// A manifest's package name and the normal path dependencies it links with `features` on. An
+/// optional one counts when one of them, or a default feature, turns it on.
+fn manifest(dir: &Path, features: &[String]) -> (String, Vec<Dep>) {
     let text = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
-    let (mut name, mut section, mut deps) = (None, String::new(), Vec::new());
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            section = line.to_owned();
-            continue;
-        }
-        if section == "[package]" && name.is_none() {
-            if let Some(value) = line.strip_prefix("name = ") {
-                name = Some(value.trim_matches('"').to_owned());
-            }
-        }
-        let normal = section == "[dependencies]"
-            || (section.starts_with("[target.") && section.ends_with(".dependencies]"));
-        let path = line
-            .split("path = \"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').next());
-        if let (true, Some(path)) = (normal, path) {
-            deps.push(dir.join(path).canonicalize().unwrap());
+    let text: toml::Table = text.parse().unwrap();
+    let mut on = BTreeSet::new();
+    let mut next = [features, &["default".to_owned()]].concat();
+    while let Some(feature) = next.pop() {
+        if on.insert(feature.clone()) {
+            next.extend(strings(text.get("features").and_then(|f| f.get(&feature))));
         }
     }
-    (name.expect("a package name"), deps)
+    let targets = text.get("target").and_then(|t| t.as_table());
+    let tables = targets.into_iter().flat_map(|t| t.values());
+    let tables = tables.filter_map(|t| t.get("dependencies"));
+    let mut deps = Vec::new();
+    for (key, dep) in tables
+        .chain(text.get("dependencies"))
+        .flat_map(|t| t.as_table().unwrap())
+    {
+        let Some(path) = dep.get("path") else {
+            continue;
+        };
+        let optional = dep.get("optional").and_then(|o| o.as_bool()) == Some(true);
+        if optional && !on.contains(key) && !on.contains(&format!("dep:{key}")) {
+            continue;
+        }
+        let mut asked = strings(dep.get("features"));
+        asked.extend(on.iter().filter_map(|f| {
+            let (name, feature) = f.split_once('/')?;
+            (name.trim_end_matches('?') == key).then(|| feature.to_owned())
+        }));
+        let path = dir.join(path.as_str().unwrap());
+        deps.push((path.canonicalize().unwrap(), asked));
+    }
+    let name = text["package"]["name"].as_str().unwrap();
+    (name.to_owned(), deps)
 }
 
 /// Every package `dir` links, itself included. What only the Apple builder links stays on the
 /// developer's computer: it checks an account's settings with the code that reads them.
 fn closure(dir: &Path) -> BTreeSet<String> {
-    let mut seen = BTreeMap::new();
-    let mut next = vec![dir.canonicalize().unwrap()];
-    while let Some(dir) = next.pop() {
-        if seen.contains_key(&dir) {
+    let (mut seen, mut names) = (BTreeSet::new(), BTreeSet::new());
+    let mut next = vec![(dir.canonicalize().unwrap(), Vec::new())];
+    while let Some(dep) = next.pop() {
+        if !seen.insert(dep.clone()) {
             continue;
         }
-        let (name, deps) = manifest(&dir);
-        seen.insert(dir, name);
-        next.extend(deps.into_iter().filter(|dep| !dep.ends_with("apple/tool")));
+        let (name, deps) = manifest(&dep.0, &dep.1);
+        names.insert(name);
+        next.extend(
+            deps.into_iter()
+                .filter(|(dir, _)| !dir.ends_with("apple/tool")),
+        );
     }
-    seen.into_values().collect()
+    names
 }
 
 fn account_code(dir: &Path) -> Vec<&'static str> {
@@ -208,4 +232,21 @@ fn seeded_account_link_with_a_module_runtime_is_refused() {
         let seeded = manifest.replace("[dependencies]\n", &format!("[dependencies]\n{line}\n"));
         assert_eq!(module_crates(&seeded), [linked], "{line}");
     }
+}
+
+#[test]
+fn seeded_an_optional_account_link_counts_once_a_feature_turns_it_on() {
+    let (seeded, door) = (tempfile::tempdir().unwrap(), root().join("auth/door"));
+    let write = |default: &str| {
+        let text = format!(
+            "[package]\nname = \"seed\"\n[features]\ndefault = [{default}]\n\
+             account = [\"dep:exact-auth-door\"]\n[dependencies]\n\
+             exact-auth-door = {{ path = \"{}\", optional = true }}\n",
+            door.display()
+        );
+        std::fs::write(seeded.path().join("Cargo.toml"), text).unwrap();
+        account_code(seeded.path())
+    };
+    assert!(write("").is_empty());
+    assert_eq!(write("\"account\""), ACCOUNT[1..]);
 }

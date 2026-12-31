@@ -1,7 +1,7 @@
 //! Only the handshake visits the door. Each event returns directly to the
 //! login worker. A retired worker owns neither the handle nor the callback.
 use super::*;
-use exact_apple_session::actor_sockets::{Socket, Transport};
+use exact_apple_session::actor_sockets::{Destination, Route, Socket, Transport};
 use exact_auth_door::{AccountDoor, Unopened, Windows};
 use exact_js_ibex::actor::sockets::{SocketEvent, SocketRequest};
 use exact_js_ibex::IbexActorRuntime;
@@ -29,10 +29,11 @@ impl Drop for Slot {
 pub(super) struct Connections {
     slots: BTreeMap<u64, Arc<Slot>>,
     login: Weak<()>,
+    route: Option<Route>,
 }
 
 pub(crate) struct Opening {
-    url: String,
+    destination: Destination,
     protocols: Vec<String>,
     slot: Weak<Slot>,
     inbox: Weak<Inbox>,
@@ -51,7 +52,7 @@ impl Opening {
         }
         let mut connect = || {
             let to = transport.ok_or(Unopened::Retired)?;
-            let address = url::Url::parse(&self.url).map_err(|_| Unopened::Retired)?;
+            let address = url::Url::parse(self.destination.url()).map_err(|_| Unopened::Retired)?;
             if !matches!(address.scheme(), "ws" | "wss")
                 || address.fragment().is_some()
                 || !address.username().is_empty()
@@ -70,7 +71,7 @@ impl Opening {
                 };
                 if Arc::strong_count(&slot) > 1 {
                     let hear = self.hear.clone();
-                    *live = to.connect(address.as_str(), &self.protocols, auth, move |event| {
+                    *live = to.connect(&self.destination, &self.protocols, auth, move |event| {
                         hear(event)
                     });
                 }
@@ -91,11 +92,12 @@ impl Opening {
 }
 
 impl Connections {
-    pub(super) fn new(login: Weak<()>) -> Self {
-        Self {
+    pub(super) fn new(login: Weak<()>, script: &[u8]) -> Result<Self, String> {
+        Ok(Self {
             login,
+            route: Some(Route::new(script)?),
             slots: BTreeMap::new(),
-        }
+        })
     }
 
     pub(super) fn clear(&mut self) {
@@ -127,24 +129,37 @@ impl Connections {
     ) {
         for (id, request) in vm.take_sockets() {
             if let SocketRequest::Open { url, protocols } = request {
-                let Some(queue) = inbox.upgrade() else { return };
-                let slot = self.slots.entry(id).or_default();
+                let slot = Arc::downgrade(self.slots.entry(id).or_default());
                 let instance = vm.instance();
                 let worker = worker.clone();
-                let opening = Opening {
-                    url,
-                    protocols,
-                    slot: Arc::downgrade(slot),
-                    inbox: inbox.clone(),
-                    cap: cap.clone(),
-                    hear: Arc::new(move |event| {
-                        if let Some(sender) = worker.upgrade() {
-                            let _ = sender.send(Work::Socket(instance.clone(), id, event));
-                        }
-                    }),
-                };
-                queue.owe();
-                queue.push(Completion::Open(Box::new(opening)));
+                let hear = Arc::new(move |event| {
+                    if let Some(sender) = worker.upgrade() {
+                        let _ = sender.send(Work::Socket(instance.clone(), id, event));
+                    }
+                });
+                let inbox = inbox.clone();
+                let cap = cap.clone();
+                let route = self.route.as_ref().unwrap();
+                let failed = hear.clone();
+                if let Err(error) = route.resolve(url, move |result| {
+                    let destination = match result {
+                        Ok(destination) => destination,
+                        Err(why) => return hear(SocketEvent::Failed(why)),
+                    };
+                    if let Some(queue) = inbox.upgrade() {
+                        queue.owe();
+                        queue.push(Completion::Open(Box::new(Opening {
+                            destination,
+                            protocols,
+                            slot,
+                            inbox,
+                            cap,
+                            hear,
+                        })));
+                    }
+                }) {
+                    failed(SocketEvent::Failed(error.to_string()));
+                }
             } else if let Some(slot) = self.slots.get(&id) {
                 let mut live = slot.0.lock().unwrap();
                 if let Some(socket) = live.as_mut() {

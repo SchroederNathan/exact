@@ -150,6 +150,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let live = self.state.as_ref()?.live_times.as_deref()?;
         live.shown(id)
     }
+    /// The valid interval of a progress control in Unix milliseconds and whether it counts down.
+    pub fn live_progress(&self, id: SlotId) -> Option<(f64, f64, bool)> {
+        self.state.as_ref()?.live_times.as_deref()?.interval(id)
+    }
     pub fn journal(&self) -> &[String] {
         &self.journal
     }

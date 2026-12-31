@@ -40,6 +40,8 @@ component App:
     column:
       if release.refusedReason == "content" && release.refusedSeq == 2:
         text `Refused ${{release.refusedReason}} ${{release.refusedSeq}}` testId="refusal"
+      if release.refusedReason == "incompatible" && release.refusedSeq == 2:
+        text `Incompatible ${{release.refusedSeq}}` testId="incompatible"
       if release.staged:
         text `Selected ${{release.refusedReason}}-${{release.refusedSeq}}` testId="selected"
       if current(reply):
@@ -68,7 +70,7 @@ component App:
         }
         out
     };
-    run("keys config.json --out private", true);
+    run("keys config.json --out private --signed-head", true);
     fs::copy(dir.join("private/delivery.json"), dir.join("delivery.json")).unwrap();
     edit("Before", 1, "");
     run("build macos --release --out installed", true);
@@ -88,16 +90,23 @@ component App:
     );
 
     let head = dir.join("origin/update.json");
-    let publish = |sequence: u32| {
+    let publish = |sequence: u32, against: &str| {
         run(
             &format!(
-                "push macos --against installed/Reader.app --keys private/release \
+                "push macos --against {against} --keys private/release \
                  --commit release-{sequence} --sequence {sequence} --out origin"
             ),
             true,
         );
         let published = fs::read(&head).unwrap();
         let update: Value = serde_json::from_slice(&published).unwrap();
+        assert!(update["timestamp"].is_null());
+        let (_, targets) =
+            exact_trust::parse_targets(update["targets"].as_str().unwrap().as_bytes()).unwrap();
+        assert_eq!(
+            targets.expires_at - targets.issued_at,
+            exact_trust::DEFAULT_SIGNED_HEAD_MAX_AGE
+        );
         let release: exact_delivery::BundleManifest =
             serde_json::from_str(update["manifest"].as_str().unwrap()).unwrap();
         let mut files = BTreeMap::from([("/update.json".to_owned(), published)]);
@@ -110,9 +119,18 @@ component App:
         }
         files
     };
-    // The signer can check the kinds and expressions without knowing the installed math table.
+    edit("Overflow", 2, r#" margin-top="-21474836.48%""#);
+    let refused = run("push macos --against installed/Reader.app --check", false);
+    let why = format!("{:?}", refused.findings);
+    assert!(why.contains("margin-top") && why.contains("Text"), "{why}");
+
+    // Sign for a different release that has this calculation in its math table.
     edit("Unlinked", 2, r#" padding-top="calc(33.333% + 8px)""#);
-    let unlinked = publish(2);
+    let refused = run("push macos --against installed/Reader.app --check", false);
+    let why = format!("{:?}", refused.findings);
+    assert!(why.contains("padding-top") && why.contains("Text"), "{why}");
+    run("build macos --release --out other", true);
+    let unlinked = publish(2, "other/Reader.app");
     assert_eq!(
         fs::read(resources.join("delivery.json")).unwrap(),
         installed
@@ -191,16 +209,24 @@ component App:
     let first = serve(
         &unlinked,
         "first",
-        "wait-for:refusal:10000;wait-for:selected:15000;wait-for:answer:10000",
+        "wait-for:incompatible:15000;wait-for:answer:10000",
         false,
     );
     assert!(
-        first.as_array().unwrap().contains(&json!("Selected -0")),
+        first.as_array().unwrap().contains(&json!("Incompatible 2")),
         "{first}"
     );
     assert!(first.as_array().unwrap().contains(&json!("Before 1")));
+    assert!(!first.to_string().contains("Selected"), "{first}");
     edit("After", 3, r#" padding-top="env(safe-area-inset-top)""#);
-    let valid = publish(3);
+    let mut fixed = manifest.clone();
+    fixed["host"]["macos"] = json!({});
+    fs::write(dir.join("app.json"), fixed.to_string()).unwrap();
+    let mismatch = run("push macos --against installed/Reader.app --check", false);
+    let why = format!("{:?}", mismatch.findings);
+    assert!(why.contains("expression code"), "{why}");
+    fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+    let valid = publish(3, "installed/Reader.app");
     let published = fs::read(&head).unwrap();
     let restored = serve(
         &valid,
@@ -208,9 +234,9 @@ component App:
         "wait-for:answer:10000;wait-for:selected:15000",
         false,
     );
-    let log = fs::read_to_string(dir.join("restored.log")).unwrap();
+    let log = fs::read_to_string(dir.join("first.log")).unwrap();
     assert!(
-        log.contains("session refused the update") && log.contains("style.value-unlinked"),
+        log.contains("style.value-unlinked") && log.contains("padding-top") && log.contains("Text"),
         "{log}"
     );
     assert!(

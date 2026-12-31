@@ -1,0 +1,16 @@
+test "reads an HTTP reply in parts with slow-reader pauses and send() on the same path":
+  answer fetch "https://api.example.test/stream" with 200 header "x-mode" "chunked" parts [
+    at 0 "alpha-",
+    at 0 "beta-",
+    at 0 "gamma"
+  ]
+  tap "open"
+  expect text "step" == "200:chunked:alpha-"
+  clock +200
+  tap "next"
+  expect text "step" == "beta-"
+  tap "rest"
+  expect text "step" == "gamma:eof"
+  tap "whole"
+  expect text "step" == "200:alpha-beta-gamma"
+  expect no failures

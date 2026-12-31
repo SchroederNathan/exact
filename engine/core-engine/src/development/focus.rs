@@ -102,7 +102,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     fn key_route(&self, id: SlotId) -> Vec<(SlotId, EventKind)> {
         let session = self.session.as_ref().expect("focused element");
         let reader = session.reader();
-        let continues = exact_core_plan::bubbling_keys(self.plan());
         let (mut capture, mut bubble) = (Vec::new(), Vec::new());
         let mut listen = true;
         reader.ancestor(id, |slot| {
@@ -112,7 +111,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 if let Some(action) = session.handler(slot, EventKind::Key).filter(|_| listen) {
                     bubble.push((slot, EventKind::Key));
-                    listen = continues.contains(&action);
+                    listen = self.view.sites.bubbling_keys().contains(&action);
                 }
             }
             self.view.is_active_modal_slot(&reader, slot)

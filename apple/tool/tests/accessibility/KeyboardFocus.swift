@@ -64,6 +64,21 @@ extension AccessibilityChecks {
         failures.append("Expected \(title), found \(actual)")
       }
     }
+    func move(_ input: String, _ target: String, _ flags: UIKeyModifierFlags = []) {
+      let commands = host.keyCommands ?? []
+      guard let key = commands.first(where: { $0.input == input && $0.modifierFlags == flags }),
+        let action = key.action
+      else { return failures.append("No command for \(input)") }
+      guard UIApplication.shared.sendAction(action, to: nil, from: key, for: nil) else {
+        return failures.append("No responder for \(input)")
+      }
+      expect(target)
+    }
+    func expectLeft(_ left: String, of right: String) {
+      guard let a = control(left), let b = control(right),
+        a.convert(a.bounds, to: window).midX < b.convert(b.bounds, to: window).midX
+      else { return failures.append("Expected \(left) to be left of \(right)") }
+    }
     func priority(_ chosen: String, _ other: String) {
       if control(chosen)?.focusGroupPriority != .prioritized
         || control(other)?.focusGroupPriority != .ignored
@@ -196,6 +211,14 @@ extension AccessibilityChecks {
       hover.entered = false
       host.deliverHover(card, entered: false)
       paint("3", [255, 0, 0])
+      guard focus("Open") else {
+        failures.append("Could not focus Open")
+        return finish()
+      }
+      expectLeft("Cut", of: "Open")
+      move(UIKeyCommand.inputLeftArrow, "Cut")
+      move(UIKeyCommand.inputRightArrow, "Open")
+      expectLeft("4", of: "5")
       guard focus("1") else {
         failures.append("Could not focus the first grid cell")
         return finish()
@@ -205,16 +228,6 @@ extension AccessibilityChecks {
         || control("Bold")?.focusGroupIdentifier == group
       {
         failures.append("The grid does not have its own Tab stop")
-      }
-      let commands = host.keyCommands ?? []
-      func move(_ input: String, _ target: String, _ flags: UIKeyModifierFlags = []) {
-        guard let key = commands.first(where: { $0.input == input && $0.modifierFlags == flags }),
-          let action = key.action
-        else { return failures.append("No command for \(input)") }
-        guard UIApplication.shared.sendAction(action, to: nil, from: key, for: nil) else {
-          return failures.append("No responder for \(input)")
-        }
-        expect(target)
       }
       move(UIKeyCommand.inputRightArrow, "3")
       move(UIKeyCommand.inputRightArrow, "3")
@@ -231,6 +244,12 @@ extension AccessibilityChecks {
       press("3")
     case 10:
       expect("6")
+      expectLeft("5", of: "4")
+      expectLeft("6", of: "5")
+      move(UIKeyCommand.inputHome, "4")
+      move(UIKeyCommand.inputLeftArrow, "5")
+      move(UIKeyCommand.inputRightArrow, "4")
+      move(UIKeyCommand.inputEnd, "6")
       if !focus("Today") || host.gridCommands != nil
         || control("Today")?.focusGroupIdentifier != nil
       {

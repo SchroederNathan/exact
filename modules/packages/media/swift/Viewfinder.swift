@@ -92,6 +92,9 @@ private final class Finder: ExactMedia_Viewfinder {
   fileprivate var permission: Task<Void, Never>?
   private var active = false
   private var front = false
+  #if EXACT_PREVIEW_RATE
+    private var rate: Double?
+  #endif
   private var photo: (id: String, image: UIImage)?
   private var denied = false
   private var taking = false
@@ -112,6 +115,12 @@ private final class Finder: ExactMedia_Viewfinder {
   override func update(_ props: Props) throws {
     active = props.active ?? true
     front = props.facingMode == .user
+    #if EXACT_PREVIEW_RATE
+      if rate != props.frameRate {
+        rate = props.frameRate
+        if active, run?.front == front, picture.preview != nil { run?.request(rate) }
+      }
+    #endif
     if let src = props.src, !src.isEmpty {
       guard let photo, photo.id == src else {
         picture.image = nil
@@ -163,6 +172,15 @@ private final class Finder: ExactMedia_Viewfinder {
         return
       }
       picture.preview = lens.preview
+      #if EXACT_PREVIEW_RATE
+        lens.request(rate)
+      #endif
+      #if EXACT_PREVIEW_REPORT
+        lens.changed = { [weak self, weak lens] report in
+          guard let self, let lens, run === lens else { return }
+          try? emitSettingschange(report)
+        }
+      #endif
       lens.start { [weak self, weak lens] reason in
         guard let self, let lens, run === lens, picture.preview != nil else { return }
         if let reason {
@@ -278,6 +296,20 @@ private final class Lens: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
   private var queue: DispatchQueue { frames.queue }
   private var failure: NSObjectProtocol?
   private var latest: CVPixelBuffer?
+  #if EXACT_PREVIEW_RATE || EXACT_PREVIEW_REPORT
+    private var device: AVCaptureDevice?
+  #endif
+  #if EXACT_PREVIEW_RATE
+    private var recording = false
+    private var requested: Double?
+    private var defaults: (AVCaptureDevice.Format, CMTime, CMTime)?
+  #endif
+  #if EXACT_PREVIEW_REPORT
+    @MainActor var changed: ((CameraReport) -> Void)?
+    private var lastSettings: CameraSettings?
+    private var modes: CameraCapabilities?
+    private var observations = [NSKeyValueObservation]()
+  #endif
 
   init(front: Bool, frames: FrameQueue) {
     self.front = front
@@ -313,6 +345,24 @@ private final class Lens: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
       }
       session.startRunning()
       let ready = session.isRunning
+      #if EXACT_PREVIEW_RATE || EXACT_PREVIEW_REPORT
+        guard ready else { return DispatchQueue.main.async { report("failed") } }
+        self.device = device
+      #endif
+      #if EXACT_PREVIEW_RATE
+        defaults = (
+          device.activeFormat, device.activeVideoMinFrameDuration,
+          device.activeVideoMaxFrameDuration
+        )
+        applyRate()
+      #endif
+      #if EXACT_PREVIEW_REPORT
+        observations = [
+          device.observe(\.activeFormat) { [weak self] _, _ in self?.refresh() },
+          device.observe(\.activeVideoMinFrameDuration) { [weak self] _, _ in self?.refresh() },
+        ]
+        publish()
+      #endif
       DispatchQueue.main.async { report(ready ? nil : "failed") }
     }
   }
@@ -338,6 +388,12 @@ private final class Lens: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
 
   func stop() {
     queue.async { [self] in
+      #if EXACT_PREVIEW_REPORT
+        observations.removeAll()
+      #endif
+      #if EXACT_PREVIEW_RATE || EXACT_PREVIEW_REPORT
+        device = nil
+      #endif
       if let failure {
         NotificationCenter.default.removeObserver(failure)
         self.failure = nil
@@ -348,3 +404,125 @@ private final class Lens: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     }
   }
 }
+
+#if EXACT_PREVIEW_RATE
+  protocol PreviewRecording: AnyObject {
+    func recordingChanged(_ recording: Bool)
+  }
+
+  extension Lens: PreviewRecording {
+    func recordingChanged(_ recording: Bool) {
+      self.recording = recording
+      if !recording { applyRate() }
+    }
+  }
+#endif
+
+#if EXACT_PREVIEW_RATE || EXACT_PREVIEW_REPORT
+  private func usable(_ format: AVCaptureDevice.Format) -> Bool {
+    format.mediaType == .video
+      && !format.unsupportedCaptureOutputClasses.contains {
+        $0 == AVCaptureVideoDataOutput.self
+      }
+  }
+#endif
+
+#if EXACT_PREVIEW_RATE
+  extension Lens {
+    func request(_ rate: Double?) {
+      queue.async { [self] in
+        guard requested != rate else { return }
+        requested = rate
+        guard !recording else { return }
+        applyRate()
+        #if EXACT_PREVIEW_REPORT
+          publish()
+        #endif
+      }
+    }
+
+    private func applyRate() {
+      guard let device, let (original, minimum, maximum) = defaults else { return }
+      var chosen = original
+      var shortest = minimum
+      var longest = maximum
+      if let rate = requested, rate.isFinite, rate > 0 {
+        let size = original.formatDescription.dimensions
+        var best = Double.infinity
+        for format in device.formats where usable(format) {
+          let pixels = format.formatDescription.dimensions
+          guard pixels.width == size.width, pixels.height == size.height else { continue }
+          for range in format.videoSupportedFrameRateRanges {
+            let fps = min(max(rate, range.minFrameRate), range.maxFrameRate)
+            let distance = abs(fps - rate) / max(fps, rate)
+            guard distance < best || (distance == best && format === original) else { continue }
+            best = distance
+            chosen = format
+            let duration = CMTime(seconds: 1 / fps, preferredTimescale: 600_000_000)
+            shortest = min(range.maxFrameDuration, max(range.minFrameDuration, duration))
+            longest = shortest
+          }
+        }
+      }
+      guard
+        device.activeFormat !== chosen || device.activeVideoMinFrameDuration != shortest
+          || device.activeVideoMaxFrameDuration != longest
+      else { return }
+      session.beginConfiguration()
+      defer { session.commitConfiguration() }
+      // Under any other preset the session resets the rate when only the rate changes.
+      session.sessionPreset = .inputPriority
+      // If the device refuses the lock, keep reporting its actual settings.
+      guard (try? device.lockForConfiguration()) != nil else { return }
+      defer { device.unlockForConfiguration() }
+      device.activeFormat = chosen
+      device.activeVideoMinFrameDuration = shortest
+      device.activeVideoMaxFrameDuration = longest
+    }
+  }
+#endif
+
+#if EXACT_PREVIEW_REPORT
+  extension Lens {
+    private func refresh() {
+      queue.async { [weak self] in self?.publish() }
+    }
+
+    private func publish() {
+      guard let device, session.isRunning else { return }
+      let size = device.activeFormat.formatDescription.dimensions
+      let seconds = device.activeVideoMinFrameDuration.seconds
+      let settings = CameraSettings(
+        width: Int64(size.width), height: Int64(size.height),
+        frameRate: seconds.isFinite && seconds > 0 ? 1 / seconds : nil,
+        facingMode: device.position == .front ? "user" : "environment")
+      guard settings != lastSettings else { return }
+      lastSettings = settings
+      let capabilities = modes ?? readCapabilities(device)
+      modes = capabilities
+      let report = CameraReport(settings: settings, capabilities: capabilities)
+      DispatchQueue.main.async { [weak self] in self?.changed?(report) }
+    }
+
+    private func readCapabilities(_ device: AVCaptureDevice) -> CameraCapabilities {
+      var formats = [CameraFormat]()
+      for format in device.formats where usable(format) {
+        let size = format.formatDescription.dimensions
+        for range in format.videoSupportedFrameRateRanges {
+          let mode = CameraFormat(
+            width: Int64(size.width), height: Int64(size.height),
+            frameRate: FrameRateRange(min: range.minFrameRate, max: range.maxFrameRate))
+          if !formats.contains(mode) { formats.append(mode) }
+        }
+      }
+      let limits: FrameRateRange?
+      if let low = formats.map(\.frameRate.min).min(), let high = formats.map(\.frameRate.max).max()
+      {
+        limits = FrameRateRange(min: low, max: high)
+      } else {
+        limits = nil
+      }
+      return CameraCapabilities(frameRate: limits, formats: formats)
+    }
+  }
+#endif

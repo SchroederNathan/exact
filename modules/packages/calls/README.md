@@ -57,8 +57,38 @@ The first window uses the same database and reader. Keep signalling in
 the Swift module that requires `device.calls`. Other local providers
 still require a standalone app. If file protection
 prevents the open, the call fails and the app receives no actions from it.
-An account collection cannot use `callEvents` on iOS. Canvas apps still
-need a scene.
+
+For a single-window app with an account collection, follow the
+[account history example](tests/ios/account.contract). Keep the app's
+`auth` configuration and add `partition account keep-sealed` after
+`order (id)`. The example uses the loopback sign-in server's origin.
+Use your own HTTPS endpoint and return `{"ok":true}` after registration.
+
+```text
+  action subscribe:
+    send registered = registerCalls(event.token, event.registration)
+```
+
+On each `token` event, store both fields for the authenticated recipient.
+Replace any previous binding for that token. An empty token revokes the
+registration. Copy the exact `registration` string into `exact-call` beside
+`id` on each push. Never use it as a credential. It survives a restart or
+token refresh and changes on a new sign-in, even to the same account.
+Without an account partition, `event.registration` is the empty string.
+Omit `registration` from the push in that case.
+
+The host reports an unnamed call before reading the login. It shows the
+caller and delivers queued actions only after the registration matches
+the open account. If a credential update is in progress, the host waits
+and rechecks the same login before forwarding events or audio changes.
+The first window opens any link, quick action or saved page on the
+existing session. A missing or stale registration, sign-out, inaccessible
+credentials or a failed database open ends the call. Unlocking or signing
+in later cannot replay it. If a credential read fails during a call, the
+host deactivates audio. The same subscription can receive a new call
+once the host can verify that login again. Changing logins cancels the
+old reader and transport. Stop media and cancel any work your module
+started in `destroy()`. Canvas apps still need a scene.
 
 To keep a local call history, add this declaration above `component App`
 and write the event in `forward`. The [complete example](tests/ios/history.contract)
@@ -80,7 +110,7 @@ collection history: Entry key id origin:
     signalCall(id=event.id, kind=event.kind)
 ```
 
-Before the first scene, use a Contract action that calls the Swift module
+For standalone and local collection apps before the first scene, use a Contract action that calls the Swift module
 directly, as above. Make any network request in that module. The carriers
 for `app.ts`, app Rust queries and Contract HTTP requests start with the
 scene. Wait for CallKit to activate audio before starting the microphone.
@@ -91,7 +121,10 @@ Each call event carries `id`, `displayName` and `video`.
 An `incoming` event is followed by `decline` or by `answer` and then `end`.
 A report failure or provider reset can also end a call before answer.
 An invalid UUID, blank name, missing field, nonboolean video value or
-duplicate active call produces a separate failed report and no app event.
+duplicate UUID produces a separate failed report and no app event.
+A UUID stays in use while the call is active or any of its events remain
+unread. For example, if Answer and End arrive while the database opens,
+a retry with the same UUID cannot start a second call.
 
 Only one window can read `callEvents`. Another window or a second
 subscription gets `busy`. After cancellation, the first window can

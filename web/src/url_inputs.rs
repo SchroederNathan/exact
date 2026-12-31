@@ -260,20 +260,14 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         let len = end - start;
         let mut states: Vec<Option<(Vec<AbsTy>, Vec<AbsTy>)>> = vec![None; len];
         states[0] = Some((Vec::new(), init_locals.to_vec()));
-        // Each work item carries the lowest pending instruction index through that item.
-        let mut worklist = vec![(start, start)];
         let mut result: Option<AbsTy> = None;
 
-        while let Some((idx, _)) = worklist.pop() {
-            // Validated jumps go forward. Only pending predecessors can revisit this state.
-            let state = &mut states[idx - start];
-            let (mut stack, mut locals) =
-                if worklist.last().is_some_and(|&(_, first)| first <= idx) {
-                    state.clone()
-                } else {
-                    state.take()
-                }
-                .unwrap();
+        // Validated jumps only go forward. By the time we take a state, every predecessor
+        // has contributed to it.
+        for idx in start..end {
+            let Some((mut stack, mut locals)) = states[idx - start].take() else {
+                continue;
+            };
             let mut join_edge = |target: usize, in_stack: Vec<AbsTy>, in_locals: Vec<AbsTy>| {
                 if target < start || target >= end {
                     return;
@@ -282,7 +276,6 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 match slot {
                     None => *slot = Some((in_stack, in_locals)),
                     Some((cur_stack, cur_locals)) => {
-                        let mut changed = false;
                         for (cur, incoming) in [(cur_stack, in_stack), (cur_locals, in_locals)] {
                             let aligned = cur.len() == incoming.len();
                             for (index, value) in cur.iter_mut().enumerate() {
@@ -290,19 +283,11 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                                     && (!aligned || *value != incoming[index])
                                 {
                                     *value = AbsTy::Unknown;
-                                    changed = true;
                                 }
                             }
                         }
-                        if !changed {
-                            return;
-                        }
                     }
                 }
-                let first = worklist
-                    .last()
-                    .map_or(target, |&(_, first)| first.min(target));
-                worklist.push((target, first));
             };
 
             let ins = insns[idx];

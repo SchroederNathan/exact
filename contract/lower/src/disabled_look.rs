@@ -54,7 +54,7 @@ impl Lowerer<'_> {
     }
 
     /// The names `e` reads, and those with what its derives read in turn.
-    fn reads(&self, e: &Expr, scope: &Scope) -> (BTreeSet<String>, BTreeSet<String>) {
+    pub(super) fn reads(&self, e: &Expr, scope: &Scope) -> (BTreeSet<String>, BTreeSet<String>) {
         let (mut seen, mut pending) = (BTreeSet::new(), Vec::new());
         free_reads(e, &mut Vec::new(), &mut pending);
         let direct = pending.iter().cloned().collect();

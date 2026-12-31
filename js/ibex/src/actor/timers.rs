@@ -1,33 +1,36 @@
-//! The timers of an actor. The host asks when the next one is due and gives each its own turn.
+//! The timers of a `dataActor`, backed by the engine-free [`exact_service_timers::TimerQueue`]
+//! (LLP 1279.000 D4). The host asks when the next one is due and gives each its own turn.
 use super::{sockets::Sockets, ActorInstance, IbexActorRuntime, Input};
 use crate::turn_host::ActorCalls;
+use exact_service_timers::{TimerQueue, TimerQueueConfig};
 use ibex_value::Value;
 use ibex_vm::{HostRoot, Vm};
 use std::{
     cell::{OnceCell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
     time::Instant,
 };
 
-/// The timers that can wait in one actor.
+/// The timers that can wait in one `dataActor`.
 const LIMIT: usize = 256;
 
 /// HTML gives a repeated timer, and one that a timer sets, at least this delay.
 /// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers
-const REPEATED_MS: f64 = 4.;
+const REPEATED_NS: u128 = 4_000_000;
 
-struct Timer {
-    due_ms: f64,
-    every_ms: Option<f64>,
+fn ms_to_ns(ms: f64) -> u128 {
+    if !ms.is_finite() || ms <= 0.0 {
+        0
+    } else {
+        (ms * 1_000_000.0).round() as u128
+    }
 }
 
 pub(super) struct Timers {
     since: Instant,
     /// The time of a host that moves the clock itself.
     driven_ms: Option<f64>,
-    waiting: BTreeMap<u64, Timer>,
-    last: u64,
+    queue: TimerQueue,
     /// Whether the turn that runs is a timer's.
     running: bool,
 }
@@ -37,68 +40,55 @@ impl Default for Timers {
         Self {
             since: Instant::now(),
             driven_ms: None,
-            waiting: BTreeMap::new(),
-            last: 0,
+            queue: TimerQueue::new(TimerQueueConfig {
+                limit: Some(LIMIT),
+                min_repeated_ns: REPEATED_NS,
+            }),
             running: false,
         }
     }
 }
 
 impl Timers {
-    fn now_ms(&self) -> f64 {
-        self.driven_ms
-            .unwrap_or_else(|| self.since.elapsed().as_secs_f64() * 1000.)
+    fn now_ns(&self) -> u128 {
+        match self.driven_ms {
+            Some(ms) => ms_to_ns(ms),
+            None => self.since.elapsed().as_nanos(),
+        }
     }
 
     fn set(&mut self, delay_ms: f64, repeats: bool) -> Result<u64, String> {
-        if self.waiting.len() >= LIMIT {
-            return Err(format!(
-                "dataActor has {LIMIT} timers waiting. Clear one before setting another"
-            ));
-        }
-        Ok(self.add(delay_ms, repeats))
+        let now = self.now_ns();
+        self.queue
+            .add_auto(now, ms_to_ns(delay_ms), repeats, self.running)
+            .map_err(|_| {
+                format!("dataActor has {LIMIT} timers waiting. Clear one before setting another")
+            })
     }
 
-    fn add(&mut self, delay_ms: f64, repeats: bool) -> u64 {
-        let least = if repeats || self.running {
-            REPEATED_MS
-        } else {
-            0.
-        };
-        let delay = delay_ms.max(least);
-        self.last += 1;
-        let timer = Timer {
-            due_ms: self.now_ms() + delay,
-            every_ms: repeats.then_some(delay),
-        };
-        self.waiting.insert(self.last, timer);
-        self.last
+    fn add_unchecked(&mut self, delay_ms: f64, repeats: bool) -> u64 {
+        let now = self.now_ns();
+        self.queue
+            .add_auto_unchecked(now, ms_to_ns(delay_ms), repeats, self.running)
     }
 
-    fn next(&self) -> Option<(f64, u64)> {
-        let due = self.waiting.iter().map(|(&id, timer)| (timer.due_ms, id));
-        due.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+    fn next_ms(&self) -> Option<f64> {
+        let due_ns = self.queue.next_due_ns()?;
+        let now_ns = self.now_ns();
+        Some((due_ns.saturating_sub(now_ns) as f64) / 1_000_000.0)
     }
 
-    /// The first timer that is due. A repeated one starts again from now, so those missed while
-    /// the app was suspended run once.
     fn take_due(&mut self) -> Option<u64> {
-        let now = self.now_ms();
-        let (_, id) = self.next().filter(|(due, _)| *due <= now)?;
-        let timer = self.waiting.get_mut(&id).expect("a waiting timer");
-        match timer.every_ms {
-            Some(every) => timer.due_ms = now + every,
-            None => drop(self.waiting.remove(&id)),
-        }
-        Some(id)
+        let now = self.now_ns();
+        self.queue.take_one_due(now)
     }
 
     pub(super) fn waiting(&self) -> bool {
-        !self.waiting.is_empty()
+        !self.queue.is_empty()
     }
 
     pub(super) fn clear(&mut self) {
-        self.waiting.clear();
+        self.queue.clear_all();
     }
 }
 
@@ -136,9 +126,9 @@ impl ActorCalls for Calls {
                 Ok(Value::from_f64(id as f64))
             }
             // The turn of a socket without a grant, which fails also when no timer is left.
-            "@actor.fail" => Ok(Value::from_f64(timers.add(0., false) as f64)),
+            "@actor.fail" => Ok(Value::from_f64(timers.add_unchecked(0., false) as f64)),
             "@actor.clear" => {
-                timers.waiting.remove(&(number(0) as u64));
+                timers.queue.clear(number(0) as u64);
                 Ok(Value::NULL)
             }
             _ => self.sockets.borrow_mut().call(vm, name, args),
@@ -154,9 +144,7 @@ impl IbexActorRuntime {
 
     /// The milliseconds until the next timer is due.
     pub fn next_timer_ms(&self) -> Option<f64> {
-        let timers = self.timers.borrow();
-        let (due, _) = timers.next()?;
-        Some((due - timers.now_ms()).max(0.))
+        self.timers.borrow().next_ms()
     }
 
     /// Run the first timer that is due, as one turn. Returns the instance it ran in.

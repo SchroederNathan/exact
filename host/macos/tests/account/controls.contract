@@ -1,0 +1,54 @@
+type Note = { id: string, title: string, updatedAt: number }
+type Clock = { epochAtZero: number }
+type Account = { state: string, subject: string, error: string }
+type Outcome = { ok: bool, code: string, message: string, retryable: bool }
+collection notes: Note key id origin:
+  order (updatedAt desc)
+  partition account keep-sealed
+
+component Settings:
+  resource wall = exactTime() as shape Clock
+  resource account = exactAccount() as shape Account
+  mutation login as shape Outcome
+  mutation logout as shape Outcome
+  state alerts = false
+  state preview = false
+  state sort = "title"
+  state volume = 1
+  state selected: string? = none
+  state folders = ["Inbox", "Archive"]
+  action enter:
+    send login = exactSignIn()
+  action leave:
+    send logout = exactSignOut()
+  action save:
+    let folder = match selected { case some(id) => id, case none => "-" }
+    let summary = `${alerts}/${preview}/${sort}/${volume}/${folder}`
+    write saved = notes.add(Note(title=summary, updatedAt=(wall.epochAtZero + performanceNow())))
+  view:
+    column gap=8:
+      if account.state == "signed-in":
+        row gap=8:
+          text "Alerts"
+          input type="checkbox" switch bind=alerts aria-label="Alerts" testId="alerts"
+        row gap=8:
+          text "Preview"
+          input type="checkbox" bind=preview aria-label="Preview" testId="preview"
+        row gap=8:
+          text "Sort"
+          select bind=sort aria-label="Sort" testId="sort":
+            option value="title" "Title"
+            option value="date" "Date"
+        row gap=8:
+          text "Volume"
+          input type="range" min=0 max=10 bind=volume aria-label="Volume" testId="volume"
+        list virtualized=true bind=selected height=96 estimated-item-height=48 testId="folders":
+          for folder in folders key=folder:
+            text folder height=48 testId=folder
+        button "Save" press=save testId="save"
+        list virtualized=true height=120 estimated-item-height=40:
+          for setting in notes:
+            text setting.title height=40
+        button "Sign out" press=leave testId="sign-out"
+      else:
+        button "Sign in" press=enter testId="sign-in"

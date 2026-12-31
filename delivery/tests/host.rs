@@ -32,7 +32,7 @@ mod host_session {
             "target": fixture.envelope.target,
             "runtime_abi": fixture.envelope.runtime_abi,
             "plan_format": fixture.envelope.plan_format,
-            "schema_version": SCHEMA,
+            "schema_version": fixture.embedded.schema.writes,
             "grants": fixture.envelope.grants,
             "linked_capabilities": fixture.envelope.linked_capabilities,
             "embedded_bundle_id": fixture.envelope.embedded_bundle_id,
@@ -76,9 +76,11 @@ mod host_session {
         plan: &[u8],
     ) -> ReleaseId {
         let signed = fixture.signed(sequence, &fixture.manifest(&[("main.plan", plan)]));
-        let (id, missing) = session
-            .stage_metadata_json(&metadata(&signed), NOW)
-            .unwrap();
+        stage_signed(session, &signed, plan)
+    }
+
+    fn stage_signed(session: &mut HostSession, signed: &Signed, plan: &[u8]) -> ReleaseId {
+        let (id, missing) = session.stage_metadata_json(&metadata(signed), NOW).unwrap();
         assert_eq!(missing, vec![common::blob(plan)]);
         session
             .stage_blob_reader(id, missing[0].sha256, plan)
@@ -99,6 +101,406 @@ mod host_session {
         let mut value: serde_json::Value = serde_json::from_slice(&metadata(&signed)).unwrap();
         value["root_chain"] = serde_json::json!([rotated]);
         value
+    }
+
+    fn healthy(session: &mut HostSession) {
+        session.mark_first_pixel(1).unwrap();
+        session.mark_healthy(30_001).unwrap();
+    }
+
+    fn installed(app: &Fixture, sequence: u64, plan: &[u8]) -> HostSession {
+        let mut session = launch(app);
+        let id = stage(&mut session, app, sequence, plan);
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let mut session = launch(app);
+        healthy(&mut session);
+        session
+    }
+
+    #[test]
+    fn retirement_waits_for_the_launch_lease_before_the_generation_is_pinned() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let first = app.root.domain.clone();
+        let before = app.record();
+        let lease = common::hold_exclusive(&app.dir.path().join("launch-1.lock"));
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(app.dir.path().join("blobs").exists());
+        assert_eq!(app.record(), before);
+        app.root.domain = first;
+        assert_eq!(asset(&launch(&app)), b"one");
+        drop(lease);
+    }
+
+    #[test]
+    fn launch_retries_a_missed_history_refresh() {
+        let mut app = Fixture::new();
+        healthy(&mut launch(&app));
+        let root = app.dir.path();
+        let lock = common::hold_exclusive(&root.join("recent.lock"));
+        app.envelope.embedded_bundle_id = "replacement".into();
+        drop(launch(&app));
+        drop(lock);
+        drop(launch(&app));
+        let boot: serde_json::Value = serde_json::from_slice(&app.record()).unwrap();
+        let recent: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("recent.json")).unwrap()).unwrap();
+        assert_eq!(recent[0]["binary"], boot["b"]);
+    }
+
+    #[test]
+    fn only_the_boot_owner_can_promote_a_staged_stream() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let first = app.root.domain.clone();
+        switch(&mut app, "second.app");
+        app.root.domain = first;
+        let mut owner = launch(&app);
+        let history = app.dir.path().join("recent.json");
+        let before = std::fs::read(&history).unwrap();
+        healthy(&mut launch(&app));
+        assert_eq!(std::fs::read(&history).unwrap(), before);
+        healthy(&mut owner);
+        assert_ne!(std::fs::read(history).unwrap(), before);
+    }
+
+    #[test]
+    fn healthy_history_survives_a_collection_error() {
+        let app = Fixture::new();
+        let mut session = launch(&app);
+        std::fs::write(app.dir.path().join("blobs"), b"blocked").unwrap();
+        healthy(&mut session);
+        assert!(app.dir.path().join("recent.json").exists());
+    }
+
+    #[test]
+    fn stream_records_survive_loss_of_the_marker_and_original_trust() {
+        let mut app = Fixture::new();
+        drop(launch(&app));
+        app.root.domain = "second.app".into();
+        drop(installed(&app, 1, b"two"));
+        let root = app.dir.path();
+        let stream = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().as_encoded_bytes().starts_with(b"stream-"))
+            .unwrap()
+            .path();
+        std::fs::remove_file(stream.join("initialized")).unwrap();
+        std::fs::remove_file(root.join("trust.json")).unwrap();
+        assert_eq!(asset(&launch(&app)), b"two");
+    }
+
+    fn switch(app: &mut Fixture, domain: &str) {
+        app.root.domain = domain.into();
+        healthy(&mut launch(app));
+    }
+
+    #[test]
+    fn retirement_uses_the_last_binary_even_if_it_exited_before_health() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let first = app.root.domain.clone();
+        switch(&mut app, "second.app");
+        app.root.domain = first;
+        app.envelope.embedded_bundle_id = "replacement".into();
+        drop(launch(&app));
+        switch(&mut app, "third.app");
+        assert!(!app.dir.path().join("blobs").exists());
+    }
+
+    #[test]
+    fn retirement_waits_for_a_stable_release_and_preserves_quarantine() {
+        let mut app = Fixture::new();
+        let first = app.root.domain.clone();
+        let mut owner = installed(&app, 1, b"good");
+        let bad = stage(&mut owner, &app, 2, b"bad");
+        owner.activate(bad, || Some(NOW)).unwrap();
+        drop(owner);
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        app.root.domain = first.clone();
+        let mut owner = launch(&app);
+        assert_eq!(asset(&owner), b"bad");
+        owner.reject_launch().unwrap();
+        drop(owner);
+        switch(&mut app, "third.app");
+        assert!(!app.dir.path().join("blobs").exists());
+        app.root.domain = first;
+        assert_eq!(app.open().quarantined().unwrap()[0].release, bad);
+    }
+
+    #[test]
+    fn a_foreign_checkpoint_alone_reserves_the_original_store() {
+        let mut app = Fixture::new();
+        drop(app.open());
+        let root = app.dir.path();
+        let trust = app.trust();
+        for name in ["record.json", "initialized"] {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
+        app.root.domain = "second.app".into();
+        assert_eq!(asset(&installed(&app, 1, b"two")), b"two");
+        assert!(!root.join("record.json").exists());
+        assert_eq!(app.trust(), trust);
+    }
+
+    #[test]
+    fn retirement_respects_the_healthy_updates_writes() {
+        let mut app = Fixture::new();
+        let pinned = installed(&app, 1, b"one");
+        switch(&mut app, "second.app");
+        app.root.domain = "third.app".into();
+        // Install recovery that can read both versions before migrating.
+        for (sequence, plan, writes) in [(1, b"bridge".as_slice(), SCHEMA), (2, b"new", SCHEMA + 1)]
+        {
+            let mut session = launch(&app);
+            let mut manifest = app.manifest(&[("main.plan", plan)]);
+            manifest.schema.max_read = SCHEMA + 1;
+            manifest.schema.writes = writes;
+            let signed = app.signed(sequence, &manifest);
+            let id = stage_signed(&mut session, &signed, plan);
+            session.activate(id, || Some(NOW)).unwrap();
+            drop(session);
+            // Keep the original stream pinned until the migration.
+            if sequence == 1 {
+                healthy(&mut launch(&app));
+            }
+        }
+        drop(pinned);
+        let mut current = launch(&app);
+        assert_eq!(asset(&current), b"new");
+        healthy(&mut current);
+        assert!(
+            app.dir.path().join("blobs").exists(),
+            "keep incompatible stream"
+        );
+    }
+
+    #[test]
+    fn retirement_checks_both_the_current_and_selected_schema() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let blobs = app.dir.path().join("blobs");
+        app.embedded.schema.writes = SCHEMA + 1;
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(blobs.exists());
+        app.embedded.schema.writes = SCHEMA;
+        let record = app.dir.path().join("record.json");
+        let original = app.record();
+        let mut boot: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        boot["a"]["s"][2] = (SCHEMA + 1).into();
+        let mut bytes = serde_json::to_vec(&boot).unwrap();
+        bytes.resize(original.len(), b' ');
+        std::fs::write(&record, bytes).unwrap();
+        healthy(&mut launch(&app));
+        assert!(blobs.exists());
+        std::fs::write(record, original).unwrap();
+        healthy(&mut launch(&app));
+        assert!(!blobs.exists());
+    }
+
+    #[test]
+    fn retirement_needs_no_scratch_space_without_payloads() {
+        let mut app = Fixture::new();
+        healthy(&mut launch(&app));
+        let tmp = app.dir.path().join("tmp");
+        assert!(!tmp.exists());
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn retirement_keeps_a_full_history_readable() {
+        let mut app = Fixture::new();
+        healthy(&mut launch(&app));
+        let path = app.dir.path().join("recent.json");
+        let mut history: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let size = serde_json::to_vec(&history[0]).unwrap().len() + 2;
+        for i in 1..(64 * 1024 - 1) / size {
+            let mut stream = history[0].clone();
+            stream["owner"] = format!("{i:064x}").into();
+            stream["original"] = false.into();
+            history.push(stream);
+        }
+        std::fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
+        assert!(path.metadata().unwrap().len() <= 64 * 1024);
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(path.metadata().unwrap().len() <= 64 * 1024);
+        let recent: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(recent.iter().all(|s| s["original"] == false));
+    }
+
+    #[test]
+    fn healthy_bundles_retire_only_idle_streams_beyond_the_last_two() {
+        let mut app = Fixture::new();
+        let first = app.root.domain.clone();
+        let pinned = installed(&app, 9, b"one");
+        let trust = app.trust();
+        let blobs = app.dir.path().join("blobs");
+        let cart = app.dir.path().join("cart");
+        std::fs::write(&cart, b"saved").unwrap();
+        app.root.domain = "second.app".into();
+        drop(installed(&app, 1, b"two"));
+        app.root.domain = "third.app".into();
+        drop(launch(&app));
+        assert!(blobs.exists());
+        drop(installed(&app, 2, b"three"));
+        assert_eq!(asset(&pinned), b"one");
+        assert!(blobs.exists());
+        drop(pinned);
+        let mut current = launch(&app);
+        healthy(&mut current);
+        assert_eq!(asset(&current), b"three");
+        assert!(!blobs.exists());
+        assert_eq!(app.trust(), trust);
+        assert_eq!(std::fs::read(cart).unwrap(), b"saved");
+        app.root.domain = "second.app".into();
+        assert_eq!(asset(&launch(&app)), b"two");
+        app.root.domain = first;
+        let mut returned = launch(&app);
+        assert_eq!(asset(&returned), PLAN);
+        let stale = app.signed(8, &app.manifest(&[("main.plan", b"older")]));
+        assert!(returned
+            .stage_metadata_json(&metadata(&stale), NOW)
+            .is_err());
+        let id = stage(&mut returned, &app, 10, b"newer");
+        returned.activate(id, || Some(NOW)).unwrap();
+        drop(returned);
+        assert_eq!(asset(&launch(&app)), b"newer");
+    }
+
+    #[test]
+    fn an_older_stream_can_finish_a_download_after_two_healthy_upgrades() {
+        let mut app = Fixture::new();
+        let mut original = launch(&app);
+        healthy(&mut original);
+        drop(original);
+        app.root.domain = "second.app".into();
+        let mut second = installed(&app, 2, b"second");
+        let id = stage(&mut second, &app, 3, b"next");
+        drop(second);
+        for domain in ["third.app", "fourth.app"] {
+            app.root.domain = domain.into();
+            healthy(&mut launch(&app));
+        }
+        app.root.domain = "second.app".into();
+        let mut second = launch(&app);
+        assert_eq!(asset(&second), b"second");
+        second.activate(id, || Some(NOW)).unwrap();
+        drop(second);
+        assert_eq!(asset(&launch(&app)), b"next");
+    }
+
+    #[test]
+    fn unreadable_maintenance_history_cannot_fail_a_healthy_launch() {
+        let app = Fixture::new();
+        drop(launch(&app));
+        let history = app.dir.path().join("recent.json");
+        std::fs::write(&history, b"invalid").unwrap();
+        let session = installed(&app, 1, b"active");
+        assert_eq!(asset(&session), b"active");
+        assert_eq!(std::fs::read(history).unwrap(), b"invalid");
+    }
+
+    #[test]
+    fn healthy_bundles_collect_obsolete_updates_but_keep_rollback_and_downloads() {
+        let app = Fixture::new();
+        drop(installed(&app, 1, b"obsolete"));
+        drop(installed(&app, 2, b"rollback"));
+        let mut session = launch(&app);
+        let id = stage(&mut session, &app, 3, b"active");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let mut session = launch(&app);
+        let staged = stage(&mut session, &app, 4, b"download");
+        let exists = |bytes: &[u8]| {
+            app.dir
+                .path()
+                .join("blobs")
+                .join(exact_delivery::encode_hex(common::blob(bytes).sha256))
+                .exists()
+        };
+        assert!(exists(b"obsolete"));
+        healthy(&mut session);
+        assert!(!exists(b"obsolete"));
+        assert!(exists(b"rollback"));
+        assert_eq!(asset(&session), b"active");
+        session.activate(staged, || Some(NOW)).unwrap();
+        drop(session);
+        assert_eq!(asset(&launch(&app)), b"download");
+    }
+
+    #[test]
+    fn an_empty_stream_directory_cannot_hide_the_original_selection() {
+        let app = Fixture::new();
+        drop(installed(&app, 9, b"original"));
+        let boot: serde_json::Value = serde_json::from_slice(&app.record()).unwrap();
+        let name = format!("stream-{}", boot["o"].as_str().unwrap());
+        std::fs::create_dir(app.dir.path().join(name)).unwrap();
+        assert_eq!(asset(&launch(&app)), b"original");
+    }
+
+    #[test]
+    fn a_bundled_stream_cannot_hold_embedded_assets() {
+        let mut app = Fixture::new();
+        let name = format!("STREAM-{}", "a".repeat(64));
+        app.embedded.directory = app.dir.path().join(name);
+        std::fs::create_dir(&app.embedded.directory).unwrap();
+        assert!(matches!(
+            try_launch(&app, PriorTermination::Unknown),
+            Err(Error::Io(_))
+        ));
+        assert!(!app.dir.path().join("record.json").exists());
+    }
+
+    #[test]
+    fn a_mismatched_boot_record_cannot_restart_the_bundled_stream() {
+        let app = Fixture::new();
+        drop(launch(&app));
+        let mut other = Fixture::new();
+        other.root.domain = "another.app".into();
+        drop(launch(&other));
+        std::fs::write(app.dir.path().join("record.json"), other.record()).unwrap();
+        assert!(matches!(
+            try_launch(&app, PriorTermination::Unknown),
+            Err(Error::StoreOwner)
+        ));
+    }
+
+    #[test]
+    fn a_bundled_upgrade_can_receive_updates_on_a_new_stream_and_return_to_the_old_one() {
+        let mut app = Fixture::new();
+        let first = app.root.clone();
+        let mut session = launch(&app);
+        let id = stage(&mut session, &app, 9, b"first");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let original = (app.record(), app.trust());
+
+        app.root.domain = "another.app".into();
+        let mut next = launch(&app);
+        assert_eq!(asset(&next), PLAN);
+        let id = stage(&mut next, &app, 1, b"second");
+        next.activate(id, || Some(NOW)).unwrap();
+        drop(next);
+        assert_eq!(asset(&launch(&app)), b"second");
+
+        app.root.channel = "preview".into();
+        assert_eq!(asset(&launch(&app)), PLAN);
+        app.root.channel = first.channel.clone();
+        assert_eq!(asset(&launch(&app)), b"second");
+        assert_eq!((app.record(), app.trust()), original);
+
+        app.root = first;
+        assert_eq!(asset(&launch(&app)), b"first");
     }
 
     #[test]

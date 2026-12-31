@@ -18,7 +18,7 @@ extension SessionView {
 
   func clipboardPNG(_ id: UInt32) -> Data? {
     guard let view = clipboardPictureView(id) else { return nil }
-    return picturePixels(view)?.representation(using: .png, properties: [:])
+    return picturePixels(self, id, view)?.representation(using: .png, properties: [:])
   }
 }
 
@@ -27,9 +27,13 @@ extension SessionView {
   sequence(first: view, next: \.superview).contains { $0.alphaValue <= 0 }
 }
 
-@MainActor func picturePixels(_ view: NSView) -> NSBitmapImageRep? {
+@MainActor func picturePixels(_ host: SessionView, _ id: UInt32, _ view: NSView)
+  -> NSBitmapImageRep?
+{
   guard macPictureReady(view), let pixels = view.bitmapImageRepForCachingDisplay(in: view.bounds)
   else { return nil }
+  let restore = stillMacUniform(host, view, id)
+  defer { restore() }
   view.cacheDisplay(in: view.bounds, to: pixels)
   return pixels
 }

@@ -941,7 +941,8 @@ fn a_latest_value_stream_is_shared_only_if_the_app_reads_it() {
 fn viewport_scheme_selection_matches_the_plan_and_the_packaged_bridge() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
-    fs::write(app.join("app.json"), "{}").unwrap();
+    let manifest = r#"{"app":{"id":"test.scheme","name":"Scheme"}}"#;
+    fs::write(app.join("app.json"), manifest).unwrap();
     for (field, ty, reads) in [
         ("safeAreaTop", "number", false),
         ("prefersColorScheme", "string", true),

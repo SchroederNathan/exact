@@ -1,7 +1,16 @@
-check = "cargo test -p exact-macos --test appkit_hardware -- --ignored --exact control::window_snapshot_includes_toolbar_search_and_first_row --nocapture"
+check = "cargo test -p exact-macos --test appkit_hardware -- --ignored --exact control::window_snapshot_includes_toolbar_search_and_first_row control::uniform::the_uniform_renderer_gives_a_text_a_view_when_one_is_asked_for --test-threads=1 --nocapture"
+builds = "Build both window fixtures in the private target directory."
 gate = false
 platform = "macos"
 package = "exact-macos"
-requires = ["""if ioreg -n Root -d1 | grep -q '\"CGSSessionScreenIsLocked\"=Yes'; then echo 'Unlock the Mac to capture the window'; exit 1; fi"""]
+requires = ["""
+session=$(ioreg -n Root -d1) || exit 1
+case "$session" in
+  *'"CGSSessionScreenIsLocked"=Yes'*) ;;
+  *'"kCGSSessionOnConsoleKey"=Yes'*) exit 0 ;;
+esac
+echo 'Log in and unlock the Mac to capture the window and read it through accessibility'
+exit 1
+"""]
 paths = ["host/macos", "apple", "engine", "scene"]
-reason = "Check the window buttons, toolbar search and first row together on an unlocked Mac."
+reason = "Capture the toolbar and first row and read uniform text through accessibility on an unlocked Mac."

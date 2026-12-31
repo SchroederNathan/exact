@@ -18,7 +18,7 @@ struct MacAlertIcon {
     guard next != shown else { return }
     shown = next
     // Without an icon of its own an alert shows the app's.
-    alert.icon = Self.image(next, style)
+    alert.icon = Self.image(next, style, alert)
   }
 
   private static func picture(
@@ -43,7 +43,9 @@ struct MacAlertIcon {
     return (next, style)
   }
 
-  private static func image(_ picture: Picture, _ style: ExactSceneImageStyle?) -> NSImage? {
+  private static func image(_ picture: Picture, _ style: ExactSceneImageStyle?, _ alert: NSAlert)
+    -> NSImage?
+  {
     let side: CGFloat = 64
     let image: NSImage?
     if let bitmap = picture.bitmap {
@@ -52,16 +54,10 @@ struct MacAlertIcon {
         cgImage: bitmap,
         size: NSSize(width: CGFloat(bitmap.width) * scale, height: CGFloat(bitmap.height) * scale))
     } else if !picture.symbol.isEmpty {
-      var config = NSImage.SymbolConfiguration(pointSize: side * 0.75, weight: picture.weight)
-      let tint = style.flatMap { $0.tint == 1 ? macCaptionColor($0.light, $0.dark) : nil }
-      if let paint = symbolPaint(style, tint) ?? tint.map({ .init(paletteColors: [$0]) }) {
-        config = config.applying(paint)
-      }
-      image =
-        macTemplateIcon(picture.symbol, side, tint: tint)
-        ?? symbolNamed(
-          picture.symbol, { NSImage(systemSymbolName: $0, accessibilityDescription: nil) })?
-        .withSymbolConfiguration(config)
+      let tint =
+        symbolForeground(style)
+        ?? style.flatMap { $0.tint == 1 ? macCaptionColor($0.light, $0.dark) : nil }
+      image = macAlertSymbol(picture.symbol, picture.weight, side, style, tint, alert)
     } else {
       image = nil
     }
@@ -76,4 +72,22 @@ struct MacAlertIcon {
     let presentation = (host.dialogHostStorage as? MacDialogHost)?.openAlerts[dialog]
   else { return }
   presentation.icon.sync(presentation.alert, dialog, scene, host)
+}
+
+private func macAlertSymbol(
+  _ source: String, _ weight: NSFont.Weight, _ side: CGFloat, _ style: ExactSceneImageStyle?,
+  _ tint: NSColor?, _ alert: NSAlert
+) -> NSImage? {
+  var config = NSImage.SymbolConfiguration(pointSize: side * 0.75, weight: weight)
+  let name =
+    source.hasPrefix("sf/") ? String(source.dropFirst(3)) : source
+  if let paint = symbolPaint(style, tint, name, alert)
+    ?? tint.map({ .init(paletteColors: [$0]) })
+  {
+    config = config.applying(paint)
+  }
+  return
+    macTemplateIcon(source, side, tint: tint)
+    ?? symbolNamed(name, { macSymbol($0, symbolValue(style), nil) })?
+    .withSymbolConfiguration(config)
 }

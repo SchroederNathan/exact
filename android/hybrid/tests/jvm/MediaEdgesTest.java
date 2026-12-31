@@ -162,6 +162,10 @@ final class MediaEdgesTest {
                 var test = new MediaEdgesTest(kind, border);
                 // A page that fades cuts the hole before its layer.
                 test.page.setOpacity(opacity);
+                CanvasTouchMathKt.moveScroll(test.list, 0.125f, 0.125f);
+                test.list.setScrollX(0.25f);
+                test.list.setScrollY(0.25f);
+                test.edges("a fractional placement after a drag");
                 for (int step = 0; step <= 40; step++) {
                     test.list.setScrollX(step * 0.11f);
                     test.list.setScrollY(step * 0.17f);

@@ -5,6 +5,6 @@ readings_ms = [3467, 3451, 3383, 3447, 3476]
 
 gate = true
 
-paths = ["web/src", "web/Cargo.toml", "web/build.rs", "web/ratchets", "web/serve", "web/tests", "tools/browser/origin.mjs", "apps/web-fixture/feed", "apps/web-fixture/products", "apps/web-fixture/static-blog", "apps/web-fixture/form", "apps/hello/app.json"]
+paths = ["web/src", "web/Cargo.toml", "web/readers", "web/ratchets", "web/serve", "web/tests", "tools/browser/origin.mjs", "apps/web-fixture/feed", "apps/web-fixture/products", "apps/web-fixture/static-blog", "apps/web-fixture/form", "apps/hello/app.json"]
 
 reason = "Publishes a feed, products, static data pages, page roots and forms, with the refusals and the byte limits of each (LLP 1172.011)."

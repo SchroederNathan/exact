@@ -76,7 +76,7 @@ Use `openURL(url)` to open a new tab or `share(title=, text=, url=)` to ask the 
 
 If a source needs browser APIs, opt in with `"modules": ["app-sources"]` in `app.json`. This gives the module the page's full origin privileges. Publish only trusted code and keep secrets out of the module and its assets.
 
-Without a `modules/web` directory, export a function for each source from `app.ts`. The publisher checks the signatures with the TypeScript tools and bundles the selected exports with esbuild. Functions can share module state and call a helper with `await import('./helper')`. Declare public settings in `app.json` with `"env": ["API_BASE_URL"]` and read them directly as `import.meta.env.API_BASE_URL`. The build takes the first value from the environment, `.env.local` or `.env` beside `app.json`. A missing value is `undefined`.
+Without a `modules/web` directory, export a function for each source from `app.ts`. The publisher checks the signatures with the TypeScript tools and bundles the selected exports with esbuild, or [with Bun](../docs/site/pages/typescript.md#check-your-code) if you set `EXACT_TS_BUNDLER=bun`. Functions can share module state and call a helper with `await import('./helper')`. Declare public settings in `app.json` with `"env": ["API_BASE_URL"]` and read them directly as `import.meta.env.API_BASE_URL`. The build takes the first value from the environment, `.env.local` or `.env` beside `app.json`. A missing value is `undefined`.
 
 In this mode, named TypeScript sources can read `import.meta.storage.fs` in the entry or an imported helper. The publisher includes this adapter only when selected. The browser stores bytes in IndexedDB under the site's origin and `app.id`. On an account page the database also depends on the configured issuer and the signed-in subject. File calls fail while signed out. Returning to an account reopens its files.
 
@@ -127,7 +127,7 @@ export async function sendPart(path: string, start: number, end: number) {
 
 Call `sendPart` from a mutation. The browser sends bytes from `start` up to but excluding `end`. Omit `end` for the rest of the file or pass just the path for the whole file. The browser sets the length. Supply a `Content-Type` header if needed. After a failed part, repeat that call. To resume after reload, keep the upload ID and the first unacknowledged offset or ask the server for them.
 
-The web import supports file uploads and returns a browser `Response`. It sends no cookies. Grant `net.fetch self` for the page origin or name an exact HTTP or HTTPS origin per line. The browser follows redirects and replays the part on 307 and 308. Exact checks the initial and final origins. Use a trusted endpoint because the browser can send the body before Exact sees the final URL.
+The web import supports file uploads and returns a browser `Response`. It sends no cookies. While files are on their way, `uploadProgress()` from `exact:http` returns their `loaded` and `total` bytes. A file for the page's own origin adds to `total` alone, because the browser tells no progress for it. Grant `net.fetch self` for the page origin or name an exact HTTP or HTTPS origin per line. The browser follows redirects and replays the part on 307 and 308. Exact checks the initial and final origins. Use a trusted endpoint because the browser can send the body before Exact sees the final URL.
 
 #### Send the parts from Rust
 
@@ -695,7 +695,7 @@ On iOS and macOS, a `textarea` with `markup="markdown"` shows a checkbox in plac
 
 In a standalone Android app, a task shows an empty or checked box, except while the field has the focus and the caret or the selection touches the task's paragraph. There the field shows the source. To tick or clear a task in an editable field, move the caret into it and change the character between the brackets.
 
-Windows refuses `markup="markdown"` on both `textarea` and `text`. Leave it out there, and both show the source.
+On Windows, a `textarea` takes a literal `markup="markdown"`. Its marks stay visible, and [`format` works from a toolbar](../docs/site/pages/controls.md#show-a-long-value-on-several-lines). Windows refuses `-exact-block-handles=true` on the field. It also refuses `markup="markdown"` on a `text`. Leave it out there, and the `text` shows the source.
 
 Set `"web_styled_markdown": true` to hide Markdown syntax in fields mounted on the client. Each field uses the reader's styles, keeps Markdown in its value and reports source offsets. The field formats up to 64 KiB of UTF-8. The lines after the last one that fits show their source and stay editable. Undo and redo stay with that field and reset when a new value replaces the draft. Server-rendered fields and browsers without plaintext editing support retain a native textarea.
 

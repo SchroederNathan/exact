@@ -280,6 +280,7 @@ impl<
     pub fn sample_horizontal<'a>(
         &mut self,
         name: &str,
+        held: Held,
         next: impl FnMut() -> Option<&'a str>,
     ) -> Result<Option<(After, bool)>, String> {
         if self.stale() || !self.ready_for_moves() {
@@ -288,7 +289,7 @@ impl<
         let Some(owner) = self.horizontal_owner(name) else {
             return Ok(None);
         };
-        self.sample_steps(name, next, |host, key| {
+        self.sample_steps(name, held, next, |host, key| {
             host.horizontal_owner(key).as_ref() == Some(&owner)
         })
     }
@@ -304,6 +305,7 @@ impl<
     pub fn sample_moves<'a>(
         &mut self,
         name: &str,
+        held: Held,
         grid: Option<&str>,
         next: impl FnMut() -> Option<&'a str>,
     ) -> Result<Option<(After, bool)>, String> {
@@ -331,7 +333,7 @@ impl<
             } else {
                 return Ok(None);
             };
-            return self.sample_steps(name, next, |host, key| {
+            return self.sample_steps(name, held, next, |host, key| {
                 ARROWS.contains(&key) && host.arrow_owner(key, grid) == Some(owner)
             });
         }
@@ -348,7 +350,7 @@ impl<
         // A fast reply to this step must not overtake a key already
         // ahead of its wake in the window queue.
         self.defer_replies = true;
-        let first = self.stroke(name, Held::default(), false);
+        let first = self.stroke(name, held, false);
         self.defer_replies = false;
         let after = first?;
         let second = (after == After::Stay && self.prevented)
@@ -360,7 +362,7 @@ impl<
                 && (grid.is_none() || self.unanswered() == 0)
                 && Some(owner) == self.arrow_owner(key, grid)
             {
-                return Ok(Some((self.stroke(key, Held::default(), false)?, true)));
+                return Ok(Some((self.stroke(key, held, false)?, true)));
             }
         }
         self.settle()?;
@@ -373,6 +375,7 @@ impl<
     fn sample_steps<'a>(
         &mut self,
         name: &str,
+        held: Held,
         mut next: impl FnMut() -> Option<&'a str>,
         accepts: impl Fn(&Self, &str) -> bool,
     ) -> Result<Option<(After, bool)>, String> {
@@ -381,7 +384,7 @@ impl<
         let mut remaining = 4;
         let (after, consumed) = loop {
             self.defer_replies = true;
-            let step = self.stroke(key, Held::default(), false);
+            let step = self.stroke(key, held, false);
             self.defer_replies = false;
             let after = step?;
             remaining -= 1;
@@ -488,6 +491,47 @@ impl<
         Some((list, self.snapshot.item(list)?.node.generation, kind))
     }
 
+    /// A shortcut takes priority over keydown unless the focused field is typing.
+    pub(super) fn heard(
+        &mut self,
+        name: &str,
+        held: Held,
+        repeat: bool,
+        typed: bool,
+        locks: u8,
+    ) -> Result<bool, String> {
+        if let Some(button) = self.answers(name, held, typed) {
+            if !repeat && self.enabled(button) {
+                self.press(button)?;
+            }
+            return Ok(true);
+        }
+        self.dispatch_key(self.live_focus(), name, held, repeat, locks)
+    }
+
+    /// GTK supplies its own focus and runs the default only if the action allows it.
+    pub(crate) fn dispatch_key(
+        &mut self,
+        focus: Option<u32>,
+        name: &str,
+        held: Held,
+        repeat: bool,
+        locks: u8,
+    ) -> Result<bool, String> {
+        self.prevented = false;
+        let top = self.companion.open_modals.last();
+        let dialog = top.and_then(|id| self.companion.dialog(id));
+        self.engine.dispatch_display_key(
+            focus,
+            dialog,
+            name,
+            Some((held.modifiers(), repeat)),
+            locks,
+        )?;
+        self.settle()?;
+        Ok(self.prevented || self.closed)
+    }
+
     /// A keyboard key (`KeyboardEvent.key`) and its modifiers act on the presented frame.
     /// An open menu takes Escape, Browser Back and Alt+Left before these steps.
     ///
@@ -498,12 +542,15 @@ impl<
     ///    keeps it.
     /// 3. With reorder steps enabled, Ctrl+Up or Ctrl+Down moves a focused handle's row.
     /// 4. With `focus-groups`, an arrow, Home or End moves the focus within its toolbar or grid.
+    ///    An arrow in a radio group focuses and presses the next button.
     /// 5. The key does what it does on the web. Tab moves the focus to the next stop and
     ///    Shift+Tab to the one before. A key that types joins a focused field's text, and
     ///    Backspace takes its last character. Enter and Space press a focused control.
     ///    Escape dismisses an open dialog. The Back key, and Alt with the left arrow, go
     ///    one step back. The arrows, Page Up, Page Down, Home and End scroll.
-    pub fn stroke(&mut self, name: &str, held: Held, repeat: bool) -> Result<After, String> {
+    pub fn stroke(&mut self, name: &str, mut held: Held, repeat: bool) -> Result<After, String> {
+        // Lock keys belong to the record but do not change a shortcut or a navigation key.
+        let locks = std::mem::take(&mut held.locks);
         #[cfg(feature = "slider")]
         if self.slider_key(name, held, repeat)? {
             return Ok(self.after());
@@ -523,7 +570,7 @@ impl<
         let reveal = !modifier && !std::mem::replace(&mut self.ring, true);
         #[cfg(feature = "app-surfaces")]
         let canvas = self.live_focus().and_then(|node| self.kind(node)) == Some(Kind::Canvas);
-        if self.heard(name, held, repeat, typed)? || modifier {
+        if self.heard(name, held, repeat, typed, locks)? || modifier {
             self.stale |= reveal;
             return Ok(self.after());
         }
@@ -551,7 +598,7 @@ impl<
             return Ok(self.after());
         }
         #[cfg(feature = "focus-groups")]
-        if self.group_key(name, held) {
+        if self.group_key(name, held)? {
             self.settle()?;
             return Ok(self.after());
         }
@@ -596,32 +643,48 @@ impl<
     /// Tab: the focus moves to the next stop, or with `back` to the one before, and from
     /// the last around to the first. The stops with a positive `tabindex` come first, from
     /// the lowest, and the others follow in the page's order. From a focus that is no stop
-    /// it goes on from that node's place in the page. With `focus-groups`, a toolbar and a
-    /// grid are one stop each.
+    /// it goes on from that node's place in the page. With `dialogs`, Tab resumes from
+    /// that place even after the focused node is gone. With `focus-groups`, a toolbar,
+    /// a grid and a radio group are one stop each.
     pub fn tab(&mut self, back: bool) {
         let order = self.snapshot.all_reading_order();
         #[cfg_attr(not(feature = "focus-groups"), expect(unused_mut))]
         let mut nodes: Vec<u32> = self.stops(true).iter().map(|stop| stop.0).collect();
         #[cfg(feature = "focus-groups")]
         let members = self.group_stops(&order, &mut nodes);
-        let place = |node: u32| {
-            let rank = self.tab_index(node).filter(|&index| index > 0);
-            #[cfg(feature = "focus-groups")]
-            let rank = rank.filter(|_| !members.contains(&node));
-            let at = order.iter().position(|&other| other == node)?;
-            Some((rank.unwrap_or(i64::MAX), at))
-        };
-        let mut stops: Vec<((i64, usize), u32)> = nodes
-            .into_iter()
-            .filter_map(|node| Some((place(node)?, node)))
-            .collect();
+        let targets: super::focus::NodeSet = nodes.into_iter().collect();
+        let mut stops = Vec::with_capacity(targets.len());
+        let mut from = None;
+        // Where Tab starts, and whether the element that had the focus still stands there.
+        let start = self.focus.map(|node| (node, true));
+        #[cfg(feature = "dialogs")]
+        let start = start.or_else(|| self.tab_start());
+        let stands = start.is_none_or(|start| start.1);
+        let start = start.map(|start| start.0);
+        for (at, node) in order.into_iter().enumerate() {
+            let stop = targets.contains(&node);
+            if stop || start == Some(node) {
+                let rank = self.tab_index(node).filter(|&index| index > 0);
+                #[cfg(feature = "focus-groups")]
+                let rank = rank.filter(|_| !members.contains(&node));
+                let place = (rank.unwrap_or(i64::MAX), at);
+                if stop {
+                    stops.push((place, node));
+                }
+                if start == Some(node) {
+                    from = Some(if stands { place } else { (i64::MAX, at) });
+                }
+            }
+        }
         stops.sort_unstable();
         #[cfg(feature = "toggles")]
         self.radio_stops(&mut stops, back);
-        let from = self.focus.and_then(place);
         let next = match (from, back) {
             (Some(from), false) => stops.iter().find(|stop| stop.0 > from).or(stops.first()),
-            (Some(from), true) => stops.iter().rfind(|stop| stop.0 < from).or(stops.last()),
+            (Some(from), true) => stops
+                .iter()
+                .rfind(|stop| stop.0 < from || !stands && stop.0 == from)
+                .or(stops.last()),
             (None, false) => stops.first(),
             (None, true) => stops.last(),
         };
@@ -639,15 +702,20 @@ impl<
     /// Type a key into `field`, at the end of its text: a key that types a character adds
     /// it, and Backspace takes the last away.
     fn edit(&mut self, field: u32, name: &str) {
-        let old = self.field_text(field).to_string();
-        let mut text = old.clone();
-        let mut characters = name.chars();
-        match (characters.next(), characters.next()) {
-            (Some(character), None) => text.push(character),
-            _ if name == "Backspace" && text.pop().is_some() => {}
+        let old = self.field_text(field);
+        let mut kept = old.chars();
+        let text = match name {
+            "Backspace" if kept.next_back().is_some() => kept.as_str().to_owned(),
+            key if key.chars().count() == 1 => {
+                let limit = self.companion.node(field).and_then(|m| m.maxlength());
+                if exact_core_engine::fit_field(limit, [old, ""], key).is_empty() {
+                    return;
+                }
+                [old, key].concat()
+            }
             _ => return,
-        }
-        self.type_within_limit(field, &old, text);
+        };
+        self.type_text(field, text);
     }
 
     /// Type the text the system's keyboard gave. It was made of the text the keyboard opened

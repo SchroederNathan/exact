@@ -1236,7 +1236,7 @@ fn seeded_a_page_without_the_library_names_the_package_and_logs_it_once() {
 #[gtk4::test]
 #[ignore = "requires an isolated X11 display with xdotool and WebKitGTK 6"]
 fn seeded_a_document_reports_its_links_and_stays() {
-    const PAGE: &str = r##"<title>Invoice</title><style>body{margin:0}a,form,button{display:block;height:40px;margin:0}</style><meta http-equiv="refresh" content="0;url=HOME/refresh"><a href="HOME/link">Link</a><a href="HOME/window" target="_blank">Window</a><a href="page">Relative</a><a href="mailto:a@example.invalid">Mail</a><form action="HOME/get"><button>Get</button></form><form action="HOME/post" method="post"><button>Post</button></form><a href="#note">Note</a><div style="height:900px"></div><a id="note" href="HOME/end">End</a>"##;
+    const PAGE: &str = r##"<title>Invoice</title><style>body{margin:0}a,form,button{display:block;height:40px;margin:0}</style><meta http-equiv="refresh" content="0;url=HOME/refresh"><a href="HOME/link">Link</a><a href="https://form.invalid/#HOME/window" target="_blank">Window</a><a href="page">Relative</a><a href="mailto:a@example.invalid">Mail</a><form action="HOME/get?list=1"><input name="reply" value="secret" style="float:right;width:100px"><button style="width:200px">Get</button></form><form action="HOME/wrong" method="post" target="_blank"><input type="hidden" name="reply" value="secret"><button formaction="HOME/post">Post</button></form><a href="#note">Note</a><div style="height:900px"></div><a id="note" href="HOME/end">End</a>"##;
     const APP: &str = r#"component App:
   state links = 0
   state link = "none"
@@ -1245,7 +1245,7 @@ fn seeded_a_document_reports_its_links_and_stays() {
   action follow(e: FrameNavigation):
     preventDefault()
     links = links + 1
-    link = `${e.destination} from ${e.url}`
+    link = `${e.navigationType} ${e.destination} from ${e.url}`
     rest = `${e.title} ${e.canGoBack} ${e.canGoForward} ${e.loading}`
   action loaded:
     loads = loads + 1
@@ -1279,22 +1279,39 @@ fn seeded_a_document_reports_its_links_and_stays() {
             .await;
         };
         press(0.).await;
-        says(&format!("Pressed 1 {home}/link from about:blank")).await;
+        says(&format!("Pressed 1 push {home}/link from about:blank")).await;
         press(1.).await;
-        says(&format!("Pressed 2 {home}/window from about:blank")).await;
-        // None of these is a link to the web.
-        for row in [2., 3., 4., 5.] {
-            press(row).await;
-        }
+        says(&format!(
+            "Pressed 2 push https://form.invalid/#{home}/window from about:blank"
+        ))
+        .await;
+        // Neither of these is a link to the web.
+        press(2.).await;
+        press(3.).await;
+        // A form reports its own address, or that of its button, without what it would send.
+        press(4.).await;
+        says(&format!(
+            "Pressed 3 form {home}/get?list=1 from about:blank"
+        ))
+        .await;
+        press(5.).await;
+        says(&format!("Pressed 4 form {home}/post from about:blank")).await;
+        // Enter in a field sends its form.
+        let field = Some((&mail, 350., 4. * 40. + 10.));
+        input(&window, field, &["click", "1", "key", "Return"]).await;
+        says(&format!(
+            "Pressed 5 form {home}/get?list=1 from about:blank"
+        ))
+        .await;
         // The same link still works, so the document has stayed. The report comes after any of
         // the presses before it.
         press(0.).await;
-        says(&format!("Pressed 3 {home}/link from about:blank")).await;
+        says(&format!("Pressed 6 push {home}/link from about:blank")).await;
         // A place in the document is no other page. Its last link then takes the place of this one.
         press(6.5).await;
         glib::timeout_future(Duration::from_millis(500)).await;
         press(6.5).await;
-        says(&format!("Pressed 4 {home}/end from about:blank")).await;
+        says(&format!("Pressed 7 push {home}/end from about:blank")).await;
         assert_eq!(text("Rest").as_deref(), Some("Rest: false false false"));
         assert_eq!(text("Loads").as_deref(), Some("Loads 1"));
         assert!(asked.lock().unwrap().is_empty(), "the server had a request");
@@ -1310,13 +1327,21 @@ fn seeded_a_document_reports_its_links_and_stays() {
 #[ignore = "requires an isolated X11 display with xdotool and WebKitGTK 6"]
 fn seeded_a_document_with_scripts_reports_only_what_the_person_presses() {
     // The scripts try each way out by themselves, before and after the host measures the document.
-    const PAGE: &str = r##"<style>body{margin:0}a,form,button{display:block;height:40px;margin:0}</style><meta http-equiv="refresh" content="0;url=HOME/refresh"><a href="HOME/link">Link</a><a href="HOME/window" target="_blank">Window</a><form action="HOME/form"><button>Send</button></form><button onclick="document.links[0].click()">Script</button><button onclick="window.open('HOME/open'); location = 'HOME/location'">Away</button><a href="#note">Note</a><div style="height:900px"></div><a id="note" href="HOME/end">End</a><script>
+    const PAGE: &str = r##"<style>body{margin:0}a,form,button{display:block;height:40px;margin:0}</style><meta http-equiv="refresh" content="0;url=HOME/refresh"><a href="HOME/link">Link</a><a href="HOME/window" target="_blank">Window</a><form action="HOME/form"><button>Send</button></form><button onclick="document.links[0].click()">Script</button><button onclick="window.open('HOME/open'); location = 'HOME/location'">Away</button><form action="HOME/kept"><button>Keep</button></form><a href="#note">Note</a><div style="height:900px"></div><a id="note" href="HOME/end">End</a><script>
 let tries = 0;
+document.addEventListener("submit", event => {
+  if (event.target === document.forms[0]) event.stopImmediatePropagation();
+  else {
+    new FormData(event.target);
+    event.preventDefault();
+  }
+});
 addEventListener("scroll", () => parent.postMessage("scrolled", "*"));
 const leave = () => {
   document.links[0].click();
   document.links[1].click();
   document.forms[0].submit();
+  document.forms[0].requestSubmit();
   window.open("HOME/open");
   location = "HOME/location";
   if (++tries < 10) setTimeout(leave, 100); else parent.postMessage("tried", "*");
@@ -1332,7 +1357,7 @@ leave();
   state loads = 0
   action follow(e: FrameNavigation):
     links = links + 1
-    link = `${e.destination} from ${e.url}`
+    link = `${e.navigationType} ${e.destination} from ${e.url}`
   action heard(text: string):
     said = text
   action loaded:
@@ -1370,22 +1395,24 @@ leave();
         };
         let press = async |row| press_in(&chapter, row).await;
         press(0.).await;
-        says(&format!("Pressed 1 {home}/link from about:blank")).await;
+        says(&format!("Pressed 1 push {home}/link from about:blank")).await;
         press(1.).await;
-        says(&format!("Pressed 2 {home}/window from about:blank")).await;
-        // A form reports nothing, nor does a script that answers a press without a link. It can
-        // press a link then.
+        says(&format!("Pressed 2 push {home}/window from about:blank")).await;
         press(2.).await;
+        says(&format!("Pressed 3 form {home}/form from about:blank")).await;
+        // A form that the page keeps reports nothing, nor does a script that answers a press
+        // without a link. It can press a link then.
+        press(5.).await;
         press(4.).await;
         press(3.).await;
-        says(&format!("Pressed 3 {home}/link from about:blank")).await;
+        says(&format!("Pressed 4 push {home}/link from about:blank")).await;
         // A place scrolls, and the last link takes the place of this one.
-        press(5.5).await;
+        press(6.5).await;
         says("Said scrolled").await;
         press(6.5).await;
-        says(&format!("Pressed 4 {home}/end from about:blank")).await;
+        says(&format!("Pressed 5 push {home}/end from about:blank")).await;
         press_in(&notes, 0.).await;
-        says(&format!("Pressed 5 {home}/notes from about:blank")).await;
+        says(&format!("Pressed 6 push {home}/notes from about:blank")).await;
         assert_eq!(text("Loads").as_deref(), Some("Loads 1"));
         assert!(asked.lock().unwrap().is_empty(), "the server had a request");
         done.set(true);
@@ -1395,3 +1422,6 @@ leave();
         .unwrap();
     assert!(passed.get());
 }
+
+#[path = "tabs_tests.rs"]
+mod tabs;

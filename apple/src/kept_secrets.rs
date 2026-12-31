@@ -4,8 +4,8 @@
 //! `authenticate` left for it with its worker.
 use crate::app_bundle::bundle_identifier;
 use exact_apple_keychain::{KeptStore, Security, Unlocks};
-use exact_js_ibex::capsec_secrets::SecretStore;
 use exact_js_ibex::IbexAppCarrier;
+use exact_service_secrets::SecretStore;
 use std::sync::Arc;
 
 struct KeptSecrets(KeptStore<Security>);

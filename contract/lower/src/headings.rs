@@ -9,7 +9,9 @@ use exact_plan::BindingsRow;
 /// with one has a label, and a button with more is a row or a card.
 pub(crate) fn texts(nodes: &[Node]) -> usize {
     let one = |node: &Node| match node {
-        Node::Element { tag, .. } => usize::from(tag == "text"),
+        Node::Element { tag, attrs, .. } => {
+            usize::from(tag == "text" && !crate::drawn::is_subtitle(attrs))
+        }
         Node::When {
             then, otherwise, ..
         } => texts(then).max(texts(otherwise)),
@@ -54,7 +56,8 @@ impl crate::Lowerer<'_> {
                 _ => true,
             })
         });
-        if heading.is_none() && !self.labels {
+        let label = self.labels && !crate::drawn::is_subtitle(attrs);
+        if heading.is_none() && !label {
             return Ok(());
         }
         // Release the text style when a computed role stops naming a heading.
@@ -78,7 +81,7 @@ impl crate::Lowerer<'_> {
         };
         // The platform draws a bar, an alert and a menu, with the text in them.
         if self.cx.drawn_controls && !self.in_header && self.menu_parent.is_none() {
-            let title = if self.labels || matches!(heading, Some(Expr::Str(..))) {
+            let title = if label || matches!(heading, Some(Expr::Str(..))) {
                 self.fixed(true, "-exact-title")
             } else {
                 self.expr_code(

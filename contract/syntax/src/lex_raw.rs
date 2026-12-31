@@ -133,7 +133,14 @@ pub fn scan_raw(src: &str) -> Vec<RawToken> {
             pos += len;
             col += (pos - start) as u32;
             RawKind::Ident
-        } else if b.is_ascii_alphabetic() || b == b'_' {
+        } else if b.is_ascii_alphabetic()
+            || b == b'_'
+            // The `$type` of a JSON record. The parser takes it as a field name only.
+            || b == b'$'
+                && bytes
+                    .get(pos + 1)
+                    .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_')
+        {
             pos += 1;
             scan_ident_tail(bytes, &mut pos);
             col += (pos - start) as u32;

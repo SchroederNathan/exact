@@ -7,10 +7,18 @@ use futures_channel::mpsc::UnboundedReceiver;
 pub(in crate::desktop) mod clipboard;
 #[path = "origin_tests/intersect.rs"]
 mod intersect;
+#[cfg(any(feature = "clipboard-rich", feature = "login-item"))]
+#[path = "origin_tests/linked.rs"]
+pub(in crate::desktop) mod linked;
+#[cfg(feature = "login-item")]
+#[path = "origin_tests/login.rs"]
+mod login;
 #[path = "origin_tests/menus.rs"]
 mod menus;
 #[path = "origin_tests/motions.rs"]
 mod motions;
+#[path = "origin_tests/opening.rs"]
+mod opening;
 #[path = "origin_tests/pickers.rs"]
 mod pickers;
 #[path = "origin_tests/pointers.rs"]
@@ -89,6 +97,8 @@ pub(in crate::desktop) fn channels(
         commands,
         #[cfg(feature = "commands")]
         port: None,
+        #[cfg(feature = "app-code")]
+        platform_main: None,
         frames,
         input,
         events,
@@ -141,7 +151,7 @@ fn module(root: &std::path::Path, source: &str) -> Vec<u8> {
 }
 
 /// What the program of `app` gives to [`run`].
-#[cfg(any(feature = "script", feature = "providers"))]
+#[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
 fn connected(_app: &mut api::App, _plan: &exact_plan::Plan) -> Option<script::Connect> {
     #[cfg(feature = "script-http")]
     if _app.provider(_plan).app_http() {
@@ -162,16 +172,19 @@ fn launch(
     Pages,
     std::thread::JoinHandle<Result<(), String>>,
 ) {
-    #[cfg_attr(not(any(feature = "script", feature = "providers")), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "script", feature = "providers", feature = "app-code")),
+        allow(unused_mut)
+    )]
     let (mut app, envelope) = compiled(root, source);
-    #[cfg(any(feature = "script", feature = "providers"))]
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
     let calls = connected(&mut app, envelope.plan());
     start(
         root,
         app,
         envelope,
         entry,
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         calls,
     )
 }
@@ -181,7 +194,9 @@ fn start(
     app: api::App,
     envelope: exact_plan::collection::CollectionPlan,
     entry: LaunchUrl,
-    #[cfg(any(feature = "script", feature = "providers"))] calls: Option<script::Connect>,
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))] calls: Option<
+        script::Connect,
+    >,
 ) -> (
     Sender<Action>,
     Pages,
@@ -219,7 +234,7 @@ fn start(
             font,
             channels,
             false,
-            #[cfg(any(feature = "script", feature = "providers"))]
+            #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
             calls,
         )
     });
@@ -951,8 +966,12 @@ fn seeded_stale_reminder_keeps_the_collection_open() {
         |input, pages| {
             let list = page(pages);
             input.send(Action::Presented(list.receipt.id)).unwrap();
-            input.send(Action::Reminder("/removed/42".into())).unwrap();
-            input.send(Action::Reminder("/notes/42".into())).unwrap();
+            input
+                .send(Action::Reminder(reminders::Tap::Open("/removed/42".into())))
+                .unwrap();
+            input
+                .send(Action::Reminder(reminders::Tap::Open("/notes/42".into())))
+                .unwrap();
             let note = wait_for(input, pages, |f| f.url == "/notes/42");
             assert!(target(&note, "Note 42").is_some());
         },
@@ -1205,8 +1224,8 @@ component Notebook:
       button "Add" press=add
       text `Pressed ${pressed}`
       text (pending(notes) ? "Reading" : "Read")
-      dialog id="cover":
-        text "Cover"
+      dialog id="cover" popover="auto" role="menu":
+        button "Toggle" role="menuitem" popovertarget="cover"
       list virtualized=true height=96 estimated-item-height=48:
         for note in notes:
           text note.title height=48
@@ -1281,6 +1300,15 @@ impl Shown {
         })
     }
 
+    fn wait_for_read(&mut self) {
+        let limit = Instant::now() + LIMIT;
+        while self.find("Reading").is_some() {
+            assert!(Instant::now() < limit, "the first read has no answer");
+            std::thread::sleep(Duration::from_millis(10));
+            self.settle();
+        }
+    }
+
     fn press(&mut self, name: &str) {
         self.input(Action::Press(self.find(name).unwrap()));
     }
@@ -1306,12 +1334,7 @@ fn seeded_a_press_posts_its_edit_in_the_same_turn() {
         true,
     );
     let mut shown = Shown::open(root.path(), &channels);
-    let limit = Instant::now() + LIMIT;
-    while shown.find("Reading").is_some() {
-        assert!(Instant::now() < limit, "the first read has no answer");
-        std::thread::sleep(Duration::from_millis(10));
-        shown.settle();
-    }
+    shown.wait_for_read();
     shown.press("Add");
     assert!(shown.find("New").is_some());
     assert!(shown.session.engine.0.take_collection_work().is_empty());

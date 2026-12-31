@@ -5,15 +5,21 @@ final class Observe: XCTestCase {
   @MainActor func testHiddenOwners() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "BUNDLE_ID")
+    app.launchArguments += [
+      "-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES",
+    ]
     app.launch()
     defer { app.terminate() }
     XCTAssertTrue(app.navigationBars.buttons["Share"].waitForExistence(timeout: 10))
     // XCTest can lose the first chord on relaunch. Send it before the editor takes focus.
     app.typeKey("j", modifierFlags: .command)
+    app.typeKey("[", modifierFlags: .command)
+    app.typeKey("]", modifierFlags: [.command, .option])
+    XCTAssertTrue(app.staticTexts["Owner 0 heard LB."].waitForExistence(timeout: 5))
     app.textFields["Editor"].tap()
     let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Owner '"))
       .firstMatch
-    var heard = ""
+    var heard = "LB"
     for (owner, sound) in [(0, "S"), (1, "B"), (2, "G"), (3, ""), (0, "S"), (1, "B")] {
       func shows(_ step: String, line: UInt = #line) {
         let expected = "Owner \(owner) heard \(heard)."
@@ -27,6 +33,12 @@ final class Observe: XCTestCase {
       app.typeKey("s", modifierFlags: [.command, .shift])
       heard += sound
       shows("After Command-Shift-S")
+      if owner == 1 {
+        app.typeKey("[", modifierFlags: .command)
+        app.typeKey("[", modifierFlags: [.command, .option])
+        heard += "LB"
+        shows("Left and Back in left-to-right layout")
+      }
       app.buttons["Next"].tap()
     }
     // A key without an owner reaches no hidden button, and the editor keeps the focus.

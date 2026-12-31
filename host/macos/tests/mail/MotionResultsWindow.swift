@@ -32,6 +32,70 @@ extension ExactMacAppDelegate {
         _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
       }
     }
+    func departing() -> CALayer? {
+      layers("holder").first { $0.name == "exact.exit" && $0.bounds.width >= 70 }
+    }
+    let original = find("tip")!
+    press("toggle")
+    until("Tooltip did not fade") {
+      guard let opacity = departing()?.presentation()?.opacity else { return false }
+      return opacity < 0.65
+    }
+    var finished: Bool?
+    MotionResults.of(host).groups[original]?.follow {
+      finished = $0
+      return true
+    }
+    let turn = departing()!.presentation()!.opacity
+    let returned = CACurrentMediaTime()
+    press("toggle")
+    until("Tooltip did not return") { find("tip") != nil }
+    guard departing() == nil else { fatalError("two copies of Tooltip") }
+    let tip = layers("tip")[0]
+    until("missing Tooltip layer") { tip.superlayer != nil && tip.presentation() != nil }
+    let first = tip.presentation()!.opacity
+    guard abs(first - turn) < 0.1 else { fatalError("Tooltip jumped from \(turn) to \(first)") }
+    press("widen")
+    until("Tooltip did not resize") { tip.bounds.width == 90 }
+    until("return did not advance") { (tip.presentation()?.opacity ?? 0) > first + 0.06 }
+    let dynamic = layers("dynamic")[0]
+    guard dynamic.animation(forKey: "exact.keyframe.return.opacity") != nil else {
+      fatalError("removing the exit cut off the return")
+    }
+    let resized = tip.presentation()!.opacity
+    let stepped = layers("stairs")[0].presentation()?.opacity
+    let discrete = layers("discrete")[0].presentation()?.opacity
+    guard resized < 0.9, stepped == discrete, stepped != nil else {
+      fatalError(
+        "resize \(resized), steps \(String(describing: stepped)), discrete \(String(describing: discrete))"
+      )
+    }
+    until("Tooltip stayed faded") { tip.presentation()?.opacity == 1 }
+    let duration = CACurrentMediaTime() - returned
+    guard abs(duration - 2 * Double(1 - turn)) < 0.25 else {
+      fatalError("Tooltip took \(duration) seconds to return from \(turn)")
+    }
+    press("toggle")
+    until("second exit did not start") { (departing()?.presentation()?.opacity ?? 1) < 0.55 }
+    press("toggle")
+    until("second return did not start") { find("tip") != nil }
+    let again = layers("tip")[0]
+    until("second return did not advance") {
+      guard again.superlayer != nil, let value = again.presentation()?.opacity else { return false }
+      return value > 0.61 && value < 0.8
+    }
+    press("toggle")
+    until("third exit did not start") { (departing()?.presentation()?.opacity ?? 1) < 0.59 }
+    let last = CACurrentMediaTime()
+    press("toggle")
+    until("last return did not finish") {
+      find("tip") != nil && layers("tip")[0].superlayer != nil
+        && layers("tip")[0].presentation()?.opacity == 1
+    }
+    let took = CACurrentMediaTime() - last
+    guard took > 0.55, finished == false, text("log").isEmpty else {
+      fatalError("repeat \(took), finished \(String(describing: finished)), log \(text("log"))")
+    }
     func run(
       _ name: String, atLeast seconds: Double, older: String? = nil, _ during: () -> Void = {}
     ) {

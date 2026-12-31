@@ -106,6 +106,8 @@ pub struct Tree {
     index: HashMap<u32, u32>,
     /// Only elements with more than one painted rectangle need a finer hit test.
     fragments: HashMap<u32, Vec<Rect>>,
+    /// The buttons that `aria-actions` names, by the node of the element that names them.
+    actions: HashMap<u32, Vec<Id>>,
 }
 
 impl Tree {
@@ -121,6 +123,17 @@ impl Tree {
     pub fn roots(&self) -> impl DoubleEndedIterator<Item = u32> + '_ {
         let all = 0..self.items.len() as u32;
         all.filter(|&i| self.items[i as usize].parent.is_none())
+    }
+
+    /// Whether an element offers buttons.
+    pub fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
+    }
+
+    /// The buttons whose presses this element offers now.
+    pub fn actions(&self, id: Id) -> impl Iterator<Item = &Element> {
+        let named = self.at(id).and_then(|e| self.actions.get(&e.id.node));
+        named.into_iter().flatten().filter_map(|&id| self.at(id))
     }
 
     /// The deepest element at a point of the window.
@@ -189,6 +202,8 @@ pub(super) struct Request {
 #[derive(Default)]
 struct Shown {
     tree: Arc<Tree>,
+    /// Whether an element of the app has `aria-actions`, once a tree is built.
+    acts: Option<bool>,
     #[cfg(windows)]
     window: usize,
 }
@@ -248,10 +263,7 @@ impl Viewport {
         let Some(slot) = self.targets.tree.0.lock().unwrap().upgrade() else {
             return;
         };
-        // A frame from before the client arrived has no places.
-        if places.is_empty() {
-            return;
-        }
+        // Hiding the last element publishes an empty tree to existing clients.
         let grid = Grid::new(host.size(), self.shown);
         let written = |node| {
             #[cfg(feature = "forms")]
@@ -259,7 +271,9 @@ impl Viewport {
             #[cfg(not(feature = "forms"))]
             None::<String>.filter(|_: &String| node == 0)
         };
-        let tree = build(host, &written, grid, places);
+        let acts = || host.has_access_actions();
+        let acts = *slot.lock().unwrap().acts.get_or_insert_with(acts);
+        let tree = build(host, &written, grid, places, acts);
         let mut shown = slot.lock().unwrap();
         if *shown.tree == tree {
             return;
@@ -340,15 +354,15 @@ impl Viewport {
 }
 
 /// The text shown inside a node. Runs of one paragraph join, and paragraphs do not.
-pub(super) fn visible_text(scene: &Snapshot, node: u32) -> String {
+pub(super) fn visible_text<C: Sources>(host: &Host<C>, node: u32) -> String {
     let mut all = String::new();
-    words(scene, node, &mut all);
+    words(host.snapshot(), &|id| host.hides(id), node, &mut all);
     // A paragraph with no shown text leaves its separator behind.
     all.truncate(all.trim_end().len());
     all
 }
 
-pub(super) fn words(scene: &Snapshot, node: u32, out: &mut String) {
+pub(super) fn words(scene: &Snapshot, hides: &dyn Fn(u32) -> bool, node: u32, out: &mut String) {
     let kind = |id: u32| scene.item(id).and_then(|i| SceneKind::of(i.node.kind));
     let text = |id: Option<u32>| id.and_then(kind) == Some(SceneKind::Text);
     if text(Some(node)) && !text(scene.parent(node)) && !out.is_empty() && !out.ends_with(' ') {
@@ -359,8 +373,10 @@ pub(super) fn words(scene: &Snapshot, node: u32, out: &mut String) {
     }
     for &child in scene.item(node).map_or(&[][..], |i| &i.children) {
         let authored = scene.row::<Authored>(child);
-        if authored.is_none_or(|(r, _)| r.state & (state::HIDDEN | state::DISPLAYNONE) == 0) {
-            words(scene, child, out);
+        if authored.is_none_or(|(r, _)| r.state & (state::HIDDEN | state::DISPLAYNONE) == 0)
+            && !hides(child)
+        {
+            words(scene, hides, child, out);
         }
     }
 }
@@ -370,6 +386,7 @@ fn build<C: Sources>(
     written: &impl Fn(u32) -> Option<String>,
     grid: Grid,
     painted: &[Control],
+    acts: bool,
 ) -> Tree {
     let mut tree = Tree::default();
     for (name, opening) in host.dialog_openings() {
@@ -410,7 +427,7 @@ fn build<C: Sources>(
         });
         for id in ids.split_ascii_whitespace() {
             if let Some(text) = named.find(scene, node, id) {
-                words(scene, text, all);
+                words(scene, &|id| host.hides(id), text, all);
             }
         }
     };
@@ -539,6 +556,22 @@ fn build<C: Sources>(
                 .map(|&child| (child, inside, part)),
         );
     }
+    let named = match acts {
+        true => host.access_actions(tree.items.iter().map(|e| e.id.node)),
+        false => Vec::new(),
+    };
+    for (node, buttons) in named {
+        let shown = buttons
+            .iter()
+            .filter_map(|button| Some(&tree.items[*tree.index.get(button)? as usize]));
+        let offered: Vec<_> = shown
+            .filter(|e| e.enabled && !e.name.trim().is_empty())
+            .map(|e| e.id)
+            .collect();
+        if !offered.is_empty() {
+            tree.actions.insert(node, offered);
+        }
+    }
     tree
 }
 
@@ -548,13 +581,16 @@ fn describe<C: Sources>(host: &Host<C>, node: u32) -> Option<(Kind, String)> {
     let item = scene.item(node)?.node;
     let meta = host.companion().nodes.get(&node);
     let tag = meta.and_then(|m| m.semantic_tag.as_deref());
-    let label = || scene.name(node).unwrap_or_default();
+    let label = || {
+        let name = scene.name_without(node, |id| host.hides(id));
+        name.unwrap_or_default()
+    };
     let content = || {
         let name = label();
         if !name.is_empty() {
             return name;
         }
-        visible_text(scene, node)
+        visible_text(host, node)
     };
     if SceneKind::of(item.kind) == Some(SceneKind::Field) {
         let secure = meta.is_some_and(|m| m.secure);

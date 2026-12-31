@@ -71,7 +71,29 @@ internal open class BackdropCanvas {
     private var effect: Method? = null
     private var coverageChanged = false
 
+    private var glass = emptyList<SceneNode>()
+    private var glassRevision = -1L
+
     fun takeCoverageChange() = coverageChanged.also { coverageChanged = false }
+
+    /** Adds the boxes that [drawBackdrop] can blur the page behind, for a renderer that draws all other boxes itself. */
+    fun addBlurred(view: ExactCanvasView, to: MutableSet<Int>) {
+        if (effect == null) return
+        val scene = view.scene
+        if (glassRevision != scene.revision) glass = scene.nodes.values.filter { it.backdrop != null && !it.isDialogRoot }
+        glassRevision = scene.revision
+        for (node in glass) if (isOverPage(view, node)) to.add(node.id)
+    }
+
+    /** Whether the view shows a box in no alpha layer. The host draws none of the boxes around it, so none has said so. */
+    private fun isOverPage(view: ExactCanvasView, node: SceneNode): Boolean {
+        val top = view.renderRootOverride
+        val around = if (node.isDialogRoot) null else view.scene.nodeById(node.parentId)
+        val shows = if (around != null) isOverPage(view, around) else top == if (node.isDialogRoot) node.id else 0
+        node.updateBackdropLayer(view.scene, view.gestureTransform(node.id).drawnOpacity(node.opacity))
+        val isHidden = node.isCovered && view.predictiveBack?.isIncomingNode(node.id) != true
+        return shows && !isHidden && !node.inAlphaLayer
+    }
 
     fun observeMaterialBackdrop(view: View, scene: SceneState) {
         if (Build.VERSION.SDK_INT < 37 || Build.VERSION.SDK_INT_FULL < 3_700_002) return

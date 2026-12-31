@@ -2,7 +2,8 @@ check = "cargo test -p exact-apple-tool --test gestures -- --ignored --nocapture
 measured_ms = 125000
 budget_ms = 600000
 
-exclusive = ["simulator"]
+builds = "Compile the generated core links of each app in its product directory."
+exclusive = ["simulator", "build:apple-session"]
 
 prebuilt = ["cache:apple-simulator"]
 

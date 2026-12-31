@@ -406,7 +406,7 @@ test('multiple native events keep their separate listeners through repeated rend
       await capture();await tab(0);await capture();await call('Input.insertText',{text:'a'});await capture();await call('Input.insertText',{text:'b'});await capture();await tab(0);await capture();await tab(8);await capture();await call('Input.insertText',{text:'c'});await capture();expect(frame).toBe(7);
     }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
     expect(data.frames.length).toBe(7);expect(typeof data.routed).toBe('string');await compare();await compare(s=>s,data.routed);
-    for(const[name,mutate]of [['shared handler slot',s=>s.replaceAll('n._events[id]','n._events.first')],['duplicate listeners',s=>s.replace('if((n._eventAttached??=new Set()).has(id))return;','n._eventAttached??=new Set();')]]){const seed=mutate(data.html);expect(seed,name+' applies').not.toBe(data.html);await expect(compare(mutate),name+' is refused').rejects.toThrow();console.info('multiple-event seed refused: '+name);}
+    for(const[name,mutate]of [['shared handler slot',s=>s.replaceAll('n._events[id]','n._events.first')],['duplicate listeners',s=>s.replace('if(seen)return;','')]]){const seed=mutate(data.html);expect(seed,name+' applies').not.toBe(data.html);await expect(compare(mutate),name+' is refused').rejects.toThrow();console.info('multiple-event seed refused: '+name);}
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);
 

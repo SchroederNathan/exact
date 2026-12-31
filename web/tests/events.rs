@@ -630,6 +630,24 @@ fn runner_state(r: &core_engine::TestRunner<Held>) -> String {
 
 const EVENT_SOURCE: &str = include_str!("../../apps/web-fixture/events/app.contract");
 
+#[test]
+fn pointer_scroll_lock_reads_the_browser_modifier() {
+    let plan = contract::compile(
+        r#"component App:
+  state locked = false
+  action down(e: PointerEvent):
+    locked = e.getModifierState("ScrollLock")
+  view:
+    box pointerdown=down
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        events::optional_fields(&plan, "PointerEvent"),
+        r#",e.getModifierState("ScrollLock")"#
+    );
+}
+
 fn event_plan() -> exact_plan::Plan {
     contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap()
 }

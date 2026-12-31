@@ -497,6 +497,7 @@ rustflags = [\"-Cpanic=abort\"]
             "13.0",
             &library.calls(module),
             true,
+            false,
             &object,
         )
         .unwrap();
@@ -912,6 +913,7 @@ extension ExactSDKHost: ModuleServiceLifetime {}
       if method == "start" || method == "run" {
         args["cwd"] = NSNull()
         args["env"] = NSNull()
+        args["timeoutMs"] = NSNull()
         if method == "start" && args["input"] == nil { args["input"] = NSNull() }
       }
       let input = try JSONSerialization.data(withJSONObject: args)
@@ -1333,6 +1335,7 @@ static OPEN: extern \"C\" fn() = open;
         "13.0",
         &library.calls("LocalNotes"),
         true,
+        false,
         &app.join("notes.o"),
     )
     .unwrap();

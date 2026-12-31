@@ -27,6 +27,27 @@ mod collection;
 #[path = "store_tests.rs"]
 mod tests;
 
+#[derive(PartialEq)]
+pub(crate) enum StoreScope {
+    Fixed,
+    Bundled,
+}
+
+impl QuarantinedRelease {
+    const INCOMPATIBLE: &'static str = "incompatible";
+
+    fn error(&self) -> Error {
+        if self.reason == Self::INCOMPATIBLE {
+            Error::Envelope(
+                "incompatible release quarantined before activation. Publish a higher sequence"
+                    .into(),
+            )
+        } else {
+            Error::Quarantined
+        }
+    }
+}
+
 pub(crate) enum BinarySelection {
     Current,
     Changed { _recovery_pin: Option<record::Lock> },
@@ -42,6 +63,7 @@ pub struct Selection {
 
 pub struct Delivery {
     pub(crate) root: PathBuf,
+    bundle: Option<PathBuf>,
     owner: BlobDigest,
     binary: BlobDigest,
     envelope: BinaryEnvelope,
@@ -65,7 +87,13 @@ impl Delivery {
         embedded: EmbeddedBundle,
         bootstrap: TrustState,
     ) -> Result<Self> {
-        let (store, _, _) = Self::open_locked(root.as_ref(), envelope, embedded, bootstrap)?;
+        let (store, _, _) = Self::open_locked(
+            root.as_ref(),
+            envelope,
+            embedded,
+            bootstrap,
+            StoreScope::Fixed,
+        )?;
         Ok(store)
     }
 
@@ -96,8 +124,13 @@ impl Delivery {
         schema_version: u32,
         prior: PriorTermination,
     ) -> Result<(Self, Launch)> {
-        let (mut store, lock, boot) =
-            Self::open_locked(root.as_ref(), envelope, embedded, bootstrap)?;
+        let (mut store, lock, boot) = Self::open_locked(
+            root.as_ref(),
+            envelope,
+            embedded,
+            bootstrap,
+            StoreScope::Fixed,
+        )?;
         let launch = store.begin_launch_locked(lock, boot, schema_version, prior)?;
         Ok((store, launch))
     }
@@ -107,6 +140,7 @@ impl Delivery {
         envelope: BinaryEnvelope,
         embedded: EmbeddedBundle,
         bootstrap: TrustState,
+        scope: StoreScope,
     ) -> Result<(Self, record::Lock, BootRecord)> {
         if !embedded.schema.reads(envelope.min_schema_version)
             || !embedded.schema.reads(embedded.schema.writes)
@@ -123,7 +157,8 @@ impl Delivery {
         let binary = sha256_bytes(&serde_json::to_vec(&(&envelope, bootstrap.root_version))?);
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
-        let store = Self {
+        let mut store = Self {
+            bundle: (scope == StoreScope::Bundled).then(|| root.clone()),
             root,
             owner,
             binary,
@@ -138,9 +173,8 @@ impl Delivery {
             #[cfg(test)]
             hooks: tests::Hooks::default(),
         };
-        store.check_embedded_path()?;
-        let lock = store.transaction()?;
-        let boot = match record::read_boot(&store.root, owner)? {
+        let (lock, saved) = store.open_stream()?;
+        let boot = match saved {
             Some(mut boot) => {
                 let root_rises = boot.root_floor < store.bootstrap.root_version;
                 if root_rises || boot.bootstrap_time_floor < store.bootstrap.time_floor {
@@ -175,6 +209,38 @@ impl Delivery {
         Ok((store, lock, boot))
     }
 
+    fn open_stream(&mut self) -> Result<(record::Lock, Option<BootRecord>)> {
+        self.check_embedded_path()?;
+        if self.bundle.is_some() {
+            let name = format!("stream-{}", hex(self.owner));
+            let root = Directory::open(&self.root)?;
+            if !has_stream_files(&root, &name)? {
+                let lock = self.transaction()?;
+                match record::read_boot(&self.root, self.owner) {
+                    Ok(None) if self.checkpoint_owner()?.is_some_and(|o| o != self.owner) => {}
+                    Err(Error::StoreOwner) => {
+                        // A damaged boot owner alone must never reset trust floors.
+                        let owner = self.checkpoint_owner()?.ok_or(Error::MissingTrust)?;
+                        record::read_boot(&self.root, owner)?.ok_or(Error::LaunchRecord)?;
+                    }
+                    result => return Ok((lock, result?)),
+                }
+                root.ensure(&name)?;
+            }
+            self.root.push(name);
+        }
+        let lock = self.transaction()?;
+        Ok((lock, record::read_boot(&self.root, self.owner)?))
+    }
+
+    fn checkpoint_owner(&self) -> Result<Option<BlobDigest>> {
+        let path = self.root.join("trust.json");
+        Ok(
+            record::Checkpoint::read::<TrustCheckpoint>(&path, record::TRUST_BYTES)?
+                .map(|(checkpoint, _)| checkpoint.owner),
+        )
+    }
+
     fn embedded_boot(&self) -> BootRecord {
         BootRecord {
             owner: self.owner,
@@ -205,12 +271,15 @@ impl Delivery {
                         | b"blobs"
                         | b"tmp"
                         | b"initialized"
+                        | b"recent.json"
+                        | b"recent.lock"
                         | b"record.json"
                         | b"stage.json"
                         | b"crash"
                         | b"lock"
                         | b"trust.json"
                 ) || name.starts_with(b".tmp")
+                    || (self.bundle.is_some() && name.starts_with(b"stream-"))
                     || name.starts_with(b"launch-")
                     || name.starts_with(b"quarantine-");
                 reserved && same_file::is_same_file(&self.root, entry.parent().unwrap())?
@@ -466,6 +535,26 @@ impl Delivery {
             return Err(Error::StaleRelease);
         }
         Ok(asset)
+    }
+
+    /// Quarantine a stage the host could not open. A concurrent activation
+    /// or a newer download must keep its selection and its boot attempt.
+    pub fn reject_staged(&self, id: ReleaseId) -> Result<()> {
+        let (_lock, mut boot, _) = self.lock_boot(None)?;
+        self.blob_checkpoint(id)?;
+        if boot.selection() == ActiveRelease::Staged(id) {
+            return Err(Error::StaleRelease);
+        }
+        self.check_quarantine(boot.quarantine, id)?;
+        #[cfg(feature = "refusals")]
+        self.begin_refusals(boot.quarantine);
+        boot.quarantine = boot.quarantine.checked_add(1).ok_or(Error::LaunchRecord)?;
+        let refusal = QuarantinedRelease {
+            release: id,
+            reason: QuarantinedRelease::INCOMPATIBLE.into(),
+        };
+        record::write(&self.quarantine_path(boot.quarantine), &refusal)?;
+        self.write_boot(&boot)
     }
 
     pub fn missing_blobs(&self, id: ReleaseId) -> Result<Vec<Blob>> {
@@ -786,16 +875,11 @@ impl Delivery {
     }
 
     pub(crate) fn write_boot(&self, boot: &BootRecord) -> Result<()> {
-        let mut bytes = serde_json::to_vec(boot)?;
-        if bytes.len() > record::BOOT_BYTES {
-            return Err(Error::LaunchRecord);
-        }
-        bytes.resize(record::BOOT_BYTES, b' ');
         #[cfg(test)]
         if let Some(hook) = &self.hooks.before_boot_write {
             hook();
         }
-        record::write_bytes(&self.root.join("record.json"), &bytes)
+        record::write_boot(&self.root, boot)
     }
 
     fn read_trust(&self, boot: &BootRecord) -> Result<TrustState> {
@@ -1115,8 +1199,9 @@ impl Delivery {
 
     fn check_quarantine(&self, count: u64, id: ReleaseId) -> Result<()> {
         for entry in 1..=count {
-            if self.read_quarantine(entry)?.release == id {
-                return Err(Error::Quarantined);
+            let held = self.read_quarantine(entry)?;
+            if held.release == id {
+                return Err(held.error());
             }
         }
         Ok(())
@@ -1209,6 +1294,16 @@ impl Delivery {
     }
 }
 
+// An empty directory must not shadow the original store and reset its trust floors.
+fn has_stream_files(root: &Directory, name: &str) -> Result<bool> {
+    let Some(stream) = root.child(name)? else {
+        return Ok(false);
+    };
+    Ok(stream.open_file("initialized", false)?.is_some()
+        || stream.open_file("record.json", false)?.is_some()
+        || stream.open_file("trust.json", false)?.is_some())
+}
+
 fn compact_receipt(manifest: &mut BundleManifest) -> Result<Vec<u8>> {
     let assets = std::mem::take(&mut manifest.assets);
     let receipt = serde_json::to_vec(manifest);
@@ -1225,3 +1320,6 @@ fn reads_both(schema: Schema, current: u32, migrated: u32) -> bool {
 mod refusal;
 #[cfg(feature = "refusals")]
 pub use refusal::{Refusal, RefusedReason};
+
+#[path = "retention.rs"]
+mod retention;

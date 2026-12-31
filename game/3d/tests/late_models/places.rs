@@ -139,6 +139,13 @@ fn an_app_fills_replaces_and_empties_a_place() {
     );
     let unknown = app.load("uploads/other.glb", plain(LEFT)).unwrap_err();
     assert!(unknown.starts_with("E0530: the game reserves no place"));
+    for moves in [arm(LEFT), smiling(LEFT)] {
+        let moving = app.load(LEFT, moves).unwrap_err();
+        assert!(
+            moving.starts_with("E0536: the model has joints"),
+            "{moving}"
+        );
+    }
     let mut damaged = painted(LEFT, 1).bundle().unwrap();
     *damaged.last_mut().unwrap() ^= 1;
     let damaged = app.session.load_model(&mut app.uploads, LEFT, &damaged);
@@ -283,6 +290,8 @@ fn native_world_steps_uploads_and_restores_before_drawing() {
     assert!(models.unload_model(LEFT).is_err());
     assert_eq!(draw(&mut world, &mut gpu).0, Next::Frame);
     assert!(first.try_recv().is_err());
+    models.retry_draw();
+    assert!(wake.take_draw(), "the upload still needs another frame");
     let second = load(painted(LEFT, 1));
     draw(&mut world, &mut gpu);
     assert!(first.try_recv().unwrap().unwrap_err().starts_with("E0534:"));
@@ -299,6 +308,9 @@ fn native_world_steps_uploads_and_restores_before_drawing() {
         frames += 1;
         assert!(frames < 50);
     }
+    wake.take_draw();
+    models.retry_draw();
+    assert!(!wake.draw_requested(), "the replacement has been answered");
     let refused = load(converted(LEFT, &upload(512, 0)));
     draw(&mut world, &mut gpu);
     assert!(refused

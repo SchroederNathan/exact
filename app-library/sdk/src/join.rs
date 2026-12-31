@@ -1,7 +1,7 @@
 //! Concurrent composition of futures on a library's single turn thread (LLP 1279).
 
 use std::{
-    future::{poll_fn, Future},
+    future::{poll_fn, Future, IntoFuture},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Wake, Waker},
@@ -144,20 +144,21 @@ impl Wake for ChildWake {
 ///
 /// Uses per-future readiness tracking so completing `N` futures takes `O(N)` polls even when
 /// replies arrive one per turn.
-pub async fn join_all<I>(iter: I) -> Vec<<I::Item as Future>::Output>
+pub async fn join_all<I>(iter: I) -> Vec<<I::Item as IntoFuture>::Output>
 where
     I: IntoIterator,
-    I::Item: Future,
+    I::Item: IntoFuture,
 {
-    let mut futures: Vec<Option<Pin<Box<I::Item>>>> = iter
+    let mut futures: Vec<Option<Pin<Box<<I::Item as IntoFuture>::IntoFuture>>>> = iter
         .into_iter()
-        .map(|future| Some(Box::pin(future)))
+        .map(|future| Some(Box::pin(future.into_future())))
         .collect();
     let count = futures.len();
     if count == 0 {
         return Vec::new();
     }
-    let mut outputs: Vec<Option<<I::Item as Future>::Output>> = (0..count).map(|_| None).collect();
+    let mut outputs: Vec<Option<<I::Item as IntoFuture>::Output>> =
+        (0..count).map(|_| None).collect();
     let mut remaining = count;
     let queue = Arc::new(Mutex::new(ReadyQueue {
         ready: (0..count).collect(),

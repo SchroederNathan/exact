@@ -20,6 +20,8 @@ mod backdrops;
 #[cfg(any(exact_native, exact_engine_development))]
 mod bar;
 mod border;
+#[cfg(any(exact_native, exact_box_paint))]
+mod box_paint;
 #[cfg(all(exact_native, exact_android_slider))]
 mod slider_parts;
 pub use border::inset_rgba;
@@ -30,6 +32,8 @@ mod covered;
 mod data;
 #[cfg(all(exact_native, any(exact_page_keyframes, not(target_os = "android"))))]
 mod page_motion;
+#[cfg(exact_visible_visits)]
+mod presented;
 #[cfg(any(
     not(exact_core_product),
     exact_mac_key_groups,
@@ -129,7 +133,7 @@ pub use host_commands::{
     scroll_delta, EditorCommand, HostCommand, RangeMode, ReplacementSelection, RevealPosition,
     ShareRequest, TextRange, TextReplacement, NO_DOCUMENT_SCROLLER,
 };
-#[cfg(any(exact_geometry_observers, feature = "intersections"))]
+#[cfg(any(exact_geometry_observers, feature = "text-cuts"))]
 mod content_box;
 #[cfg(exact_live_reads)]
 mod feeds;
@@ -257,6 +261,8 @@ pub mod terminal_menus;
 mod terminal_motion;
 #[cfg(not(exact_core_no_std))]
 mod terminal_reload;
+#[cfg(feature = "text-cuts")]
+pub use content_box::Cuts;
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::CarryReport;
 #[cfg(feature = "intersections")]
@@ -421,6 +427,8 @@ pub struct CoreEngine<
     tests: TestState,
 }
 
+#[cfg(exact_world_models)]
+pub use data::ModelSend;
 pub use data::SurfaceMessage;
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).

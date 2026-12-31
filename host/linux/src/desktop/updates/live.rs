@@ -165,6 +165,8 @@ impl Owner {
         let host = Host::start_measured(
             plan,
             (1, install.entry.url(), |engine| {
+                #[cfg(feature = "uniform")]
+                uniform::measure(engine);
                 engine.set_delivery(facts.clone());
                 if hours.is_some() {
                     language::follow(engine, hours);
@@ -178,7 +180,7 @@ impl Owner {
             (),
             (),
             size,
-            api::delivery::live_links(),
+            api::delivery::live_links(cfg!(feature = "uniform")),
             platform,
         )
         .and_then(|mut host| {

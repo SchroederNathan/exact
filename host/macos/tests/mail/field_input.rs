@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::process::{Command, Output};
 
 pub(super) fn text_comparison() -> &'static str {
     let text = include_str!("../../swift/Text.swift");
@@ -7,10 +7,9 @@ pub(super) fn text_comparison() -> &'static str {
 
 #[test]
 fn accessibility_edits_and_composition_reach_the_field_once() {
-    run(
-        include_str!("fields.contract"),
-        include_str!("FieldInput.swift"),
-    );
+    let contract =
+        include_str!("fields.contract").replacen("input(", "input(-exact-writing-tools=false, ", 1);
+    run(&contract, include_str!("FieldInput.swift"));
 }
 
 #[test]
@@ -23,8 +22,93 @@ fn a_limit_cuts_every_edit_and_a_committed_composition() {
     run(&source, include_str!("FieldLength.swift"));
 }
 
+#[test]
+fn a_field_shows_the_whole_glyphs_of_taller_scripts() {
+    let common = include_str!("FieldInput.swift")
+        .split("NSApplication.shared")
+        .next()
+        .unwrap();
+    let script = [common, include_str!("FieldGlyphs.swift")].join("\n");
+    let contract = include_str!("fields.contract");
+    let ordinary = contract.replace("outline=\"none\", ", "");
+    run(&ordinary, &format!("{script}\ncheckBorderedFields()"));
+    let script = format!("{script}\ncheckBareFields()\ncheckBorderedFields()");
+    run(contract, &script);
+    for (find, replace, expected) in [
+        (
+            "let rect = line.insetBy(dx: 0, dy: -room)",
+            "let rect = line",
+            "in an edit",
+        ),
+        ("fitTallGlyphs()\n    guard", "guard", "Latin text kept"),
+        (
+            "field.cell is NSSecureTextFieldCell && editor.textStorage?.length != 0",
+            "false",
+            "hidden password",
+        ),
+        (
+            "placeholderString = text\n      alignMacEditor()",
+            "placeholderString = text",
+            "new plain placeholder",
+        ),
+        (
+            "placeholderAttributedString = next\n      alignMacEditor()",
+            "placeholderAttributedString = next",
+            "new styled placeholder",
+        ),
+        (
+            "font = face\n    alignMacEditor()",
+            "font = face",
+            "larger font",
+        ),
+        (
+            "restoreSelection(selection, in: old)\n      fitTallGlyphs()",
+            "restoreSelection(selection, in: old)",
+            "written by the app",
+        ),
+        (
+            "editor.textContainerInset.height = 0",
+            "",
+            "left room in the shared editor",
+        ),
+        (
+            "NSGraphicsContext.current == nil && super.usesSingleLineMode",
+            "super.usesSingleLineMode",
+            "at rest",
+        ),
+        (
+            "NSGraphicsContext.current == nil && super.usesSingleLineMode",
+            "false",
+            "\\n",
+        ),
+        (
+            "if text?.length == 0 {",
+            "if false {",
+            "as a placeholder in an edit",
+        ),
+    ] {
+        let output = output(contract, &script, &|source| {
+            let seed = source.replace(find, replace);
+            assert_ne!(seed, source, "{find}");
+            seed
+        });
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && errors.contains(expected),
+            "{find}: {errors}"
+        );
+    }
+}
+
 /// Run `script` with the field classes and the links of `contract`. The window stays off screen.
 fn run(contract: &str, script: &str) {
+    let output = output(contract, script, &|source| source);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+}
+
+/// What `script` prints and how it ends, after `seed` has changed the classes and the links.
+fn output(contract: &str, script: &str, seed: &dyn Fn(String) -> String) -> Output {
     let fields = include_str!("../../swift/Field.swift");
     let part = |from: &str, to: &str| &fields[fields.find(from).unwrap()..fields.find(to).unwrap()];
     let plan = contract::compile(contract).unwrap();
@@ -70,7 +154,11 @@ fn run(contract: &str, script: &str) {
         text_comparison(),
         include_str!("../../swift/ActualSize.swift"),
         include_str!("../FieldSelectionStub.swift"),
-        include_str!("../../swift/WritingSuggestionsStub.swift"),
+        if selected.archive_plan.writing_suggestions {
+            include_str!("../../swift/WritingSuggestions.swift")
+        } else {
+            include_str!("../../swift/WritingSuggestionsStub.swift")
+        },
         include_str!("../../swift/CompositionStartStub.swift"),
         include_str!("../../swift/Composition.swift")
             .split("extension SessionView")
@@ -95,7 +183,8 @@ fn run(contract: &str, script: &str) {
         },
     ]
     .join("\n");
-    let output = if suggestions {
+    let source = seed(source);
+    if suggestions {
         // Field.swift also declares fallback overloads. Resolve them across files as in an app.
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("main.swift");
@@ -122,9 +211,7 @@ fn run(contract: &str, script: &str) {
             .args(["-swift-version", "6", "-e", &format!("{source}\n{script}")])
             .output()
             .unwrap()
-    };
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{errors}");
+    }
 }
 
 #[test]

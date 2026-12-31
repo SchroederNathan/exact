@@ -590,6 +590,20 @@ impl<'a> Builder<'a> {
         };
         if has_style {
             let mut patch = style_patch.expect("style patch initialized");
+            // SVG permits bound strings. Only a box can use the projected plane.
+            if patch.mask.has(StyleId::Transform)
+                && node_type.svg_tag().is_some()
+                && matches!(
+                    patch.transform,
+                    exact_kernel_style::style::space::Transform::Tilt { .. }
+                )
+            {
+                self.journal.push(format!(
+                    "view {id}: invalid SVG transform {}; unset",
+                    patch.transform.css()
+                ));
+                patch.clear(exact_kernel_style::StyleMask::of(StyleId::Transform));
+            }
             if patch.mask.has(StyleId::Animation) {
                 self.journal
                     .extend(self.keyframes.resolve(&mut patch.animation));

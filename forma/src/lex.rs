@@ -152,7 +152,7 @@ pub(crate) fn split_top(text: &str, sep: char) -> Option<(&str, &str)> {
             '\\' if quoted => escaped = true,
             '"' => quoted = !quoted,
             '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.saturating_sub(1),
+            ')' if !quoted && depth > 0 => depth -= 1,
             c if c == sep && !quoted && depth == 0 => {
                 return Some((&text[..i], &text[i + c.len_utf8()..]));
             }

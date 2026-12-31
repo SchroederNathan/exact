@@ -61,6 +61,7 @@ thread_local! {
 pub(crate) struct Sources {
     pub(crate) preview: Option<Box<crate::previews::PreviewLaunch>>,
     pub(crate) allow_web_options: bool,
+    pub(crate) imports_module_stream: bool,
     /// Compiled for a session that has neither a host nor a target.
     pub(crate) hostless: bool,
     /// The target of a session that runs as a platform without its host.
@@ -822,6 +823,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             sources: Sources {
                 preview: None,
                 allow_web_options: false,
+                imports_module_stream: false,
                 hostless,
                 tested,
                 watch_entry: false,

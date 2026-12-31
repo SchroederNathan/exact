@@ -2,6 +2,110 @@
 use oxc_ast::ast;
 use std::collections::BTreeSet;
 
+pub(super) fn iterator_sources(
+    semantic: &oxc_semantic::Semantic<'_>,
+    sources: &[String],
+) -> BTreeSet<String> {
+    let mut aliases = std::collections::BTreeMap::new();
+    for stmt in &semantic.nodes().program().body {
+        if let ast::Statement::ExportNamedDeclaration(decl) = stmt {
+            for spec in &decl.specifiers {
+                if !decl.export_kind.is_type() && !spec.export_kind.is_type() {
+                    aliases.insert(spec.exported.name().as_str(), spec.local.name());
+                }
+            }
+        }
+    }
+    sources
+        .iter()
+        .filter(|name| {
+            let local = aliases
+                .get(name.as_str())
+                .map_or(name.as_str(), |id| id.as_str());
+            !answers_once(semantic, local)
+        })
+        .cloned()
+        .collect()
+}
+
+/// An ordinary function can forward an iterator unless its result rules that out.
+fn single_result(is_async: bool, result: Option<&ast::TSTypeAnnotation<'_>>) -> bool {
+    use ast::TSType;
+    is_async
+        || result.is_some_and(|annotation| {
+            matches!(
+                annotation.type_annotation,
+                TSType::TSNumberKeyword(_)
+                    | TSType::TSBooleanKeyword(_)
+                    | TSType::TSStringKeyword(_)
+            )
+        })
+}
+
+fn answers_once(semantic: &oxc_semantic::Semantic<'_>, local: &str) -> bool {
+    use oxc_ast::AstKind;
+    let scopes = semantic.scoping();
+    let Some(&symbol) = scopes.get_bindings(scopes.root_scope_id()).get(local) else {
+        return false;
+    };
+    if scopes.symbol_is_mutated(symbol) || !scopes.symbol_redeclarations(symbol).is_empty() {
+        return false;
+    }
+    match semantic.nodes().kind(scopes.symbol_declaration(symbol)) {
+        AstKind::Function(f) => !f.generator && single_result(f.r#async, f.return_type.as_deref()),
+        AstKind::VariableDeclarator(var) => {
+            match var.init.as_ref().map(ast::Expression::get_inner_expression) {
+                Some(ast::Expression::ArrowFunctionExpression(f)) => {
+                    single_result(f.r#async, f.return_type.as_deref())
+                }
+                Some(ast::Expression::FunctionExpression(f)) => {
+                    !f.generator && single_result(f.r#async, f.return_type.as_deref())
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+pub(super) const FORBIDDEN_GLOBALS: &[&str] = &[
+    "__exactNativeCall",
+    "__exactDirect",
+    "Date",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "EventSource",
+    "navigator",
+    "window",
+    "document",
+    "location",
+    "history",
+    "performance",
+    "crypto",
+    "eval",
+    "Function",
+    "setTimeout",
+    "setInterval",
+    "requestAnimationFrame",
+    "queueMicrotask",
+    "Worker",
+    "SharedWorker",
+    "BroadcastChannel",
+    "process",
+    "Bun",
+    "Deno",
+    "require",
+    "globalThis",
+    "self",
+    "top",
+    "parent",
+    "frames",
+];
+
 /// The names of the consts declared above, each checked already.
 pub(super) type Known = BTreeSet<String>;
 

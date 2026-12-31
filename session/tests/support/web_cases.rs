@@ -667,6 +667,41 @@ fn seeded_web_inputs_need_the_intended_control_and_value() {
 
 #[test]
 #[ignore = "real Chrome and development publications"]
+fn seeded_web_presses_an_element_with_several_handlers() {
+    let app = r#"component Probe:
+  state hit = "none"
+  action card:
+    hit = "card"
+  action around:
+    hit = "around"
+  action key(value: string):
+    hit = value
+  view:
+    column:
+      column role="button" testId="around" press=around width="12rem" height=42:
+        column role="menuitem" testId="card" press=card keydown=key width="12rem" height=42:
+          text "Card"
+      text hit testId="hit"
+
+test "card"
+  tap "card"
+  expect text "hit" == "card"
+
+test "around"
+  tap "around"
+"#;
+    let out = run_files("", "Probe.contract", &[("Probe.contract", app)]);
+    let tests = &out["result"]["tests"];
+    assert_eq!(tests[0]["failures"], json!([]), "{out}");
+    let refusal = tests[1]["failures"][0].as_str().unwrap();
+    assert!(
+        refusal.contains("would activate nested control card"),
+        "{out}"
+    );
+}
+
+#[test]
+#[ignore = "real Chrome and development publications"]
 fn seeded_web_observes_the_presented_document() {
     let out = run(
         r#"  expect text "parent" == "Label"

@@ -1,20 +1,18 @@
-// What an app's Swift code uses to answer its sources (LLP 1279.000 D2, D3, D5).
+// What an app's Swift code uses to answer its sources and direct functions (LLP 1279.000 D2, D3, D5).
 //
-// Each call runs as a Swift Task on the library's own TaskExecutor on Exact's turn thread. A turn
+// Each call runs as a Swift Task on the library's own executor on Exact's turn thread. A turn
 // drains jobs until none are ready or a wave limit is reached, and ends without touching the global
-// pool unless the app explicitly spawns a thread or an unstructured Task.
+// pool on macOS 15+ / iOS 18+ unless the app explicitly spawns a thread or an unstructured Task.
 
 import CExactLibrary
 
-/// An app's sources. The build generates `call` from the app's Contract.
-///
-/// Every call runs serially on Exact's turn thread, so conforming classes can hold ordinary mutable
-/// properties without locks. Implement `close()` to signal any background work and cancel any
-/// stored continuations before Exact waits for threads and kept tables during shutdown.
+/// Low-level untyped app interface implemented by the build-generated `ExactEntry.swift` wrapper
+/// and low-level runtime fixtures. Authors of `app.swift` write an ordinary class with typed
+/// `async throws` methods instead.
 public protocol App: AnyObject {
   /// `afterFailure` says that an earlier library of this session failed, so its state is gone.
   init(afterFailure: Bool)
-  func call(source: String, args: [Value], tables: [Table]) async throws -> Value
+  func call(source: String, args: [Value], tables: [RawTable]) async throws -> Value
   /// Called on the library's thread when Exact closes this opening, after the last turn's tables
   /// have expired and before Exact joins threads and waits for kept tables to release.
   func close()
@@ -24,7 +22,13 @@ extension App {
   public func close() {}
 }
 
-/// Why a source has no value. Any other `Error` thrown by `App.call` ends the turn with a failure,
+/// Optional protocol for typed `app.swift` classes that want a cleanup hook when Exact closes the
+/// opening (for example, to signal a background thread before Exact joins it).
+public protocol ClosableApp: AnyObject {
+  func close()
+}
+
+/// Why a source has no value. Any other `Error` thrown by a source ends the turn with a failure,
 /// because a Swift trap would terminate the process instead of failing only the library.
 public struct ExactError: Error, Equatable, Sendable {
   public let code: String
@@ -37,6 +41,15 @@ public struct ExactError: Error, Equatable, Sendable {
 
   public static func code(_ code: String, _ message: String) -> ExactError {
     ExactError(code: code, message: message)
+  }
+}
+
+/// Non-zero error code thrown by a synchronous direct function (`exact:app`).
+public struct DirectError: Error, Equatable, Sendable {
+  public let code: Int32
+
+  public init(_ code: Int32) {
+    self.code = code
   }
 }
 
@@ -54,6 +67,11 @@ public struct Waker: @unchecked Sendable {
   }
 }
 
+/// Whether an earlier library of this session failed, so its state is gone.
+public func afterFailure() -> Bool {
+  CurrentContext.runtime?.afterFailure ?? false
+}
+
 /// Closes this library after the turn. The next call opens a new one.
 public func reopen() throws {
   guard let runtime = currentRuntimeOnTurnThread() else {
@@ -65,8 +83,9 @@ public func reopen() throws {
 
 /// Runs `body` as work owned by the open library rather than by the active call (LLP 1279.000 D3).
 /// Requests started inside `body` name the session as their cause, outlive the call that spawned
-/// them, and are cancelled when the library closes.
-public func spawn(_ body: @escaping @Sendable () async -> Void) throws {
+/// them, and are cancelled when the library closes. `body` runs strictly on Exact's single turn
+/// thread, so it may mutate `App` properties safely without locks.
+public func spawn(_ body: @escaping () async -> Void) throws {
   guard let runtime = currentRuntimeOnTurnThread() else {
     throw ExactError.code(
       "E_CONTEXT", "only the code of a source can do this, on the library's thread")
@@ -87,6 +106,20 @@ public func waker() throws -> Waker {
 @_spi(ExactTesting)
 public func lastTurnJobCount() -> Int {
   currentRuntimeOnTurnThread()?.lastTurnJobCount ?? -1
+}
+
+/// Opens a session forced onto the `SerialExecutor` fallback path (tests only).
+@_spi(ExactTesting)
+public func openSerialFallback<A: App>(_ type: A.Type, host: UnsafePointer<exact_host>?)
+  -> UnsafeMutableRawPointer?
+{
+  guard let host else { return nil }
+  let session = OpenSession(
+    host: host.pointee,
+    makeApp: { A(afterFailure: $0) },
+    forceSerial: true
+  )
+  return Unmanaged.passRetained(session).toOpaque()
 }
 
 /// One entry in a library's `exports` list.
@@ -137,20 +170,25 @@ public func open(
   return Unmanaged.passRetained(session).toOpaque()
 }
 
-/// Exported sources and factory for an `App` type, named once in `app.swift` with `exactExport`.
-public struct AppExport: @unchecked Sendable {
-  public let exports: [UInt8]
-  public let makeApp: (Bool) -> any App
-
-  public init<A: App>(_ type: A.Type, sources: [String]) {
-    self.exports = Export.encode(sources.map { Export.source($0, digest: "") })
-    self.makeApp = { A(afterFailure: $0) }
-  }
+/// Marker returned by `exactExport(...)` in `app.swift`. The build reads the export line from
+/// `app.swift` and generates typed dispatch in `ExactEntry.swift`.
+public struct ExactExportMarker: Sendable {
+  public init() {}
 }
 
-/// Names the `App` type and its exported sources once in `app.swift`.
-public func exactExport<A: App>(_ type: A.Type, _ sources: String...) -> AppExport {
-  AppExport(type, sources: sources)
+/// Names the app class and its exported Contract sources (and optional direct functions) once in
+/// `app.swift`.
+public func exactExport<A>(
+  _ type: A.Type,
+  _ sources: String...,
+  direct: String...
+) -> ExactExportMarker {
+  ExactExportMarker()
+}
+
+/// Names exported synchronous direct functions in a direct-only `app.swift`.
+public func exactExport(direct: String...) -> ExactExportMarker {
+  ExactExportMarker()
 }
 
 /// Constant `exact_library` table pointer, safe to store in a `static let` under Swift 6.

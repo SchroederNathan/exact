@@ -196,6 +196,113 @@ fn a_terminal_key_says_where_the_focus_is_what_came_before_and_which_locks_are_o
     );
 }
 
+#[cfg(exact_lazy_keys)]
+#[test]
+fn key_delivery_matches_a_fresh_scan_after_edits() {
+    use exact_engine_api::{Answered, Question};
+
+    fn find(engine: &mut CoreEngine, id: &str) -> u32 {
+        match engine.sync(Question::Find { test_id: id.into() }) {
+            Ok(Answered::Node(Some(n))) => n,
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+
+    let mut plain = open_terminal("component App:\n  view:\n    text \"Hello\"\n");
+    assert_eq!(plain.dispatch_terminal_key(None, None, "a"), Ok(false));
+    assert!(plain.view.sites.key_rules.get().is_none());
+
+    for depth in 0..4 {
+        let mut source = String::from(
+            r#"component App:
+  state log = ""
+  state rows: string[4] = ["a", "b"]
+  state divisor = 0
+  action hear(at: string, k: string, e: KeyboardEvent):
+    log = log + at
+    if k == at:
+      stopPropagation()
+  action leaf(at: string, k: string, detail: KeyboardEvent):
+    log = log + at
+    if k == "insert":
+      rows = ["a", "c", "b"]
+    if k == "move":
+      rows = ["b", "a", "c"]
+    if k == "remove":
+      rows = ["b", "a"]
+    if k == "open":
+      showModal("ask")
+    if k == "refuse":
+      rows = ["b"]
+      divisor = 1 / divisor
+  view:
+    column keydown=hear("P") keycapture=hear("C"):
+      text log
+      dialog id="ask" testId="ask" aria-label="Ask" keydown=hear("D"):
+        button "Yes" testId="yes" keydown=leaf("Y")
+"#,
+        );
+        let mut indent = "      ".to_string();
+        for i in 0..depth {
+            source.push_str(&format!(
+                "{indent}column keycapture=hear(\"in{i}\") keydown=hear(\"out{i}\"):\n"
+            ));
+            indent.push_str("  ");
+        }
+        source.push_str(&format!(
+            "{indent}for row in rows key=row:\n{indent}  button row testId=row keydown=leaf(row)\n"
+        ));
+        if depth % 2 == 1 {
+            source = source.replace(r#"["a", "c", "b"]"#, r#"["c", "a", "b"]"#);
+        }
+        let mut cached = open_terminal(&source);
+        assert!(cached.view.sites.key_rules.get().is_none());
+        let mut scan = open_terminal(&source);
+        for (id, key, modal) in [
+            ("a", "insert", false),
+            ("c", "move", false),
+            ("b", "in0", false),
+            ("a", "out0", false),
+            ("c", "remove", false),
+            ("b", "refuse", false),
+            ("a", "open", false),
+            ("a", "behind", true),
+            ("yes", "inside", true),
+            ("yes", "reload", true),
+        ] {
+            if key == "reload" {
+                let plan =
+                    contract::compile(&source.replace(", detail: KeyboardEvent", "")).unwrap();
+                for engine in [&mut cached, &mut scan] {
+                    let (next, _, report) = engine
+                        .reload_terminal_plan(plan.clone(), 2, &[], Default::default())
+                        .unwrap();
+                    assert!(report.carried_slots.iter().any(|s| s == "log"));
+                    *engine = next;
+                }
+            }
+            // The reference classifies every declaration again, even on a retained row.
+            scan.view.sites.key_rules = Box::new(exact_core_plan::bubbling_keys(&scan.plan)).into();
+            for engine in [&mut cached, &mut scan] {
+                let node = find(engine, id);
+                let dialog = modal.then(|| find(engine, "ask"));
+                let heard = engine.dispatch_terminal_key(Some(node), dialog, key);
+                if key == "refuse" {
+                    heard.unwrap_err();
+                } else {
+                    assert_eq!(heard, Ok(true), "{depth} {id} {key}");
+                }
+            }
+            assert_eq!(
+                cached.slot_by_name("log"),
+                scan.slot_by_name("log"),
+                "{depth} {id} {key}"
+            );
+            assert!(cached.view.sites.key_rules.get().is_some());
+        }
+    }
+}
+
 /// The rule of `bubbling_keys`: an action that reads the event lets the key go on, and one that
 /// takes only its name keeps it.
 #[test]
@@ -245,6 +352,84 @@ fn seeded_a_key_goes_out_until_an_action_keeps_it() {
     }
 }
 
+/// Each line has the focus, the open dialog, the key and what hears its press and its release.
+#[test]
+fn seeded_a_key_goes_in_then_out_and_its_release_only_out() {
+    use exact_engine_api::{Answered, Question};
+    let source = r#"component App:
+  state log = ""
+  state off = false
+  state shown = true
+  action hear(at: string, k: string, e: KeyboardEvent):
+    log = `${log}${at} `
+    if k == at:
+      stopPropagation()
+    if at == "inner" && k == "d":
+      off = true
+    if at == "inner" && k == "r":
+      shown = false
+    if at == "INNER" && k == "o":
+      showModal("ask")
+  action short(k: string):
+    log = `${log}SHORT `
+  view:
+    column keycapture=hear("in") keydown=hear("out") keyup=hear("OUT"):
+      text log testId="log"
+      if shown:
+        column keycapture=hear("in2"):
+          button "Go" keydown=hear("inner") keyup=hear("INNER") disabled=off testId="go"
+          button "Short" keyup=short testId="short"
+      dialog id="ask" aria-label="Ask" keycapture=hear("dialog-in") keydown=hear("dialog") keyup=hear("DIALOG") testId="ask":
+        button "Yes" keyup=hear("YES") testId="yes"
+"#;
+    for (focus, modal, key, down, up) in [
+        (Some("go"), None, "a", "in in2 inner out ", "INNER OUT "),
+        (None, None, "a", "in out ", "OUT "),
+        // An action stops the key on its way in, on its way out and as it comes up.
+        (Some("go"), None, "in", "in ", "INNER OUT "),
+        (Some("go"), None, "inner", "in in2 inner ", "INNER OUT "),
+        (Some("go"), None, "INNER", "in in2 inner out ", "INNER "),
+        // An action that takes only the name of the key keeps it.
+        (Some("short"), None, "a", "in in2 out ", "SHORT "),
+        // The press disables the element or removes it. Its release opens a dialog.
+        (Some("go"), None, "d", "in in2 inner ", "INNER OUT "),
+        (Some("go"), None, "r", "in in2 inner ", ""),
+        (Some("go"), None, "o", "in in2 inner out ", "INNER OUT "),
+        // The page hears nothing of a key in a dialog.
+        (
+            Some("yes"),
+            Some("ask"),
+            "a",
+            "dialog-in dialog ",
+            "YES DIALOG ",
+        ),
+    ] {
+        let mut engine = open_terminal(source);
+        let mut node = |id: &str| match engine.sync(Question::Find { test_id: id.into() }) {
+            Ok(Answered::Node(Some(node))) => node,
+            other => panic!("{id}: {other:?}"),
+        };
+        let (focus, modal, log) = (focus.map(&mut node), modal.map(&mut node), node("log"));
+        let owner = focus.map(|node| (node, engine.node_generation(node).unwrap()));
+        let said = |engine: &mut CoreEngine| engine.sync(Question::Text { node: log });
+        engine
+            .dispatch_display_key(focus, modal, key, Some(([false; 4], false)), 0)
+            .unwrap();
+        assert_eq!(
+            said(&mut engine),
+            Ok(Answered::Texts(vec![down.into()])),
+            "{key} goes down"
+        );
+        let heard = engine.dispatch_display_release(owner, None, key, [false; 4], 0);
+        assert_eq!(heard, Ok(!up.is_empty()), "{key}");
+        assert_eq!(
+            said(&mut engine),
+            Ok(Answered::Texts(vec![format!("{down}{up}")])),
+            "{key} comes up"
+        );
+    }
+}
+
 /// Each key goes through one engine, so nothing of an earlier key may stay behind.
 #[test]
 fn seeded_an_action_ends_the_way_of_a_key() {
@@ -264,7 +449,10 @@ fn seeded_an_action_ends_the_way_of_a_key() {
     if k == "i":
       still = true
     if k == "m":
+      off = true
       showModal("ask")
+  action capture(k: string, e: KeyboardEvent):
+    log = `${log}capture:${e.target} `
   action ask(k: string):
     log = `${log}dialog:${k} `
   action back:
@@ -274,9 +462,9 @@ fn seeded_an_action_ends_the_way_of_a_key() {
     column keydown=outer:
       text log testId="log"
       box inert=still:
-        button "Go" keydown=inner disabled=off testId="go"
+        button "Go" id="background" keydown=inner disabled=off testId="go"
       button "Back" press=back testId="back"
-      dialog id="ask" aria-label="Ask" keydown=ask testId="ask":
+      dialog id="ask" aria-label="Ask" keycapture=capture keydown=ask testId="ask":
         text "Ask"
 "#;
     let mut engine = open_terminal(source);
@@ -295,6 +483,9 @@ fn seeded_an_action_ends_the_way_of_a_key() {
         ("n", Some(ask)),
     ] {
         assert_eq!(engine.dispatch_terminal_key(Some(go), modal, key), Ok(true));
+        if !matches!(key, "d" | "i") {
+            continue;
+        }
         assert_eq!(
             engine.post(exact_engine_api::Event::Press { node: back }),
             exact_engine_api::Verdict::Queued
@@ -302,7 +493,7 @@ fn seeded_an_action_ends_the_way_of_a_key() {
         // Reading runs the press before the next key.
         engine.sync(Question::Text { node: log }).unwrap();
     }
-    let heard = "inner:s inner:a outer:a inner:d inner:i inner:m dialog:n ";
+    let heard = "inner:s inner:a outer:a inner:d inner:i inner:m capture: dialog:n ";
     assert_eq!(
         engine.sync(Question::Text { node: log }),
         Ok(Answered::Texts(vec![heard.into()]))
@@ -333,6 +524,11 @@ fn seeded_a_disabled_listener_hears_no_key() {
         (
             "column keydown=hear inert=true:\n      button log testId=\"go\"",
             None,
+            false,
+        ),
+        (
+            "column keycapture=hear inert=true:\n      button log testId=\"go\"",
+            Some("go"),
             false,
         ),
     ] {
@@ -437,9 +633,9 @@ component App
         for sparse in [false, true] {
             let before: Vec<_> = sources.iter().map(|c| c.row_reads()).collect();
             let display = if sparse {
-                engine.extract_terminal_companion::<true>(comp.revision)
+                engine.extract_terminal_companion::<true>(comp.revision, None)
             } else {
-                engine.extract_terminal_companion::<false>(comp.revision)
+                engine.extract_terminal_companion::<false>(comp.revision, None)
             };
             for (source, start) in sources.iter().zip(before) {
                 assert_eq!(source.row_reads() - start, source.iter().count() as u64);
@@ -511,18 +707,47 @@ fn unsplit_companion_size() {
 fn repeated_display_labels_share_equal_metadata_only() {
     let mut engine = open_terminal(
         r#"component App:
+  state dim = true
+  action toggle(k: string):
+    dim = !dim
   view:
-    column:
+    column keydown=toggle:
       for n in range(12) key=n:
-        text `Item ${n}` opacity=(n == 0 ? 0.5 : 1)
+        text `Item ${n}` opacity=(n == 0 ? (dim ? 0.5 : 0.25) : 1)
 "#,
     );
-    let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let (rev, display) = engine.take_revision_with_display(None).unwrap().unwrap();
     let mut labels = display.nodes.values().filter(|m| m.paragraph.is_some());
     let first = labels.next().unwrap();
     let second = labels.next().unwrap();
     assert_ne!(first.opacity, second.opacity);
     assert_eq!(labels.filter(|m| Arc::ptr_eq(m, second)).count(), 10);
+
+    let mut stale = display.clone();
+    let label = stale
+        .nodes
+        .values_mut()
+        .find(|m| Arc::ptr_eq(m, first))
+        .unwrap();
+    Arc::make_mut(label).test_id = Some("retired".into());
+    assert_eq!(
+        engine.extract_terminal_companion::<true>(display.revision, Some(&stale)),
+        display
+    );
+
+    let h = rev.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
+    let (_, next) = engine
+        .take_revision_with_display(Some(&display))
+        .unwrap()
+        .unwrap();
+    let mut updated = next.nodes.values().filter(|m| m.paragraph.is_some());
+    assert_eq!(updated.next().unwrap().opacity, 0.25);
+    assert_eq!(updated.filter(|m| Arc::ptr_eq(m, second)).count(), 11);
 }
 
 #[test]

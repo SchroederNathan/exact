@@ -713,6 +713,7 @@ fn a_failed_call_reaches_the_app() {
         (4, Some("Unavailable Try the café later"), "Unavailable: Try the café later"),
         (4, Some("Busy "), "Busy: Android module operation failed"),
         (4, None, generic),
+        (5, None, "error: Presentation needs a foreground user action"),
     ] {
         let inset = SafeAreaInsets::default();
         let mut session =

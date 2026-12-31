@@ -399,7 +399,8 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     }
     let uikit = matches!(styles, Some((AdmissionHost::UIKit, ..)));
     let styles = styles.map(|(_, unit, read, column)| (unit, *read, *column));
-    let checked = cell::RefCell::new(BindingCache::new(p.bindings.cacheable_len()));
+    let checked =
+        cell::LazyCell::new(|| cell::RefCell::new(BindingCache::new(p.bindings.cacheable_len())));
     Template::check(
         p,
         scopes::<ROWS>(p),

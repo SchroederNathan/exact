@@ -2,7 +2,7 @@ import {expect, test} from 'bun:test';
 import {join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {staticPublication} from '../serve/static-publication.mjs';
-import {prose, publishedPages, requested, rows, sections} from './support/published-pages.mjs';
+import {heading, press, prose, publishedPages, requested, rows, sections} from './support/published-pages.mjs';
 
 const {publish, published} = publishedPages();
 
@@ -62,6 +62,129 @@ for (const [what, slug, source] of [
   await shows(second);
   await page.getByRole('button', {name: 'Second action'}).click();
   expect(new URL(page.url()).search).toBe('?page=second');
+});
+
+// Every page is built. The action sends each link to the sign-in, itself or through another action.
+for (const [what, slug, actions, signIn = ''] of [
+  ['an action', 'address-redirect', `  action follow(url: string):
+    nav = push(nav, "/login")`],
+  ['an action that it calls', 'address-redirect-called', `  action open(url: string):
+    nav = push(nav, url)
+  action follow(url: string):
+    open("/login")`],
+  ['what the person has done', 'address-redirect-state', `  state member = false
+  action enter:
+    member = true
+  action follow(url: string):
+    nav = push(nav, member ? url : "/login")`, `
+        button "Sign in" press=enter`],
+]) published(`a link of a built page opens the address that ${what} chooses`, slug, `routes nav:
+  home "/" render=build
+  about "/about" render=build
+  login "/login" render=build
+  notfound render=build
+component App:
+${actions}
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow:
+      h1 top(nav).name
+      link "About" href=path("about")
+      if top(nav).name == "login":
+        text "Members only"${signIn}
+`, '/', async page => {
+  const shows = async (name, path) => {
+    await heading(page, name);
+    expect(new URL(page.url()).pathname).toBe(path);
+  };
+  const about = page.getByRole('link', {name: 'About'});
+  await about.click();
+  await shows('login', '/login');
+  await page.goBack();
+  await shows('home', '/');
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), about.click({button: 'middle'})]);
+  await heading(tab, 'about');
+  expect(new URL(tab.url()).pathname).toBe('/about');
+  await tab.close();
+  if (!signIn) return;
+  await about.click();
+  await press(page, 'Sign in');
+  await about.click();
+  await shows('about', '/about');
+});
+
+for (const [what, slug, body, state = ''] of [
+  ['does nothing', 'address-ignored', ''],
+  ['makes a move that the router refuses', 'address-refused', 'nav = replace(nav, url)'],
+  ['fails while forwarding the link', 'address-failed', `zero = url == "/about" ? 1 / zero : 0
+    nav = push(nav, url)`, '  state zero = 0\n'],
+]) published(`a built page stays when its navigate action ${what}`, slug, `routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+component App:
+${state}  action follow(url: string):
+    ${body}
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow:
+      h1 top(nav).name
+      link "About" href=path("about")
+`, '/', async page => {
+  const about = page.getByRole('link', {name: 'About'});
+  await about.click();
+  await page.waitForFunction(() => navigation.entries().length === 2 && !navigation.transition);
+  await heading(page, 'home');
+  expect(new URL(page.url()).pathname).toBe('/');
+  await page.reload();
+  await heading(page, 'home');
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), about.click({button: 'middle'})]);
+  await heading(tab, 'about');
+  await tab.close();
+});
+
+published('a field can blur while the navigate action leaves the page in place', 'address-blur', `routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+component App:
+  state saved = false
+  action save:
+    saved = true
+  action follow(url: string):
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow:
+      h1 top(nav).name
+      input blur=save aria-label="Draft"
+      link "About" href=path("about")
+      if saved:
+        text "Saved"
+`, '/', async page => {
+  const home = page.url();
+  await page.getByRole('textbox').focus();
+  await page.getByRole('link', {name: 'About'}).click();
+  await page.waitForFunction(() => navigation.entries().length === 2 && !navigation.transition);
+  await page.getByText('Saved').waitFor();
+  await heading(page, 'home');
+  expect(page.url()).toBe(home);
+});
+
+// The page at the link has a file of its own, which the click on the link loads.
+published('a link that the action lets through waits for the file of its page', 'address-split', `routes nav:
+  home "/" render=build
+  second "/second" render=build
+${[3, 4, 5, 6, 7, 8].map(n => `  page${n} "/page${n}" render=build`).join('\n')}
+  notfound render=build
+${sections('', '').replace('go(nav, url)', 'push(nav, count > 0 ? "/page3" : url)')}`, '/', async page => {
+  await page.evaluate(() => {
+    globalThis.addresses = [];
+    navigation.addEventListener('currententrychange', event => {
+      if (event.navigationType) addresses.push(location.pathname);
+    });
+  });
+  await page.getByRole('link', {name: 'Second'}).click();
+  await heading(page, 'Second');
+  expect(await page.evaluate(() => addresses)).toEqual(['/second']);
+  await page.goBack();
+  await heading(page, 'Home');
 });
 
 published('a reloaded page shows the arm that its earlier visits choose', 'address-depth', `routes nav:
@@ -673,3 +796,34 @@ for (const flags of [[], ['--dev']]) {
     expect(await page.locator('body').textContent()).toContain('"detail":"/missing"');
   }, flags), 120000);
 }
+
+published('a path choice checks the segment after choosing the first matching prefix',
+  'path-choice', await Bun.file(join(import.meta.dir, 'path-choice.contract')).text(), '/', async (page, mode) => {
+    for (const [button, path] of [
+      ['Red', '/red/a%20b'],
+      ['Blue', '/blue/%E6%9D%B1%E4%BA%AC'],
+      ['Gold', '/gold/42'],
+      ['Empty', '/gold/42'],
+      ['Slash', '/gold/42'],
+      ['Half', '/gold/%EF%BF%BD'],
+    ]) {
+      await press(page, button);
+      expect(new URL(page.url()).pathname).toBe(path);
+      expect(await page.getByTestId('address').textContent()).toBe(path);
+      expect(await page.getByTestId('url').textContent()).toBe(path);
+    }
+    await page.getByLabel('Segment').evaluate(field => {
+      field.value = '\ud800';
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    await press(page, 'Red');
+    expect(new URL(page.url()).pathname).toBe('/gold/%EF%BF%BD');
+    expect(await page.getByTestId('address').textContent()).toBe('/gold/%EF%BF%BD');
+    if (mode === 'release') {
+      // Each inlined copy of the action needs one segment check.
+      const script = await page.evaluate(() => fetch('/').then(r => r.text()));
+      const copies = script.match(/"\/red\/"/g)?.length;
+      expect(copies).toBeGreaterThan(0);
+      expect(script.match(/PathParameter:/g)).toHaveLength(copies);
+    }
+  });

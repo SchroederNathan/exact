@@ -143,3 +143,55 @@ fn a_component_is_static_only_where_its_values_are() {
     assert!(matches!(proof("/"), Proof::Refused(_)));
     assert_eq!(proof("/b"), Proof::Static);
 }
+
+#[test]
+fn a_page_is_static_only_where_its_action_passes_the_link_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    for (body, native) in [
+        ("nav = push(nav, url)", true),
+        ("nav = go(nav, url)", true),
+        (r#"nav = push(nav, 1 < 2 ? url : "/login")"#, false),
+        (r#"nav = push(nav, member ? url : "/login")"#, false),
+        (r#"nav = push(nav, "/login")"#, false),
+        ("nav = push(nav, other)", false),
+        ("nav = open(nav, url)", false),
+        ("nav = reset(nav, url)", false),
+        ("nav = replace(nav, url)", false),
+        ("nav = push(nav, url)\n    member = true", false),
+        ("nav = push(nav, url)\n    member = false", true),
+        ("nav = push(nav, url)\n    stored = false", false),
+        ("", false),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  login "/login" render=build
+  notfound render=build
+component App:
+  state member = false
+  state stored = false persist
+  state other = "/login"
+  action follow(url: string):
+    {body}
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      if top(nav).name == "home":
+        link "About" href="/about"
+      else:
+        text "No links"
+"#
+        );
+        std::fs::write(&entry, source).unwrap();
+        let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
+        let plan = Plan::new(&raw);
+        let proof = |url| prove(&plan, &map, dir.path(), url, None);
+        let action = Proof::Refused(Reason::LinkAction {
+            target: "/about".into(),
+        });
+        let expected = if native { Proof::Static } else { action };
+        assert_eq!(proof("/"), expected, "{body}");
+        assert_eq!(proof("/login"), Proof::Static, "{body}: no links");
+    }
+}

@@ -127,3 +127,64 @@ fn a_held_patch_claims_only_the_children_its_parent_lists() {
         if(first!==b||second!==again||gone.size!==2)throw Error('kept an element without a row');"
     ));
 }
+
+#[test]
+fn only_a_departure_needs_the_parent_getter() {
+    crate::tests::run_js(&format!(
+        r#"let gone, Node;
+const stay = null{};
+isLeaving({{}});
+gone = new Map();
+isLeaving({{}});
+Node = class {{ get parentNode() {{ return this.parent }} }};
+const parent = new Node();
+gone.set(parent, null);
+if (!isLeaving({{parent, parentNode: null}})) throw Error('hidden getter');"#,
+        super::STEPS
+    ));
+}
+
+#[test]
+fn a_refused_patch_forgets_rows_above_a_form_with_a_parent_node_field() {
+    let page = crate::expr_tests::build(
+        r#"component App:
+  state open = true
+  state draft = ""
+  action edit(v: string):
+    draft = v
+  action close:
+    open = false
+  view:
+    column:
+      if open:
+        input value=draft input=edit submit=close aria-label="Draft"
+      for i in range(3) key=i:
+        text `${i} ${draft}`
+"#,
+    )
+    .unwrap();
+    let start = page
+        .find("catch(error){for(let [node,parent]of gone)")
+        .unwrap();
+    let end = page[start..].find("throw error;}").unwrap() + "throw error;}".len();
+    crate::tests::run_js(&format!(
+        r#"class Node {{get parentNode(){{return this.parent}}}}
+const root = new Node(), form = new Node(), field = new Node();
+root._row = {{}};
+form.parent = root;
+field.parent = form;
+// Bound the walk if it follows the field back to the form.
+let reads = 0;
+Object.defineProperty(form, 'parentNode', {{get(){{
+  if (++reads > 1) throw Error('cycle');
+  return field;
+}}}});
+const gone = new Map([[new Node(), form]]);
+try {{
+  try {{ throw 'refused'; }} {}
+}} catch (error) {{
+  if (error !== 'refused' || root._row !== null) throw Error('lost refusal or kept row');
+}}"#,
+        &page[start..start + end]
+    ));
+}

@@ -196,6 +196,15 @@ limit the size. On disconnect the same thread closes the old stream and
 tries once to replace it, keeping the mixer and resetting the speaker
 clock and buffer for the new device.
 
+With `host.android.fastSound` set to true, a resumed activity may try
+to move a mixer effect off the output when AAudio refuses low latency.
+Sample the delay from the timestamp to the next frame to write on three
+successive polls. Start a silent low-latency loop, then a silent
+power-saving loop 60 ms later. Reopen the stream with the same mixer and
+measure again. Keep the tracks only if the median fell. A missing stamp
+ends the trial. Release both tracks on pause, disconnect or stream close.
+When reverting on a live output, reopen it without the tracks.
+
 A failed replacement, a lost or refused audio focus, a stream that
 does not start and the background all have one effect: the stream closes,
 and every voice ends, playing, waiting or looping. The engine hears of it before

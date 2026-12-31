@@ -52,7 +52,6 @@ fn refused(
     map: Option<&SourceMap>,
     send: &'static str,
 ) -> Vec<CompileError> {
-    let mobile_motion = send == PERMISSION_SEND && matches!(target, "ios" | "android");
     let mut calls = Vec::new();
     for (id, action) in plan.actions.iter().enumerate() {
         let body = plan.code_at(action.body);
@@ -65,7 +64,7 @@ fn refused(
             if !sends || skips_command(plan, &ops, at, target) {
                 return None;
             }
-            if mobile_motion && map.is_some_and(|map| map.motion_game(action, op.pc)) {
+            if send == PERMISSION_SEND && map.is_some_and(|map| map.motion_game(action, op.pc)) {
                 return None;
             }
             Some((action, op.pc))
@@ -76,14 +75,8 @@ fn refused(
     }
     let sites = calls.iter().filter_map(|&(id, pc)| map?.command(id, pc));
     if send == PERMISSION_SEND {
-        let message = if mobile_motion {
-            r#"For `requestPermission("accelerometer", …)`, declare the canvas name under `worlds` in app.json with the game's package."#.to_owned()
-        } else {
-            format!(
-                r#"`{target}` does not answer `requestPermission("accelerometer", …)`. Use the `platform` field of `exactPage()` to call it only on `"web"`, `"ios"` or `"android"`."#
-            )
-        };
-        return refused_at(sites, "permission-target", &message);
+        let message = r#"For `requestPermission("accelerometer", …)`, declare the canvas name under `worlds` in app.json with the game's package."#;
+        return refused_at(sites, "permission-target", message);
     }
     let message = format!(
         r#"`{target}` does not answer `{}` yet: only the web hands a model to a running game. Call it only where the `platform` field of `exactPage()` is `"web"`."#,

@@ -52,10 +52,24 @@ pub fn reads<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
     let Some((app, plan, entry, dev)) = launch::<MOTION, TRANSFER>(api::DataWindow::Reads)? else {
         return Ok(());
     };
+    read_windows::<MOTION, _>(app, plan, entry, dev, || Ok(()))
+}
+
+/// Opens windows that share one pool of reads. Each gets `calls` of its own.
+#[cfg(feature = "reads")]
+pub(super) fn read_windows<const MOTION: bool, C: crate::Calls + 'static>(
+    app: api::App,
+    plan: Plan,
+    entry: LaunchUrl,
+    dev: bool,
+    calls: impl Fn() -> Result<C, String> + Send + Sync + 'static,
+) -> Result<(), String> {
     let pool = crate::reads::Reads::open()?;
-    windows::sessions::<MOTION, _, _, _>(app, plan, entry, dev, move |_, _, _, _| {
-        let pool = pool.clone();
-        move |_: &Plan| Ok(((), pool))
+    let calls = std::sync::Arc::new(calls);
+    windows::sessions::<MOTION, _, _, _>(app, plan, entry, dev, move |options, _, _, _| {
+        options.drain_on_close = C::durable();
+        let (pool, calls) = (pool.clone(), calls.clone());
+        move |_: &Plan| Ok((calls()?, pool))
     })
 }
 
@@ -64,8 +78,21 @@ pub fn sends<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
     let Some((app, plan, entry, dev)) = launch::<MOTION, TRANSFER>(api::DataWindow::Sends)? else {
         return Ok(());
     };
+    send_windows::<MOTION, _>(app, plan, entry, dev, || Ok(()))
+}
+
+/// Opens windows that share one store of submissions. Each gets `calls` of its own.
+#[cfg(feature = "sends")]
+pub(super) fn send_windows<const MOTION: bool, C: crate::Calls + 'static>(
+    app: api::App,
+    plan: Plan,
+    entry: LaunchUrl,
+    dev: bool,
+    calls: impl Fn() -> Result<C, String> + Send + Sync + 'static,
+) -> Result<(), String> {
     let path = data_dir(&app)?.join("submissions");
     let service = crate::sends::Service::open(&path, &plan)?;
+    let calls = std::sync::Arc::new(calls);
     windows::sessions::<MOTION, _, _, _>(
         app,
         plan,
@@ -75,7 +102,7 @@ pub fn sends<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
             let (sender, notices) = unbounded();
             options.drain_on_close = true;
             options.notices = Some(notices);
-            let service = service.clone();
+            let (service, calls) = (service.clone(), calls.clone());
             move |_: &Plan| {
                 let notify = move |notice| {
                     let _ = sender.unbounded_send(notice);
@@ -83,7 +110,7 @@ pub fn sends<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
                 let window = service.window(id, notify, closing, move || {
                     let _ = input.send(Action::Wake);
                 })?;
-                Ok(((), window))
+                Ok((calls()?, window))
             }
         },
     )

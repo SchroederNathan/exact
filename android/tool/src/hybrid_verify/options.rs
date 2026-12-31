@@ -176,6 +176,7 @@ pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<Hybr
                 package: package.to_owned(),
                 stem: stem.clone(),
                 multi_touch: false,
+                gles_fallback: false,
             })
         }
         _ => app_world,

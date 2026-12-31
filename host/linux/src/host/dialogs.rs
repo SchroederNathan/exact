@@ -1,4 +1,6 @@
-//! What a dialog does with the focus and with a press outside it (LLP 1271.005 D2).
+//! What a dialog does with the focus and with a press outside it, and where Tab goes on when the
+//! focused element cannot keep the focus (LLP 1271.005 D2).
+use super::focus::Mount;
 use super::*;
 
 #[derive(Default)]
@@ -11,11 +13,22 @@ pub(super) struct Dialogs {
     pub(super) closed: Vec<String>,
     /// The box that holds the topmost alert's buttons.
     pub(super) actions: Option<u32>,
+    /// While nothing has the focus: where Tab starts.
+    start: Option<Spot>,
+}
+
+/// An element that has or had the focus, and its place in the page.
+#[derive(Clone, Copy)]
+pub(super) struct Spot {
+    focus: Mount,
+    /// The element itself. Once it has gone, the last one left of those before it in reading
+    /// order.
+    at: u32,
 }
 
 struct Opening {
     id: String,
-    before: Option<u32>,
+    before: Option<Spot>,
     serial: u64,
 }
 
@@ -58,7 +71,9 @@ impl<
             true
         });
         let opened = &now[kept..];
-        let mut focus = restore.unwrap_or(self.focus);
+        let returns = restore.is_some();
+        let here = || self.focus.and_then(|node| self.spot(node));
+        let mut spot = restore.unwrap_or_else(|| here().or(dialogs.start));
         // Returning the focus does not scroll the page (HTML, "close the dialog").
         let entered = !opened.is_empty();
         // A new opening needs a frame even if the focus and stack names stayed the same.
@@ -67,19 +82,121 @@ impl<
             dialogs.serial += 1;
             dialogs.open.push(Opening {
                 id: id.clone(),
-                before: focus,
+                before: spot,
                 serial: dialogs.serial,
             });
-            focus = self
-                .companion
-                .dialog(id)
-                .and_then(|dialog| self.first_stop(dialog));
+            let dialog = self.companion.dialog(id);
+            let stop = dialog.and_then(|dialog| self.first_stop(dialog));
+            spot = stop.and_then(|stop| self.spot(stop));
         }
         self.dialogs = Some(dialogs);
+        if !returns && !entered {
+            return;
+        }
+        let focus = spot.filter(|spot| self.mount(spot.at) == Some(spot.focus));
+        let focus = focus.map(|spot| spot.at).filter(|&id| self.focusable(id));
         if focus != self.focus {
-            self.set_focus(focus.filter(|&id| self.snapshot.item(id).is_some()));
+            self.set_focus(focus);
             if let Some(node) = self.focus.filter(|_| entered) {
                 self.reveal(node);
+            }
+        }
+        if self.focus.is_none() {
+            self.start_tab_at(spot);
+        }
+    }
+
+    fn spot(&self, node: u32) -> Option<Spot> {
+        let focus = self.mount(node)?;
+        Some(Spot { focus, at: node })
+    }
+
+    pub(super) fn start_tab_at(&mut self, spot: Option<Spot>) {
+        if spot.is_some() || self.dialogs.is_some() {
+            self.dialogs.get_or_insert_default().start = spot;
+        }
+    }
+
+    /// The element that Tab starts from while nothing has the focus, and whether it is the one
+    /// that had the focus.
+    pub(super) fn tab_start(&self) -> Option<(u32, bool)> {
+        let spot = self.dialogs.as_ref()?.start?;
+        Some((spot.at, self.mount(spot.at) == Some(spot.focus)))
+    }
+
+    /// Whether the page lets `node` have the focus. The summary of a closed section takes it from
+    /// what is inside ([`Host::leave_closed`]).
+    fn focusable(&self, node: u32) -> bool {
+        self.enabled(node)
+            && !self.companion.authored_inert(&self.snapshot, node)
+            && (self.displayed(node) || self.opener(node).is_some_and(|b| self.enabled(b)))
+    }
+
+    /// Before a revision is applied, move each spot whose element it removes. Returns the spot
+    /// of the focus.
+    pub(super) fn keep_spots(&mut self) -> Option<Spot> {
+        let mut focus = self.focus.and_then(|node| self.spot(node));
+        let mut dialogs = self.dialogs.take();
+        let stays = |node: u32| {
+            let old = self.mount(node);
+            old.is_some_and(|(_, old)| self.engine.node_generation(node) == Some(old))
+        };
+        let mut order = None;
+        let held = dialogs.iter_mut().flat_map(|dialogs| {
+            let opened = dialogs.open.iter_mut().map(|opening| &mut opening.before);
+            opened.chain([&mut dialogs.start])
+        });
+        for slot in held.chain([&mut focus]) {
+            let Some(spot) = slot.as_mut().filter(|spot| !stays(spot.at)) else {
+                continue;
+            };
+            let order = order.get_or_insert_with(|| self.snapshot.all_reading_order());
+            let end = order.iter().position(|&node| node == spot.at);
+            let mut before = order[..end.unwrap_or(0)].iter().rev();
+            match before.find(|&&node| stays(node)) {
+                Some(&node) => spot.at = node,
+                None => *slot = None,
+            }
+        }
+        self.dialogs = dialogs;
+        focus
+    }
+
+    /// Take the focus from an element that the page no longer lets have it, and keep its place as
+    /// the start for Tab (HTML, "focus fixup step").
+    pub(super) fn fix_focus(&mut self, spot: Spot) {
+        if self.focus == Some(spot.focus.0)
+            && !(self.mount(spot.focus.0) == Some(spot.focus) && self.focusable(spot.focus.0))
+        {
+            self.set_focus(None);
+            self.start_tab_at(Some(spot));
+        }
+    }
+
+    /// Tab starts at the top of another page. A dialog that stays open can still return the focus
+    /// to an element that is there.
+    pub(super) fn leave_places(&mut self) {
+        let mut dialogs = self.dialogs.take();
+        if let Some(dialogs) = &mut dialogs {
+            dialogs.start = None;
+            for opening in &mut dialogs.open {
+                let stands = |spot: &Spot| self.mount(spot.at) == Some(spot.focus);
+                opening.before = opening.before.filter(stands);
+            }
+        }
+        self.dialogs = dialogs;
+    }
+
+    /// A dialog that `old` opened returns the focus to `next`.
+    #[cfg(feature = "focus-groups")]
+    pub(super) fn return_to(&mut self, old: Mount, next: Mount) {
+        let opened = self.dialogs.iter_mut().flat_map(|d| &mut d.open);
+        for before in opened.filter_map(|opening| opening.before.as_mut()) {
+            if before.focus == old {
+                *before = Spot {
+                    focus: next,
+                    at: next.0,
+                };
             }
         }
     }
@@ -95,9 +212,7 @@ impl<
         self.show_dialogs();
         let open = &self.companion.open_modals;
         let closed = std::iter::successors(Some(node), |&id| self.snapshot.parent(id))
-            .filter_map(|id| self.companion.node(id))
-            .filter(|meta| meta.semantic_tag.as_deref() == Some("dialog"))
-            .any(|meta| meta.id.as_ref().is_none_or(|id| !open.contains(id)));
+            .any(|id| self.companion.closed_dialog(id));
         if closed {
             return false;
         }

@@ -115,12 +115,7 @@ impl<
             command.row.enabled = false;
             command.keys.clear();
             let mut path = std::iter::successors(Some(node), |n| self.snapshot.parent(*n));
-            path.all(|n| {
-                let facts = self.companion.nodes.get(&n);
-                let dialog = facts.filter(|m| m.semantic_tag.as_deref() == Some("dialog"));
-                let id = dialog.map(|m| m.id.as_ref());
-                id.is_none_or(|id| id.is_some_and(|id| self.companion.open_modals.contains(id)))
-            })
+            path.all(|n| !self.companion.closed_dialog(n))
         });
         rows
     }

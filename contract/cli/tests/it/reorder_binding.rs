@@ -482,6 +482,7 @@ fn a_virtual_strip_takes_a_keyed_drop_only_on_apple_hosts() {
                     assert!(
                         errors.iter().any(|e| e.id == "lower-collection-reorder"
                             && e.message.contains(host)
+                            && e.message.contains("On Android and Linux")
                             && remedy(&e.message)),
                         "{host} {errors:?}"
                     );

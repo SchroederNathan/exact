@@ -123,6 +123,10 @@ struct Walk<'a, G> {
     least: Option<usize>,
     /// The list that fills the part being rendered, while only conditions enclose it.
     list: Option<List>,
+    /// The loops over the tabs whose row kept its children under another stack.
+    edited: Vec<u32>,
+    /// Render every site: a call that depends on such a stack encloses them.
+    every: bool,
 }
 
 #[derive(Default)]
@@ -158,6 +162,8 @@ pub fn render<G: Gate>(
         holder: least.map(|_| 0),
         least,
         list: None,
+        edited: Vec::new(),
+        every: false,
     };
     walk.append(
         (forest.tree.root, Cow::Borrowed("")),
@@ -201,6 +207,8 @@ pub fn occurrence<G: Gate>(
         holder: None,
         least: None,
         list: None,
+        edited: Vec::new(),
+        every: false,
     };
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
@@ -273,6 +281,12 @@ impl<G: Gate> Walk<'_, G> {
         self.row_region = saved;
         self.depth -= 1;
         out
+    }
+
+    /// Whether no changed stack of a tab reaches `site`, or the content of an arm.
+    fn unedited(&self, site: Result<Site, u32>) -> bool {
+        let reads = |&tabs: &u32| self.forest.reads_tab(self.p, tabs, site);
+        !self.every && !self.edited.iter().any(reads)
     }
 
     /// One branch of a region at `path`, keyed `key`, in its frame: the arm's state and
@@ -496,6 +510,17 @@ impl<G: Gate> Walk<'_, G> {
             .then(|| scope.siblings())
             .flatten();
         let split = parts.is_some();
+        // A static child list belongs to its node. An arm appends to the
+        // surrounding list, and a split render may reuse children.
+        if !split
+            && matches!(at, Group::Node(_))
+            && (1..4).contains(&children.len())
+            && children
+                .iter()
+                .all(|site| matches!(site.unpack(), Site::Node(_)))
+        {
+            rows.reserve_exact(children.len());
+        }
         if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
             parts.enter_arm(&prefix);
         }
@@ -523,7 +548,9 @@ impl<G: Gate> Walk<'_, G> {
             let condition = list.is_none() && matches!(site, Site::Branch(_));
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
-            let stands = self.gate.may_stand(site);
+            let gate = self.gate.may_stand(site);
+            let unedited = self.unedited(Ok(site));
+            let stands = gate && unedited;
             let mut subject = None;
             if among {
                 let Some(parts) = run.begin(scope, position, &path, rows.len(), false, stands)
@@ -557,6 +584,9 @@ impl<G: Gate> Walk<'_, G> {
             if !condition {
                 self.holder = None;
             }
+            // The body of a call reads the stack through its arguments.
+            let every = self.every;
+            self.every |= !unedited && matches!(site, Site::Use(_) | Site::Slot(_));
             match site {
                 Site::Node(id) => self.emit_node(id, path, scope, context, rows, run, slots)?,
                 Site::Branch(i) => forest
@@ -586,6 +616,8 @@ impl<G: Gate> Walk<'_, G> {
                         let forward =
                             split && (condition || forest.forwards(ArmsId(spec.arms.start)));
                         let watch_row = is_when.then_some(self.row_region).flatten();
+                        let rows_stand =
+                            gate && (unedited || split_rows && self.unedited(Err(spec.arms.start)));
                         region.visit(
                             p,
                             scope,
@@ -595,6 +627,7 @@ impl<G: Gate> Walk<'_, G> {
                                 let row = frame.index.filter(|_| split_rows);
                                 // A nested row's empty arm says nothing about the enclosing row.
                                 let enclosing = self.first_branch;
+                                let mut edited = false;
                                 if let Some(index) = row {
                                     if index == 0
                                         && frame
@@ -613,16 +646,17 @@ impl<G: Gate> Walk<'_, G> {
                                     }) || guard
                                         .as_mut()
                                         .is_some_and(|g| g.still_empty(p, frame, index));
-                                    let Some(_) = run.begin(
+                                    let Some(parts) = run.begin(
                                         frame.outer,
                                         index,
                                         &prefix,
                                         rows.len(),
                                         unchanged,
-                                        stands,
+                                        rows_stand,
                                     ) else {
                                         return Ok(());
                                     };
+                                    edited = parts.edited(index);
                                     self.first_branch = None;
                                 } else {
                                     self.first_branch.get_or_insert(branch);
@@ -642,7 +676,13 @@ impl<G: Gate> Walk<'_, G> {
                                     prefix,
                                     subject_pc,
                                 };
+                                if edited {
+                                    self.edited.push(i);
+                                }
                                 self.arm(at, frame, context, rows, run, slots)?;
+                                if edited {
+                                    self.edited.pop();
+                                }
                                 if let Some(index) = row {
                                     run.finish(
                                         frame.outer,
@@ -726,6 +766,7 @@ impl<G: Gate> Walk<'_, G> {
                     }
                 }
             }
+            self.every = every;
             if !condition {
                 self.holder = holder;
             }

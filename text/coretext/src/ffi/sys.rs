@@ -106,6 +106,15 @@ extern "C" {
     pub fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     pub fn CFNumberCreate(alloc: CFTypeRef, kind: CFIndex, value: *const c_void) -> CFTypeRef;
     pub fn CFLocaleCreate(alloc: CFTypeRef, identifier: CFTypeRef) -> CFTypeRef;
+    pub fn CFLocaleCopyCurrent() -> CFTypeRef;
+    pub fn CFStringGetHyphenationLocationBeforeIndex(
+        string: CFTypeRef,
+        location: CFIndex,
+        limit: CFRange,
+        options: usize,
+        locale: CFTypeRef,
+        character: *mut u32,
+    ) -> CFIndex;
     pub fn CFAttributedStringCreate(
         alloc: CFTypeRef,
         string: CFTypeRef,
@@ -136,6 +145,9 @@ extern "C" {
 extern "C" {
     pub static kCTFontTraitsAttribute: CFTypeRef;
     pub static kCTFontVariationAttribute: CFTypeRef;
+    pub static kCTFontFeatureSettingsAttribute: CFTypeRef;
+    pub static kCTFontFeatureTypeIdentifierKey: CFTypeRef;
+    pub static kCTFontFeatureSelectorIdentifierKey: CFTypeRef;
     pub static kCTFontWeightTrait: CFTypeRef;
     pub static kCTFontSymbolicTrait: CFTypeRef;
     pub fn CTFontDescriptorCreateWithAttributes(attributes: CFTypeRef) -> CFTypeRef;

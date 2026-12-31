@@ -366,6 +366,7 @@ pub(super) fn attach(
     hears: PointerHandlers,
     over: Over<'_>,
     trail: Rc<Trail>,
+    queue: &Rc<native::crossing::Queue>,
     tx: Sender<Action>,
 ) -> Option<glib::SignalHandlerId> {
     let owner = match over {
@@ -383,7 +384,7 @@ pub(super) fn attach(
         fixed: matches!(over, Over::Fixed),
     });
     if hears.moves {
-        hover(widget, listener.clone());
+        hover(widget, listener.clone(), queue.clone());
     }
     if matches!(over, Over::Slider) {
         return None;
@@ -443,13 +444,18 @@ pub(super) fn attach(
 
 /// Follow a pointer with no button down. Only the innermost element tells of a move, which goes on
 /// to the other controllers around it.
-fn hover(widget: &Widget, listener: Rc<Listener>) {
+fn hover(widget: &Widget, listener: Rc<Listener>, queue: Rc<native::crossing::Queue>) {
     let trail = listener.trail.clone();
-    native::crossing::watch(widget, vec![trail.over.clone()], move |_, entered| {
-        if entered.is_some() {
-            trail.enter();
-        }
-    });
+    native::crossing::watch(
+        widget,
+        vec![trail.over.clone()],
+        queue,
+        move |_, entered, _| {
+            if entered.is_some() {
+                trail.enter();
+            }
+        },
+    );
     let events = gtk4::EventControllerLegacy::new();
     events.set_name(Some(MOVES));
     events.connect_event(move |events, event| {

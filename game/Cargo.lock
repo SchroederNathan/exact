@@ -566,17 +566,22 @@ dependencies = [
  "dispatch2",
  "exact-apple-world",
  "exact-game-2d",
+ "exact-game-3d",
+ "exact-game-asset",
  "exact-game-audio",
  "exact-game-audio-player",
  "exact-game-core",
  "exact-game-drift",
+ "exact-game-glb",
  "exact-game-greybox",
  "exact-game-host",
  "exact-game-hosted",
  "exact-game-input",
+ "exact-game-model-preview",
  "exact-game-mount",
  "exact-game-os-text",
  "exact-game-plant-life",
+ "exact-game-post",
  "exact-game-render-core",
  "exact-game-session",
  "exact-game-sound",
@@ -640,6 +645,7 @@ version = "0.1.0"
 dependencies = [
  "exact-android-shell",
  "exact-game-2d",
+ "exact-game-asset-bake",
  "exact-game-audio",
  "exact-game-audio-player",
  "exact-game-bake",
@@ -647,17 +653,21 @@ dependencies = [
  "exact-game-data",
  "exact-game-dice",
  "exact-game-drift",
+ "exact-game-glb",
  "exact-game-greybox",
  "exact-game-host",
  "exact-game-hosted",
  "exact-game-input",
+ "exact-game-model-preview",
  "exact-game-mount",
  "exact-game-render-core",
  "exact-game-session",
  "exact-game-sound",
  "exact-game-surface",
+ "exact-game-web",
  "exact-gpu-bake",
  "exact-gpu-device",
+ "exact-gpu-gles",
  "exact-gpu-manifest",
  "exact-gpu-surface",
  "exact-gpu-vulkan",
@@ -1024,7 +1034,15 @@ dependencies = [
  "exact-game-clips",
  "exact-game-clips-indexed",
  "exact-game-core",
+ "exact-game-glb-web",
  "zune-jpeg",
+]
+
+[[package]]
+name = "exact-game-glb-web"
+version = "0.1.0"
+dependencies = [
+ "exact-game-glb",
 ]
 
 [[package]]
@@ -1259,12 +1277,17 @@ dependencies = [
 name = "exact-game-model-preview"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-world",
  "exact-game-3d",
  "exact-game-asset",
+ "exact-game-bake",
  "exact-game-core",
  "exact-game-glb",
+ "exact-game-hosted",
  "exact-game-post",
+ "exact-game-session",
  "exact-game-web",
+ "exact-gpu-device",
 ]
 
 [[package]]
@@ -1974,6 +1997,7 @@ version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-vulkan",
 ]
 
 [[package]]

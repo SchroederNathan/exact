@@ -287,8 +287,9 @@ impl MeasureLeaf for FittingLeaf {
 }
 
 /// The size of a text in its settled box, or 0 for its own size, and its first baseline there.
+/// `None` without the driver that shrinks texts: a style's `text-fit` then changes nothing.
 pub(crate) fn settled(driver: &CoreLayoutDriver, meta: &NodeMeta) -> Option<[i32; 2]> {
-    meta.style.text_fit()?;
+    driver.typography.as_ref().and(meta.style.text_fit())?;
     let key = meta.key?;
     let leaf = driver.job.tree().measured_leaf(key)?;
     let [width, height] = driver.content_room(key)?;

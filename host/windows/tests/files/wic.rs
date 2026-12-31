@@ -166,6 +166,23 @@ fn seeded_wic_turns_and_mirrors_a_photo_as_its_file_says() {
 }
 
 #[test]
+fn seeded_wic_shows_the_colours_of_the_photos_profile() {
+    // 64 by 64 of (62, 130, 127) in sRGB, stored in Display P3 as (80, 128, 126). The file is lossy.
+    let bytes = include_bytes!("wide.heic");
+    if let Err(error) = available(bytes) {
+        eprintln!("HEIC unavailable on this host: {error}");
+        return;
+    }
+    let (raster, ..) = decode(bytes, 32, &GUID_ContainerFormatHeif).unwrap();
+    let right = |pixel: &[u8; 4]| {
+        let expected = [62_u8, 130, 127, 255];
+        pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 6)
+    };
+    let pixels = raster.rgba.as_chunks::<4>().0;
+    assert!(pixels.iter().all(right), "{:?}", pixels[0]);
+}
+
+#[test]
 fn seeded_wic_refuses_a_large_frame_before_reading_its_pixels() {
     let fit = |w, h, limit| target((w, h), limit);
     assert_eq!(fit(8192, 2048, 192), Some((192, 48)));

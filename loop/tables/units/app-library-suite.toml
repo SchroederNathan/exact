@@ -1,6 +1,6 @@
 prepare = """bun install --frozen-lockfile && \
     bun -e 'import { chromium } from "./tools/browser/launch.mjs"; const { unavailable } = chromium(); if (unavailable) throw Error(unavailable)'"""
-check = "cargo test -p exact-cli --test all app_code_suite:: -- --ignored"
+check = "cargo test -p exact-cli --test all -- --ignored app_code_suite:: app_code_langs:: app_code_services::"
 
 builds = "The suite compiles app.rs, app.c and app.swift for the host and WebAssembly and runs exact test web in Chromium."
 exclusive = ["browser", "bun-install", "build-directory"]
@@ -14,7 +14,10 @@ paths = [
     "app-library/carrier",
     "app-library/session",
     "app-library/web",
+    "cli/tests/app_code_langs.rs",
+    "cli/tests/app_code_services.rs",
     "cli/tests/app_code_suite.rs",
+    "cli/tests/app_code_suite_services.rs",
     "session/src/libraries.rs",
     "session/src/carried.rs",
     "session/src/scripts.rs",

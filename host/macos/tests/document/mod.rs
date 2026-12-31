@@ -13,7 +13,16 @@ fn run(executable: &Path, home: &Path, steps: &str, name: &str) -> (String, u64)
     if lesson.exists() {
         cmd.env("LESSON", &lesson);
     }
-    let status = run_probe_command(executable, &mut cmd);
+    let status = if steps == "commands" {
+        // AppKit coordinates four writes in sequence, including both Duplicate commands.
+        wait_for_exit(
+            executable,
+            cmd.spawn().unwrap(),
+            Duration::from_secs(4 * 60),
+        )
+    } else {
+        run_probe_command(executable, &mut cmd)
+    };
     assert!(status.success(), "{steps}: {status}");
     (
         fs::read_to_string(lesson.join("text.txt")).unwrap(),
@@ -184,33 +193,57 @@ fn seeded_draft_comes_back_until_it_is_saved_or_discarded() {
 #[test]
 #[ignore = "builds a small app with a document in development and release, with and without a field"]
 fn seeded_document_app_builds_with_and_without_a_field() {
-    let source = workspace_root().join("host/macos/tests/document");
-    let out = workspace_root().join("target/macos-document");
+    let ws = workspace_root();
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    copy_dir(&ws.join("host/macos/tests/document"), &app);
+    // The launch part would stop the development builds from sharing a host.
+    fs::remove_dir_all(app.join("modules/check")).unwrap();
+    let manifest = app.join("app.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    config.as_object_mut().unwrap().remove("launch").unwrap();
+    fs::write(manifest, config.to_string()).unwrap();
+
+    let page = app.join("app.contract");
+    let with = fs::read_to_string(&page).unwrap();
+    let without = with
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("textarea "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_ne!(with, without);
+    let dev = app.join(".exact/dev-macos");
+    let mut first = None;
     let mut failed = Vec::new();
     for release in [false, true] {
-        for field in [false, true] {
-            let temp = tempfile::tempdir().unwrap();
-            let app = temp.path().join("app");
-            copy_dir(&source, &app);
-            // The launch part of the check would stop a development build from reusing its host.
-            fs::remove_dir_all(app.join("modules/check")).unwrap();
-            for (file, line, keep) in [
-                ("app.json", "\"launch\"", false),
-                ("app.contract", "      textarea", field),
-            ] {
-                let text = fs::read_to_string(app.join(file)).unwrap();
-                assert!(text.contains(line));
-                let lines = text
-                    .lines()
-                    .filter(|l| keep || !l.trim_start().starts_with(line.trim()));
-                fs::write(app.join(file), lines.collect::<Vec<_>>().join("\n") + "\n").unwrap();
-            }
+        for (field, source) in [(false, &without), (true, &with)] {
+            fs::write(&page, source).unwrap();
+            let out = if release {
+                ws.join(format!("target/macos-document/{release}-{field}"))
+            } else {
+                dev.clone()
+            };
             let options = MacosBuildOptions {
                 release,
-                ..release_in(out.join(format!("{release}-{field}")))
+                ..release_in(out)
             };
-            if let Err(error) = build_app(&app, &options) {
-                failed.push(format!("release={release} field={field}: {error:?}"));
+            match build_app(&app, &options) {
+                Ok(product) if !release => {
+                    let object = fs::read(dev.join("work/ExactHost.o")).unwrap();
+                    if let Some((digest, previous)) = &first {
+                        assert_ne!(digest, &product.plan_digest);
+                        assert!(
+                            previous == &object,
+                            "the field changed the development host"
+                        );
+                    } else {
+                        first = Some((product.plan_digest, object));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => failed.push(format!("release={release} field={field}: {error:?}")),
             }
         }
     }

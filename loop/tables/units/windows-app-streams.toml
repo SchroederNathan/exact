@@ -1,9 +1,12 @@
-check = "cargo test -p exact-windows-app --features provider-images --test own_pictures -- --include-ignored && cargo test -p exact-windows-app --features sockets --test streams"
+check = "cargo test -p exact-windows-app --features provider-images --test own_pictures -- --include-ignored && cargo test -p exact-windows-app --features sockets --test streams && cargo test -p exact-windows-app --features video --test video --test artwork && cargo test -p exact-windows --features video-feed --bin exact-player player_tests::feed::"
+
+builds = "The saved-picture test links the picture provider, the stream test links the sockets, and the video tests link the players."
+exclusive = ["build-directory"]
 
 gate = false
 
 package = "exact-windows-app"
 
-paths = ["host/linux/src/event_streams.rs", "host/linux/src/event_streams", "host/windows/app", "host/windows/src", "modules/schema"]
+paths = ["host/linux/src/event_streams.rs", "host/linux/src/event_streams", "host/linux/src/host/artwork.rs", "host/linux/src/host/pictures.rs", "host/linux/src/paint", "host/linux/tests/photos/large.rs", "host/windows/app", "host/windows/player", "host/windows/src", "host/windows/tests/player", "apps/apple-images", "vector/tests/dashes", "vector/tests/loops", "web/tests/fixtures/video-part", "modules/rust-runtime", "modules/schema"]
 
-reason = "The Windows program for apps with `event_streams` shows each event and closes the connection with its gate, for HTTP and for a WebSocket. No other unit builds it. A provider of the app also decodes the pictures that it saved."
+reason = "The Windows program for apps with `event_streams` shows each event and closes the connection with its gate, for HTTP and for a WebSocket. No other unit builds it. A provider of the app also decodes the pictures that it saved. The program for video chooses which clips have a player, and a new address cancels the open of the old one."

@@ -91,6 +91,17 @@ fn row_raster_hooks_are_absent_unless_opted_in() {
     assert!(!typo.contains("func reportNaturalImageSize("));
     assert!(!typo.contains("func reportImageFailure("));
 
+    let mut leading = String::new();
+    SwiftHooks {
+        row_recycle: true,
+        row_raster: true,
+        typography: true,
+        font_leading: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut leading);
+    assert!(leading.contains("row.line_height >= 0"));
+
     let mut full = String::new();
     SwiftHooks {
         row_recycle: true,

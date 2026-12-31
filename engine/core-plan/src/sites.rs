@@ -775,6 +775,14 @@ pub fn scales_font(p: &Plan) -> impl Fn(BindingsRow) -> bool + '_ {
     move |b| b.is_style(StyleId::FontSize) && scaled(&b)
 }
 
+/// Does this line height ask for the font's own adjustment?
+pub fn requests_leading(p: &Plan) -> impl Fn(BindingsRow) -> bool + '_ {
+    let leading = word_test(p, |word| {
+        exact_schema::metrics::font_leading(word).is_some()
+    });
+    move |b| b.is_style(StyleId::LineHeight) && leading(&b)
+}
+
 /// Whether this binding can put room between lines that keep their height.
 pub fn gaps_lines(p: &Plan) -> impl Fn(BindingsRow) -> bool + '_ {
     let gap = word_test(p, |word| {
@@ -1114,7 +1122,7 @@ pub fn file_drop_filter(list: &str) -> bool {
 /// Only an explicit file filter registers a native destination for files from another app.
 pub fn needs_file_drops(p: &Plan) -> bool {
     p.bindings
-        .iter()
+        .unique_iter()
         .any(|b| b.is_prop(PropId::DropAccept) && b.direct_text(p).is_some_and(file_drop_filter))
 }
 
@@ -1210,7 +1218,7 @@ pub fn needs_slider_text(p: &Plan) -> bool {
 /// Whether a button names other titles that its width holds (`-exact-sizing-titles`).
 pub fn sizing_titles(p: &Plan) -> bool {
     p.bindings
-        .iter()
+        .unique_iter()
         .any(|b| b.is_prop(PropId::TextReservation))
 }
 
@@ -1236,7 +1244,7 @@ pub fn keyboard_dismissal(p: &Plan) -> bool {
         .iter()
         .any(|n| n.node_type == NodeType::TextInput as u8)
         && p.bindings
-            .iter()
+            .unique_iter()
             .any(|b| b.is_prop(PropId::KeyboardDismissMode))
 }
 

@@ -1,5 +1,6 @@
 package exact.android
 
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.Canvas
@@ -32,6 +33,21 @@ private const val REST_MS = 1000L
 /** How often the pixels of pictures are let go while pages are drawn. A scroll brings many, and each is a megabyte. */
 private const val PIXELS_MS = 250L
 
+internal object DecoderNative {
+    /** Whether the renderer's library is here, which has these. */
+    @Volatile var isHere = false
+
+    /**
+     * Opens a picture, and reads its width and height, its type and whether it is opaque. It is [bytes], or what [file] has,
+     * a descriptor that this closes. 0 if only Java's decoder can read it.
+     */
+    @JvmStatic external fun open(bytes: ByteArray?, file: Int, read: IntArray): Long
+    /** The width and the height with only each [sample]th row and column. */
+    @JvmStatic external fun sampled(opened: Long, sample: Int): Long
+    /** Writes the picture into [bitmap], if there is one, and closes the file. */
+    @JvmStatic external fun decode(opened: Long, bitmap: Bitmap?): Boolean
+}
+
 internal object UniformNative {
     init {
         System.loadLibrary("exact_uniform")
@@ -39,23 +55,28 @@ internal object UniformNative {
 
     @JvmStatic external fun apply(): Long
     @JvmStatic external fun prepare(cache: String)
-    @JvmStatic external fun open(cache: String): Long
+    @JvmStatic external fun open(cache: String, density: Float, dark: Boolean, palette: IntArray?): Long
     @JvmStatic external fun close(view: Long)
     @JvmStatic external fun end(view: Long, top: Int)
+    @JvmStatic external fun colours(view: Long, palette: IntArray)
     @JvmStatic external fun drawings(view: Long, catalogue: ByteArray)
     @JvmStatic external fun picture(view: Long, source: String, bitmap: Bitmap)
     @JvmStatic external fun forget(view: Long, source: String)
+    @JvmStatic external fun looks(view: Long, looks: IntArray)
     @JvmStatic external fun fields(view: Long, nodes: IntArray)
     @JvmStatic external fun lacks(view: Long, node: Int): Boolean
     @JvmStatic external fun field(view: Long, node: Int, bitmap: Bitmap)
-    @JvmStatic external fun face(view: Long): String?
+    @JvmStatic external fun controls(view: Long): IntArray
+    @JvmStatic external fun face(view: Long, revision: Long): String?
     @JvmStatic external fun font(view: Long, face: String, file: ByteBuffer?, index: Int, axes: String)
     /** Drops the pixels of a picture, and says if no thread reads them. [missing] names it when they are wanted again. */
     @JvmStatic external fun drop(view: Long, source: String): Boolean
     @JvmStatic external fun wanted(view: Long): String?
     @JvmStatic external fun letter(view: Long, bitmap: Bitmap, edges: FloatArray)
+    @JvmStatic external fun edges(view: Long, edges: FloatArray)
     @JvmStatic external fun scroll(view: Long, node: Int, x: Float, y: Float)
     @JvmStatic external fun place(view: Long, revision: Long, boxes: IntArray)
+    @JvmStatic external fun course(view: Long, now: Long, still: Boolean)
     @JvmStatic external fun refresh(
         view: Long, top: Int, revision: Long, width: Int, height: Int, scale: Float, dark: Boolean, ground: Int,
         moves: IntArray,
@@ -68,7 +89,7 @@ internal object UniformNative {
     @JvmStatic external fun rest(view: Long): Boolean
     @JvmStatic external fun letGo(view: Long): String?
     @JvmStatic external fun missing(view: Long): String?
-    @JvmStatic external fun still(view: Long, node: Int, width: Int, height: Int)
+    @JvmStatic external fun still(view: Long, node: Int, width: Int, height: Int): Boolean
     @JvmStatic external fun shown(view: Long, node: Int, into: IntArray): Int
     @JvmStatic external fun gone(view: Long): IntArray
     @JvmStatic external fun tile(view: Long, texture: Int): HardwareBuffer?
@@ -84,6 +105,9 @@ internal fun bundledFont(face: Int, size: Float): Font = Font.Builder(UniformSce
     .setFontVariationSettings("'wght' ${face and 0xffff}, 'opsz' $size").build()
 
 internal fun uniformPage() = UniformPage()
+
+/** Stands for the pixels that the renderer has and the store of pictures let go of. */
+internal val GIVEN: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
 
 /** A layer of tiles that the scroller [node] moves, or that none does, for 0. Or a box that moves, which is [node]. */
 private class Item(val at: Int, val node: Int, val moves: Boolean)
@@ -179,6 +203,8 @@ private class Shown {
 internal class UniformPage {
     @Volatile private var view = 0L
     private var opened = false
+    /** The palette that the renderer has. */
+    private var coloured: IntArray? = null
     /** The tiles that are shown or can be shown again, by their textures. */
     private val tiles = HashMap<Int, Bitmap>()
     /** What the last refresh shows of the page for 0 and of each dialog or sheet, and of the boxes that move in it. */
@@ -188,6 +214,8 @@ internal class UniformPage {
     private var screen: UniformScreen? = null
     private var window: SurfaceHolder? = null
     private var windowed = false
+    /** Those whose pixels go when no image fades to them any more. */
+    private val fading = ArrayList<String>()
     private val known = KnownPictures { url ->
         UniformNative.forget(view, url)
         // The store may have dropped the pixels, which the renderer had. Now nothing has them.
@@ -204,6 +232,11 @@ internal class UniformPage {
     private val ids = LinkedHashSet<Int>()
     /** Those of them that are where the scene has them, so that the host does nothing to them. */
     private val still = HashSet<Int>()
+    /** Those of them that the host blurs the page behind. */
+    private val blurred = HashSet<Int>()
+    /** What the renderer has of what a pointer changes in the page, for 0, and in each dialog or sheet. */
+    private val looks = HashMap<Int, IntArray>()
+    private val controls = ControlPictures()
     /** The boxes that the renderer has between two layouts. */
     private var placed = emptySet<Int>()
     /** Whether the canvas has the pixels of the screen, for what is painted now. */
@@ -232,7 +265,9 @@ internal class UniformPage {
             val covered = UniformNative.rest(view)
             letGo()
             givePixels(drawn)
+            images?.rest()
             screen?.fields?.rest()
+            controls.rest()
             page?.fieldHost?.settle()
             if (covered) screen?.freeWindow()
         }
@@ -250,12 +285,14 @@ internal class UniformPage {
 
     private fun shaders(cache: File) = File(cache, "uniform.pipelines").path
 
-    /** Takes the scenes of a session, before it gives the first. */
-    fun join(session: Long, cache: File) {
+    /** Takes the scenes of a session, before it gives the first, which is most likely to show like this. */
+    fun join(session: Long, cache: File, density: Float, dark: Boolean, palette: IntArray?) {
         early?.join()
-        val opened = UniformNative.open(shaders(cache))
+        val opened = UniformNative.open(shaders(cache), density, dark, palette)
         if (opened != 0L) UniformScenes.join(session, opened, UniformNative.apply())
+        coloured = palette
         view = opened
+        DecoderNative.isHere = opened != 0L
     }
 
     /** The host has a picture that it did not have before. */
@@ -296,21 +333,30 @@ internal class UniformPage {
             val drawings = runCatching { host.context.assets.open("vectors.bin").use { it.readBytes() } }
             drawings.getOrNull()?.let { UniformNative.drawings(view, it) }
         }
+        val palette: IntArray? = host.themeState.roles
+        if (palette != null && palette !== coloured) UniformNative.colours(view, palette)
+        coloured = palette
         val fonts = scene.tier2.renderer
-        giveFonts(fonts)
+        giveFonts(fonts, scene.revision)
         // A picture of what is zoomed is asked for as it is drawn.
         if (looked != scene.revision || SCROLL_ZOOM) givePictures(host)
         looked = scene.revision
         val density = host.resources.displayMetrics.density
-        giveLetters(fonts, density)
+        giveLetters(host, fonts, density)
         val top = host.renderRootOverride
         if (top !in shows) begin(host, top)
         if (KEYBOARD_MOTION) place(scene)
         val moves = moves(host)
+        if (HOVER_LOOK) giveLooks(host, top)
+        controls.renew(host, view, ids)
+        if (BOUND_DASHES) {
+            val still = MOTION_TRANSACTION && scene.still || !ValueAnimator.areAnimatorsEnabled()
+            UniformNative.course(view, SystemClock.uptimeMillis(), still)
+        }
         if (whole(host, canvas, ground, density, moves)) return true
-        val news = UniformNative.refresh(
-            view, top, scene.revision, host.width, host.height, density, host.isDarkMode, ground, moves,
-        )
+        val news = withControls(host) {
+            UniformNative.refresh(view, top, scene.revision, host.width, host.height, density, host.isDarkMode, ground, moves)
+        }
         after(host, news)
         val shown = shows.getOrPut(top) { HashMap() }
         frame++
@@ -323,8 +369,10 @@ internal class UniformPage {
         return true
     }
 
-    /** Takes the canvas of the page, and puts the view that shows whole frames beneath it. */
+    /** Takes the canvas of the page, and puts the view that shows whole frames beneath it, unless a game is there. */
     fun beneath(host: ExactCanvasView, parent: ViewGroup) {
+        page = host
+        if (host.passThroughUnclaimedTouches) return
         val made = UniformScreen(host)
         made.take = { surface ->
             window = surface
@@ -333,7 +381,6 @@ internal class UniformPage {
         }
         made.open(parent)
         screen = made
-        page = host
     }
 
     /** Whether whole frames show the page, with the text fields in its scrollers. */
@@ -350,17 +397,18 @@ internal class UniformPage {
     private fun whole(host: ExactCanvasView, canvas: Canvas, ground: Int, density: Float, moves: IntArray): Boolean {
         val screen = screen?.takeIf { host === page && it.takes(canvas) } ?: return false
         // While the splash screen goes, the window has a background of its own, which this is beneath.
-        val behind = host.passThroughUnclaimedTouches
-        val colour = if (ground == 0 && !behind) host.themeState.surfaceArgb(host.isDarkMode) else ground
+        val colour = if (ground == 0) host.themeState.surfaceArgb(host.isDarkMode) else ground
         if (!windowed) UniformNative.window(view, window?.surface)
         windowed = true
         screen.fields.give(view)
         val pulled = if (host.edges.active) host.activeScrollId else 0
         if (pulled != 0) screen.pull(pulled)
-        val news = if (ids.size > still.size) -1 else UniformNative.whole(
-            view, host.scene.revision, host.width, host.height, density, host.isDarkMode, colour, moves,
-            pulled, screen.pulledX, screen.pulledY, if (screen.shows) screen.due else 0, screen.by, screen.refresh,
-        )
+        val news = if (ids.size > still.size) -1 else withControls(host) {
+            UniformNative.whole(
+                view, host.scene.revision, host.width, host.height, density, host.isDarkMode, colour, moves,
+                pulled, screen.pulledX, screen.pulledY, if (screen.shows) screen.due else 0, screen.by, screen.refresh,
+            )
+        }
         if (news < 0) {
             val drew = screen.shows
             screen.leave()
@@ -372,12 +420,20 @@ internal class UniformPage {
         return true
     }
 
+    /** Draws a frame, and draws it once more if controls came into sight that the renderer had no picture of. */
+    private inline fun withControls(host: ExactCanvasView, frame: () -> Int): Int {
+        val news = frame()
+        if (news < 0 || news and 8 == 0) return news
+        controls.give(host, view)
+        return frame()
+    }
+
     /** Does what a frame asks for. */
     private fun after(host: ExactCanvasView, news: Int) {
         images = host.images
         drawn = SystemClock.uptimeMillis()
         if (!rests) rests = main.postDelayed(rest, REST_MS)
-        if (news and 1 != 0) host.postInvalidateOnAnimation()
+        if (news and (1 or 8) != 0) host.postInvalidateOnAnimation()
         if (news and 2 != 0) askAgain(host)
         if (news and 4 != 0) letGo()
         if (drawn - gave >= PIXELS_MS) givePixels(drawn)
@@ -386,7 +442,12 @@ internal class UniformPage {
     /** Has the store let go of the pixels that the renderer has made its own pictures of. */
     private fun givePixels(now: Long) {
         gave = now
-        while (true) images?.give(UniformNative.letGo(view) ?: break)
+        val scene = page?.scene
+        if (IMAGE_FADES && fading.isNotEmpty()) fading.removeAll { url -> (scene?.fades(url) != true).also { if (it) images?.give(url) } }
+        while (true) {
+            val url = UniformNative.letGo(view) ?: break
+            if (IMAGE_FADES && scene?.fades(url) == true) fading.add(url) else images?.give(url)
+        }
     }
 
     private fun letGo() {
@@ -414,12 +475,19 @@ internal class UniformPage {
      * Draws what is in a box that moves, from its left top, in the place of the host. The host has put
      * the box in its place, turned and scaled it.
      */
-    fun body(host: ExactCanvasView, canvas: Canvas, node: SceneNode): Boolean {
+    fun body(host: ExactCanvasView, canvas: Canvas, node: SceneNode, width: Float, height: Float): Boolean {
+        if (IMAGE_FADES && host.scene.showsStandIn(node, known::shows)) return false
         // The host cuts a hole for these, and draws the poster of a video.
         if (node.kind == KIND_VIDEO || node.kind == KIND_FRAME || node.kind == KIND_NATIVE_VIEW) return false
+        // The host draws an app's canvas, and this what is [inside] it.
+        if (APP_SURFACES && node.kind == KIND_SURFACE) return false
+        if (node.isDrawnControl) return false
         val leaves = EXIT_MOTION && host.scene.exits.records(node)
         if (leaves && view != 0L && find(node.id) == null) {
-            UniformNative.still(view, node.id, host.width, host.height)
+            if (UniformNative.still(view, node.id, host.width, host.height)) {
+                controls.give(host, view)
+                UniformNative.still(view, node.id, host.width, host.height)
+            }
             shows[node.id] = HashMap<Int, Shown>().also { collect(node.id, it) }
         }
         val shown = find(node.id) ?: return false
@@ -428,14 +496,34 @@ internal class UniformPage {
         if (opacity <= 0f) return true
         val save = canvas.save()
         if (opacity < 0.999f) canvas.saveLayerAlpha(null, (opacity * 255f).roundToInt())
+        if (MATERIAL_BACKDROPS && node.id in blurred) host.primitives.drawColour(canvas, node, width, height, node.isRound)
+        content(host, canvas, node, shown)
+        canvas.restoreToCount(save)
+        return true
+    }
+
+    /** Draws what is in an app's canvas, over what the host has drawn of it. */
+    fun inside(host: ExactCanvasView, canvas: Canvas, node: SceneNode): Boolean {
+        if (node.kind != KIND_SURFACE) return false
+        val save = canvas.save()
+        content(host, canvas, node, find(node.id) ?: return false)
+        canvas.restoreToCount(save)
+        return true
+    }
+
+    private fun content(host: ExactCanvasView, canvas: Canvas, node: SceneNode, shown: Shown) {
         // The host puts a box on a whole pixel, but not a text.
         val whole = node.kind != KIND_TEXT
         val left = if (whole) shown.left - pastPixel(shown.left) else shown.left
         val top = if (whole) shown.top - pastPixel(shown.top) else shown.top
+        // What is selected shows beneath the words. A background of the text would cover it there.
+        val covered = TEXT_SELECTION &&
+            (node.bgColor != 0 || INLINE_PARAGRAPHS && host.scene.runBackgrounds(node) != null)
+        if (TEXT_SELECTION && !covered) host.scene.highlightBox(host, canvas, node)
         canvas.translate(-left, -top)
         paint(host, canvas, shown)
-        canvas.restoreToCount(save)
-        return true
+        canvas.translate(left, top)
+        if (TEXT_SELECTION && covered) host.scene.highlightBox(host, canvas, node)
     }
 
     private fun find(node: Int) = shows.values.firstNotNullOfOrNull { it[node] }
@@ -627,12 +715,26 @@ internal class UniformPage {
      * The boxes that move now, or whose picture the host may take at any time: for each its node, how far it is moved
      * and its colour, which a press can change.
      */
-    private fun moves(host: ExactCanvasView): IntArray {
+    internal fun moves(host: ExactCanvasView): IntArray {
         val scene = host.scene
         ids.clear()
         still.clear()
+        scene.transforms.addStickyTo(ids)
         host.gestures.forEachMoved { ids.add(it) }
+        if (HOVER_LOOK && host.hiddenReorderRowId() == 0) host.hover?.forEachMoved { ids.add(it) }
         if (PRESS_FEEDBACK) host.press?.forEachPressed { ids.add(it) }
+        if (TEXT_SELECTION) scene.forEachSelected(host) { ids.add(it.id) }
+        // A control that moves by itself, or with a finger, is drawn by the host for each refresh.
+        if (PROGRESS && ValueAnimator.areAnimatorsEnabled()) {
+            val density = host.primitives.density
+            scene.forEachRing(host.width / density, host.height / density, host.renderRootOverride) { ids.add(it.id) }
+        }
+        if (IMAGE_FADES) {
+            val density = host.primitives.density
+            scene.forEachStandIn(host.width / density, host.height / density, host.renderRootOverride, known::shows) { ids.add(it.id) }
+        }
+        if (TOGGLES) scene.forEachTurn { ids.add(it.id) }
+        if (SLIDERS) scene.slides?.let { ids.add(it.id) }
         if (LAYOUT_MOTION) scene.layoutMotion.forEachNode { if (scene.nodes[it]?.animatingLayout == true) ids.add(it) }
         if (ExactPredictiveBack.ENABLED && host.renderRootOverride == 0) {
             val back = host.predictiveBack?.takeIf { it.isActive }
@@ -644,6 +746,11 @@ internal class UniformPage {
             }
             back?.incomingNodeIds?.forEach { ids.add(it) }
         }
+        if (MATERIAL_BACKDROPS) {
+            blurred.clear()
+            host.primitives.addBlurred(host, blurred)
+            ids.addAll(blurred)
+        }
         if (ids.any { scene.nodes[it] == null }) ids.removeAll { scene.nodes[it] == null }
         val density = host.resources.displayMetrics.density
         val moves = IntArray(ids.size * 4)
@@ -653,11 +760,22 @@ internal class UniformPage {
             val moved = host.gestureTransform(id)
             moves[at++] = id
             moves[at++] = ((node.shownX - node.x + scene.transforms.dx(node) + (moved?.tx ?: 0f)) * density).roundToInt()
-            moves[at++] = ((node.shownY - node.y + scene.transforms.dy(node) + (moved?.ty ?: 0f)) * density).roundToInt()
-            moves[at++] = node.bgColor
+            moves[at++] = ((node.shownY - node.y + scene.transforms.dy(node, density) + (moved?.ty ?: 0f)) * density).roundToInt()
+            moves[at++] = if (MATERIAL_BACKDROPS && id in blurred) 0 else node.bgColor
         }
         return moves
     }
+
+    /** Tells the renderer what colours a pointer changes. A box that [moves] gives has its background from there. */
+    private fun giveLooks(host: ExactCanvasView, top: Int) {
+        val hover = host.hover?.takeIf { host.hiddenReorderRowId() == 0 }
+        val now = hover?.colours(ids::contains)?.takeIf { it.isNotEmpty() }
+        if (now.contentEquals(looks[top])) return
+        if (now == null) looks.remove(top) else looks[top] = now
+        giveLooks()
+    }
+
+    private fun giveLooks() = UniformNative.looks(view, looks.values.flatMap { it.asList() }.toIntArray())
 
     /** Tells the renderer, whose scene has only the layout, where the keyboard has boxes now. */
     private fun place(scene: SceneState) {
@@ -685,6 +803,7 @@ internal class UniformPage {
             override fun onViewDetachedFromWindow(of: View) {
                 host.removeOnAttachStateChangeListener(this)
                 shows.remove(top)
+                if (looks.remove(top) != null && view != 0L) giveLooks()
                 if (view != 0L) UniformNative.end(view, top)
                 if (page === host) page = null else page?.postInvalidateOnAnimation()
             }
@@ -710,7 +829,9 @@ internal class UniformPage {
         host.images.evicted { url -> known.lose(url) && UniformNative.drop(view, url) }
         host.images.looking {
             for ((url, nodes) in scene.imageNodesByUrl) {
-                val picture = nodes.mapNotNull { id -> scene.nodeById(id)?.let { host.imageBitmap(it, draws = false) } }
+                // One that only stands in for another shows as long as the host draws it.
+                val own = if (IMAGE_FADES) nodes.filter { id -> scene.nodeById(id)?.imageUrl == url } else nodes
+                val picture = own.mapNotNull { id -> scene.nodeById(id)?.let { host.imageBitmap(it, draws = false) } }
                     .maxByOrNull { it.width } ?: continue
                 if (known.has(url, picture.width)) continue
                 val bytes = if (picture.config == Bitmap.Config.ARGB_8888) picture else picture.copy(Bitmap.Config.ARGB_8888, false)
@@ -721,21 +842,32 @@ internal class UniformPage {
     }
 
     /** Gives the fonts that are in the app, which have no file that the renderer could open. */
-    private fun giveFonts(fonts: GlyphTextRenderer) {
+    private fun giveFonts(fonts: GlyphTextRenderer, revision: Long) {
         while (true) {
-            val face = UniformNative.face(view) ?: return
-            val font = if (Build.VERSION.SDK_INT >= 31) fonts.resolveApi31Font(face) else null
+            val face = UniformNative.face(view, revision) ?: return
+            if (Build.VERSION.SDK_INT < 31) {
+                UniformNative.font(view, face, null, -1, "")
+                continue
+            }
+            val font = fonts.resolveApi31Font(face)
             val axes = font?.axes.orEmpty().joinToString(",") { "'${it.tag}' ${it.styleValue}" }
             UniformNative.font(view, face, font?.buffer, font?.ttcIndex ?: 0, axes)
         }
     }
 
-    /** Draws the glyphs in colours of their own that the renderer asks for. */
-    private fun giveLetters(fonts: GlyphTextRenderer, density: Float) {
+    /** Draws the glyphs that the renderer asks for: those in colours of their own, and before Android 12 all. */
+    private fun giveLetters(host: ExactCanvasView, fonts: GlyphTextRenderer, density: Float) {
         while (true) {
             val (glyph, size, face) = UniformNative.wanted(view)?.split(' ', limit = 3) ?: return
+            if (Build.VERSION.SDK_INT < 31) {
+                val shaper = host.primitives.measurer.tier2Shaper as? Tier2Shaper ?: continue
+                val letter = HostLetters.of(glyph.toInt())
+                val paint = shaper.makePaint(face, size.toFloat() * density, letter.weight, letter.language)
+                giveLetter(paint, letter.text, density)
+                continue
+            }
             // A font has such glyphs from Android 13 on, and this draws them from Android 12 on.
-            val font = (if (Build.VERSION.SDK_INT >= 31) fonts.resolveApi31Font(face) else null) ?: continue
+            val font = fonts.resolveApi31Font(face) ?: continue
             paint.textSize = size.toFloat() * density
             val edges = RectF()
             font.getGlyphBounds(glyph.toInt(), paint, edges)
@@ -744,12 +876,22 @@ internal class UniformPage {
             val picture = Bitmap.createBitmap(whole.width(), whole.height(), Bitmap.Config.ARGB_8888)
             val at = floatArrayOf(-whole.left.toFloat(), -whole.top.toFloat())
             Canvas(picture).drawGlyphs(intArrayOf(glyph.toInt()), 0, at, 0, 1, font, paint)
-            val points = floatArrayOf(
-                whole.left / density, whole.top / density, whole.right / density, whole.bottom / density,
-            )
-            UniformNative.letter(view, picture, points)
+            UniformNative.letter(view, picture, around(whole, density))
         }
     }
+
+    private fun giveLetter(paint: Paint, letter: String, density: Float) {
+        val edges = HostLetters.edges(paint, letter, density)
+        if (edges.isNotEmpty()) return UniformNative.edges(view, edges)
+        paint.getTextBounds(letter, 0, letter.length, whole)
+        if (whole.isEmpty) return
+        val picture = Bitmap.createBitmap(whole.width(), whole.height(), Bitmap.Config.ARGB_8888)
+        Canvas(picture).drawText(letter, -whole.left.toFloat(), -whole.top.toFloat(), paint)
+        UniformNative.letter(view, picture, around(whole, density))
+    }
+
+    private fun around(box: Rect, density: Float) =
+        floatArrayOf(box.left / density, box.top / density, box.right / density, box.bottom / density)
 
     /** A tile's picture, in the memory that the renderer drew it into. */
     private fun tile(texture: Int): Bitmap? =

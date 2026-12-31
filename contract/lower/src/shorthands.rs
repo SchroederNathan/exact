@@ -1021,16 +1021,16 @@ pub(crate) fn longhands(name: &str) -> Vec<String> {
     match name {
         "border-radius" => ["top-left", "top-right", "bottom-right", "bottom-left"]
             .map(|c| format!("border-{c}-radius"))
-            .to_vec(),
-        "inset" => sides.map(String::from).to_vec(),
+            .into(),
+        "inset" => sides.map(String::from).into(),
         "gap" => vec!["row-gap".into(), "column-gap".into()],
         "overflow" | "overscroll-behavior" => vec![format!("{name}-x"), format!("{name}-y")],
         "padding-inline" | "margin-inline" => vec![format!("{name}-start"), format!("{name}-end")],
         "padding-block" => vec!["padding-top".into(), "padding-bottom".into()],
         "margin-block" => vec!["margin-top".into(), "margin-bottom".into()],
         n => match n.strip_prefix("border-") {
-            Some(part) => sides.map(|s| format!("border-{s}-{part}")).to_vec(),
-            None => sides.map(|s| format!("{n}-{s}")).to_vec(),
+            Some(part) => sides.map(|s| format!("border-{s}-{part}")).into(),
+            None => sides.map(|s| format!("{n}-{s}")).into(),
         },
     }
 }
@@ -1249,7 +1249,10 @@ pub(crate) fn computed_list<'e>(
 /// leaf is one value for all of them. `None` when no literal or template
 /// names more than one value, so the shorthand stays one binding for its rows.
 pub(crate) fn sides(name: &str, value: &Expr) -> Result<Option<Vec<Expr>>, LowerError> {
-    let rows = longhands(name).len();
+    let rows = match crate::style_names::lookup(name) {
+        Some(tags::AttrTarget::Styles([_, _])) => 2,
+        _ => 4,
+    };
     fn widest(name: &str, rows: usize, e: &Expr) -> Result<usize, LowerError> {
         Ok(match style_input(e) {
             Expr::Str(s, span) => {

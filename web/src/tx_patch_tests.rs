@@ -45,7 +45,7 @@ fn seeded_tx_in_place_fresh_patch_preserves_hooks_and_dataset_k() {
     // Seeded refusal: corrupting the patch() anchor causes wire_cold_patch to return Err.
     let invalid = "function patch(parent,rows){}".to_owned();
     assert!(
-        wire_cold_patch(invalid, false, None, false, None, "", "", "", "").is_err(),
+        wire_cold_patch(invalid, false, None, (false, false), None, "", "", "", "").is_err(),
         "wire_cold_patch must fail closed on missing patch() anchor"
     );
 }

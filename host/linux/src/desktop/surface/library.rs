@@ -110,6 +110,7 @@ pub(super) enum Text {
     Message = 1,
     Draft = 2,
     Commit = 3,
+    Marked = 4,
 }
 #[derive(Clone, Copy)]
 pub(super) enum Told {

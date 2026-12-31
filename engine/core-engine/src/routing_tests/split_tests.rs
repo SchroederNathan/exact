@@ -804,3 +804,307 @@ fn a_terminal_that_refreshes_or_reloads_keeps_the_columns_its_pane_asks_for() {
     );
     assert_eq!(columns(&mut reloaded), [280, 744]);
 }
+
+#[test]
+fn split_sources_follow_the_preceding_page_but_shared_elements_stay_in_the_column() {
+    for tab in ["", "tab "] {
+        for (folder_route, column) in [("Folder", 1), ("split Folder width=260", 2)] {
+            let source = format!(
+                r#"routes nav:
+  {tab}home "/" split Home width=260:
+    folder "/folder" {folder_route}:
+      item "/detail" Item
+component App:
+  view:
+    main width="100%" height="100%":
+      outlet
+component Home:
+  view:
+    column:
+      link "Folder" id="folder" testId="folder" href="/folder" sharedElement="icon"
+component Folder:
+  view:
+    column navigationSource="folder":
+      link "Item" id="item" testId="item" href="/detail" sharedElement="icon"
+component Item:
+  view:
+    column navigationSource="item":
+      text "Item" testId="icon" sharedElement="icon"
+"#
+            );
+            let h = beside(&source);
+            let entries: Vec<_> = h
+                .scene
+                .entries()
+                .into_iter()
+                .map(|(entry, _)| *entry)
+                .collect();
+            assert_eq!(
+                entries.iter().map(|e| e.column).collect::<Vec<_>>(),
+                [0, 1, column]
+            );
+            let sides = &h.scene.tables().sides;
+            let beneath = |index: usize, named| {
+                crate::routing::source_page(entries[index].visit, &sides.entries, named)
+                    .map(|page| page.node)
+            };
+            assert_eq!(beneath(1, true), Some(entries[0].node));
+            assert_eq!(beneath(2, true), Some(entries[1].node));
+            assert_eq!(beneath(1, false), None);
+            assert_eq!(beneath(2, false), (column == 1).then_some(entries[1].node));
+            #[cfg(exact_native)]
+            {
+                let mut h = h;
+                let folder = h.node("folder");
+                let item = h.node("item");
+                let icon = h.node("icon");
+                let sources = &sides.route_sources;
+                let source = |node: u32| sources.get(&u64::from(node)).map(|(row, _)| row.source);
+                assert_eq!(
+                    source(entries[1].node),
+                    Some(folder),
+                    "{tab}{folder_route} folder"
+                );
+                assert_eq!(
+                    source(entries[2].node),
+                    Some(item),
+                    "{tab}{folder_route} item"
+                );
+                assert_eq!(source(item), None);
+                assert_eq!(
+                    source(icon),
+                    (cfg!(exact_route_flights) && column == 1).then_some(item)
+                );
+            }
+        }
+    }
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_track_split_changes_without_replacing_other_records() {
+    use exact_core_plan::host_facts::NAVIGATION_SURFACE;
+    let source = SIDEBAR.replace(
+        "component App:",
+        r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+component App:
+  resource visible = exactSurface("exact.navigation") as shape Visible"#,
+    );
+    let mut h = beside(&source);
+    let widths = |h: &Host, expected: &[u32]| {
+        let rows = expected
+            .iter()
+            .map(|&w| Value::record(vec![Value::Number(w.into())]))
+            .collect();
+        let sample = Value::record(vec![Value::list(rows)]);
+        assert_eq!(
+            h.engine.session.as_ref().unwrap().resource_value(0),
+            Some(&sample)
+        );
+    };
+    widths(&h, &[320, 704]);
+    assert_eq!(
+        h.engine.update_host_facts(|facts| {
+            facts.surfaces.insert("sample".into(), "x".repeat(65536));
+        }),
+        Verdict::Accepted
+    );
+    let address = |h: &Host| {
+        h.engine
+            .session
+            .as_ref()
+            .unwrap()
+            .host_facts()
+            .unwrap()
+            .surfaces["sample"]
+            .as_ptr()
+    };
+    let first = address(&h);
+    slide(&mut h, 280.);
+    h.apply(&Op::Present);
+    widths(&h, &[280, 744]);
+    assert_eq!(first, address(&h));
+    let supplied = r#"{"entries":[{"width":17}]}"#;
+    assert_eq!(
+        h.engine
+            .set_surface_record(NAVIGATION_SURFACE, Some(supplied)),
+        Verdict::Accepted
+    );
+    widths(&h, &[280, 744]);
+    slide(&mut h, 400.);
+    h.apply(&Op::Present);
+    widths(&h, &[400, 624]);
+    assert_eq!(
+        h.engine.set_surface_record(NAVIGATION_SURFACE, None),
+        Verdict::Accepted
+    );
+    widths(&h, &[400, 624]);
+    for visible in [&[1024][..], &[400, 624]] {
+        h.apply(&Op::Press("turn"));
+        h.apply(&Op::Present);
+        widths(&h, visible);
+    }
+    h.apply(&Op::Present);
+    assert!(h.engine.take_revision().unwrap().is_none());
+}
+
+/// A visible visit keeps its width and ID when its own root or its outlet stops accepting input.
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_follow_inertness_without_a_resize() {
+    for gate in ["navigationSplit=pane", "main"] {
+        let source = SIDEBAR
+            .replace(
+                "component App:",
+                r#"type Pane = { id: string, interactive: bool, width: number }
+type Visible = { entries: Pane[] }
+type Cover = { blocked: bool }
+component App:
+  resource visible = exactSurface("exact.navigation") as shape Visible
+  resource cover = exactSurface("cover") as shape Cover"#,
+            )
+            .replace(gate, &format!("{gate} inert=cover.blocked"));
+        let mut h = beside(&source);
+        let visits: Vec<_> = h.scene.entries().iter().map(|(e, _)| e.visit).collect();
+        assert_eq!(visits.len(), 2);
+        let check = |h: &Host, blocked: bool| {
+            let row = |i: usize, enabled, width| {
+                Value::record(vec![
+                    Value::str(&visits[i].to_string()),
+                    Value::Bool(enabled),
+                    Value::Number(width),
+                ])
+            };
+            let view = Value::record(vec![Value::list(vec![
+                row(0, !blocked, 320.),
+                row(1, !blocked || gate != "main", 704.),
+            ])]);
+            assert_eq!(
+                h.engine.session.as_ref().unwrap().resource_value(0),
+                Some(&view),
+                "{gate}"
+            );
+        };
+        for blocked in [true, false] {
+            let value = format!(r#"{{"blocked":{blocked}}}"#);
+            assert_eq!(
+                h.engine.set_surface_record("cover", Some(&value)),
+                Verdict::Accepted
+            );
+            assert!(h.apply(&Op::Take).starts_with("taken"));
+            check(&h, !blocked);
+            h.apply(&Op::Present);
+            check(&h, blocked);
+        }
+    }
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_skip_the_empty_detail() {
+    let source = r#"type Pane = { id: string }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/" split Home width=240 minWidth=600 empty=Home:
+    detail "/detail" Home
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Page"
+"#;
+    let mut h = Host::new(&contract::compile(source).unwrap());
+    h.engine.open("/").unwrap();
+    h.engine.resize(Viewport {
+        width: 1000.,
+        height: 200.,
+        font: 16.,
+    });
+    h.apply(&Op::Present);
+    assert_eq!(h.scene.entries().len(), 2);
+    let home = Value::record(vec![Value::str("0")]);
+    assert_eq!(
+        h.engine.session.as_ref().unwrap().resource_value(0),
+        Some(&Value::record(vec![Value::list(vec![home])]))
+    );
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_require_area_inside_the_window_and_ancestor_clip() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" CLIP:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" width=240 left=0 STYLE:
+          text "Page"
+"#;
+    for (clip, style, visible) in [
+        ("", "top=639", true),
+        ("", "top=640", false),
+        ("", "top=800", false),
+        ("", "height=0", false),
+        ("", r#"display="none""#, false),
+        (r#"height=60 overflow="hidden""#, "top=60", false),
+        (r#"height=60 overflow="hidden""#, "top=59", true),
+    ] {
+        let plan =
+            contract::compile(&source.replace("CLIP", clip).replace("STYLE", style)).unwrap();
+        let (h, _) = host(&plan);
+        let rows = if visible {
+            vec![Value::record(vec![Value::Number(240.)])]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            h.engine.session.as_ref().unwrap().resource_value(0),
+            Some(&Value::record(vec![Value::list(rows)])),
+            "{clip} {style}"
+        );
+    }
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_follow_scrolling_inside_the_outlet() {
+    let plan = contract::compile(
+        r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    scroll navigationKey=`${top(nav).id}` width="100%" height=100 overflow-y="auto" testId="pages":
+      view height=160 flex-shrink=0
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` width=240 height=60 flex-shrink=0:
+          text "Page"
+"#,
+    )
+    .unwrap();
+    let (mut h, _) = host(&plan);
+    let visible = |h: &Host| {
+        let Some(Value::Record(record)) = h.engine.session.as_ref().unwrap().resource_value(0)
+        else {
+            panic!()
+        };
+        let Value::List(list) = &record[0] else {
+            panic!()
+        };
+        list.len()
+    };
+    assert_eq!(visible(&h), 0);
+    assert_eq!(h.apply(&Op::Scroll("pages")), "(Queued, Accepted)");
+    h.apply(&Op::Present);
+    assert_eq!(visible(&h), 1);
+}

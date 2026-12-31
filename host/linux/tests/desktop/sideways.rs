@@ -16,10 +16,12 @@ fn a_right_to_left_rail_opens_and_stays_at_its_right_end() {
             hide_bars: true,
             leftward,
             joins_press: false,
+            pictured: false,
             across: false,
             quiet: None,
             program: None,
             rows: None,
+            end: Default::default(),
             snap: Default::default(),
         });
         window.present();

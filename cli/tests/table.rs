@@ -12,6 +12,8 @@ mod android_pointer;
 mod android_streams;
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/capture.rs"]
+mod capture;
 #[path = "table/clipboard.rs"]
 mod clipboard;
 #[path = "../../contract/cli/tests/it/docs/examples.rs"]
@@ -58,6 +60,8 @@ mod states;
 #[path = "table/streams.rs"]
 mod streams;
 mod support;
+#[path = "table/swift.rs"]
+mod swift_inputs;
 #[path = "table/text_selection.rs"]
 mod text_selection;
 #[path = "table/undescribed.rs"]
@@ -65,6 +69,8 @@ mod undescribed;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
 mod updates;
+#[path = "table/variants.rs"]
+mod variants;
 #[path = "table/vectors.rs"]
 mod vectors;
 #[path = "table/video.rs"]
@@ -596,6 +602,10 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("exact module new barcode", &[("app.json", b"{}")]),
         ("exact setup --check", &[]),
         (
+            "exact swift ios --out host",
+            &[("app.contract", b"component App:\n  view:\n    text \"Hi\"\n")],
+        ),
+        (
             "exact build web --release --profile direct",
             &[
                 (
@@ -911,8 +921,11 @@ fn ios_check_locates_paint_without_a_product_reader() {
 }
 
 #[test]
-fn a_host_that_cannot_skip_transitions_names_the_command_and_what_works_there() {
-    let source = r#"component App:
+fn each_window_can_skip_the_transitions_of_one_update() {
+    let source = r#"keyframes leave:
+  to opacity=0 translate="0px -12px"
+
+component App:
   state picked = false
   action restore:
     motion(transition="none")
@@ -920,6 +933,8 @@ fn a_host_that_cannot_skip_transitions_names_the_command_and_what_works_there() 
   view:
     column:
       button "Restore" press=restore
+      if !picked:
+        text "Update ready" -exact-exit-animation="leave 200ms ease-in both"
       box width=48 height=48 scale=(picked ? 1.2 : 1) transition="scale 200ms ease"
 "#;
     let check = |host| {
@@ -935,21 +950,14 @@ fn a_host_that_cannot_skip_transitions_names_the_command_and_what_works_there() 
         )
         .0
     };
-    for host in ["web", "android", "ios", "macos"] {
+    for host in ["web", "android", "ios", "macos", "linux", "windows"] {
         let out = check(host);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
-    }
-    for host in ["linux", "windows"] {
-        let findings = format!("{:?}", check(host).findings);
-        assert!(
-            findings.contains("motion") && findings.contains("bind `transition` to a state"),
-            "{host}: {findings}"
-        );
     }
 }
 
 #[test]
-fn a_host_that_cannot_report_the_end_of_a_motion_names_what_works_there() {
+fn every_host_and_renderer_reports_the_end_of_a_motion() {
     let source = r#"component App:
   state away = false
   action next:
@@ -973,15 +981,12 @@ fn a_host_that_cannot_report_the_end_of_a_motion_names_what_works_there() {
         ];
         run(&format!("exact check {host} app.contract"), &files).0
     };
-    for host in ["web", "ios", "macos", "android", "linux", "windows"] {
-        let out = check(host, "platform");
-        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    let platform = ["web", "ios", "macos", "android", "linux", "windows"].map(|h| (h, "platform"));
+    let uniform = ["linux", "windows"].map(|h| (h, "uniform"));
+    for (host, renderer) in platform.into_iter().chain(uniform) {
+        let out = check(host, renderer);
+        assert_eq!(out.exit_code, 0, "{host} {renderer}: {:?}", out.findings);
     }
-    let findings = format!("{:?}", check("windows", "uniform").findings);
-    assert!(
-        findings.contains("do what `next` does in this action"),
-        "{findings}"
-    );
 }
 
 #[test]

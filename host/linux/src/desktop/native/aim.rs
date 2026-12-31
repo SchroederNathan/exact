@@ -51,7 +51,7 @@ pub(in crate::desktop) fn focuses(
 
 pub(in crate::desktop) enum Request {
     Focus(Widget),
-    ScrollBy(ScrolledWindow, [f32; 2]),
+    ScrollBy(ScrolledWindow, scroll::Swipes, [f32; 2]),
     Align(Widget, Align),
     ScrollWithin(ScrolledWindow, RowAim),
     #[cfg(feature = "commands")]
@@ -82,8 +82,9 @@ pub(in crate::desktop) fn mount(
             let native = native?;
             Some(match action {
                 Aimed::ScrollBy(delta) => {
-                    let port = native.scroll.as_ref()?.window.clone();
-                    Request::ScrollBy(port, delta.map(f32::from_bits))
+                    let scroll = native.scroll.as_ref()?;
+                    let (port, swipes) = (scroll.window.clone(), scroll.swipes.clone());
+                    Request::ScrollBy(port, swipes, delta.map(f32::from_bits))
                 }
                 Aimed::ScrollWithin(aim) => {
                     let port = native.scroll.as_ref()?.window.clone();
@@ -129,7 +130,7 @@ pub(in crate::desktop) fn run(batch: Vec<Request>) {
         match request {
             Request::Focus(widget) => scroll::reveal(&widget, true),
             Request::Align(widget, how) => scroll::align(&widget, how),
-            Request::ScrollBy(port, delta) => scroll::scroll_by(&port, delta),
+            Request::ScrollBy(port, swipes, delta) => scroll::scroll_by(&port, &swipes, delta),
             Request::ScrollWithin(port, aim) => scroll::scroll_within(&port, aim),
             #[cfg(feature = "commands")]
             Request::Open(_, Some(field)) => field.open(),
@@ -788,17 +789,8 @@ fn points(widget: &Widget, window: &Window, (x, y): (f64, f64)) -> Option<[[f32;
     Some([client, local].map(|p| [p.x(), p.y()]))
 }
 
-/// The innermost widget under the mouse, in the window of `widget`.
-pub(super) fn under(widget: &Widget) -> Option<Widget> {
-    let native = widget.native()?;
-    let mouse = WidgetExt::display(widget).default_seat()?.pointer()?;
-    let (x, y, _) = native.surface()?.device_position(&mouse)?;
-    let (dx, dy) = native.surface_transform();
-    native.pick(x - dx, y - dy, gtk4::PickFlags::DEFAULT)
-}
-
-/// The mouse as it comes over a box or leaves it. GTK tells a widget of a crossing without its
-/// event, so the device answers for the rest. `at` is where the mouse came over the widget, or was
+/// The mouse as it comes over a box or leaves it. Use the motion being delivered when available,
+/// since the device may already be elsewhere. `at` is where the mouse came over the widget, or was
 /// last in it: a mouse that has left the window has no other place. `corner` is that of the box,
 /// from the corner of the viewport.
 pub(in super::super) fn crossing(
@@ -806,12 +798,18 @@ pub(in super::super) fn crossing(
     entered: bool,
     at: (f64, f64),
     corner: [f32; 2],
+    event: Option<&gdk::Event>,
 ) -> Option<Box<exact_engine_api::Crossing>> {
     use gdk::ModifierType as M;
     let window = widget.native().and_downcast::<Window>()?;
     let seat = WidgetExt::display(widget).default_seat()?;
     let mouse = seat.pointer()?;
-    let seen = window.surface()?.device_position(&mouse);
+    let seen = match event {
+        Some(event) => event
+            .position()
+            .map(|(x, y)| (x, y, event.modifier_state())),
+        None => window.surface()?.device_position(&mouse),
+    };
     let client = match seen.filter(|_| !entered) {
         Some((x, y, _)) => points(widget, &window, (x, y))?[0],
         None => {
@@ -837,6 +835,7 @@ pub(in super::super) fn crossing(
 pub(in super::super) fn held(mask: gdk::ModifierType) -> crate::Held {
     use gdk::ModifierType as M;
     crate::Held {
+        locks: 0,
         shift: mask.contains(M::SHIFT_MASK),
         control: mask.contains(M::CONTROL_MASK),
         alt: mask.contains(M::ALT_MASK),

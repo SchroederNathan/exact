@@ -1008,6 +1008,17 @@ fn style_value(
             }
             _ => {}
         }
+        // A malformed call gets the row's own diagnostic before spelling suggestions.
+        if let Expr::Str(text, _) = value {
+            if rows
+                .iter()
+                .any(|row| crate::theme::scan::colour_codec(*row))
+            {
+                if let Some(message) = exact_forma::platform_colour_refusal(text) {
+                    return err("lower-attr-value", message, span);
+                }
+            }
+        }
         for font in fonts {
             if rows.contains(&StyleId::FontStyle) {
                 let requested = match value {

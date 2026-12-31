@@ -143,7 +143,8 @@ pub(super) fn solve_simple_flex(
         }
         return res;
     }
-    if s.uses_ratio() {
+    // With both sizes given, the ratio says nothing more.
+    if s.uses_ratio() && space.fixed.contains(&None) {
         return None;
     }
 
@@ -151,7 +152,7 @@ pub(super) fn solve_simple_flex(
     let mut bounds = SimpleBox::default();
     match item {
         Some(item) => bounds.take_item(item, s, space, calc),
-        None => bounds.resolve_container(s, space, calc)?,
+        None => bounds.resolve_container(s, info.has_no_edges(), space, calc)?,
     }
     let c_edges = bounds.edges;
     let mut c_definite = [false; 2];

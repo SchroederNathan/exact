@@ -298,6 +298,12 @@ fn field_source(name: &str, fixture: &str) -> std::path::PathBuf {
     let dir = build::product_directory(&format!("{name}-field-fixture"));
     fs::create_dir_all(&dir).unwrap();
     fs::copy(root().join("apps/hello/app.json"), dir.join("app.json")).unwrap();
+    if fixture.contains("data-markdown-links") {
+        let path = dir.join("app.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["data"] = json!(["markdown-links"]);
+        fs::write(path, manifest.to_string()).unwrap();
+    }
     let source = dir.join("app.contract");
     fs::write(&source, fixture).unwrap();
     source
@@ -1285,7 +1291,7 @@ fn paragraph_selection() -> Result<()> {
   view:"#,
     );
     let fixture = format!(
-        r#"atom badge link="badge:"
+        r##"atom badge link="badge:"
 {fixture}      button "Clear" press=clear retainFocus=true
       text `clears ${{clears}}`
       column user-select="text":
@@ -1296,10 +1302,11 @@ fn paragraph_selection() -> Result<()> {
         button "Save phrase" press=save -exact-menu="selection"
       text "By [Red](badge:1) now" markup="markdown" atoms="badge" atomFaces=[] user-select="text" selectionchange=capture width=240
       button "Save label" press=save -exact-menu="selection"
+      text "# Heading\n\nA **bold** *word* `code` ~~gone~~ [link](https://example.test)" markup="markdown" user-select="text" selectionchange=capture data-markdown-links="true" width=300
       button "Open" commandfor="sheet" command="show-modal"
       dialog id="sheet" aria-label="Sheet" height=200:
         button "Done" commandfor="sheet" command="close"
-"#
+"##
     );
     let field =
         r#"      textarea bind=draft selectionchange=moved aria-label="Draft" width=240 height=40"#;
@@ -1321,4 +1328,23 @@ fn clear_shaped_selection() -> Result<()> {
 "#,
     )?
     .delete()
+}
+
+#[test]
+#[ignore = "links a standalone iOS simulator app"]
+fn balanced_text_without_appearance_builds() -> Result<()> {
+    let source = field_source(
+        "balanced-default",
+        r#"component App:
+  action clear:
+    removeAllRanges()
+  view:
+    column:
+      text "Shaped" text-wrap-style="balance" width=200
+      button "Clear" press=clear
+      textarea value="Notes" aria-label="Notes" height=80
+"#,
+    );
+    build::build_simulator_app("balanced-default", &source)?;
+    Ok(())
 }

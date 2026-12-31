@@ -1,5 +1,6 @@
 //! What the window last presented on the private desktop.
-use exact_session::cli::web_test::Problem;
+use contract_syntax::Step;
+use exact_session::cli::{web_test::Problem, WindowsInput};
 use serde::Deserialize;
 use std::{
     fs, io,
@@ -7,12 +8,83 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn display_calls(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+) -> std::collections::BTreeSet<String> {
+    let mut calls = std::collections::BTreeSet::new();
+    if !plan.modules.iter().any(|row| {
+        plan.str(row.package) == "local/screen-capture"
+            && plan.str(row.declared) == "captureScreens"
+    }) {
+        return calls;
+    }
+    calls.insert("captureScreens".into());
+    // The plan keeps the declared name. Each source can import it under a different alias.
+    for (_, text) in map
+        .compiled_sources()
+        .filter(|(_, text)| text.contains("captureScreens"))
+    {
+        let Ok(file) = contract_syntax::parse(text) else {
+            continue;
+        };
+        for import in file
+            .uses
+            .iter()
+            .filter(|u| u.path == "local/screen-capture")
+        {
+            for name in &import.names {
+                if name.name == "captureScreens" {
+                    calls.extend(name.alias.iter().cloned());
+                }
+            }
+        }
+    }
+    calls
+}
+
+pub(super) fn prepare_display(path: &Path, directory: &Path) -> io::Result<()> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::Error::other("Use a display PNG up to 32 MiB."));
+    }
+    let invalid = |e: png::DecodingError| {
+        io::Error::other(format!("Use a display PNG for {} ({e}).", path.display()))
+    };
+    let mut reader = png::Decoder::new(io::Cursor::new(&bytes))
+        .read_info()
+        .map_err(invalid)?;
+    // Match the Windows picture loader and its WIC decoder.
+    let (width, height) = reader.info().size();
+    if width > 8192 || height > 8192 || width * height > 1 << 24 {
+        return Err(io::Error::other(
+            "Use a display PNG up to 8192 pixels per side and 16,777,216 pixels in total.",
+        ));
+    }
+    let size = reader
+        .output_buffer_size()
+        .filter(|n| *n <= 128 * 1024 * 1024)
+        .ok_or_else(|| io::Error::other("Use a smaller display PNG."))?;
+    reader.next_frame(&mut vec![0; size]).map_err(invalid)?;
+    fs::write(directory.join("display.png"), bytes)
+}
+
 /// Left, top, right and bottom, in logical pixels.
 type Edges = [i32; 4];
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Target {
     id: String,
+    pub node: u32,
+    pub focused: bool,
+    pub disabled: bool,
+    pub editable: bool,
+    canvas: bool,
     point: (i32, i32),
     pub text: String,
     /// The box of each fragment, and the part of it that the page shows.
@@ -31,40 +103,229 @@ enum Cover {
 #[derive(Clone, Deserialize)]
 pub(super) struct Frame {
     pub window: usize,
-    /// None after the window discarded a tap.
-    pub buttons: Option<usize>,
+    /// Number of input transitions presented, or None if the window discarded one.
+    pub delivered: Option<usize>,
     /// The message that asks for a still window, and the request that the window now answers.
     pub hold: u32,
+    pub keyboard: u32,
     pub held: Option<usize>,
     /// Another number once the page has changed or has a message for the window about a field.
     pub version: u64,
-    /// Whether the window has a bitmap that another process can read.
-    bitmap: bool,
+    /// Whether another process can read all of the window. If not, the window has written what it draws itself
+    /// into the file `picture` by the time that it is still.
+    pub bitmap: bool,
     /// Physical pixels in a logical one.
     scale: (f32, f32),
     pub targets: Vec<Target>,
+    unpainted: std::collections::BTreeMap<String, String>,
+    last_error: Option<String>,
     /// The testIds of the password fields, which are no targets.
     passwords: Vec<String>,
     covers: Vec<(Cover, Edges)>,
 }
 
-pub(super) fn target<'a>(targets: &'a [Target], id: &str) -> Result<&'a Target, String> {
-    let mut found = targets.iter().filter(|t| t.id == id);
-    let first = found
-        .next()
-        .ok_or_else(|| format!("No painted element has testId {id:?}."))?;
+fn missing(frame: &Frame, id: &str) -> String {
+    let mut why = format!("No painted element has testId {id:?}.");
+    if let Some(reason) = frame.unpainted.get(id) {
+        why.push_str(&format!(" Mounted but {reason}."));
+    }
+    const LIMIT: usize = 12;
+    let ids: std::collections::BTreeSet<_> = frame.targets.iter().map(|t| &t.id).collect();
+    if ids.is_empty() {
+        why.push_str(" No testIds are painted.");
+    } else {
+        let names = ids
+            .iter()
+            .take(LIMIT)
+            .map(|name| format!("{:?}", format!("{name:.80}")))
+            .collect::<Vec<_>>();
+        why.push_str(&format!(" Painted testIds include {}", names.join(", ")));
+        if ids.len() > LIMIT {
+            why.push_str(&format!(" and {} more", ids.len() - LIMIT));
+        }
+        why.push('.');
+    }
+    if let Some(error) = &frame.last_error {
+        why.push_str(&format!(" Last error was {error:?}."));
+    }
+    why
+}
+
+pub(super) fn target<'a>(frame: &'a Frame, id: &str) -> Result<&'a Target, String> {
+    let mut found = frame.targets.iter().filter(|t| t.id == id);
+    let first = found.next().ok_or_else(|| missing(frame, id))?;
     if found.next().is_some() {
         return Err(format!("Multiple painted targets have testId {id:?}."));
     }
     Ok(first)
 }
 
-pub(super) fn point(targets: &[Target], id: &str) -> Result<(i32, i32), String> {
-    let (x, y) = target(targets, id)?.point;
+fn point(frame: &Frame, id: &str) -> Result<(i32, i32), String> {
+    let (x, y) = target(frame, id)?.point;
     if !(0..=32767).contains(&x) || !(0..=32767).contains(&y) {
         return Err(format!("{id:?} is outside the pointer range."));
     }
     Ok((x, y))
+}
+
+/// Only typing can acquire focus. An explicit key press must find it there.
+pub(super) fn ready(
+    frame: &Frame,
+    id: &str,
+    input: &WindowsInput<'_>,
+    tapped: bool,
+) -> Result<bool, String> {
+    let t = target(frame, id)?;
+    if let WindowsInput::Drag(Step::Drag { from, to, .. }) = input {
+        place(frame, id, *from)?;
+        if let Some((name, offset)) = to {
+            place(frame, name, *offset)?;
+        }
+    }
+    if t.canvas && matches!(input, WindowsInput::Type(_, true)) {
+        return Err(format!(
+            "Omit `append` for {id:?}. A canvas receives text at its cursor."
+        ));
+    }
+    let edit = matches!(input, WindowsInput::Type(..));
+    let key = matches!(input, WindowsInput::Key { phase, .. } if *phase != Some("up"));
+    if (edit || key) && t.disabled {
+        return Err(format!("{id:?} is disabled."));
+    }
+    if edit && !t.editable {
+        return Err(format!(
+            "Use a writable field or a canvas with inputmode=\"text\" for {id:?}."
+        ));
+    }
+    if !t.focused && (key || tapped) {
+        return Err(format!("{id:?} does not have keyboard focus."));
+    }
+    Ok(edit && !t.focused)
+}
+
+/// Each transition waits for a presentation before the next one can be sent.
+#[derive(Debug, PartialEq)]
+pub(super) enum Event<'a> {
+    Down(isize),
+    Move(isize),
+    Up(isize),
+    Edit(u32, &'a str, bool),
+    Key(u32, isize),
+}
+
+fn packed(x: i32, y: i32) -> isize {
+    (x & 0xffff | y << 16) as isize
+}
+
+type Point = (f64, f64);
+
+fn place(frame: &Frame, id: &str, at: Option<Point>) -> Result<Point, String> {
+    let Some((x, y)) = at else {
+        let (x, y) = point(frame, id)?;
+        return Ok((x.into(), y.into()));
+    };
+    let target = target(frame, id)?;
+    let Some(&([left, top, ..], [l, t, r, b])) = target.boxes.first() else {
+        return Err(format!("No visible box for {id:?}."));
+    };
+    let (x, y) = (x + f64::from(left), y + f64::from(top));
+    if !(f64::from(l)..f64::from(r)).contains(&x) || !(f64::from(t)..f64::from(b)).contains(&y) {
+        return Err(format!("Choose a visible point inside {id:?}."));
+    }
+    Ok((x * f64::from(frame.scale.0), y * f64::from(frame.scale.1)))
+}
+
+fn position((x, y): Point) -> Result<isize, Problem> {
+    let valid = |n: f64| (-32768. ..=32767.).contains(&n.round());
+    if !valid(x) || !valid(y) {
+        return Err(Problem::Failed(
+            "The drag leaves the Windows pointer range.".into(),
+        ));
+    }
+    Ok(packed(x.round() as i32, y.round() as i32))
+}
+
+pub(super) fn drive<'a>(
+    frame: &Frame,
+    id: &str,
+    input: WindowsInput<'a>,
+    mut send: impl FnMut(Event<'a>) -> Result<(), Problem>,
+) -> Result<(), Problem> {
+    let t = target(frame, id).map_err(Problem::Failed)?;
+    let pause = |ms: Option<f64>| {
+        if let Some(ms) = ms {
+            std::thread::sleep(Duration::from_secs_f64(ms / 1000.));
+        }
+    };
+    match input {
+        WindowsInput::Tap => {
+            let (x, y) = point(frame, id).map_err(Problem::Failed)?;
+            send(Event::Down(packed(x, y)))?;
+            send(Event::Up(packed(x, y)))
+        }
+        WindowsInput::Type(text, append) => send(Event::Edit(t.node, text, append)),
+        WindowsInput::Key {
+            code,
+            phase,
+            duration,
+        } => {
+            let key = code as isize;
+            if phase != Some("up") {
+                send(Event::Key(t.node, key))?;
+                pause(duration);
+            }
+            if phase != Some("down") {
+                send(Event::Key(t.node, -key))?;
+            }
+            Ok(())
+        }
+        WindowsInput::Drag(Step::Drag {
+            from,
+            to,
+            dx,
+            dy,
+            press,
+            over,
+            hold,
+            path,
+            ..
+        }) => {
+            let mut at = place(frame, id, *from).map_err(Problem::Failed)?;
+            let mut moves = Vec::new();
+            let legs = std::iter::once((*dx, *dy, *over, *hold))
+                .chain(path.iter().map(|leg| (leg.dx, leg.dy, leg.over, leg.hold)));
+            let mut end = at;
+            for (index, (dx, dy, over, hold)) in legs.enumerate() {
+                end = if let Some((name, offset)) = to.as_ref().filter(|_| index == 0) {
+                    place(frame, name, *offset).map_err(Problem::Failed)?
+                } else {
+                    (
+                        end.0 + dx * f64::from(frame.scale.0),
+                        end.1 + dy * f64::from(frame.scale.1),
+                    )
+                };
+                position(end)?;
+                moves.push((end, over.unwrap_or(0.), hold));
+            }
+            send(Event::Down(position(at)?))?;
+            pause(*press);
+            for (next, ms, hold) in moves {
+                let start = Instant::now();
+                let count = (ms / 16.).ceil().max(1.) as u32;
+                for i in 1..=count {
+                    let part = f64::from(i) / f64::from(count);
+                    let due = Duration::from_secs_f64(ms * part / 1000.);
+                    std::thread::sleep(due.saturating_sub(start.elapsed()));
+                    let xy = (at.0 + part * (next.0 - at.0), at.1 + part * (next.1 - at.1));
+                    send(Event::Move(position(xy)?))?;
+                }
+                pause(hold);
+                at = next;
+            }
+            send(Event::Up(position(at)?))
+        }
+        WindowsInput::Drag(_) => unreachable!("only admitted drags"),
+    }
 }
 
 /// A part of the client area, in physical pixels.
@@ -92,7 +353,7 @@ pub(super) fn region(
     if frame.passwords.iter().any(|password| password == id) {
         return unknown(PASSWORD);
     }
-    let boxes = &target(&frame.targets, id).map_err(missed)?.boxes;
+    let boxes = &target(frame, id).map_err(missed)?.boxes;
     let join = |all: &mut dyn Iterator<Item = Edges>| {
         all.reduce(|a, b| {
             [
@@ -112,9 +373,6 @@ pub(super) fn region(
         return Err(missed(format!(
             "Keep the whole screenshot region inside the visible part of {id:?}."
         )));
-    }
-    if !frame.bitmap {
-        return unknown("Windows gives no picture of a window that the uniform renderer draws. Remove `renderer` from app.json to compare screenshots.");
     }
     let covered = |cover| {
         frame.covers.iter().any(|(kind, edges)| {
@@ -141,6 +399,26 @@ pub(super) fn region(
             pixels(height.into(), sy).max(1),
         ),
     }))
+}
+
+/// Put what a window drew itself, as it wrote it, into the rows of the window, except where a child window
+/// `covers` a pixel.
+pub(super) fn under(
+    window: &mut [u32],
+    width: usize,
+    drawn: &[u8],
+    covers: impl Fn(usize, usize) -> bool,
+) -> Result<(), String> {
+    let (of, pixels) = drawn.split_at_checked(4).unwrap_or_default();
+    if of != (width as u32).to_le_bytes() || pixels.len() != window.len() * 4 {
+        return Err("The picture has another size than the window.".into());
+    }
+    for (at, (to, pixel)) in window.iter_mut().zip(pixels.chunks_exact(4)).enumerate() {
+        if !covers(at % width, at / width) {
+            *to = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
+        }
+    }
+    Ok(())
 }
 
 /// Cut `crop` out of the rows of a window as RGB bytes.
@@ -215,13 +493,13 @@ mod tests {
 
     fn frame(change: impl FnOnce(&mut serde_json::Value)) -> Frame {
         let mut frame = serde_json::json!({
-            "window": 1, "buttons": 0, "hold": 2, "held": null, "version": 3, "bitmap": true,
+            "window": 1, "delivered": 0, "hold": 2, "keyboard": 4, "held": null, "version": 3, "bitmap": true,
             "scale": [1.0, 1.0],
             "targets": [{
-                "id": "meter", "point": [184, 64], "text": "",
+                "id": "meter", "node": 42, "focused": true, "disabled": false, "editable": true, "canvas": true, "point": [184, 64], "text": "",
                 "boxes": [[[24, 40, 344, 88], [24, 40, 344, 88]]],
             }],
-            "passwords": [],
+            "passwords": [], "unpainted": {},
             "covers": [],
         });
         change(&mut frame);
@@ -229,20 +507,187 @@ mod tests {
     }
 
     #[test]
-    fn only_one_painted_target_in_pointer_range_can_receive_a_tap() {
-        let row = |x, y| Target {
-            id: "meter".into(),
-            point: (x, y),
-            text: String::new(),
-            boxes: Vec::new(),
-        };
-        let rows = [row(0, 32767), row(1, 2)];
-        assert_eq!(point(&rows[..1], "meter"), Ok((0, 32767)));
-        assert!(point(&rows, "meter").unwrap_err().contains("Multiple"));
-        assert!(point(&rows, "other").unwrap_err().contains("No painted"));
-        for bad in [row(-1, 0), row(0, 32768)] {
-            assert!(point(&[bad], "meter").unwrap_err().contains("range"));
+    fn display_file_is_decoded_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.png");
+        fs::write(&path, [0; 24]).unwrap();
+        assert!(prepare_display(&path, dir.path()).is_err());
+        let display = dir.path().join("display.png");
+        assert!(!display.exists());
+        let mut bytes = Vec::new();
+        png::Encoder::new(&mut bytes, 2, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[17, 94])
+            .unwrap();
+        fs::write(&path, &bytes).unwrap();
+        prepare_display(&path, dir.path()).unwrap();
+        assert_eq!(fs::read(display).unwrap(), bytes);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(33 << 20)
+            .unwrap();
+        assert!(prepare_display(&path, dir.path()).is_err());
+    }
+
+    #[test]
+    fn display_fits_the_windows_picture_decoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.png");
+        png::Encoder::new(fs::File::create(&path).unwrap(), 8193, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0; 8193])
+            .unwrap();
+        assert!(prepare_display(&path, dir.path()).is_err());
+    }
+
+    #[test]
+    fn missing_target_describes_the_presented_frame() {
+        let mut f = frame(|f| {
+            f["unpainted"] = serde_json::json!({"stage":"clipped"});
+            f["last_error"] = "captureScreens failed".into();
+        });
+        let why = |f: &Frame, id| ready(f, id, &WindowsInput::Tap, false).unwrap_err();
+        assert_eq!(
+            why(&f, "stage"),
+            r#"No painted element has testId "stage". Mounted but clipped. Painted testIds include "meter". Last error was "captureScreens failed"."#
+        );
+        for i in (0..14).rev() {
+            let mut row = f.targets[0].clone();
+            row.id = format!("id{i:02}");
+            f.targets.push(row);
         }
+        let message = why(&f, "absent");
+        assert!(message.contains(r#""id00", "id01""#) && message.contains("3 more"));
+        assert!(!message.contains("Mounted") && !message.contains("id12"));
+        f.targets.clear();
+        assert!(why(&f, "absent").contains("No testIds are painted"));
+    }
+
+    #[test]
+    fn only_one_painted_target_in_pointer_range_can_receive_a_tap() {
+        let mut f = frame(|_| ());
+        f.targets[0].point = (0, 32767);
+        assert_eq!(point(&f, "meter"), Ok((0, 32767)));
+        for bad in [(-1, 0), (0, 32768)] {
+            f.targets[0].point = bad;
+            assert!(point(&f, "meter").unwrap_err().contains("range"));
+        }
+        f.targets.push(f.targets[0].clone());
+        assert!(point(&f, "meter").unwrap_err().contains("Multiple"));
+    }
+
+    #[test]
+    fn typing_acquires_focus_once_and_a_shortcut_never_moves_it() {
+        let type_text = WindowsInput::Type("ink", false);
+        let key = WindowsInput::Key {
+            code: 13,
+            phase: None,
+            duration: None,
+        };
+        let unfocused = frame(|f| f["targets"][0]["focused"] = false.into());
+        assert_eq!(ready(&unfocused, "meter", &type_text, false), Ok(true));
+        assert!(ready(&unfocused, "meter", &type_text, true).is_err());
+        assert!(ready(&unfocused, "meter", &key, false).is_err());
+        assert!(
+            ready(&unfocused, "meter", &WindowsInput::Type("ink", true), false)
+                .unwrap_err()
+                .contains("append")
+        );
+        for (name, value) in [("disabled", true), ("editable", false)] {
+            let refused = frame(|f| f["targets"][0][name] = value.into());
+            assert!(ready(&refused, "meter", &type_text, false).is_err());
+        }
+    }
+
+    #[test]
+    fn a_drag_waits_until_both_ends_are_visible_in_one_frame() {
+        let file = contract_syntax::parse(
+            r#"test "drop":
+  tap "meter" drag to "bin" from 12 16
+"#,
+        )
+        .unwrap();
+        let drag = WindowsInput::Drag(&file.tests[0].steps[0]);
+        let mut shown = frame(|_| ());
+        assert!(ready(&shown, "meter", &drag, false)
+            .unwrap_err()
+            .contains("bin"));
+        let mut bin = shown.targets[0].clone();
+        bin.id = "bin".into();
+        bin.node += 1;
+        bin.point = (80, 96);
+        shown.targets.push(bin);
+        let boxes = std::mem::take(&mut shown.targets[0].boxes);
+        assert!(ready(&shown, "meter", &drag, false).is_err());
+        shown.targets[0].boxes = boxes;
+        shown.targets[0].boxes[0].1[0] = 37;
+        assert!(ready(&shown, "meter", &drag, false)
+            .unwrap_err()
+            .contains("meter"));
+        shown.targets[0].boxes[0].1[0] = 36;
+        assert_eq!(ready(&shown, "meter", &drag, false), Ok(false));
+        let mut events = Vec::new();
+        assert!(drive(&shown, "meter", drag, |event| {
+            events.push(event);
+            Ok(())
+        })
+        .is_ok());
+        assert_eq!(events.last(), Some(&Event::Up(packed(80, 96))));
+    }
+
+    #[test]
+    fn the_window_receives_each_transition_in_order() {
+        let frame = frame(|f| f["scale"] = serde_json::json!([1.5, 1.5]));
+        let file = contract_syntax::parse(
+            r#"test "crop":
+  tap "meter" drag 24 -8 from 12 16 mouse
+  tap "meter" drag 10 0 from 350 0
+"#,
+        )
+        .unwrap();
+        let drag = |i: usize| WindowsInput::Drag(&file.tests[0].steps[i]);
+        let mut events = Vec::new();
+        for input in [
+            WindowsInput::Type("手", false),
+            WindowsInput::Key {
+                code: 13,
+                phase: None,
+                duration: None,
+            },
+            drag(0),
+        ] {
+            assert!(drive(&frame, "meter", input, |event| {
+                events.push(event);
+                Ok(())
+            })
+            .is_ok());
+        }
+        assert_eq!(
+            events,
+            [
+                Event::Edit(42, "手", false),
+                Event::Key(42, 13),
+                Event::Key(42, -13),
+                Event::Down(54 + (84 << 16)),
+                Event::Move(90 + (72 << 16)),
+                Event::Up(90 + (72 << 16)),
+            ]
+        );
+        assert!(drive(&frame, "meter", drag(1), |_| panic!("pressed outside")).is_err());
+        let mut sent = 0;
+        let result = drive(&frame, "meter", drag(0), |event| {
+            sent += 1;
+            match event {
+                Event::Move(_) => Err(Problem::Incomplete("no frame".into())),
+                _ => Ok(()),
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(sent, 2);
     }
 
     /// The crop of a case, or `drawing`, or why there is none.
@@ -294,15 +739,26 @@ mod tests {
         for beside in [[24, 40, 168, 88], [200, 40, 344, 88], [24, 76, 344, 88]] {
             assert_eq!(read(&cover("drawing", beside), CROP), "(168, 52) (32, 24)");
         }
-        let elsewhere = frame(|f| f["bitmap"] = false.into());
-        assert!(read(&elsewhere, CROP).contains("uniform renderer"));
         // The driver neither taps a password field nor reads its text.
         let password = frame(|f| {
             f["passwords"] = serde_json::json!(["meter"]);
             f["targets"] = serde_json::json!([]);
         });
         assert!(read(&password, CROP).starts_with("unknown: Keep password"));
-        assert!(point(&password.targets, "meter").is_err());
+        assert!(point(&password, "meter").is_err());
+    }
+
+    #[test]
+    fn a_window_shows_its_child_windows_over_what_it_drew() {
+        let mut window = [7; 6];
+        let mut drawn = vec![3, 0, 0, 0];
+        drawn.extend((0..6).flat_map(|n| [0x10, 0x20, n, 255]));
+        assert!(under(&mut window, 2, &drawn, |_, _| false).is_err());
+        assert!(under(&mut window, 3, &[], |_, _| false).is_err());
+        assert_eq!(window, [7; 6]);
+        under(&mut window, 3, &drawn, |x, y| (x, y) == (2, 1)).unwrap();
+        let expected = [0x10_2000, 0x10_2001, 0x10_2002, 0x10_2003, 0x10_2004, 7];
+        assert_eq!(window, expected);
     }
 
     #[test]

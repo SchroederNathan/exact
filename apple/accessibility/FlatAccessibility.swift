@@ -66,6 +66,7 @@ extension SessionView {
       element.accessibilityFrameInContainerSpace =
         frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite
           && frame.size.height.isFinite ? frame : .zero
+      applyControlHint(element, node, snapshot)
       return element
     }
     let spoken = withTaskBoxes(inlineSearchList(self, content))

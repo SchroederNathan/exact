@@ -142,17 +142,14 @@ private final class MacOuterShadowView: SceneIdentifiedView {
   func outerCarriers(for id: UInt32) -> [NSView] { entries[id]?.outer ?? [] }
 
   func sync(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView) {
-    guard snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil,
+    // The uniform renderer draws every shadow itself.
+    guard !macosIsUniform, snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil,
       let layer = view.layer, let parent = view.superview
     else { return retire(id) }
     let wire = snapshot.sideText(id, .boxshadow)
     let entry = entries[id] ?? Carriers()
     if entry.paint?.wire != wire {
       guard let decoded = ShadowWire.decode(wire) else { return retire(id) }
-      // The uniform renderer draws those of a box itself.
-      if macosIsUniform, decoded.allSatisfy({ !($0.drop || $0.glyph) }) {
-        return retire(id)
-      }
       entry.specs = decoded.reversed().filter { !$0.drop }
       entries[id] = entry
     }

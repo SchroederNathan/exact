@@ -1,0 +1,9 @@
+test "compiled code wakes its own resources via refresh and refresh_all":
+  expect text "counter" == "count:1"
+  tap "bump-one"
+  expect text "bump-one-out" == "bumped:2"
+  expect text "counter" == "count:2"
+  tap "bump-all"
+  clock +20
+  expect text "bump-all-out" == "bumped-all:3"
+  expect text "counter" == "count:3"

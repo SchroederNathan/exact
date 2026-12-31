@@ -234,11 +234,11 @@ fn fixed_split_selects_only_its_list_and_authored_inertness() {
     let (_, fixed) = build_site("fixed-split", source);
     assert!(fixed.contains("function routeScrollers(skip)"));
     assert!(!fixed.contains("routeSplitPanes"));
-    assert!(!fixed.contains("routeSplitAuthored"));
+    assert!(!fixed.contains("_authoredInert"));
     let locked = source.replace("navigationSplit=280", "navigationSplit=280 inert=true");
     let (_, authored) = build_site("inert-list", &locked);
-    assert!(authored.contains("routeSplitAuthored=row.attrs.inert===''"));
-    assert!(authored.contains("next=next||routeSplitAuthored"));
+    assert!(authored.contains("node._authoredInert=row.attrs.inert===''"));
+    assert!(authored.contains("next=next||pane._authoredInert===true"));
 }
 
 #[test]
@@ -290,7 +290,7 @@ component NotFound
     let (_, site) = build_site("empty-tabs", tabs);
     assert!(site.contains(release));
     assert!(
-        !site.contains("routeSplitAuthored"),
+        !site.contains("_authoredInert"),
         "a panel's own inertness covers no visit"
     );
     assert!(!site.contains("row.attrs.inert"));
@@ -863,9 +863,9 @@ component NotFound
         let host = makeEl('div');
         const r = host;
         const routeRows = [
-          {{ name: 'folders', anc: [] }},
-          {{ name: 'notes', anc: [0] }},
-          {{ name: 'note', anc: [0, 1] }},
+          {{ name: 'folders' }},
+          {{ name: 'notes', up: 0 }},
+          {{ name: 'note', up: 1 }},
         ];
         const nav = {{
           stack: [

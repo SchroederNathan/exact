@@ -895,6 +895,16 @@ component App:
                 with self.assertRaisesRegex(dev.Refusal, PRIVATE_CLOUD) as refused:
                     dev.grants(self.profile, required, None, self.now)
                 self.assertIn("Private Cloud Compute", refused.exception.fix)
+        age = "com.apple.developer.declared-age-range"
+        required = {**REQUIRED, age: True}
+        for allowed in (None, False, 1, True):
+            with patch.dict(self.profile["Entitlements"], {age: allowed}):
+                if allowed is True:
+                    self.assertIs(dev.grants(self.profile, required, None, self.now)[age], True)
+                else:
+                    with self.assertRaisesRegex(dev.Refusal, age) as refused:
+                        dev.grants(self.profile, required, None, self.now)
+                    self.assertIn("Declared Age Range", refused.exception.fix)
         required = {**REQUIRED, dev.MAIL_CLIENT: True}
         for allowed in (True, False, None, "true"):
             entitlements = {**self.profile["Entitlements"], dev.MAIL_CLIENT: allowed}

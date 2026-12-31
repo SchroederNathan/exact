@@ -12,7 +12,7 @@ all_units_wall_seconds = 121.4
 all_units_note = "scripts/gate --all --budget-ms 3600000 passed with every gate unit; 59 commands ran and 9 units shared a command already run. The design-record and pieces rows for loop/ and scripts/ were present for that run."
 seeded_units = 55
 seeded_wall_seconds = 556
-seeded_note = "seeded_failure_fails_every_cargo_unit: every gate unit whose cargo test step compiles a harness failed on its own seeded test. caltrain-logic and hello-data compile none (test = false)."
+seeded_note = "seeded_failure_fails_every_cargo_unit: every gate unit whose cargo test step compiles a harness failed on its own seeded test. caltrain-logic compiles none (test = false)."
 
 [[gate_run]]
 name = "unchanged"

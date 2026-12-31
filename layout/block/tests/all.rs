@@ -4,6 +4,7 @@ mod policies;
 #[path = "common/uncached.rs"]
 mod uncached;
 
+mod anchor;
 mod block_and_ifc;
 mod cold_and_general;
 mod column_edits;
@@ -23,6 +24,7 @@ mod inline_edits;
 mod inline_repairs;
 mod measured_leaves;
 mod placed_reads;
+mod plain_text;
 mod prepared_cache;
 mod ratio_sizing;
 mod scroll_containers;

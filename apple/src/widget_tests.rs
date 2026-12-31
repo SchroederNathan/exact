@@ -40,6 +40,59 @@ fn a_ticking_time_names_its_instant_and_a_fixed_one_does_not() {
     );
 }
 
+#[test]
+fn progress_reads_the_interval_and_the_nearest_accent() {
+    let source = r##"component App:
+  state start = 1000
+  view:
+    column:
+      column accent-color="light-dark(#112233, #445566)":
+        progress start=start end=3000 accent-color="#9ccc65"
+        progress start=start end=3000 format="countdown"
+        progress start=3000 end=start accent-color="auto"
+      progress value=1 max=4
+"##;
+    let plan = contract::compile(source).unwrap().encode();
+    let mut session =
+        Session::boot::<false>(&plan, 909, 390., 700., 17., Box::new(Measured)).unwrap();
+    assert!(session.open("/"), "{}", session.error);
+    let mut scene = exact_scene::Snapshot::default();
+    scene.apply(&presented(&mut session)).unwrap();
+    let raw = std::ptr::from_mut(&mut session).cast();
+    let mut intervals = Vec::new();
+    let mut accents = Vec::new();
+    for item in &scene.tables().items {
+        if item.node.kind != exact_scene::Kind::Progress as u32 {
+            continue;
+        }
+        let node = item.node.node;
+        let (mut start, mut end, mut down) = (0., 0., false);
+        let timed = unsafe { exact_widget_interval(raw, node, &mut start, &mut end, &mut down) };
+        intervals.push(timed.then_some((start, end, down)));
+        let (mut light, mut dark) = (0, 0);
+        let tinted = unsafe { exact_widget_accent(raw, node, &mut light, &mut dark) };
+        accents.push(tinted.then_some([light, dark]));
+    }
+    assert_eq!(
+        intervals,
+        [
+            Some((1000., 3000., false)),
+            Some((1000., 3000., true)),
+            None,
+            None
+        ]
+    );
+    assert_eq!(
+        accents,
+        [
+            Some([0x9ccc65ff; 2]),
+            Some([0x112233ff, 0x445566ff]),
+            None,
+            None
+        ]
+    );
+}
+
 /// Whether each text settles in the slot, and what the slot then holds.
 fn settled(slot: &str, texts: &[&str]) -> Vec<(bool, String)> {
     let source = format!(
@@ -213,9 +266,9 @@ fn standalone_refresh_uses_the_declared_source_and_only_the_supplied_clock() {
 
 #[test]
 fn signed_standalone_refresh_reads_only_declared_secrets_and_cannot_change_them() {
-    use exact_js_ibex::capsec_secrets::SecretStore;
     use exact_js_ibex::JsHttpTransport;
     use exact_service_http::{CarrierError, HttpRequest, HttpResponse, HttpTransport};
+    use exact_service_secrets::SecretStore;
     use std::net::IpAddr;
     use std::sync::Arc;
 
@@ -338,13 +391,14 @@ fn compiled_library_refresh_answers_timeline_without_size_cap() {
                     return Err(exact_app::Error::code("E_ARGS", "expected now"));
                 };
                 if now == 0.0 {
-                    return Ok(AppValue::List(Vec::new()));
+                    return Ok(AppValue::List(Vec::new()).into());
                 }
                 if now == 1.0 {
                     return Ok(AppValue::List(vec![AppValue::Record(vec![
                         AppValue::Number(now),
                         AppValue::Record(vec![AppValue::Number(1.0)]),
-                    ])]));
+                    ])])
+                    .into());
                 }
                 if now == 2.0 {
                     panic!("seeded widget refresh panic");
@@ -360,7 +414,7 @@ fn compiled_library_refresh_answers_timeline_without_size_cap() {
                             ])
                         })
                         .collect();
-                    return Ok(AppValue::List(entries));
+                    return Ok(AppValue::List(entries).into());
                 }
                 Ok(AppValue::List(vec![
                     AppValue::Record(vec![
@@ -371,7 +425,8 @@ fn compiled_library_refresh_answers_timeline_without_size_cap() {
                         AppValue::Number(now),
                         AppValue::Record(vec![AppValue::Text("Now".into())]),
                     ]),
-                ]))
+                ])
+                .into())
             })
         }
     }
@@ -488,7 +543,8 @@ fn compiled_library_refresh_http_sends_concurrent_requests_and_enforces_grants()
                     AppValue::Record(vec![AppValue::Text(format!(
                         "{north}+{south}:{denied_code}"
                     ))]),
-                ])]))
+                ])])
+                .into())
             })
         }
     }
@@ -503,18 +559,18 @@ fn compiled_library_refresh_http_sends_concurrent_requests_and_enforces_grants()
     // Minimal C-ABI pool hooks backed by std::net::TcpStream for hostless testing.
     struct Pool {
         ctx: *mut c_void,
-        complete: crate::library_http::Complete,
+        on_event: crate::library_http::OnHttpEvent,
         release: crate::library_http::Release,
     }
     unsafe impl Send for Pool {}
     unsafe extern "C" fn open_pool(
         ctx: *mut c_void,
-        complete: crate::library_http::Complete,
+        on_event: crate::library_http::OnHttpEvent,
         release: crate::library_http::Release,
     ) -> *mut c_void {
         Box::into_raw(Box::new(Pool {
             ctx,
-            complete,
+            on_event,
             release,
         }))
         .cast()
@@ -524,6 +580,12 @@ fn compiled_library_refresh_http_sends_concurrent_requests_and_enforces_grants()
         id: u64,
         head: *const u8,
         head_len: usize,
+        _: u8,
+        _: *const u8,
+        _: usize,
+        _: u64,
+        _: i64,
+        _: u8,
         _: *const u8,
         _: usize,
         _: u8,
@@ -536,7 +598,7 @@ fn compiled_library_refresh_http_sends_concurrent_requests_and_enforces_grants()
             .unwrap()
             .to_owned();
         let ctx = pool.ctx as usize;
-        let complete = pool.complete;
+        let on_event = pool.on_event;
         std::thread::spawn(move || {
             let run = || -> Result<String, String> {
                 let addr = url.strip_prefix("http://").ok_or("not http")?;
@@ -556,32 +618,41 @@ fn compiled_library_refresh_http_sends_concurrent_requests_and_enforces_grants()
             match run() {
                 Ok(body) => {
                     let headers = 0u32.to_le_bytes();
-                    complete(
+                    on_event(
                         ctx as *mut c_void,
                         id,
-                        true,
+                        1, // EV_HEAD
                         200,
                         headers.as_ptr(),
                         headers.len(),
+                        0,
+                    );
+                    on_event(
+                        ctx as *mut c_void,
+                        id,
+                        2, // EV_CHUNK
+                        0,
                         body.as_ptr(),
                         body.len(),
+                        1, // done = true
                     );
                 }
                 Err(msg) => {
-                    complete(
+                    on_event(
                         ctx as *mut c_void,
                         id,
-                        false,
-                        0,
-                        std::ptr::null(),
+                        5, // EV_FAILED
                         0,
                         msg.as_ptr(),
                         msg.len(),
+                        0,
                     );
                 }
             }
         });
     }
+    unsafe extern "C" fn read_next(_: *mut c_void, _: u64) {}
+    unsafe extern "C" fn push_body(_: *mut c_void, _: u64, _: *const u8, _: usize, _: bool) {}
     unsafe extern "C" fn cancel_hop(_: *mut c_void, _: u64) {}
     unsafe extern "C" fn close_pool(pool: *mut c_void) {
         let pool = Box::from_raw(pool.cast::<Pool>());
@@ -595,10 +666,15 @@ fn compiled_library_refresh_http_sends_concurrent_requests_and_enforces_grants()
     // Without HTTP hooks, the refresh must fail cleanly.
     assert!(refresh_library(&plan, &libs, port as f64, None).is_none());
     let hooks = crate::library_http::Hooks {
-        open: open_pool,
-        start: start_hop,
-        cancel: cancel_hop,
-        close: close_pool,
+        http: crate::library_http::ExactLibraryHttpHooks {
+            open: open_pool,
+            start: start_hop,
+            read_next,
+            push_body,
+            cancel: cancel_hop,
+            close: close_pool,
+        },
+        transfers: None,
     };
     let text = refresh_library(&plan, &libs, port as f64, Some(hooks)).unwrap();
     assert_eq!(text, "1000 [\"{title:s,}\",[\"SF+SJ:E_NETWORK\"]]\n");

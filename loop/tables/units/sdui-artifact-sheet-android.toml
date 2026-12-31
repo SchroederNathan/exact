@@ -1,6 +1,7 @@
 check = "cargo test -p exact-sdui-server --test artifact_network -- --ignored _android_"
 
-exclusive = ["android-emulator"]
+builds = "Compile the sheet's Rust library for the Android emulator in its own target folder."
+exclusive = ["android-emulator", "build-directory"]
 unavailable_exit = 77
 
 gate = false

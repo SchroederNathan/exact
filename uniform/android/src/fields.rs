@@ -30,13 +30,7 @@ impl Fields {
         if same && nodes.iter().all(|node| self.all.contains_key(node)) {
             return false;
         }
-        self.all.retain(|node, _| {
-            let stays = nodes.contains(node);
-            if !stays {
-                self.ended.extend(pictures.remove(&source(*node)));
-            }
-            stays
-        });
+        self.keep(|node| nodes.contains(&node), pictures);
         for node in nodes {
             self.all.entry(*node).or_default();
         }
@@ -89,8 +83,7 @@ impl Fields {
         true
     }
 
-    /// Puts a picture in the place of each field, whether the host has drawn it or not, so that one that
-    /// comes into view later changes nothing else.
+    /// Puts a picture in the place of each field.
     pub fn show<'a>(
         &mut self,
         display: impl Iterator<Item = &'a mut Drawing>,
@@ -98,55 +91,67 @@ impl Fields {
         pictures: &mut Pictures,
     ) {
         for drawing in display {
-            let Some(field) = self.all.get_mut(&drawing.node) else {
-                continue;
-            };
-            let (x, y, width, height) = drawing.rectangle;
-            let size = [width, height].map(|side| (side * scale).round().max(1.) as u32);
-            let own = field
-                .as_ref()
-                .filter(|it| it.drawn.is_some() || it.size == size);
-            let size = own.map_or(size, |it| it.size);
-            if own.is_none() {
-                let number = pictures.insert(&source(drawing.node), size);
-                self.ended.extend(field.take().map(|field| field.number));
-                *field = Some(Field {
-                    number,
-                    size,
-                    shown: None,
-                    drawn: None,
-                    pixels: None,
-                });
+            if self.holds(drawing.node) {
+                *drawing = self.face(drawing, (scale, [0.; 2]), pictures);
             }
-            // On whole pixels, as the host draws it.
-            let [left, top] = [x, y].map(|at| (at * scale).round());
-            let [right, bottom] = [left + size[0] as f32, top + size[1] as f32];
-            let [left, top, right, bottom] =
-                [left, top, right, bottom].map(|pixel| on_pixel(pixel, scale));
-            *drawing = Drawing {
-                node: drawing.node,
-                rectangle: (left, top, right - left, bottom - top),
-                figure: Some(Box::new(Figure::Picture(exact_painted::Picture {
-                    kind: 0,
-                    source: source(drawing.node),
-                    fit: 1,
-                    tinted: false,
-                    extend: 0,
-                }))),
-                clip: drawing.clip,
-                within: drawing.within,
-                faded: drawing.faded.take(),
-                paint: None,
-                patterns: 0,
-                decor: None,
-                text: None,
-                glyphs: None,
-                font: None,
-                heading: None,
-                colour: None,
-                drawn_by_role: None,
-                unread: None,
-            };
+        }
+    }
+
+    /// The picture that is in the place of a drawing, in a page that is shifted `by` points, whether the
+    /// host has drawn it or not, so that one that comes into view later changes nothing else.
+    pub fn face(
+        &mut self,
+        drawing: &Drawing,
+        (scale, by): (f32, [f32; 2]),
+        pictures: &mut Pictures,
+    ) -> Drawing {
+        let field = self.all.entry(drawing.node).or_default();
+        let (x, y, width, height) = drawing.rectangle;
+        let size = [width, height].map(|side| (side * scale).round().max(1.) as u32);
+        let own = field
+            .as_ref()
+            .filter(|it| it.drawn.is_some() || it.size == size);
+        let size = own.map_or(size, |it| it.size);
+        if own.is_none() {
+            let number = pictures.insert(&source(drawing.node), size);
+            self.ended.extend(field.take().map(|field| field.number));
+            *field = Some(Field {
+                number,
+                size,
+                shown: None,
+                drawn: None,
+                pixels: None,
+            });
+        }
+        // On whole pixels, as the host draws it.
+        let [left, top] = [x + by[0], y + by[1]].map(|at| (at * scale).round());
+        let [right, bottom] = [left + size[0] as f32, top + size[1] as f32];
+        let [left, right] = [left, right].map(|pixel| on_pixel(pixel, scale, by[0]));
+        let [top, bottom] = [top, bottom].map(|pixel| on_pixel(pixel, scale, by[1]));
+        Drawing {
+            node: drawing.node,
+            rectangle: (left, top, right - left, bottom - top),
+            figure: Some(Box::new(Figure::Picture(exact_painted::Picture {
+                kind: 0,
+                source: source(drawing.node),
+                fit: 1,
+                tint: None,
+                stand_in: None,
+            }))),
+            clip: drawing.clip,
+            within: drawing.within,
+            faded: drawing.faded.clone(),
+            paint: None,
+            patterns: 0,
+            decor: None,
+            text: None,
+            glyphs: None,
+            font: None,
+            heading: None,
+            colour: None,
+            roles: Default::default(),
+            drawn_by_role: None,
+            unread: None,
         }
     }
 
@@ -160,10 +165,10 @@ impl Fields {
         }
     }
 
-    /// Gives each surface the pixels of the fields that it shows.
-    pub fn give(&mut self, mut to: impl FnMut(u32, RasterKey, Bytes)) {
+    /// Gives a surface the pixels of the fields that it shows.
+    pub fn give(&mut self, surface: u32, mut to: impl FnMut(RasterKey, Bytes)) {
         for field in self.all.values_mut().flatten() {
-            let Some((surface, key)) = field.shown else {
+            let Some((_, key)) = field.shown.filter(|(shows, _)| *shows == surface) else {
                 continue;
             };
             if let Some(pixels) = field.pixels.take() {
@@ -172,7 +177,7 @@ impl Fields {
                     true => pixels,
                     false => key.resample(&Picture::from_premultiplied(size, pixels)),
                 };
-                to(surface, key, pixels);
+                to(key, pixels);
             }
         }
     }
@@ -187,18 +192,32 @@ impl Fields {
         self.all.contains_key(&node)
     }
 
-    /// Whether a picture is of a field.
-    pub fn has(&self, key: &RasterKey) -> bool {
-        let mut all = self.all.values().flatten();
-        all.any(|field| field.number == key.picture)
+    /// The field that a picture is of.
+    pub fn of(&self, key: &RasterKey) -> Option<u32> {
+        let mut all = self.all.iter();
+        let is_of =
+            |field: &Option<Field>| field.as_ref().is_some_and(|it| it.number == key.picture);
+        all.find_map(|(node, field)| is_of(field).then_some(*node))
+    }
+
+    /// Forgets those that do not stay.
+    pub fn keep(&mut self, stays: impl Fn(u32) -> bool, pictures: &mut Pictures) {
+        self.all.retain(|node, _| {
+            let stays = stays(*node);
+            if !stays {
+                self.ended.extend(pictures.remove(&source(*node)));
+            }
+            stays
+        });
     }
 }
 
-/// The position in points of the edge of a device pixel. The renderer rounds what it makes of that to a
-/// 256th of a pixel, and far down a page not each `f32` comes out at the edge.
-fn on_pixel(pixel: f32, scale: f32) -> f32 {
-    let at = pixel / scale;
-    let is_there = |at: &f32| (at * scale * 256.).round() == pixel * 256.;
+/// The position in points of the edge of a device pixel, in a page that is shifted `by` points. The renderer
+/// rounds what it makes of that to a 256th of a pixel, and far down a page not each `f32` comes out at the
+/// edge.
+fn on_pixel(pixel: f32, scale: f32, by: f32) -> f32 {
+    let at = pixel / scale - by;
+    let is_there = |at: &f32| ((at + by) * scale * 256.).round() == pixel * 256.;
     let near = [at, at.next_up(), at.next_down()];
     near.into_iter().find(is_there).unwrap_or(at)
 }
@@ -228,6 +247,7 @@ mod tests {
             font: None,
             heading: None,
             colour: None,
+            roles: Default::default(),
             figure: None,
             drawn_by_role: Some(RoleDrawing {
                 role: exact_scene::Kind::Field.role(),
@@ -298,8 +318,9 @@ mod tests {
                 ),
             };
             let mut given = vec![];
-            fields.give(|surface, key, pixels| given.push((surface, key, pixels.len())));
-            assert_eq!(given, [(0, key, (key.size[0] * key.size[1] * 4) as usize)]);
+            fields.give(1, |_, _| panic!("It shows on another surface"));
+            fields.give(0, |key, pixels| given.push((key, pixels.len())));
+            assert_eq!(given, [(key, (key.size[0] * key.size[1] * 4) as usize)]);
         }
     }
 
@@ -309,7 +330,8 @@ mod tests {
         assert!(fields.set(&[NODE], &mut pictures));
         assert!(!fields.set(&[NODE], &mut pictures));
         let key = shown(&mut fields, &mut pictures, 1., [0.; 2]);
-        assert!(!fields.is_empty() && fields.holds(NODE) && fields.has(&key));
+        assert!(!fields.is_empty() && fields.holds(NODE));
+        assert_eq!(fields.of(&key), Some(NODE));
         assert!(fields.lacks(NODE, |_, _| false));
         let mut draw = |fields: &mut Fields, size: [u32; 2], shade| {
             let pixels = vec![shade; (size[0] * size[1] * 4) as usize];
@@ -323,7 +345,7 @@ mod tests {
             !fields.lacks(NODE, |_, _| false),
             "It waits for the next frame"
         );
-        fields.give(|_, given, _| assert_eq!(given, key));
+        fields.give(0, |given, _| assert_eq!(given, key));
         assert!(!fields.lacks(NODE, |_, it| *it == key));
         assert!(
             fields.lacks(NODE, |_, _| false),

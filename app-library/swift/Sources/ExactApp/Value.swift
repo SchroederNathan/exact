@@ -2,6 +2,11 @@
 
 import CExactLibrary
 
+/// Unit value corresponding to Contract's `unit` type when used in fields or parameters.
+public struct ExactUnit: Equatable, Hashable, Sendable {
+  public init() {}
+}
+
 public enum Value: Equatable, Sendable {
   case number(Double)
   case bool(Bool)
@@ -10,14 +15,34 @@ public enum Value: Equatable, Sendable {
   indirect case option(Value?)
   case list([Value])
   case record([Value])
-  /// Owned IBSL v1 table bytes handed over to Exact without a copy via `EXACT_ANSWER_VIEW`
-  /// and freed when Exact calls `drop_view`.
+  /// Owned raw bytes handed over to Exact via `EXACT_ANSWER_VIEW` + `drop_view`.
   case table([UInt8])
-  /// Incoming turn `Table` handle passed through to Exact without a copy via `EXACT_ANSWER_HANDLE`.
+  /// Zero-copy owned IBSL v1 `SlabBox` handed over via `EXACT_ANSWER_VIEW` + `drop_view`.
+  case slabBox(SlabBox)
+  /// Incoming turn `RawTable` handle passed through without a copy via `EXACT_ANSWER_HANDLE`.
   case tableHandle(UInt64)
-  /// Incoming `Kept` table passed through to Exact without a copy via `EXACT_ANSWER_HANDLE`
-  /// and released immediately afterwards in the same batch.
+  /// Incoming `Kept` table passed through without a copy via `EXACT_ANSWER_HANDLE`.
   case keptTable(Kept)
+  /// Incoming auto-kept typed `Table<Row>` passed through without a copy via `EXACT_ANSWER_HANDLE`.
+  case exactHold(ExactHoldBox)
+
+  public static func == (lhs: Value, rhs: Value) -> Bool {
+    switch (lhs, rhs) {
+    case (.number(let a), .number(let b)): return a == b
+    case (.bool(let a), .bool(let b)): return a == b
+    case (.text(let a), .text(let b)): return a == b
+    case (.unit, .unit): return true
+    case (.option(let a), .option(let b)): return a == b
+    case (.list(let a), .list(let b)): return a == b
+    case (.record(let a), .record(let b)): return a == b
+    case (.table(let a), .table(let b)): return a == b
+    case (.slabBox(let a), .slabBox(let b)): return a === b
+    case (.tableHandle(let a), .tableHandle(let b)): return a == b
+    case (.keptTable(let a), .keptTable(let b)): return a == b
+    case (.exactHold(let a), .exactHold(let b)): return a === b
+    default: return false
+    }
+  }
 
   public static let none: Value = .option(nil)
 
@@ -25,7 +50,7 @@ public enum Value: Equatable, Sendable {
     .option(value)
   }
 
-  public static func passThrough(_ table: Table) -> Value {
+  public static func passThrough(_ table: RawTable) -> Value {
     .tableHandle(table.handle)
   }
 
@@ -97,7 +122,7 @@ public enum Value: Equatable, Sendable {
       return appendItems(UInt8(EXACT_LIST), items, depth: depth, to: &out)
     case .record(let items):
       return appendItems(UInt8(EXACT_RECORD), items, depth: depth, to: &out)
-    case .table, .tableHandle, .keptTable:
+    case .table, .slabBox, .tableHandle, .keptTable, .exactHold:
       return false
     }
   }
@@ -113,6 +138,72 @@ public enum Value: Equatable, Sendable {
 
   public static func decode(_ bytes: [UInt8]) -> Value? {
     bytes.withUnsafeBytes { decode($0) }
+  }
+}
+
+/// Converts between typed Swift values (primitives, collections, and generated `ExactTypes`) and
+/// Exact's plan `Value` encoding.
+public protocol ExactContractValue {
+  func toExactValue() -> Value
+  static func fromExactValue(_ value: Value) -> Self?
+}
+
+extension Double: ExactContractValue {
+  public func toExactValue() -> Value { .number(self) }
+  public static func fromExactValue(_ value: Value) -> Double? {
+    guard case .number(let n) = value, n.isFinite else { return nil }
+    return n
+  }
+}
+
+extension Bool: ExactContractValue {
+  public func toExactValue() -> Value { .bool(self) }
+  public static func fromExactValue(_ value: Value) -> Bool? { value.bool }
+}
+
+extension String: ExactContractValue {
+  public func toExactValue() -> Value { .text(self) }
+  public static func fromExactValue(_ value: Value) -> String? { value.text }
+}
+
+extension ExactUnit: ExactContractValue {
+  public func toExactValue() -> Value { .unit }
+  public static func fromExactValue(_ value: Value) -> ExactUnit? {
+    guard case .unit = value else { return nil }
+    return ExactUnit()
+  }
+}
+
+extension Optional: ExactContractValue where Wrapped: ExactContractValue {
+  public func toExactValue() -> ExactApp.Value {
+    switch self {
+    case .none: return .none
+    case .some(let value): return .some(value.toExactValue())
+    }
+  }
+
+  public static func fromExactValue(_ value: ExactApp.Value) -> Wrapped?? {
+    guard case .option(let inner) = value else { return nil }
+    guard let inner else { return .some(nil) }
+    guard let decoded = Wrapped.fromExactValue(inner) else { return nil }
+    return .some(decoded)
+  }
+}
+
+extension Array: ExactContractValue where Element: ExactContractValue {
+  public func toExactValue() -> Value {
+    .list(self.map { $0.toExactValue() })
+  }
+
+  public static func fromExactValue(_ value: Value) -> [Element]? {
+    guard case .list(let items) = value else { return nil }
+    var out: [Element] = []
+    out.reserveCapacity(items.count)
+    for item in items {
+      guard let decoded = Element.fromExactValue(item) else { return nil }
+      out.append(decoded)
+    }
+    return out
   }
 }
 
@@ -184,7 +275,7 @@ private func readValue(_ bytes: UnsafeRawBufferPointer, cursor: inout Int, depth
     else { return nil }
     let slice = UnsafeRawBufferPointer(rebasing: bytes[cursor..<(cursor + length)])
     cursor += length
-    guard let text = String(validating: slice.bindMemory(to: UInt8.self), as: UTF8.self) else {
+    guard let text = decodeValidUTF8(slice) else {
       return nil
     }
     return .text(text)

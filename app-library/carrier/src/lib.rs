@@ -3,11 +3,23 @@
 //! The session asks calls and gives replies from any thread. The library's thread turns them into
 //! batches of events, and starts the work that the library returns. No other thread enters the library.
 mod batch;
+mod net_ops;
 mod opening;
+mod service_ops;
 mod table;
 
 pub use exact_library_abi as abi;
 use exact_plan::Value;
+pub use net_ops::{
+    is_write_http, HttpBodySpec, HttpOpenRequest, HttpResponseSpec, HttpStreamEvent,
+    TransferEventWire, TransferReply, TransferRequest, WsConnectRequest, WsEventWire,
+};
+pub use service_ops::{
+    refuse_unsupported_service, BgReply, BgRequest, ClockSample, FileChangeEvent, FileReply,
+    FileRequest, LifeEvent, LifeTaskReply, MainClosure, PackageCallRequest, PackageEvent,
+    PackageReply, PackageSubscribeRequest, SecretOptionsWire, SecretReply, SecretRequest,
+    ServiceError, ServiceOp, ServiceReply, StreamEvent, StreamKind, StreamSample,
+};
 use std::{
     ffi::c_void,
     fmt,
@@ -200,7 +212,7 @@ impl fmt::Debug for Request {
 
 impl Request {
     fn writes(&self) -> bool {
-        !self.method.eq_ignore_ascii_case("GET") && !self.method.eq_ignore_ascii_case("HEAD")
+        is_write_http(&self.method, &self.headers)
     }
 }
 
@@ -217,9 +229,12 @@ impl Token {
     pub fn call_id(self) -> u64 {
         self.call
     }
-}
 
-impl Token {
+    /// The per-opening request sequence number.
+    pub fn request_id(self) -> u64 {
+        self.request
+    }
+
     pub fn opening(self) -> u64 {
         self.opening
     }
@@ -233,12 +248,26 @@ pub trait Services: Send {
     fn stop(&mut self, token: Token);
     /// This opening of the library has closed; release any per-opening client and connections.
     fn close_opening(&mut self, opening: u64);
+    /// Snapshot of the host or test clock and per-turn entropy for `EXACT_CLOCK`, or `None` for
+    /// minimal hosts that do not expose timers/clock.
+    fn clock(&mut self) -> Option<ClockSample>;
+    /// Handle one Step 5a service operation (timers, life task, secrets, files, background).
+    fn service(&mut self, op: ServiceOp);
 }
 
 pub(crate) enum Message {
     Ask(Asked),
     Drop(u64),
     Reply(Token, Result<Reply, String>),
+    HttpStream(Token, HttpStreamEvent),
+    TransferEvent(Option<u64>, TransferEventWire),
+    WsEvent(u64, u64, WsEventWire),
+    TimerFired(u64, u64),
+    Life(Option<u64>, LifeEvent),
+    FileChanged(u64, FileChangeEvent),
+    PackageEvent(u64, PackageEvent),
+    StreamDemand(u64, u32),
+    ServiceReply(Token, ServiceReply),
     Wake(u64),
     Reset(String),
     Close,
@@ -250,19 +279,20 @@ pub(crate) struct Asked {
     pub args: Vec<u8>,
     pub tables: Vec<Table>,
     pub answer: Box<dyn FnOnce(Answer) + Send>,
+    pub stream: Option<Box<dyn FnMut(StreamEvent) + Send>>,
 }
 
 /// Tracks messages sent to the carrier worker whose turns have not yet settled (P12: per carrier).
 pub(crate) struct Activity {
     pending: AtomicUsize,
-    on_idle: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_idle: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Activity {
     pub(crate) fn new(on_idle: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<Self> {
         Arc::new(Self {
             pending: AtomicUsize::new(0),
-            on_idle,
+            on_idle: std::sync::Mutex::new(on_idle),
         })
     }
 
@@ -275,15 +305,26 @@ impl Activity {
             return;
         }
         if self.pending.fetch_sub(count, Ordering::AcqRel) == count {
-            if let Some(wake) = &self.on_idle {
+            let wake = self
+                .on_idle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(wake) = wake {
                 wake();
             }
         }
     }
 
     pub(crate) fn clear(&self) {
-        if self.pending.swap(0, Ordering::AcqRel) > 0 {
-            if let Some(wake) = &self.on_idle {
+        let had = self.pending.swap(0, Ordering::AcqRel) > 0;
+        let wake = self
+            .on_idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if had {
+            if let Some(wake) = wake {
                 wake();
             }
         }
@@ -304,8 +345,53 @@ pub struct Replies {
 impl Replies {
     /// A reply that nobody waits for any more is dropped.
     pub fn give(&self, token: Token, reply: Result<Reply, String>) {
+        self.send(Message::Reply(token, reply));
+    }
+
+    /// Delivers a fired timer to `opening` (ignored if already cancelled or closed).
+    pub fn fire_timer(&self, opening: u64, timer_id: u64) {
+        self.send(Message::TimerFired(opening, timer_id));
+    }
+
+    /// Delivers a lifecycle event to `opening` (or to the currently open library when `None`).
+    pub fn push_life(&self, opening: Option<u64>, event: LifeEvent) {
+        self.send(Message::Life(opening, event));
+    }
+
+    /// Delivers a file watcher change notification to `opening`.
+    pub fn push_file_changed(&self, opening: u64, event: FileChangeEvent) {
+        self.send(Message::FileChanged(opening, event));
+    }
+
+    /// Delivers a package event or stream sample to `opening`.
+    pub fn push_package_event(&self, opening: u64, event: PackageEvent) {
+        self.send(Message::PackageEvent(opening, event));
+    }
+
+    /// Delivers the reply to a service request (`LIFE_BEGIN_TASK`, `SECRET`, `FILE`, `BG`, `TRANSFER`, `PACKAGE`, `PLATFORM_MAIN`).
+    pub fn give_service(&self, token: Token, reply: ServiceReply) {
+        self.send(Message::ServiceReply(token, reply));
+    }
+
+    /// Delivers one incremental HTTP streaming or file-download event for `token`.
+    pub fn push_http(&self, token: Token, event: HttpStreamEvent) {
+        self.send(Message::HttpStream(token, event));
+    }
+
+    /// Delivers a background transfer progress or completion event to `opening` (or the current
+    /// opening when `None`).
+    pub fn push_transfer_event(&self, opening: Option<u64>, event: TransferEventWire) {
+        self.send(Message::TransferEvent(opening, event));
+    }
+
+    /// Delivers a WebSocket event to `socket` in `opening`.
+    pub fn push_ws(&self, opening: u64, socket: u64, event: WsEventWire) {
+        self.send(Message::WsEvent(opening, socket, event));
+    }
+
+    fn send(&self, message: Message) {
         self.activity.add();
-        if self.messages.send(Message::Reply(token, reply)).is_err() {
+        if self.messages.send(message).is_err() {
             self.activity.finish(1);
         }
     }
@@ -325,7 +411,7 @@ impl Carrier {
         library: Library,
         services: impl FnOnce(Replies) -> S,
     ) -> Self {
-        Self::start_inner(library, services, None)
+        Self::start_inner(library, services, None, None)
     }
 
     /// As [`Self::start`], also invoking `on_idle` whenever the worker finishes all pending turns.
@@ -334,13 +420,24 @@ impl Carrier {
         services: impl FnOnce(Replies) -> S,
         on_idle: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        Self::start_inner(library, services, Some(on_idle))
+        Self::start_inner(library, services, Some(on_idle), None)
+    }
+
+    /// Starts the carrier with optional idle and resource-refresh hooks.
+    pub fn start_with_hooks<S: Services + 'static>(
+        library: Library,
+        services: impl FnOnce(Replies) -> S,
+        on_idle: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_refresh: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
+    ) -> Self {
+        Self::start_inner(library, services, on_idle, on_refresh)
     }
 
     fn start_inner<S: Services + 'static>(
         library: Library,
         services: impl FnOnce(Replies) -> S,
         on_idle: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_refresh: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     ) -> Self {
         let (messages, inbox) = channel();
         let activity = Activity::new(on_idle);
@@ -353,7 +450,8 @@ impl Carrier {
         let thread = std::thread::Builder::new()
             .name("exact-library".into())
             .spawn(move || {
-                opening::Worker::new(library, services, waker, worker_activity).run(&inbox)
+                opening::Worker::new(library, services, waker, worker_activity, on_refresh)
+                    .run(&inbox)
             })
             .expect("a thread for the library");
         Self {
@@ -392,13 +490,48 @@ impl Carrier {
             args,
             tables,
             answer: Box::new(answer),
+            stream: None,
         }));
         id
+    }
+
+    /// Asks a source that may either answer once or open a live Contract stream (`EXACT_STREAM_OPEN`).
+    pub fn ask_streaming(
+        &self,
+        source: &str,
+        args: Vec<u8>,
+        tables: Vec<Table>,
+        answer: impl FnOnce(Answer) + Send + 'static,
+        stream: impl FnMut(StreamEvent) + Send + 'static,
+    ) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.send(Message::Ask(Asked {
+            id,
+            source: source.into(),
+            args,
+            tables,
+            answer: Box::new(answer),
+            stream: Some(Box::new(stream)),
+        }));
+        id
+    }
+
+    /// Grants `credits` additional items to an open every-value (`EXACT_STREAM_EVERY`) stream.
+    pub fn grant_stream_demand(&self, call_id: u64, credits: u32) {
+        if credits > 0 {
+            self.send(Message::StreamDemand(call_id, credits));
+        }
     }
 
     /// Nobody waits for this call any more. Its `answer` does not run.
     pub fn drop_call(&self, id: u64) {
         self.send(Message::Drop(id));
+    }
+
+    /// Pushes a host lifecycle event (foreground, background, memory warning, or expiring task)
+    /// to the open library if one is currently open.
+    pub fn push_life(&self, event: LifeEvent) {
+        self.send(Message::Life(None, event));
     }
 
     /// Closes the current opening, stops its requests, fails any unanswered calls with `why`, and

@@ -55,6 +55,7 @@ open class ExactActivity : SourcePictureActivity() {
     }
 
     internal val owner = PressOwner("ExactOwner")
+    @Volatile private var libraryServices: Any? = null
     private val restOwner = Runnable { owner.rest() }
     private val deadlineWake = DeadlineWake(
         this, owner, { sessionHandle }, { nowMs() }, { window.fastestRefreshRate() },
@@ -115,6 +116,8 @@ open class ExactActivity : SourcePictureActivity() {
         if (LIVE_UPDATES) liveUpdateHost(this, owner, { sessionHandle }, { nowMs() }) { drainOwner() } else null
 
     private val keptPage: PageSlot? = if (APP_CODE_DEV) keptPage(this) else null
+    internal val appCodeStreams: AppCodeStreamSlot? =
+        if (APP_CODE) appCodeStreamPacer(this, owner, { sessionHandle }, { nowMs() }) { drainOwner() } else null
 
     private var streams: StreamSlot? = null
 
@@ -183,6 +186,8 @@ open class ExactActivity : SourcePictureActivity() {
             Native.ensureLoaded()
             true
         }
+        // The first page is the longest turn that the owner has.
+        keepOwnerAwake()
 
         darkMode = isNightMode(resources.configuration)
         val bootPalette = themeState.initFrom(this)
@@ -275,7 +280,7 @@ open class ExactActivity : SourcePictureActivity() {
                     return@postBoot false
                 }
                 if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
-                if (UNIFORM) scene.uniform.join(h, codeCacheDir)
+                if (UNIFORM) scene.uniform.join(h, codeCacheDir, density, bootDark, bootPalette)
                 if (VIDEO_PICTURE) offerPicture(h)
                 if (FRAME_COUNTS) countFrames(h)
                 // `run` keeps the captures in the order of their first use, which R8 packs best.
@@ -296,7 +301,14 @@ open class ExactActivity : SourcePictureActivity() {
                 sessionHandle = h
                 if (APP_HTTP) installAppHttp(h, applicationContext, waker)
                 if (LIBRARY_HTTP) installLibraryHttp(h, applicationContext)
-                if (APP_CODE && !owner.isClosed()) installAppCode(h, this@ExactActivity, waker, nowMs())
+                if (LIBRARY_SOCKETS) installLibrarySockets(h, applicationContext)
+                if (LIBRARY_SERVICES && !owner.isClosed()) {
+                    libraryServices = installLibraryServices(h, this@ExactActivity)
+                }
+                if (APP_CODE && !owner.isClosed()) {
+                    installAppCode(h, this@ExactActivity, waker, nowMs())
+                    appCodeStreams?.scheduleIfPending(h)
+                }
                 if (LIVE_UPDATES) liveUpdates?.open(h)
                 run { reserved.join() }
                 drainOwner()
@@ -538,7 +550,7 @@ open class ExactActivity : SourcePictureActivity() {
         }
         if (EXACT_VIDEO_ENABLED || WEB_FRAMES) canvasView.setVideoTransformListener { syncMedia() }
         if (Build.VERSION.SDK_INT >= 31) {
-            hideLateSplash(window) { splashExit.hasPage }
+            hideLateSplash(window, splashExit)
             splashScreen.setOnExitAnimationListener { view ->
                 val separateWindow = Build.VERSION.SDK_INT < 35 && view.iconView is android.view.SurfaceView
                 splashExit.handoff(separateWindow) {
@@ -644,6 +656,7 @@ open class ExactActivity : SourcePictureActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (LIBRARY_SERVICES) libraryServicesLife(libraryServices, 1)
         if (EXACT_LOCAL_CALLS) localCalls?.stopCalls(false)
         worldHost.onStart()
         if (EVENT_STREAMS) owner.execute { streams?.wake() }
@@ -651,12 +664,14 @@ open class ExactActivity : SourcePictureActivity() {
     }
 
     override fun onStop() {
+        if (LIBRARY_SERVICES) libraryServicesLife(libraryServices, 2)
         worldHost.onStop()
         if (EXACT_LOCAL_CALLS) localCalls?.stopCalls(true)
         super.onStop()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (LIBRARY_SERVICES && libraryServicesActivityResult(libraryServices, requestCode, resultCode, data)) return
         if (EXACT_LOCAL_CALLS && localCalls?.activityResult(requestCode, resultCode, data) == true) return
         super.onActivityResult(requestCode, resultCode, data)
     }
@@ -687,6 +702,7 @@ open class ExactActivity : SourcePictureActivity() {
         if (EXACT_LOCAL_CALLS) localCalls?.pauseCalls()
         if (WIDGET_VALUES) owner.execute { saveWidgetValues(this, sessionHandle) }
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onPauseNativeViewHost()
+        if (APP_CODE) appCodeStreams?.onPause()
         worldHost.onPause()
         super.onPause()
     }
@@ -707,6 +723,7 @@ open class ExactActivity : SourcePictureActivity() {
         if (::videoHost.isInitialized) videoHost.onResume()
         if (EXACT_LOCAL_CALLS) localCalls?.resumeCalls()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onResumeNativeViewHost()
+        if (APP_CODE) appCodeStreams?.onResume()
         worldHost.onResume()
         deadlineWake.onResume()
         if (EXACT_WALL_CLOCK) wallClock?.onResume()
@@ -731,6 +748,7 @@ open class ExactActivity : SourcePictureActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (LIBRARY_SERVICES) libraryServicesTrimMemory(libraryServices, level)
         if (::images.isInitialized) {
             images.onTrimMemory(level)
         }
@@ -764,6 +782,10 @@ open class ExactActivity : SourcePictureActivity() {
 
     override fun onUserInteraction() {
         super.onUserInteraction()
+        keepOwnerAwake()
+    }
+
+    private fun keepOwnerAwake() {
         owner.wake()
         presentations.removeCallbacks(restOwner)
         presentations.postDelayed(restOwner, AWAKE_MS)
@@ -1181,9 +1203,12 @@ open class ExactActivity : SourcePictureActivity() {
                                         fields(id).moveFocus(own ?: if (sheet) sheetCanvas else canvasView, id, blur)
                                         // Without an id it takes the focus from any element.
                                         if (NATIVE_SLOTS && id == 0) scene.eachSlot { it.fields.moveFocus(it.canvas, id, blur) }
-                                    }) { id, words ->
+                                    }, { id, words ->
                                         val fields = fields(id)
                                         fields.inOrder(id) { fields?.formatField(id, words) }
+                                    }) { id, text, start, end, mode ->
+                                        val fields = fields(id)
+                                        fields.inOrder(id) { fields?.replaceRange(id, text, start, end, mode) }
                                     }
                                 } else {
                                     commands.revealOn(canvasView, sheetCanvas) { it.revealRows(commands, true, inFront) }
@@ -1368,6 +1393,7 @@ open class ExactActivity : SourcePictureActivity() {
         // A view can still use a shared service as it goes. closeCalls closes the services.
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
         if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
+        if (APP_CODE) appCodeStreams?.onDestroy()
         if (::videoHost.isInitialized) {
             if (EXACT_VIDEO_ENABLED || WEB_FRAMES) canvasView.setVideoTransformListener(null)
             if (WEB_FRAMES) scene.frames?.clear(true)
@@ -1393,7 +1419,15 @@ open class ExactActivity : SourcePictureActivity() {
             canvasView.destroyGestures()
         }
         if (::fieldHost.isInitialized) fieldHost.clearPredictiveBackTransform()
+        if (LIBRARY_SERVICES) {
+            closeLibraryServices(libraryServices)
+            libraryServices = null
+        }
         owner.close {
+            if (LIBRARY_SERVICES) {
+                closeLibraryServices(libraryServices)
+                libraryServices = null
+            }
             ownerSettleWaiters?.clear()
             if (EVENT_STREAMS) streams?.close()
             if (::preloadCache.isInitialized) preloadCache.finishLaunch()

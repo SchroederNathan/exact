@@ -190,13 +190,13 @@ internal class ExitMotion {
     }
 
     /** Show over the fields that the canvas has just drawn in the scroller [port] what leaves over them. */
-    private fun drawOverPort(view: ExactCanvasView, canvas: Canvas, port: SceneNode) {
+    private fun drawOverPort(view: ExactCanvasView, canvas: Canvas, port: SceneNode, dx: Float, dy: Float) {
         val density = view.primitives.density
         val at = FieldPlacement()
         if (!at.resolve(view.scene, port, view.renderRootOverride, density, view::gestureTransform) || at.alpha <= 0f) return
         canvas.save()
         // From the content of the scroller back to the page, where the boxes of the fields are.
-        canvas.translate((view.scene.shownScrollX(port) * density).roundToInt().toFloat(), (view.scene.shownScrollY(port) * density).roundToInt().toFloat())
+        canvas.translate(-dx, -dy)
         canvas.scale(1f / at.scale, 1f / at.scaleY)
         canvas.translate(-(at.x * density).roundToInt().toFloat(), -(at.y * density).roundToInt().toFloat())
         view.primitives.grid.within(0f, 0f, whole = false) { drawOverFields(view, canvas, port.id, at.alpha) }
@@ -216,7 +216,7 @@ internal class ExitMotion {
             canvas.clipPath(left.fields.filter { it.port == port }.outline { x, y -> x * density to y * density })
             if (alpha < 1f) canvas.saveLayerAlpha(0f, 0f, view.width.toFloat(), view.height.toFloat(), (alpha * 255).roundToInt())
             if (holder == null) left.drawAt(canvas, view.primitives)
-            else view.onGridOf(holder, canvas) { _, _ -> left.drawAt(canvas, view.primitives) }
+            else view.onGridOf(holder, canvas) { _, _, _, _ -> left.drawAt(canvas, view.primitives) }
             canvas.restoreToCount(save)
         }
     }
@@ -245,21 +245,22 @@ internal class ExitMotion {
     fun forEachParent(visit: (Int) -> Unit) = leaving.forEach { if (it.parent != 0) visit(it.parent) }
 
     /** Draw what has left [parent] over what is still in it. */
-    fun draw(scene: SceneState, canvas: Canvas, parent: Int, primitives: CanvasPrimitives) {
+    fun draw(
+        scene: SceneState, canvas: Canvas, parent: Int, primitives: CanvasPrimitives,
+        dx: Float = 0f, dy: Float = 0f,
+    ) {
         if (leaving.isEmpty() || scene.backdrops.stopped || !canvas.isHardwareAccelerated) return
         if (!scene.backdrops.recording) leaving.firstOrNull { it.crosses(parent) }?.let { left ->
-            scene.nodeById(parent)?.let { drawOverPort(left.on, canvas, it) }
+            scene.nodeById(parent)?.let { drawOverPort(left.on, canvas, it, dx, dy) }
         }
         for (left in leaving) {
             if (left.parent != parent) continue
             canvas.save()
             val place = left.place
             if (place != null && left.fields.isNotEmpty() && !scene.backdrops.recording) {
-                val node = scene.nodeById(parent)?.takeIf { it.isScrollable }
-                val (scrollX, scrollY) = (node?.let(scene::shownScrollX) ?: 0f) to (node?.let(scene::shownScrollY) ?: 0f)
                 canvas.clipOutPath(left.fields.outline { px, py ->
                     val (ownX, ownY) = place.unshown(px, py)
-                    (ownX + scrollX) * primitives.density to (ownY + scrollY) * primitives.density
+                    ownX * primitives.density - dx to ownY * primitives.density - dy
                 })
             }
             left.drawAt(canvas, primitives)
@@ -273,7 +274,7 @@ internal class ExitMotion {
             val save = canvas.save()
             val node = view.scene.nodeById(parent)
             if (node == null) draw(view.scene, canvas, parent, view.primitives)
-            else view.onGridOf(node, canvas) { _, _ -> draw(view.scene, canvas, parent, view.primitives) }
+            else view.onGridOf(node, canvas) { _, _, dx, dy -> draw(view.scene, canvas, parent, view.primitives, dx, dy) }
             canvas.restoreToCount(save)
         }
     }
@@ -339,7 +340,10 @@ private fun ExactCanvasView.snaps(node: SceneNode, height: Float): Boolean =
         !(nativeViewsEnabled && nativeViewAncestorCheck?.invoke(node.id) == true)
 
 /** Rebuild the pixel grid from the outside in. On the overlay, clip each box before turning its children. */
-private fun ExactCanvasView.onGridOf(node: SceneNode, overlay: Canvas? = null, draw: (Float, Float) -> Unit) {
+private fun ExactCanvasView.onGridOf(
+    node: SceneNode, overlay: Canvas? = null, content: Boolean = true,
+    draw: (Float, Float, Float, Float) -> Unit,
+) {
     val parent = if (node.isDialogRoot) null else scene.nodeById(node.parentId)
     val inside = {
         val grid = primitives.grid
@@ -377,20 +381,23 @@ private fun ExactCanvasView.onGridOf(node: SceneNode, overlay: Canvas? = null, d
                     val pastX = node.clipPastX * density
                     val pastY = node.clipPastY * density
                     overlay.clipRect(-pastX, -pastY, widthPx + pastX, heightPx + pastY)
-                    overlay.translate(-(scene.shownScrollX(node) * density).roundToInt().toFloat(),
-                        -(scene.shownScrollY(node) * density).roundToInt().toFloat())
                 }
             }
-            draw(widthPx, heightPx)
+            if (content && node.isScrollable) {
+                grid.scrolled(node, scene.shownScrollX(node), scene.shownScrollY(node), density) { tx, ty ->
+                    overlay?.translate(tx, ty)
+                    draw(widthPx, heightPx, tx, ty)
+                }
+            } else draw(widthPx, heightPx, 0f, 0f)
         }
     }
-    if (parent == null) inside() else onGridOf(parent, overlay) { _, _ -> inside() }
+    if (parent == null) inside() else onGridOf(parent, overlay) { _, _, _, _ -> inside() }
 }
 
 private fun ExactCanvasView.picture(node: SceneNode, margin: Float): RenderNode {
     val picture = RenderNode("exit")
     picture.setClipToBounds(false)
-    onGridOf(node) { width, tall ->
+    onGridOf(node, content = false) { width, tall, _, _ ->
         val edge = margin * primitives.density
         picture.setPosition(0, 0, ceil(width + 2 * edge).toInt(), ceil(tall + 2 * edge).toInt())
         picture.setPivotX(width / 2 + edge)

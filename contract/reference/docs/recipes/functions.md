@@ -6,6 +6,7 @@ what to write for a name Contract lacks. The web's methods are called on their v
 
 - **Text:** `s.trim()` · `s.toLowerCase()` · `s.toUpperCase()` ·
   `s.normalize("NFKC")` · `foldAccents(s)`, a key without accents ·
+  `foldLatinAccents(s)`, a key without Latin accents ·
   `graphemes(s)`, a list of `{ segment, index }` · `isIdeographic(s)` ·
   `s.includes(t)` · `s.startsWith(t)` · `s.endsWith(t)` · `s.indexOf(t)` ·
   `s.slice(start, end?)` · `firstGraphemes(s, n)`, characters as people see them ·
@@ -87,6 +88,10 @@ test "a key ignores accents and width, and the voicing mark still counts":
   and keeps `ガ` apart from `カ`. Use it for readings.
 - `foldAccents` makes `Café` into `Cafe`, and also `ガ` into `カ`. Use it where a
   match without accents is wanted, such as a definition.
+- For a title that mixes Latin and kana, use
+  `foldLatinAccents(title).toLowerCase().includes(foldLatinAccents(query).toLowerCase())`.
+  This finds `cafe が` in `Café が パ` even when the query uses a separate voicing
+  mark. Neither `cafe か` nor `ハ` matches.
 
 ## Act on each character of a word
 

@@ -1,0 +1,9 @@
+check = "RUSTFLAGS='--cfg exact_native --cfg exact_select_control --cfg exact_list_selection --cfg exact_host_appkit --cfg exact_typography' cargo test -p exact-apple-account-origin --test lifecycle controls_write_only_to_the_account_that_displayed_them"
+gate = false
+platform = "macos"
+
+package = "exact-apple-account-origin"
+
+paths = ["apple/auth", "apple/src/native.rs", "apple/src/mac_calls/sockets.rs", "apple/page/AccountPage.swift", "apple/src/origin_view.rs", "apple/src/url_session/relay.rs", "apple/tool/src/build/account_origin.rs", "apple/tool/src/build/origin_records.rs", "apple/tool/src/build/wall_clock.rs", "apple/swift/WallClock.swift", "apple/tool/tests/support/own_simulator.rs", "auth/door", "auth/oauth", "auth/test-idp", "apps/notes/release", "host/macos/tests/account/controls.contract", "secrets"]
+
+reason = "AppKit controls save changes for the active account and reject events from a view retired by sign-out or an account switch."

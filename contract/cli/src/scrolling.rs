@@ -1,5 +1,6 @@
 //! Resolve overflow at target admission, after the complete layout is known.
 use crate::SourceMap;
+use contract_lower::tags::AttrTarget;
 use exact_core_plan::{AdmissionHost, Links, StyleColumn};
 use exact_kernel_style::NodeType;
 use exact_plan::Plan;
@@ -32,6 +33,23 @@ pub fn target_links(host: &str, plan: &Plan) -> (Links, AdmissionHost) {
         ),
         _ => (links, AdmissionHost::CURRENT),
     }
+}
+
+/// The name in an app that an admission key stands for, or the key itself when it stands for more.
+pub fn written_name(key: &str) -> String {
+    if let Some(row) = key.strip_prefix("style.") {
+        let of_row =
+            |target: &AttrTarget| matches!(target, AttrTarget::Styles([id]) if id.name() == row);
+        let attrs = contract_lower::vocab::attrs();
+        if let Some((name, _)) = attrs.iter().find(|(_, target)| of_row(target)) {
+            return name.to_string();
+        }
+    }
+    let prefixes = ["stdlib.", "command.", "handlers.event.", "prop."];
+    let name = prefixes.iter().find_map(|prefix| key.strip_prefix(prefix));
+    name.filter(|name| !name.contains('.'))
+        .unwrap_or(key)
+        .into()
 }
 
 impl SourceMap {

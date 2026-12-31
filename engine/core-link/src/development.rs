@@ -62,6 +62,22 @@ pub const fn dynamic_window(column: StyleColumn, images: bool) -> Links {
     split_readers(links, false)
 }
 
+/// The links of an Apple session whose app draws with the GPU. The build tool checks a plan
+/// with the same links, so that it refuses what this session cannot open.
+///
+/// `vertical` says whether the archive has the code for vertical text. Admission itself asks
+/// whether the archive can restart the session.
+pub const fn drawing_window(column: StyleColumn, vertical: bool) -> Links {
+    let mut links = dynamic_window(column, true);
+    links.columns = Some(super::apple_columns(matches!(column, StyleColumn::Web)));
+    links.native = Some(if vertical {
+        &super::NativeTables::UIKIT_WINDOW
+    } else {
+        &const { super::NativeTables::DYNAMIC.with_session_restart() }
+    });
+    links
+}
+
 const fn apple_column(mac: bool) -> StyleColumn {
     if mac {
         StyleColumn::Web
@@ -118,6 +134,7 @@ pub const fn apple_development(mac: bool, images: bool) -> Links {
         (false, true) => (PICTURES, &const { read::<false, IMAGE_ROWS>(PICTURES) }),
     };
     Links {
+        columns: Some(crate::apple_columns(mac)),
         native: Some(if mac {
             &super::NativeTables::APPKIT_WINDOW
         } else {

@@ -10,7 +10,7 @@ import CoreText
 /// paragraphs that take the height of each line from its fonts.
 let lineStrut = NSAttributedString.Key("ExactLineStrut")
 
-/// Single-line inputs and wrapped editor paragraphs take their height from this font.
+/// A single-line input takes its height from this font.
 let editorStrut = NSAttributedString.Key("ExactEditorStrut")
 
 /// The room above and below the baseline that a line needs for `fonts` without a `line-height`:
@@ -82,19 +82,9 @@ func normalLineHeight(_ text: NSAttributedString, _ strut: CTFont) -> CGFloat? {
     ? box.above + box.below : nil
 }
 
-// TextKit applies a height limit to a whole paragraph. Keep the original editor
-// metrics when relaxing that limit would move another visual line.
-func editorWraps(_ text: NSAttributedString, _ width: CGFloat) -> Bool {
-  guard width > 0, width.isFinite else { return false }
-  let typesetter = CTTypesetterCreateWithAttributedString(text)
-  return CTTypesetterSuggestLineBreak(typesetter, 0, width) < text.length
-}
-
 /// A pill has the font of its label and takes part in the same line box.
 /// A single-line input keeps the height of its own font.
-func strutted(
-  _ text: NSAttributedString, _ strut: CTFont, field: Bool = false, editorWidth: Float? = nil
-)
+func strutted(_ text: NSAttributedString, _ strut: CTFont, field: Bool = false)
   -> NSAttributedString
 {
   let fonts = field ? [strut] : lineFonts(text) + [strut]
@@ -102,16 +92,5 @@ func strutted(
   let result = NSMutableAttributedString(attributedString: text)
   result.addAttribute(
     field ? editorStrut : lineStrut, value: strut, range: NSRange(location: 0, length: text.length))
-  if let editorWidth, !text.string.utf8.allSatisfy({ $0 < 128 }) {
-    let string = text.string as NSString
-    var start = 0
-    while start < text.length {
-      let range = string.paragraphRange(for: NSRange(location: start, length: 0))
-      if editorWraps(text.attributedSubstring(from: range), CGFloat(editorWidth)) {
-        result.addAttribute(editorStrut, value: strut, range: range)
-      }
-      start = NSMaxRange(range)
-    }
-  }
   return result
 }

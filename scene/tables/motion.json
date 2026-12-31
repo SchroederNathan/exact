@@ -3,6 +3,8 @@
   "magic_bytes": [69, 88, 75, 65],
   "version": 1,
   "timeline_version": 2,
+  "exit_address_flag": 128,
+  "exit_address": "With this bit in exit_count, the exit tracks are followed by a u32 byte count and the opaque occurrence address.",
   "max_linear_stops": 64,
   "max_steps": 1024,
   "max_anims": 8,
@@ -23,11 +25,13 @@
     "has_bg": 4,
     "has_ink": 8,
     "has_side_shift": 4,
-    "ink_side_shift": 8
+    "ink_side_shift": 8,
+    "tint_ink": 4096
   },
   "anim_flags": {
     "has_enter": 1,
-    "has_exit": 2
+    "has_exit": 2,
+    "has_start": 4
   },
   "entry_flags": {
     "infinite": 1,

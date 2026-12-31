@@ -224,7 +224,11 @@ mod rows {
     impl<T: Copy> BindingCache<T> {
         /// A collision only costs a miss. Zero slots bypass the cache.
         pub fn new(count: usize) -> Self {
-            let slots = if count == 0 { 0 } else { count.clamp(2, 4096).next_power_of_two() };
+            let slots = match count {
+                0 => 0,
+                131072.. => 131072,
+                _ => count.clamp(2, 4096).next_power_of_two(),
+            };
             Self(vec![None; slots].into_boxed_slice())
         }
 
@@ -238,9 +242,16 @@ mod rows {
             if self.0.is_empty() {
                 return make();
             }
-            let pos = Bindings::bucket(row, self.0.len());
-            if let Some((_, value)) = self.0[pos].filter(|(cached, _)| *cached == row) {
-                return value;
+            let len = self.0.len();
+            let mut pos = Bindings::bucket(row, len);
+            let limit = if len > 4096 { 8 } else { 1 };
+            for candidate in Bindings::probes(row, len).take(limit) {
+                pos = candidate;
+                match self.0[pos] {
+                    Some((cached, value)) if cached == row => return value,
+                    None => break,
+                    _ => {}
+                }
             }
             let value = make();
             self.0[pos] = Some((row, value));
@@ -280,24 +291,15 @@ mod rows {
             }
         }
 
-        // Each dictionary entry is checked at its first wire position.
-        // IDs follow first use. Check the ID before fetching a duplicate row.
-        pub(super) fn validation_rows(&self) -> impl Iterator<Item = (usize, BindingsRow)> + '_ {
-            let mut next = 0;
-            (0..self.len()).filter_map(move |i| {
-                let row = match &self.storage {
-                    Storage::Indexed(table) => {
-                        if table.ids.at(i) != next {
-                            return None;
-                        }
-                        let row = table.values[next];
-                        next += 1;
-                        row
-                    }
-                    _ => self.get(i).expect("row in range"),
-                };
-                Some((i, row))
-            })
+        // Dictionary entries follow first use. Resolve a wire index only
+        // when validation has to report a failure.
+        pub(super) fn first_use(&self, entry: usize) -> usize {
+            match &self.storage {
+                Storage::Indexed(table) => (entry..table.ids.len())
+                    .find(|&i| table.ids.at(i) == entry)
+                    .expect("every dictionary entry has a wire position"),
+                _ => entry,
+            }
         }
     }
 

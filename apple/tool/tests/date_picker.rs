@@ -632,6 +632,17 @@ fn tap_release_app(name: &str, contract: &str, test: &str, swift: &str) {
 }
 
 #[test]
+#[ignore = "drags the selected row in a sheet on an iOS Simulator"]
+fn wheel_select_turns_from_the_selected_row_in_a_sheet() {
+    tap_release_app(
+        "wheel-sheet",
+        include_str!("select/sheet.contract"),
+        "testWheelSheet",
+        include_str!("select/WheelSheet.swift"),
+    );
+}
+
+#[test]
 #[ignore = "adjusts a select and opens a menu in a release app on an iOS Simulator"]
 fn wheel_select_tracks_the_bound_value_through_an_insertion() {
     tap_release_app(

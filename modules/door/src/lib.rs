@@ -308,6 +308,17 @@ pub struct SessionGrants {
 }
 
 impl SessionGrants {
+    /// Keep program names separate from capabilities so each call checks its command.
+    pub fn allow_manifest_line(&mut self, line: &str) {
+        let mut names = exact_module_schema::local::programs_in(line).peekable();
+        if names.peek().is_some() {
+            self.allow_capability(PROCESS_RUN);
+            self.programs.extend(names.map(str::to_owned));
+        } else {
+            self.allow_capability(line);
+        }
+    }
+
     pub fn allow_capability(&mut self, name: impl Into<String>) {
         self.capabilities.insert(name.into());
     }

@@ -492,7 +492,7 @@ impl Context {
     }
 
     /// A surface of the flip model for a visual, which its owner waits for before each frame.
-    pub fn swapchain(&self, [width, height]: [u32; 2]) -> Result<Swapchain> {
+    pub fn swapchain(&self, [width, height]: [u32; 2], clear: bool) -> Result<Swapchain> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
@@ -505,7 +505,10 @@ impl Context {
             BufferCount: BUFFERS,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            AlphaMode: match clear {
+                true => DXGI_ALPHA_MODE_PREMULTIPLIED,
+                false => DXGI_ALPHA_MODE_IGNORE,
+            },
             Flags: FLAGS.0 as u32,
             ..Default::default()
         };

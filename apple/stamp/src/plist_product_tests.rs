@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn product_name_derives_safe_xcode_product_names() {
+    assert_eq!(product_name("preview.now"), "preview.now App");
+    assert_eq!(product_name("Preview.json"), "Preview.json App");
     assert_eq!(product_name("Notes"), "Notes");
     assert_eq!(product_name("Plant Life"), "Plant Life");
     assert_eq!(product_name("  ..Notes/App:1  "), "NotesApp1");

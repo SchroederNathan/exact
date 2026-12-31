@@ -97,7 +97,7 @@ enum SceneKernelTextOverflow: UInt32 { case clip = 0, ellipsis = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, select = 5, image = 6 }
-enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5, label = 6 }
+enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5, label = 6, textselection = 7, paint = 8 }
 enum SceneFlag {
   static let disabled: UInt32 = 1 << 1
   static let layoutRtl: UInt32 = 1 << 6
@@ -129,6 +129,7 @@ struct ExactSceneTextStyle {
 struct ExactSceneTextColour { var light: UInt32 = 0; var dark: UInt32 = 0 }
 struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
 struct ExactSceneHref {}
+struct ExactSceneTextSelection { let enabled = 1 }
 
 struct ExactSceneNode {
   var node: UInt32 = 0
@@ -151,6 +152,7 @@ final class Revision {
 }
 
 final class Snapshot {
+  var selected: UInt32?
   var colours: [UInt32: ExactSceneTextColour] = [:]
   var lines: [UInt32: (underline: ExactSceneTextColour, strike: ExactSceneTextColour)] = [:]
   var texts: [UInt32: String] = [:]
@@ -172,6 +174,7 @@ final class Snapshot {
     roots.flatMap { subtrees[$0] ?? [$0] }
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    if table == .textselection && selected == id { return ExactSceneTextSelection() as? T }
     if table == .href && id == 60 { return ExactSceneHref() as? T }
     if table == .textcolour { return colours[id] as? T }
     if table == .slop { return slops[id] as? T }
@@ -210,7 +213,9 @@ final class SessionView: UIView {
   var containerAccess: Set<ObjectIdentifier> = []
   var accessCustom: Set<UInt32> = []
 
-  func platformFont(_ id: UInt32) -> UIFont { UIFont.systemFont(ofSize: 14) }
+  func platformFont(_ id: UInt32) -> UIFont {
+    UIFont.systemFont(ofSize: CGFloat(snapshot?.styles[id]?.size ?? 14))
+  }
   func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor { .label }
   func controlFace(_ id: UInt32) { buttonFace(id) }
   func worked(_ name: String, _ id: UInt32) {}
@@ -1145,24 +1150,68 @@ fn a_cached_label_tracks_its_line_colour() {
         .unwrap();
     let options = include_str!("../../../fonts/FaceOptionsStub.swift");
     fs::write(dir.join("Support.swift"), format!("{support}\n{options}")).unwrap();
-    let bin = dir.join("LineInk");
-    compile_swift(
-        &[
-            &dir.join("Button.swift"),
-            &dir.join("TextControl.swift"),
-            &dir.join("Support.swift"),
-            &root.join("swift/RowRecycle.swift"),
-            &root.join("swift/TextStyle.swift"),
-            &root.join("swift/Typography.swift"),
-            &root.join("swift/InlineParagraph.swift"),
-            &root.join("fonts/MarkdownText.swift"),
-            &root.join("fonts/TextLineInk.swift"),
-            &root.join("tool/tests/typography/LineInkProbe.swift"),
-        ],
-        &DEFINES,
-        &bin,
-    );
-    let sim = Simulator::named("line-ink").unwrap();
-    let output = sim.run_probe(&bin).unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let sim = Simulator::fresh_named("f3-embedded-inline-runs").unwrap();
+    for select in ["", r#" user-select="text""#] {
+        let source = format!(
+            r#"component App:
+  view:
+    text{select}:
+      text "Read " font-size=14
+      text "the " font-size=18
+      text "terms" font-size=16 href="https://example.org/terms"
+"#
+        );
+        let bindings = exact_apple_tool::build::native_session::Host::default()
+            .appearance()
+            .typography()
+            .text_styles()
+            .native_hints()
+            .accessibility()
+            .emit(&contract::compile(&source).unwrap())
+            .unwrap();
+        let bin = dir.join("LineInk");
+        let mut files = vec![
+            dir.join("Button.swift"),
+            dir.join("TextControl.swift"),
+            dir.join("Support.swift"),
+            root.join("swift/RowRecycle.swift"),
+            root.join("swift/TextStyle.swift"),
+            root.join("swift/Typography.swift"),
+            root.join("fonts/MarkdownText.swift"),
+            root.join("fonts/TextLineInk.swift"),
+            root.join("tool/tests/typography/LineInkProbe.swift"),
+        ];
+        files.extend(
+            bindings
+                .required_sources
+                .iter()
+                .filter(|p| {
+                    [
+                        "InlineParagraph.swift",
+                        "InlineControls.swift",
+                        "TextSelection.swift",
+                        "TextSelectionLayout.swift",
+                    ]
+                    .iter()
+                    .any(|name| p.ends_with(name))
+                })
+                .cloned(),
+        );
+        let mut defines: Vec<_> = DEFINES
+            .into_iter()
+            .filter(|name| bindings.required_flags.iter().any(|flag| flag == name))
+            .collect();
+        // The probe supplies a button to check a cached title alongside the paragraph.
+        defines.push("BUTTON");
+        if !select.is_empty() {
+            defines.push("SELECT_RUNS");
+        }
+        compile_swift(
+            &files.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+            &defines,
+            &bin,
+        );
+        let output = sim.run_probe(&bin).unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 }

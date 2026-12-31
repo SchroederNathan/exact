@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod apple_colours;
+pub use apple_colours::apple_class_colours;
 mod bound;
 mod budget;
 mod check;
@@ -54,7 +56,7 @@ pub use file::{
     set_token_file, set_token_file_with, set_token_text, write_file, FileEdit, FileError,
 };
 pub use fmt::format;
-pub use fold::{FoldError, Folded, Follow, Half, Host};
+pub use fold::{platform_colour_refusal, FoldError, Folded, Follow, Half, Host};
 pub use icon::Icon;
 pub use ir::FORMAT;
 pub use lex::is_name;

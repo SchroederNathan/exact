@@ -175,3 +175,16 @@ fn apple_gestures_builds_on_static_web_with_motion_runtime() {
         "{html}"
     );
 }
+
+#[test]
+fn gestures_stand_beside_an_embedded_module() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"A\"\n").unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.motion.wasm = true;
+    plan.facts.motion.module = "motion.mjs".into();
+    assert!(super::runtime(&plan).contains("import('/motion.mjs')"));
+    plan.facts.route_options.embedded = true;
+    let folder = crate::embed_build::root(&plan);
+    assert_ne!(folder, "/");
+    assert!(super::runtime(&plan).contains(&format!("import('{folder}motion.mjs')")));
+}

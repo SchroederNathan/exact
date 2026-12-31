@@ -359,21 +359,25 @@ pub(crate) fn compile_loaded(
     refused.join(compiled)
 }
 
-pub(crate) fn compile_loaded_for_target(
+/// Compiles a loaded file into a `Plan`, enabling the collection port when `allow_collections` is
+/// true so `exact_types` generation covers collection-bearing apps across every host.
+pub(crate) fn compile_loaded_plan(
     path: &Path,
     app_root: &Path,
     file: File,
     sources: sources::Sources,
     target: Option<&str>,
+    allow_collections: bool,
 ) -> Result<Plan, Vec<CompileError>> {
     let mut cx = CompileCx::empty();
     cx.page_target = target.map(str::to_owned);
     let mut refused = sources::Refused::default();
+    let port = allow_collections && !file.collections().is_empty();
     let options = (
         CaptureSites::None,
         false,
         contract_lower::Profile::Web,
-        false,
+        port,
         ComponentTier::Frames,
         target,
     );
@@ -387,8 +391,10 @@ pub(crate) fn compile_loaded_for_target(
         None,
         &mut refused,
     )
-    .map(ordinary)
-    .map(|(plan, _)| plan);
+    .map(|(lowered, _)| match lowered {
+        LoweredPlan::Ordinary(plan) => plan,
+        LoweredPlan::Collection(coll, _) => coll.into_plan(),
+    });
     refused.join(compiled)
 }
 
@@ -693,7 +699,10 @@ fn compile_file_as_shared<'a>(
                         ret.refused_fresh();
                     }
                 }
-                with_lint(symbols::authored_action_hints(file, all))
+                let mut all = with_lint(symbols::authored_action_hints(file, all));
+                // An app below the root is refused the state and routes that only a root has.
+                all.extend(contract_lower::unshown_app(file).map(CompileError::from));
+                all
             })?;
             if let Some((types, expanded)) = &reused {
                 if let Some(ret) = cx.retention.as_mut() {
@@ -765,7 +774,7 @@ fn compile_file_as_shared<'a>(
             lower_options.reserved_routes = routes::listed_table(listed).filter(|table| {
                 routes::shares_pages(table, |route, capture, value| {
                     routes::capture_admits(listed, route, capture, value)
-                }) || routes::shared_urls(listed, false).is_some()
+                }) || routes::shared_urls(listed)
             });
             if let Some(table) = &lower_options.reserved_routes {
                 routes::check_reserved_paths(file, table, &checked.expanded.root)

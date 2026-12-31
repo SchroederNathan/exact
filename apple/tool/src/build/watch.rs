@@ -138,11 +138,14 @@ fn session(platform: &Platform, product: &Product) -> Result<PathBuf> {
     let target = platform.target;
     let base = Path::new("target/skelios");
     let mut dir = String::from("target/skelios/rust-watch");
+    if product.script.is_some() {
+        dir += "-ibex";
+    }
     if product.app_code {
         dir += "-app";
-        if product.app_http {
-            dir += "-http";
-        }
+    }
+    if product.app_http {
+        dir += "-http";
     }
     let mut args = rust_archive_in(target, &dir, "exact-apple-session");
     product.features(&mut args);
@@ -161,7 +164,7 @@ pub(super) fn package(
     let_or_return!(Some(entry) = &ctx.own.watch => Ok(()));
     let watch = Watch {
         entry,
-        product: &plan(ctx.app_dir, entry)?,
+        product: &plan(ctx.app_dir, entry, ctx.options.development)?,
         phone,
         entitlements: Some(entitlements),
         simulator: ctx.options.simulator,
@@ -175,7 +178,65 @@ pub(super) fn package(
     watch.build(&bundle, &work, ctx.swift_cache_root)
 }
 
+pub(crate) struct Script {
+    pub bytes: Vec<u8>,
+    pub worker: bool,
+}
+
+fn script(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    manifest: &contract::Manifest,
+    development: bool,
+) -> std::result::Result<Script, String> {
+    use exact_js_ts_build::{build_app, compile_to_ibc, BuildMode, BuildRequest, PublicEnv};
+    let worker = manifest.placement("typescript", "watchos")? == "worker";
+    let settings = manifest.app_settings(app)?;
+    // The phone's entries can read the settings that this one does not.
+    let names: Vec<_> = settings.keys().cloned().collect();
+    let env = PublicEnv::for_app(settings, names);
+    let mode = if development {
+        BuildMode::Development {
+            skip_typecheck: false,
+        }
+    } else {
+        BuildMode::Release
+    };
+    let built = build_app(
+        &BuildRequest {
+            app_dir: app,
+            entry_file: "watchos.ts",
+            contract_dts: &contract::typescript(plan)?,
+            expected_sources: &exact_core_plan::app_sources(plan),
+            dep_root: None,
+            grants: Default::default(),
+            mode,
+        },
+        &env,
+    )
+    .map_err(|e| format!("watchos.ts: {e}"))?;
+    if built.needs_capabilities_beyond_fetch() {
+        return Err("watchos.ts supports local calls and exact:http. Move other host calls to app.ts and send their results through watch.sync.".into());
+    }
+    if let Some(lines) = built.fetch_grants() {
+        if lines
+            .iter()
+            .any(|line| line.split_whitespace().next() != Some("net.fetch"))
+        {
+            return Err("watchos.ts cannot transfer files. Use an in-memory body or move the transfer to app.ts.".into());
+        }
+        if lines.is_empty() || exact_grants::GrantSet::parse(&lines.join("\n")).is_err() {
+            return Err("For exact:http in watchos.ts, export const grants = \"net.fetch https://api.example.test\" with your server's origin.".into());
+        }
+    }
+    // Stateless fetch waits for URLSession. Keep the watch session responsive.
+    let worker = worker || built.fetch_grants().is_some();
+    let bytes = compile_to_ibc(&built).map_err(|e| format!("watchos.ts: {e}"))?;
+    Ok(Script { bytes, worker })
+}
+
 pub struct Product {
+    pub(crate) script: Option<Script>,
     independent: bool,
     modules: modules::Modules,
     pub(crate) plan: exact_plan::Plan,
@@ -186,12 +247,15 @@ pub struct Product {
 impl Product {
     fn features(&self, args: &mut Vec<String>) {
         self.modules.features(args, &self.plan);
+        if self.script.is_some() {
+            args.extend(strings(&["--features", "exact-apple-session/ibex-carrier"]));
+        }
         let mut flags = Vec::new();
         if self.app_code {
             flags.extend(["--cfg", "exact_app_library"]);
-            if self.app_http {
-                flags.extend(["--cfg", "exact_app_http"]);
-            }
+        }
+        if self.app_http {
+            flags.extend(["--cfg", "exact_app_http"]);
         }
         if self.plan.root_settings_required() {
             flags.extend(["--cfg", "exact_root_settings"]);
@@ -200,6 +264,24 @@ impl Product {
             flags.extend(["--cfg", "exact_canvas_images", "--cfg", "exact_typography"]);
         }
         push_rustflags(args, &flags);
+    }
+
+    /// The C header of the driver, and the conditions that select its calls.
+    fn declarations(&self, args: &mut Vec<String>) -> Result<String> {
+        let mut header = fs::read_to_string(root().join("apple/include/Session.h"))?;
+        header.push_str(native_views::calls::HEADER);
+        if self.app_code || self.script.as_ref().is_some_and(|s| s.worker) {
+            header.push_str(swift_hooks::row_raster::APP_WORKER_HEADER);
+            args.extend(strings(&["-D", "WATCH_APP_CODE"]));
+        }
+        if let Some(script) = &self.script {
+            args.extend(strings(&["-D", "WATCH_IBEX"]));
+            if !script.worker {
+                header.push_str(swift_hooks::row_raster::IBEX_CARRIER_C_HEADER);
+                header.push_str("bool exact_ibex_carrier_pump_session(void *, void *);\n");
+            }
+        }
+        Ok(header)
     }
 
     pub fn uses_purpose(&self, key: &str) -> bool {
@@ -240,8 +322,10 @@ impl Product {
 pub fn compile(
     app: &Path,
     entry: &contract::WatchEntry,
+    development: bool,
 ) -> std::result::Result<Product, Vec<contract::CompileError>> {
     let mut modules = modules::Modules::default();
+    let mut script_module = None;
     let mut app_code = false;
     let mut app_http = false;
     contract::watch::compile_with_providers(
@@ -249,22 +333,34 @@ pub fn compile(
         entry,
         |plan| {
             let manifest = contract::Manifest::read(app).map_err(|why| why.to_string())?;
-            let Some((lang, _)) = app_code::detect_for(app, app_code::Host::Watchos)? else {
+            if app.join("watchos.ts").is_file() {
+                let built = script(app, plan, &manifest, development).map_err(|why| {
+                    match app_code::detect_all_for(app, app_code::Host::Watchos).as_deref() {
+                        Ok([(lang, _), ..]) => format!(
+                            "{why}\nWith a watchos.ts, the watch entry takes all its sources from it and none from {}.",
+                            lang.file_name()
+                        ),
+                        _ => why,
+                    }
+                })?;
+                app_http = http_links::app_http(Some(&built.bytes));
+                script_module = Some(built);
+                return Ok(());
+            }
+            let langs = app_code::detect_all_for(app, app_code::Host::Watchos)?;
+            let Some(&(lang, _)) = langs.first() else {
                 return Err(
-                    "To answer locally on Apple Watch, export the watch sources from compiled app code (app.rs, app.c, or app.swift)."
+                    "To answer locally on Apple Watch, export the watch sources from watchos.ts or compiled app code (app.rs, app.c, app.cpp, app.zig, app.lsr, app.blood, or app.swift)."
                         .into(),
                 );
             };
             let file = lang.file_name();
-            if queries::package(app, &manifest).is_some() {
-                return Err(app_code::no_queries(file));
-            }
-            if !manifest.data_actor().is_empty() {
-                return Err(app_code::no_data_actor(file));
-            }
             exact_library_build::grants(&manifest.json)?;
             let needed = exact_core_plan::app_sources(plan);
-            let exported = app_code::check_sources(app, lang, &needed)?;
+            let exported: Vec<String> = app_code::check_all_sources(app, &needed)?
+                .into_iter()
+                .flat_map(|(_, srcs)| srcs)
+                .collect();
             if let Some(missing) = needed.iter().find(|name| !exported.contains(name)) {
                 return Err(format!(
                     "The watch entry cannot run app.ts to answer `{missing}`. Export `{missing}` from {file}."
@@ -277,6 +373,7 @@ pub fn compile(
         |plan, id| modules.select(app, plan, id),
     )
     .map(|(plan, _)| Product {
+        script: script_module,
         independent: entry.independent,
         plan,
         app_code,
@@ -285,8 +382,9 @@ pub fn compile(
     })
 }
 
-pub(crate) fn plan(app: &Path, entry: &contract::WatchEntry) -> Result<Product> {
-    compile(app, entry).map_err(|errors| Failure::check(contract::format_compile_errors(&errors)))
+pub(crate) fn plan(app: &Path, entry: &contract::WatchEntry, development: bool) -> Result<Product> {
+    compile(app, entry, development)
+        .map_err(|errors| Failure::check(contract::format_compile_errors(&errors)))
 }
 
 /// Build the watch app of an iPhone app on a simulator that does not carry it.
@@ -368,6 +466,9 @@ impl Watch<'_> {
         }
         publication::prepare_extension(bundle, &properties)?;
         fs::write(bundle.join("watch.plan"), plan.encode())?;
+        if let Some(script) = &product.script {
+            fs::write(bundle.join("watch.ibc"), &script.bytes)?;
+        }
         fs::create_dir_all(work)?;
         let has_watch_widgets = self
             .app_dir
@@ -383,7 +484,7 @@ impl Watch<'_> {
         } else {
             false
         };
-        let app_code_objects = if product.app_code || watch_widgets_need_code {
+        let app_code_built = if product.app_code || watch_widgets_need_code {
             let app_dir = self
                 .app_dir
                 .ok_or("compiled app code on watchOS needs the app directory")?;
@@ -395,7 +496,10 @@ impl Watch<'_> {
                 minimum: MINIMUM_OS,
                 plan: Some(plan),
             };
-            Some(code.objects(self.release).map_err(Failure::check)?)
+            Some(
+                code.objects_with_flags(self.release)
+                    .map_err(Failure::check)?,
+            )
         } else {
             None
         };
@@ -420,25 +524,40 @@ impl Watch<'_> {
         ));
         modules.link(work, swift_cache_root, &sdk, &triple, &mut args)?;
         let header = work.join("Watch.h");
-        let mut declarations = fs::read_to_string(root().join("apple/include/Session.h"))?;
-        declarations.push_str(native_views::calls::HEADER);
+        let mut declarations = product.declarations(&mut args)?;
         if product.app_code {
-            declarations.push_str(swift_hooks::row_raster::APP_WORKER_HEADER);
             declarations.push_str(app_code::HEADER);
             if product.app_http {
                 declarations.push_str(http_links::LIBRARY_HTTP_HEADER);
             }
+        }
+        if product.app_http && product.script.is_some() {
+            declarations.push_str(http_links::APP_HTTP_HEADER);
+            let links = work.join("Links.swift");
+            fs::write(
+                &links,
+                [
+                    http_links::http_reader_link(false),
+                    http_links::APP_UPLOAD_STUB,
+                    http_links::APP_DOWNLOAD_STUB,
+                ]
+                .concat(),
+            )?;
+            args.push(links.display().to_string());
+            args.push(
+                root()
+                    .join("apple/native-views/HttpSender.swift")
+                    .display()
+                    .to_string(),
+            );
         }
         fs::write(&header, declarations)?;
         let mut sources = vec!["WatchApp", "WatchDriver"];
         if images {
             args.extend(strings(&["-D", "WATCH_IMAGES"]));
         }
-        if product.app_code {
-            args.extend(strings(&["-D", "WATCH_APP_CODE"]));
-            if product.app_http {
-                args.extend(strings(&["-D", "WATCH_APP_HTTP"]));
-            }
+        if product.app_http {
+            args.extend(strings(&["-D", "WATCH_APP_HTTP"]));
         }
         if entry.syncs() {
             args.extend(strings(&["-D", "WATCH_SYNC"]));
@@ -462,11 +581,18 @@ impl Watch<'_> {
                     .display()
                     .to_string(),
             );
+            args.push(
+                root()
+                    .join("apple/native-views/LibraryHttpTransfers.swift")
+                    .display()
+                    .to_string(),
+            );
         }
         args.push(archive.display().to_string());
         if product.app_code {
-            if let Some(objects) = &app_code_objects {
+            if let Some((objects, flags)) = &app_code_built {
                 args.extend(objects.iter().map(|path| path.display().to_string()));
+                args.extend(flags.iter().cloned());
             }
         }
         args.extend([
@@ -529,7 +655,9 @@ impl Watch<'_> {
                 MINIMUM_OS,
                 work,
                 swift_cache_root,
-                app_code_objects.as_ref(),
+                app_code_built
+                    .as_ref()
+                    .map(|(objects, flags)| (objects.as_slice(), flags.as_slice())),
             )?;
         }
         publication::finish_extension(bundle, &executable, self.simulator)
@@ -539,3 +667,7 @@ impl Watch<'_> {
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "watch_langs_tests.rs"]
+mod langs_tests;

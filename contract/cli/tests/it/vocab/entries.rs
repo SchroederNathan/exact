@@ -391,6 +391,7 @@ fn push_lookup_names_registration_and_delivery() {
         "unsubscribePush",
         "pushEvents",
         "pushmessage",
+        "PushMessage",
     ] {
         let answer = stdout(&vocab(&[name]));
         for word in [
@@ -400,6 +401,9 @@ fn push_lookup_names_registration_and_delivery() {
             "remote-notification",
             "pushmessage",
             "PushMessage",
+            "e.action",
+            "e.data",
+            "notification_actions",
             "APNs",
         ] {
             assert!(answer.contains(word), "{answer}");

@@ -384,3 +384,10 @@ impl VulkanFrameExecutor<AndroidUpdateSource> {
 
 #[cfg(test)]
 mod window_tests;
+
+impl AndroidWindow {
+    /// Borrow the retained ANativeWindow for another presentation API.
+    pub fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+}

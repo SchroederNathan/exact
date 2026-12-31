@@ -87,6 +87,32 @@ fn a_forwarded_slot_fill_checks_its_injected_provider_type() {
     assert_eq!(error.id, "type-provide", "{error}");
 }
 
+/// The page of an `outlet` is used by its route line, below the root's `provide`.
+#[test]
+fn a_routed_page_checks_the_type_that_the_root_provides() {
+    let app = |provided: &str, injected: &str| {
+        format!(
+            "routes nav:\n  page \"/\" Page\ncomponent App:\n  state words = \"a b\"\n  provide:\n    all = {provided}\n  view:\n    main:\n      outlet\ncomponent Page:\n  inject:\n    all: {injected}\n  view:\n    text \"{{all.length}}\"\n"
+        )
+    };
+    let list = "words.split(\" \")";
+    contract::compile(&app(&format!("{list}.slice(0, 9)"), "string[9]")).unwrap();
+    for (provided, given, injected, fix) in [
+        (
+            list,
+            "string[]",
+            "string[9]",
+            ". Provide at most 9 values, as in `all = list.slice(0, 9)`",
+        ),
+        ("words.length", "number", "string", ""),
+    ] {
+        let e = contract::compile(&app(provided, injected)).unwrap_err();
+        assert_eq!((e.id.as_str(), e.span.line), ("type-provide", 6), "{e}");
+        let why = format!("the provided `all` is `{given}`, but `Page` injects `{injected}`{fix}");
+        assert_eq!(e.message, why);
+    }
+}
+
 #[test]
 fn valid_first_slot_use_does_not_suppress_failing_forwarded_fill() {
     // LLP 1243.000 D2.8 W1: a valid first use of a `slot` wrapper must never

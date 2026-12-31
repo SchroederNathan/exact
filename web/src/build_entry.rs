@@ -329,9 +329,10 @@ fn publish(
                     if prepared.local_workers {
                         outcome.result["local_workers"] = true.into();
                     }
-                    if let Some((policies, worker)) = prepared.reader_policies {
+                    if let Some((policies, worker, reader_wasm)) = prepared.reader_policies {
                         if let Some(name) = worker {
                             outcome.result["reader_worker"] = name.into();
+                            outcome.result["reader_wasm"] = reader_wasm.into();
                         }
                         outcome.result["reader_policies"] = policies;
                     }

@@ -9,14 +9,13 @@ fn sends(target: &str, record: &str, field: &str) -> bool {
     if record == "ClipboardEvent" {
         return matches!(target, "macos" | "ios");
     }
+    if field == r#"getModifierState("ScrollLock")"# {
+        return target == "android";
+    }
     if field == "samples" {
         return target == "ios";
     }
-    match target {
-        "macos" | "ios" | "linux" => true,
-        "android" => record != "PointerEvent",
-        _ => false,
-    }
+    matches!(target, "macos" | "ios" | "linux" | "android" | "windows")
 }
 
 fn remedy(record: &str, field: &str) -> &'static str {
@@ -58,9 +57,9 @@ pub(super) fn refusals(
         if !sends(target, record, field) {
             let hosts = match record {
                 "ClipboardEvent" => "macOS or iOS",
+                "PointerEvent" if field == r#"getModifierState("ScrollLock")"# => "web or Android",
                 "PointerEvent" if field == "samples" => "web or iOS",
-                "PointerEvent" => "web, macOS, iOS or Linux",
-                _ => "web, macOS, iOS, Android or Linux",
+                _ => "web, macOS, iOS, Android, Linux or Windows",
             };
             let remedy = remedy(record, field);
             let message = format!("`{target}` does not send `{name}`. {remedy} Or target {hosts}.");
@@ -75,7 +74,7 @@ pub(super) fn refusals(
                 message: format!("On `linux` a `contextmenu` action gets no `PointerEvent`. Omit `{name}` there and bind what the action needs, as in `contextmenu=open(\"title\")`."),
                 span: read.first,
             });
-        } else if target != "macos"
+        } else if !matches!(target, "macos" | "windows")
             && record == "MouseEvent"
             && !matches!(field, "target" | "defaultPrevented")
         {

@@ -1,0 +1,39 @@
+test "Retry an unavailable account lookup":
+  at "/"
+  fail call "exactAccount" as unavailable times 1
+  expect tree has "account-failed"
+  tap "retry-account"
+  expect tree missing "account-failed"
+  expect tree has "sign-in"
+
+test "Retry a failed sign-in and sign out":
+  at "/"
+  fail call "exactSignIn" as unavailable times 1
+  tap "sign-in"
+  expect tree has "sign-in-failed"
+  answer call "exactSignIn" with {"ok":true,"code":"signed_in","message":"","retryable":false}
+  tap "sign-in"
+  expect tree missing "sign-in-failed"
+  expect tree has "sign-out"
+  tap "sign-out"
+  expect tree has "sign-in"
+  expect tree missing "draft"
+
+test "Show the sign-in provider's reason for declining":
+  at "/"
+  answer call "exactSignIn" with {"ok":false,"code":"invalid_credentials","message":"Check your credentials.","retryable":true}
+  tap "sign-in"
+  expect text "sign-in-refused" == "Check your credentials."
+  expect tree has "sign-in"
+  expect tree missing "draft"
+
+test "Retry a failed sign-out":
+  at "/"
+  answer call "exactSignIn" with {"ok":true,"code":"signed_in","message":"","retryable":false}
+  tap "sign-in"
+  fail call "exactSignOut" as unavailable times 1
+  tap "sign-out"
+  expect tree has "sign-out-failed"
+  tap "sign-out"
+  expect tree missing "sign-out-failed"
+  expect tree has "sign-in"

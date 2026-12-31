@@ -7,17 +7,28 @@ use std::collections::HashMap;
 pub(super) struct Scene(HashMap<SceneKey, SceneRecord>);
 
 impl Scene {
-    /// Removes what any receipt of the layout removes, then applies the rest in order.
+    /// Removes the boxes that any receipt of the layout removes, as a box can move from the part of
+    /// one receipt to that of another. Then applies the receipts in order. One that removes only
+    /// further pieces of an inline box does so in its turn: an earlier one can have just inserted
+    /// the same piece.
     pub(super) fn receive(&mut self, result: &RevalidationResult) {
-        let ops = || result.receipts.iter().flat_map(|(.., r)| &r.ops);
-        let removed = ops().filter_map(|op| match op {
-            ReceiptOp::Remove { key } => Some(key),
-            _ => None,
-        });
-        for key in result.retired.iter().chain(removed) {
-            self.0.remove(key);
+        let removes = |receipt: &LayoutReceipt, whole: bool| -> Vec<SceneKey> {
+            let keys = receipt.ops.iter().filter_map(|op| match op {
+                ReceiptOp::Remove { key } => Some(*key),
+                _ => None,
+            });
+            let all: Vec<_> = keys.collect();
+            let goes = |key: &&SceneKey| all.contains(&(key.0, 0)) == whole;
+            all.iter().filter(goes).copied().collect()
+        };
+        let boxes = result.receipts.iter().flat_map(|(.., r)| removes(r, true));
+        for key in result.retired.iter().copied().chain(boxes) {
+            self.0.remove(&key);
         }
         for (root, whole, receipt) in result.receipts.iter() {
+            for key in removes(receipt, false) {
+                self.0.remove(&key);
+            }
             // The box may have gone with one above it.
             if !whole && !self.0.contains_key(&(*root, 0)) {
                 continue;

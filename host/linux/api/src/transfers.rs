@@ -23,7 +23,7 @@ pub(super) fn refusal(p: &Plan) -> &'static str {
     if interactions(p, false).motion {
         "A Linux window with gestures, transitions, animations or transforms cannot drag. Remove them from the Linux entry, or remove the drag sources and drop targets."
     } else {
-        "A Linux window cannot drag in an app with a collection, a document store, native modules, Rust queries, live activities, signed updates, server regions or a game. Remove the drag sources and drop targets from the Linux entry, and move the item with a button."
+        "A Linux window cannot drag in an app with a collection, a document store, native modules, live activities, signed updates, server regions or a game. Remove the drag sources and drop targets from the Linux entry, and move the item with a button."
     }
 }
 
@@ -53,7 +53,7 @@ pub(super) fn check_reads(app: &App, p: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn validate(p: &Plan) -> Result<(), String> {
+pub(super) fn validate(p: &Plan, drops_only: bool) -> Result<(), String> {
     use PropId::*;
     let mut offer = false;
     // The targets for cards, the targets for files, and the other listeners.
@@ -114,6 +114,9 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
         // A typed item without a public form never leaves the session.
         let private = typed && data && text.is_none() && html.is_none() && !pictures;
         if draggable || card || files || names || handles(Dragstart) || handles(Dragend) {
+            if drops_only {
+                return Err("A Linux query window takes external file drops. Remove drag sources from this entry.".into());
+            }
             if kind != Some(NodeType::Pressable) || prop(Href).is_none() || !draggable {
                 return Err("Linux drag sources need a draggable link".into());
             }

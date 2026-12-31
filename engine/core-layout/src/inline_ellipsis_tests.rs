@@ -1,6 +1,6 @@
 use super::*;
 
-const ONE_LINE: [(StylePropId, StyleValue); 3] = [
+pub(super) const ONE_LINE: [(StylePropId, StyleValue); 3] = [
     (StylePropId::WHITE_SPACE, StyleValue::Keyword(2)),
     (StylePropId::OVERFLOW_X, StyleValue::Keyword(1)),
     (StylePropId::TEXT_OVERFLOW, StyleValue::Keyword(1)),

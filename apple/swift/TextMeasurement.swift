@@ -351,7 +351,9 @@ final class StyledTextMeasurer {
     _ runs: UnsafeBufferPointer<ExactSceneMeasureRun>, _ paragraph: ExactSceneMeasureParagraph,
     _ bytes: UnsafeBufferPointer<UInt8>, _ width: Float
   ) -> ExactSceneMetrics {
-    let metrics = resources.measure(runs, paragraph, bytes, width) { self.font($0, bytes) }
+    let metrics = measureLeading(paragraph, font(paragraph.strut, bytes)) { p in
+      resources.measure(runs, p, bytes, width) { self.font($0, bytes) }
+    }
     #if FIELD && NATIVE_HINTS
       // The sample's width is stable. UIKit supplies the space around the line in the
       // editor, and the box adds padding.
@@ -370,6 +372,10 @@ final class StyledTextMeasurer {
     return trimMetrics(paragraph, metrics, font(paragraph.strut, bytes))
   }
 }
+
+@inline(__always) private func measureLeading<P>(
+  _ p: P, _: @autoclosure () -> CTFont, _ measure: (P) -> ExactSceneMetrics
+) -> ExactSceneMetrics { measure(p) }
 
 @inline(__always) private func takesNormalLine<P>(_: P, _: @autoclosure () -> UIFont) -> Bool {
   false

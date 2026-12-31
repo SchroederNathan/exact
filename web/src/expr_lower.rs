@@ -53,5 +53,5 @@ pub(crate) fn finite(
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<(String, bool)> {
-    finite_eval::finite_lower(plan, code, scope, map)
+    finite_eval::finite_lower(plan, code, scope, map, None)
 }

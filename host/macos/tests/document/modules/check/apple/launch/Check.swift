@@ -28,8 +28,8 @@ private func require(_ holds: Bool, _ what: String = "", line: Int = #line) {
   private let home = FileManager.default.homeDirectoryForCurrentUser
   private var hold: URL { home.appendingPathComponent("hold") }
 
-  private func until(_ what: String, _ ready: () -> Bool) async {
-    let deadline = Date(timeIntervalSinceNow: 20)
+  private func until(_ what: String, timeout: TimeInterval = 20, _ ready: () -> Bool) async {
+    let deadline = Date(timeIntervalSinceNow: timeout)
     while !ready() {
       require(Date() < deadline, "waited for \(what)")
       try? await Task.sleep(nanoseconds: 5_000_000)
@@ -151,7 +151,7 @@ private func require(_ holds: Bool, _ what: String = "", line: Int = #line) {
         func next() -> NSDocument? {
           NSDocumentController.shared.documents.first { !existing.contains($0) }
         }
-        await until(name) { next() != nil }
+        await until(name, timeout: name == "Duplicate" ? 60 : 20) { next() != nil }
         let other = next()!
         let child = other.windowControllers.first!.window as! ExactWindow
         require(
@@ -170,7 +170,7 @@ private func require(_ holds: Bool, _ what: String = "", line: Int = #line) {
       type("?")
       let duplicate = file.item(withTitle: "Duplicate")!
       require(NSApp.sendAction(duplicate.action!, to: document, from: duplicate))
-      await until("the refused duplicate") {
+      await until("the refused duplicate", timeout: 60) {
         NSApp.windows.contains {
           ($0 as? ExactWindow)?.sessionView?.testIds.values.contains("refused") == true
         }

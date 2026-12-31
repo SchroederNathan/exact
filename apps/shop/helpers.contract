@@ -104,11 +104,15 @@ fn cardsPerRow() -> number:
 fn collectionRowCount(count: number) -> number:
   ceil(count / cardsPerRow())
 
+fn cardAt(cs: Card[], i: number) -> Card[]:
+  match cs.at(i) { case some(c) => [c], case none => [] }
+
 fn rows(cs: Card[]) -> CardRow[]:
-  range(collectionRowCount(cs.length)).map(i => CardRow(
+  // Sixteen pages of 24 products fill at most 192 two-card rows.
+  range(min(collectionRowCount(cs.length), 192)).map(i => CardRow(
       key=`row-${i}`,
       kind="cards",
-      cards=cs.slice(i * cardsPerRow(), (i + 1) * cardsPerRow())
+      cards=cardAt(cs, i * cardsPerRow()).concat(cardAt(cs, i * cardsPerRow() + 1))
   ))
 
 fn collectionView(head: CollectionData?, key: string, hasNext: bool, items: APICard[]) -> CollectionPage:

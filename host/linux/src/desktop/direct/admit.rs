@@ -209,9 +209,9 @@ fn binding(p: &Plan, kind: Option<NodeType>, b: &Binding) -> bool {
                 OverflowX => ["visible", "hidden", "clip"]
                     .iter()
                     .any(|v| literal(p, b, v)),
-                GlassTint | PositionArea | ScrollSnapType | ScrollSnapAlign | Transition
-                | TouchAction | Scale | Translate | TranslatePercent | TranslateZ | Rotate
-                | RotateAxis | Transform | TransformOrigin | Animation | ExitAnimation
+                GlassTint | PositionArea | ScrollSnapType | ScrollSnapAlign | ScrollSnapStop
+                | Transition | TouchAction | Scale | Translate | TranslatePercent | TranslateZ
+                | Rotate | RotateAxis | Transform | TransformOrigin | Animation | ExitAnimation
                 | Hyphens | Direction | CornerShape | CaretColor => false,
                 // The package check admits nothing else this cannot draw.
                 _ => true,

@@ -1,6 +1,6 @@
 --- a/delivery/src/collection.rs
 +++ b/delivery/src/collection.rs
-@@ -103,6 +103,9 @@
+@@ -106,6 +106,9 @@
          let tmp = trash.parent();
          let retired = trash.dir.ensure("tmp")?;
          for name in tmp.names()? {

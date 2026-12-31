@@ -9,7 +9,7 @@ func macCollectionElement(_ role: NSAccessibility.Role?) -> Bool {
 }
 
 // Read the current ancestors even when moving a subtree leaves its rows unchanged.
-class MacCollectionView: NSView {
+class MacCollectionView: MacListView {
   private weak var scene: Snapshot?
   private var id: UInt32 = 0
   private var disclosed: Bool?

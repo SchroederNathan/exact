@@ -18,7 +18,20 @@ extension SessionView {
     guard let window = views[id]?.window, let view = mountedPictureView(id, in: window),
       pictureReady(view)
     else { return nil }
-    return renderSharePicture(view).pngData()
+    return renderSharePicture(view, drawnPicture(id, view)).pngData()
+  }
+
+  /// What the page draws of a node below its view, for a picture that UIKit draws the view in.
+  func drawnPicture(_ id: UInt32, _ view: UIView) -> UIImage? {
+    drawnPicture(id, view.bounds.size, view.traitCollection.displayScale, whole: false)
+  }
+
+  func drawnPicture(_ id: UInt32, _ size: CGSize, _ scale: CGFloat, whole: Bool) -> UIImage? {
+    #if UNIFORM
+      return uniformStill(self, id, size, scale, whole: whole)
+    #else
+      return nil
+    #endif
   }
 }
 
@@ -27,12 +40,15 @@ extension SessionView {
   return resolvedSceneImage(image) != nil
 }
 
-@MainActor func renderSharePicture(_ view: UIView) -> UIImage {
+/// Draws a view over what the page draws below it.
+@MainActor func renderSharePicture(_ view: UIView, _ drawn: UIImage? = nil) -> UIImage {
   let format = UIGraphicsImageRendererFormat.preferred()
   format.scale = view.traitCollection.displayScale
   return UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
+    drawn?.draw(at: view.bounds.origin)
     if !view.drawHierarchy(in: view.bounds, afterScreenUpdates: true) {
       context.cgContext.clear(view.bounds)
+      drawn?.draw(at: view.bounds.origin)
       view.layer.render(in: context.cgContext)
     }
   }

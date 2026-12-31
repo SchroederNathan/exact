@@ -48,6 +48,24 @@ impl PlanBuilder {
         });
     }
 
+    /// Set the width of the attached column independently of the sheet.
+    pub fn route_inspector_width(
+        &mut self,
+        route: RoutesId,
+        width: u32,
+        min_pane: u32,
+        max_pane: u32,
+    ) {
+        self.plan
+            .route_inspector_widths
+            .push(RouteInspectorWidthsRow {
+                route,
+                width,
+                min_pane,
+                max_pane,
+            });
+    }
+
     /// Allow a child sheet to join the selected detail on a supporting host.
     pub fn route_inspector(&mut self, route: RoutesId) {
         self.plan

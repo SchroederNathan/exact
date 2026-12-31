@@ -61,6 +61,11 @@ internal fun applyInputType(binding: ExactFieldHost.FieldBinding, hints: Int) {
         binding.suppressWatch = true
         try {
             edit.inputType = inputType
+            // The type is for the keyboard. Its key listener would drop characters without a sign: "7,5" becomes "75".
+            if (!isTextClass) {
+                edit.keyListener = binding.defaultKeyListener
+                edit.setRawInputType(inputType)
+            }
             // The input type brings a key listener, and a read-only field takes no keys.
             if (binding.isReadonly) edit.keyListener = null
             // Android puts an editor for digits on one line.

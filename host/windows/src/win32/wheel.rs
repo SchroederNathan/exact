@@ -68,9 +68,7 @@ impl<C: crate::Sources> Display<C> {
         let input = self.view.accept_for::<C>(&event);
         #[cfg(feature = "paired-arrows")]
         if let Some(Input::Stroke(key, held, false)) = input {
-            if (C::ROOT_HORIZONTAL || C::ROOT_ARROWS || C::ROOT_GRID.is_some())
-                && held == Default::default()
-            {
+            if (C::ROOT_HORIZONTAL || C::ROOT_ARROWS || C::ROOT_GRID.is_some()) && held.bare() {
                 let next = || {
                     *pending = poll();
                     match self.view.accept_for::<C>(pending.as_ref()?) {
@@ -81,9 +79,9 @@ impl<C: crate::Sources> Display<C> {
                     }
                 };
                 let moved = if C::ROOT_HORIZONTAL {
-                    self.host.sample_horizontal(key, next)?
+                    self.host.sample_horizontal(key, held, next)?
                 } else {
-                    self.host.sample_moves(key, C::ROOT_GRID, next)?
+                    self.host.sample_moves(key, held, C::ROOT_GRID, next)?
                 };
                 if let Some((after, consumed)) = moved {
                     if consumed {

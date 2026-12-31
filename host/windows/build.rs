@@ -57,6 +57,7 @@ fn script<const N: usize, const E: usize>(name: &str, native: [&str; N], exports
     println!("cargo:rerun-if-changed={dir}");
     println!("cargo:rerun-if-env-changed=EXACT_TS_TOOLS_DIR");
     println!("cargo:rerun-if-env-changed=EXACT_TS_CHECKER");
+    println!("cargo:rerun-if-env-changed=EXACT_TS_BUNDLER");
     let path = format!("{dir}/app.contract");
     let plan = std::sync::Arc::new(bake(name, &path));
     #[cfg(feature = "local-chat")]

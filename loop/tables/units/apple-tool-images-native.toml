@@ -1,7 +1,8 @@
 check = "cargo test -p exact-apple-tool --test images -- --ignored --nocapture --test-threads=1 image_loader_presented_and_six_native_mutations image_decode_flights_keep_live_interests_and_key_by_scale image_reports_stay_with_the_disposed_view"
 hourly_seconds = 193.0
 
-exclusive = ["simulator"]
+builds = "Compile the generated core links of each app in its product directory."
+exclusive = ["simulator", "build:apple-session"]
 
 prebuilt = ["cache:apple-simulator", "cache:apple-resident"]
 

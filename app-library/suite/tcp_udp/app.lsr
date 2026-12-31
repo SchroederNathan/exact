@@ -1,0 +1,11 @@
+// Laser S gap stub for `tcp_udp` (LLP 1279 D1, step 5).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "netOp"
+
+record App:
+	_unused: u32
+
+fn netOp(edit app: App, call: u64, op: u8[]):
+	exact_fail(call, "E_UNSUPPORTED", "tcp_udp gap in Laser S")

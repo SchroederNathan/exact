@@ -56,6 +56,19 @@ fn closed_input(event: exact_engine_api::Event) {
             let _ = (node, mount, phase, offset, client);
         }
         #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        Event::Capture(reply) => {
+            let exact_engine_api::CaptureReply {
+                id,
+                path,
+                clip,
+                width,
+                height,
+                error,
+                message,
+            } = *reply;
+            let _ = (id, path, clip, width, height, error, message);
+        }
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
         Event::View(sent) => {
             let exact_engine_api::ViewEvent {
                 node,
@@ -80,6 +93,14 @@ fn closed_input(event: exact_engine_api::Event) {
         #[cfg(not(any(exact_core_no_std, exact_core_product)))]
         Event::Pan { node, by } => {
             let _ = (node, by);
+        }
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        Event::MotionEnd {
+            revision,
+            ticket,
+            finished,
+        } => {
+            let _ = (revision, ticket, finished);
         }
         Event::KeyboardHeight { points } => {
             let _ = points;

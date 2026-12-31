@@ -24,6 +24,17 @@ pub(crate) struct Accented {
     ink: [u32; 2],
 }
 
+#[cfg(not(exact_core_product))]
+impl CoreEngine {
+    /// The light and dark accent of a published node, or none for the system tint.
+    pub fn node_accent(&self, node: u32) -> Option<[u32; 2]> {
+        let slot = self.view.numbers.id(node)?;
+        let sites = &self.view.sites;
+        let styles = self.session.as_ref()?.style_reader();
+        sites.nearest_accent(&styles, slot)
+    }
+}
+
 impl Accents {
     pub(crate) fn new(plan: &exact_plan::Plan, links: exact_core_plan::Links) -> Option<Self> {
         use exact_core_plan::{vocab::StyleId::AccentColor, BindingKey};
@@ -85,7 +96,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let (own, how) = (accents.pairs)(&self.plan, role)?;
             let nearest = nearest.get_or_init(|| {
                 accents.show(row.id);
-                self.nearest_accent(accents, core, row.id)
+                self.nearest_accent(core, row.id)
             });
             if native && how == AccentUse::SystemAccent && nearest.is_none() {
                 return None;
@@ -151,18 +162,18 @@ impl<const SELECT: u32> Sites<SELECT> {
         let pair = accents.and_then(|accents| {
             let (own, how) = (accents.pairs)(&self.plan, role)?;
             accents.show(part);
-            let nearest = self.nearest_accent(accents, core, part);
+            let nearest = self.nearest_accent(core, part);
             (how != AccentUse::SystemAccent || nearest.is_some()).then(|| follow(own, how, nearest))
         });
         pair.map_or(colour, VectorColor::Pair)
     }
 
     /// The pair of the nearest `accent-color`; `None` where that is `auto` or no element sets one.
-    fn nearest_accent(&self, accents: &Accents, core: &Reader<'_>, at: SlotId) -> Option<[u32; 2]> {
+    fn nearest_accent(&self, core: &Reader<'_>, at: SlotId) -> Option<[u32; 2]> {
         let reader = core.reader();
         let mut next = Some(at);
         while let Some(row) = next.and_then(|id| reader.get(id)) {
-            match self.own_accent(accents, core, &row) {
+            match self.own_accent(core, &row) {
                 Some(ScopeColor::Pair(pair)) => return Some(pair),
                 Some(ScopeColor::Auto | ScopeColor::Role(_)) => return None,
                 Some(ScopeColor::Inherit) | None => {}
@@ -173,14 +184,13 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 
     /// The accent of an element that can set one; [`ScopeColor::Inherit`] while it does not.
-    fn own_accent(
-        &self,
-        accents: &Accents,
-        core: &Reader<'_>,
-        row: &TextNode,
-    ) -> Option<ScopeColor> {
+    fn own_accent(&self, core: &Reader<'_>, row: &TextNode) -> Option<ScopeColor> {
         let (_, site) = self.site(core, row.id)?;
-        accents.scopes.binary_search(&site.declaration).ok()?;
+        // A widget can read the tint even when the scene carries colour roles
+        // and needs no index of the declarations that affect them.
+        if let Some(accents) = &self.accents {
+            accents.scopes.binary_search(&site.declaration).ok()?;
+        }
         let [.., width, height] = core.host_frame(row);
         let paint = core.paint(site.declaration, row, [width, height]);
         let own = paint.and_then(|paint| paint.accent_color);
@@ -202,7 +212,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let moved: Vec<_> = changed
             .iter()
             .filter(|row| {
-                self.own_accent(accents, core, row).is_some_and(|now| {
+                self.own_accent(core, row).is_some_and(|now| {
                     let node = numbers.held(row.id).map(u64::from);
                     node.is_none_or(|node| published(last, node) != Some(now))
                 })

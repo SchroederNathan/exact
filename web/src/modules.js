@@ -271,7 +271,16 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       const cancelled = new Promise((_, reject) => {
         lease.signal.addEventListener("abort", () => reject(Error("module-cancelled")), {once:true});
       });
-      const result = localCall(extension, op, args[0], lease.signal, command, sample);
+      /*script-streams{*/if (op.startsWith("@stream ")) {
+        const close = () => {
+          signal?.removeEventListener("abort", cancel);
+          calls.delete(lease);
+          lease.abort();
+        };
+        const opening = localCall(extension, op.slice(8), args[0], lease.signal, command, {close});
+        return Promise.race([opening, cancelled]).catch(error => { close(); throw error; });
+      }
+      /*}else{*//*}script-streams*/const result = localCall(extension, op, args[0], lease.signal, command, sample);
       return Promise.race([result, cancelled]).finally(() => {
         signal?.removeEventListener("abort", cancel);
         calls.delete(lease);
@@ -356,7 +365,35 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       const [type, delivery/*local{*/, fields/*}else{*//*}local*/] = api.streams[op], context = Object.freeze({signal/*keyed{*/, ...(mod.__exact ? {} : {options})/*}else{*//*}keyed*/});
       const stream = liveValues(/*local{*/fields ? fn.call(impl, mapFields(api, fields, options, false), context) : /*}else{*//*}local*/fn.call(impl, context), signal);
       const values = delivery.kind === "latest-value" ? latestValues(stream, doc?.defaultView ?? globalThis, signal) : stream;
-      let seen = false, last;
+      /*script-streams{*/if (sample.close) {
+        // While the script is between reads, abort must still release a suspended provider.
+        const reader = values[Symbol.asyncIterator]();
+        let closing;
+        const close = () => {
+          if (!closing) {
+            signal.removeEventListener("abort", retire);
+            sample.close();
+            closing = reader.return();
+          }
+          return closing;
+        };
+        const retire = () => { close().catch(() => {}); };
+        signal.addEventListener("abort", retire, {once:true});
+        return (async function* () {
+          try {
+            for (;;) {
+              if (signal.aborted) throw Error("module-cancelled");
+              const step = await reader.next();
+              if (signal.aborted) throw Error("module-cancelled");
+              if (step.done) return;
+              yield convert(api, type, step.value, true);
+            }
+          } finally {
+            await close();
+          }
+        })();
+      }
+      /*}else{*//*}script-streams*/let seen = false, last;
       // Ordered sources are backpressured by the synchronous commit.
       for await (const value of values) {
         if (destroyed || signal?.aborted) throw Error("module-cancelled");

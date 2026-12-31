@@ -20,7 +20,7 @@
 //! its sends run together and each reply lands.
 
 use super::{AnalyzeError, Related};
-use contract_syntax::{BinOp, Component, Expr, MutationMode, Span, Stmt};
+use contract_syntax::{BinOp, Component, Expr, MutationMode, Span, Stmt, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a path's enclosing conditions say: each tested name is one of these
@@ -59,9 +59,10 @@ pub(super) fn facts(cond: &Expr) -> Guard {
             _ => None,
         }
     }
-    // `name ∈ literals`, from `==` and `or`.
+    // `name ∈ literals`, from `==`, `or` and a bool or its `!`.
     fn one_of(e: &Expr) -> Option<(String, BTreeSet<String>)> {
         match e {
+            Expr::Unary(UnOp::Not, on, _) => Some((path(on)?, BTreeSet::from(["false".into()]))),
             Expr::Binary(BinOp::Eq, a, b, _) => {
                 let (p, l) = match (path(a), literal(b)) {
                     (Some(p), Some(l)) => (p, l),
@@ -77,7 +78,7 @@ pub(super) fn facts(cond: &Expr) -> Guard {
                     (pa, la)
                 })
             }
-            _ => None,
+            _ => Some((path(e)?, BTreeSet::from(["true".into()]))),
         }
     }
     let mut out = Guard::new();

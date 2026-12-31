@@ -125,11 +125,18 @@ pub(in crate::desktop) struct Hand(pub Window);
 impl Hand {
     /// Wait for the window that says `text`, and give it the focus.
     pub async fn opened(text: &str) -> Self {
+        Self::shown(|window| labelled(window, text).is_some())
+            .await
+            .unwrap_or_else(|| panic!("no window says {text}"))
+    }
+
+    /// Wait for the window that `is` the one, and give it the focus.
+    pub async fn shown(is: impl Fn(&Widget) -> bool) -> Option<Self> {
         for _ in 0..1000 {
             // A test that failed in this process can have left its window.
             let windows = Window::list_toplevels().into_iter().rev();
             let mut windows = windows.filter_map(|w| w.downcast::<Window>().ok());
-            if let Some(window) = windows.find(|w| labelled(w.upcast_ref(), text).is_some()) {
+            if let Some(window) = windows.find(|w| is(w.upcast_ref())) {
                 let hand = Self(window);
                 // A test that failed during a press left the button of the display down.
                 xdotool(&["mouseup", "1"]).await;
@@ -137,11 +144,11 @@ impl Hand {
                     .await;
                 // The display knows of the focus before GTK does.
                 hand.eventually(|window| window.is_active()).await;
-                return hand;
+                return Some(hand);
             }
             glib::timeout_future(Duration::from_millis(20)).await;
         }
-        panic!("no window says {text}");
+        None
     }
 
     pub async fn run(&self, args: &[&str]) {
@@ -624,6 +631,94 @@ fn a_menu_with_a_limited_height_scrolls() {
     );
 }
 
+const DIALOG: &str = r#"component App:
+  state picks = 0
+  state seen = ""
+  state closes = 0
+  action inspect:
+    showModal("tools")
+  action pick:
+    picks = picks + 1
+    seen = elementsFromPoint(290, 280).join(" ")
+  action closed:
+    closes = closes + 1
+  view:
+    column id="page" width=300 height=300:
+      button "Review" commandfor="tools" command="show-modal" width=100
+      button "Options" popovertarget="tools" width=100
+      button "Inspect" press=inspect width=100
+      text `Picked ${picks}, ${closes} closed, saw ${seen}`
+      dialog id="tools" popover="auto" role="menu" aria-label="Tools" position="absolute" close=closed:
+        button "Rename" role="menuitem" press=pick popovertarget="tools" popovertargetaction="hide"
+        button "Done" role="menuitem" commandfor="tools" command="close"
+"#;
+
+async fn open_a_dialog_both_ways() {
+    let hand = Hand::opened("Options").await;
+    let gone = async || {
+        let shows = |window: &Window| labelled(window.upcast_ref(), "Rename").is_some();
+        hand.eventually(|window| !shows(window)).await;
+    };
+    let usable = |text: &str| {
+        let label = labelled(hand.0.upcast_ref(), text).unwrap();
+        label.is_sensitive()
+    };
+    // As a menu it stands below its button, and the page stays in use.
+    hand.click("1", "Options").await;
+    hand.focused("Rename").await;
+    assert!(usable("Review"));
+    hand.eventually(|window| {
+        let place = |text: &str| {
+            let label = labelled(window.upcast_ref(), text)?;
+            bounds(&label.parent()?, window)
+        };
+        let below = |[x, y, _, h]: [i32; 4], [left, top, ..]: [i32; 4]| {
+            (0..40).contains(&(left - x)) && (0..40).contains(&(top - y - h))
+        };
+        place("Options")
+            .zip(place("Rename"))
+            .is_some_and(|(button, item)| below(button, item))
+    })
+    .await;
+    hand.click("1", "Done").await;
+    hand.focused("Done").await;
+    hand.key("Escape").await;
+    gone().await;
+    hand.focused("Options").await;
+    hand.click("1", "Options").await;
+    hand.click("1", "Rename").await;
+    gone().await;
+    hand.shows("Picked 1, 0 closed, saw page").await;
+    // `show-modal` closes the menu and opens the dialog, which covers the page.
+    hand.click("1", "Options").await;
+    hand.focused("Rename").await;
+    hand.click("1", "Review").await;
+    hand.eventually(|_| !usable("Options")).await;
+    hand.click("1", "Rename").await;
+    hand.shows("Picked 2, 0 closed, saw tools").await;
+    hand.click("1", "Done").await;
+    gone().await;
+    hand.shows("Picked 2, 1 closed, saw tools").await;
+    assert!(usable("Options"));
+    hand.click("1", "Inspect").await;
+    hand.eventually(|_| !usable("Options")).await;
+    hand.click("1", "Done").await;
+    gone().await;
+    hand.shows("Picked 2, 2 closed, saw tools").await;
+    hand.0.close();
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn seeded_a_dialog_with_the_menu_role_opens_as_a_menu_and_as_a_modal() {
+    let name = "layers::tests::seeded_a_dialog_with_the_menu_role_opens_as_a_menu_and_as_a_modal";
+    in_window(
+        name,
+        contract::compile(DIALOG).unwrap(),
+        open_a_dialog_both_ways(),
+    );
+}
+
 async fn use_named_anchors() {
     let hand = Hand::opened("Row A").await;
     let place = |text: &str| {
@@ -725,9 +820,11 @@ pub(in crate::desktop) fn alone(
 ) {
     // GTK belongs to one thread, and the window runs the main loop of its process.
     if std::env::var_os("EXACT_TEST_LAUNCH").is_none() {
+        let data = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg(format!("desktop::{name}"))
             .args(["--exact", "--ignored", "--nocapture"])
+            .env("XDG_DATA_HOME", data.path())
             .env("EXACT_TEST_LAUNCH", "window")
             .status()
             .unwrap();
@@ -937,6 +1034,221 @@ component App:
             start::query_windows(app, plan.clone(), entry, false, worker)?;
             let starts = std::fs::read_to_string(starts).unwrap();
             assert_eq!(starts.lines().count(), 2, "each window has a worker");
+            Ok(())
+        });
+    }
+
+    #[cfg(all(feature = "query-motion", feature = "commands", feature = "reads"))]
+    async fn fade() {
+        let opened = async || {
+            for _ in 0..500 {
+                for window in Window::list_toplevels() {
+                    if ["Harbor", "Ada"]
+                        .iter()
+                        .all(|text| labelled(&window, text).is_some())
+                    {
+                        return window;
+                    }
+                }
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+            panic!("the window shows no answer of the crate and the server");
+        };
+        let window = opened().await;
+        // The widget that fades, which can be the text or the box around it.
+        let shown = || {
+            let mut at = labelled(&window, "Harbor").unwrap();
+            let mut least = at.opacity();
+            while let Some(parent) = at.parent() {
+                least = least.min(parent.opacity());
+                at = parent;
+            }
+            least
+        };
+        assert_eq!(shown(), 1.);
+        let press = labelled(&window, "Leave").unwrap();
+        let press = press.ancestor(gtk4::Button::static_type()).unwrap();
+        press.downcast::<gtk4::Button>().unwrap().emit_clicked();
+        let mut between = 0;
+        for _ in 0..500 {
+            let now = shown();
+            if now == 0. {
+                assert!(between > 2, "the box jumped to its end");
+                window.downcast::<Window>().unwrap().close();
+                return;
+            }
+            between += usize::from((0.2..0.8).contains(&now));
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        panic!("the box still shows at {}", shown());
+    }
+
+    #[cfg(all(feature = "query-motion", feature = "commands", feature = "reads"))]
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn a_window_with_rust_queries_and_requests_plays_a_transition() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt;
+        let name =
+            "layers::tests::queried::a_window_with_rust_queries_and_requests_plays_a_transition";
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let source = format!(
+            r#"source person() -> string:
+  url "http://{}/person"
+component App:
+  state away = false
+  resource title = title() as shape string
+  resource person = person() as shape string
+  action leave:
+    away = true
+  view:
+    column width=300 height=300:
+      text person
+      text title opacity=(away ? 0 : 1) transition="opacity 1s linear"
+      button "Leave" press=leave width=80
+"#,
+            server.local_addr().unwrap()
+        );
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        let named = r#"{"app":{"id":"org.example.fade","name":"Fade"}}"#;
+        std::fs::write(path("app.json"), named).unwrap();
+        std::fs::write(path("app.contract"), source).unwrap();
+        let plan = contract::compile_path(&path("app.contract")).unwrap();
+        let answer = exact_engine_carrier::Answered {
+            key: 1,
+            reply: exact_engine_api::Reply::Called(Ok(Value::str("Harbor").to_bytes())),
+        };
+        let answer = serde_json::to_string(&answer).unwrap();
+        let worker = path("worker");
+        let script = format!("#!/bin/sh\nread call\necho 'exact-carrier {answer}'\nread call\n");
+        std::fs::write(&worker, script).unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        alone(name, fade(), |name| {
+            std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+                lines.find(|line| line.is_empty()).unwrap();
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 5";
+                write!(stream, "{head}\r\nConnection: close\r\n\r\n\"Ada\"").unwrap();
+            });
+            gtk4::init().unwrap();
+            gtk4::Settings::default()
+                .unwrap()
+                .set_gtk_enable_animations(true);
+            let mut app = api::live::describe(root.path(), &plan, false, "sample").unwrap();
+            app.name = name;
+            start::query_windows(app, plan.clone(), LaunchUrl::default(), false, worker)
+        });
+    }
+
+    #[cfg(all(feature = "query-motion", feature = "commands", feature = "sends"))]
+    async fn swipe() {
+        let hand = Hand::opened("Total 0").await;
+        // The server refuses the first message and takes the second.
+        for (total, outcome) in [("Total 1", "Refused"), ("Total 2", "Hello Ada")] {
+            let pad = labelled(hand.0.upcast_ref(), "Pad").unwrap();
+            hand.over(&pad, 0.5, &["mousedown", "1"]).await;
+            // GTK joins the moves that arrive together, and a swipe starts at its second one.
+            for _ in 0..4 {
+                xdotool(&["mousemove_relative", "--sync", "25", "0"]).await;
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+            xdotool(&["mouseup", "1"]).await;
+            hand.shows(total).await;
+            hand.shows(outcome).await;
+        }
+        hand.0.close();
+    }
+
+    #[cfg(all(feature = "query-motion", feature = "commands", feature = "sends"))]
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_swipe_beside_rust_queries_posts_and_the_crate_answers_after_a_refusal() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+        let name = "layers::tests::queried::a_swipe_beside_rust_queries_posts_and_the_crate_answers_after_a_refusal";
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let source = format!(
+            r#"source greet(name: string) -> string:
+  method "POST"
+  url "http://{}/greet"
+  body json
+component App:
+  state sent = 0
+  resource total = total(sent) as shape string
+  mutation greeting as shape string
+  action send:
+    sent = sent + 1
+    send greeting = greet("Ada")
+  view:
+    column width=300 height=300:
+      column width=240 height=60 gesture="swipe(both, knee=64)" swiperight=send:
+        text "Pad"
+      text total
+      if failed(greeting):
+        text "Refused"
+      else:
+        text `${{match greeting {{ case some(text) => text, case none => "Nothing sent" }}}}`
+"#,
+            server.local_addr().unwrap()
+        );
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        let named = r#"{"app":{"id":"org.example.greet","name":"Greet"}}"#;
+        std::fs::write(path("app.json"), named).unwrap();
+        std::fs::write(path("app.contract"), source).unwrap();
+        let plan = contract::compile_path(&path("app.contract")).unwrap();
+        let mut script = String::from("#!/bin/sh\n");
+        for sent in 0..3 {
+            let total = Value::str(&format!("Total {sent}")).to_bytes();
+            let answer = exact_engine_carrier::Answered {
+                key: sent + 1,
+                reply: exact_engine_api::Reply::Called(Ok(total)),
+            };
+            let answer = serde_json::to_string(&answer).unwrap();
+            script += &format!("read call\necho 'exact-carrier {answer}'\n");
+        }
+        let worker = path("worker");
+        std::fs::write(&worker, script + "read call\n").unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        alone(name, swipe(), |name| {
+            let posts = std::thread::spawn(move || {
+                [
+                    ("422 Unprocessable Content", ""),
+                    ("200 OK", "\"Hello Ada\""),
+                ]
+                .map(|(status, reply)| {
+                    let (mut stream, _) = server.accept().unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut head = Vec::new();
+                    while head.last().is_none_or(|line: &String| line != "\r\n") {
+                        head.push(String::new());
+                        reader.read_line(head.last_mut().unwrap()).unwrap();
+                    }
+                    let length = head.iter().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        let named = name.eq_ignore_ascii_case("content-length");
+                        named.then(|| value.trim().parse().unwrap())
+                    });
+                    let mut body = vec![0; length.unwrap()];
+                    reader.read_exact(&mut body).unwrap();
+                    let length = reply.len();
+                    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{reply}").unwrap();
+                    (head.swap_remove(0), String::from_utf8(body).unwrap())
+                })
+            });
+            let mut app = api::live::describe(root.path(), &plan, false, "sample").unwrap();
+            let protocol = entry::protocol(app.provider(&plan));
+            for (part, repair) in api::live::window_parts(&app, &plan) {
+                assert!(protocol.contains(part), "{repair}");
+            }
+            app.name = name;
+            start::query_windows(app, plan.clone(), LaunchUrl::default(), false, worker)?;
+            for (asked, body) in posts.join().unwrap() {
+                assert_eq!(asked, "POST /greet HTTP/1.1\r\n");
+                assert!(body.contains("Ada"), "{body}");
+            }
             Ok(())
         });
     }

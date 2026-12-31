@@ -637,6 +637,7 @@ fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
                 linked("no earlier link to keep"),
                 kept.clone(),
                 kept.clone(),
+                kept.clone(),
                 kept,
                 linked("modules/meter/ios/Meter.swift changed"),
                 linked("modules/meter/ios/Meter.swift changed"),
@@ -657,13 +658,17 @@ fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
     edit(
         "app.contract",
         "component App:\n",
-        "component App:\n  resource word = words() as shape string\n",
+        "routes nav:\n  home \"/\"\n  detail \"/detail\"\ncomponent App:\n  resource word = words() as shape string\n",
     );
     edit(
         "app.contract",
         "    button \"Read\"",
         "    column:\n      text `${word}: read` text-wrap-style=\"balance\"\n      button \"Read\"",
     );
+    let manifest = dir.join("app.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    config["start_url"] = json!("/detail");
+    fs::write(&manifest, config.to_string()).unwrap();
     let words = "export const words = (): string => \"first\";\n";
     fs::write(dir.join("app.ts"), words).unwrap();
     let mut runner = IosRunner::new(dir.to_owned());
@@ -685,27 +690,73 @@ fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
             .any(|part| part == text.as_bytes())
     };
     let first = uuid();
+    let original = runner.launched_pid.unwrap();
 
     edit("app.contract", ": read`", ": read now`");
     runner.reload(None).unwrap();
     assert!(holds("hello.plan", "read now"));
+    assert_eq!(runner.launched_pid, Some(original));
+    assert!(pid_alive(original));
+    let check_detail = |runner: &IosRunner| {
+        let path = runner.listener.as_ref().unwrap().path();
+        let start = Instant::now();
+        loop {
+            if let Some(url) = ios::current_url(path) {
+                assert_eq!(url, "exact3:///detail");
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "waiting for edit socket"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    check_detail(&runner);
+
+    // A new request must release an earlier reader stalled on its header.
+    use std::{io::Read, os::unix::net::UnixStream};
+    let socket = runner.listener.as_ref().unwrap().path().join("edit");
+    let mut stalled = UnixStream::connect(socket).unwrap();
+    stalled
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    check_detail(&runner);
+    assert_eq!(stalled.read(&mut [0]).unwrap(), 0);
+
     edit("app.ts", "first", "second");
     runner.reload(None).unwrap();
     assert!(holds("app.ibc", "second"));
+    assert_ne!(runner.launched_pid, Some(original));
     assert_eq!(uuid(), first);
+    check_detail(&runner);
     // The app is not built from every file in its folder.
     let shown = runner.launched_pid.unwrap();
     fs::write(dir.join("bench.swift"), "// not part of the app").unwrap();
     runner.reload(None).unwrap();
     assert!(runner.launched_pid == Some(shown) && pid_alive(shown));
+    // A test on the Simulator starts the app itself, under another process.
+    let sim = std::env::var("EXACT_SIM").unwrap();
+    let id = ios::bundle_id(dir, &InteractiveHost::Standalone(String::new())).unwrap();
+    let again = ["launch", "--terminate-running-process", &sim, &id];
+    let started = exact_apple_tool::simulator::simctl(&again).unwrap();
+    let started: u32 = started.rsplit(' ').next().unwrap().trim().parse().unwrap();
+    fs::create_dir(dir.join("scripts")).unwrap();
+    fs::write(dir.join("scripts/measure.mjs"), "// not part of the app").unwrap();
+    runner.reload(None).unwrap();
+    assert!(pid_alive(started) && !pid_alive(shown));
 
     let swift = "modules/meter/ios/Meter.swift";
     edit(swift, "\"ready\"", "nothing");
     let error = runner.reload(None).unwrap_err().to_string();
     assert!(error.contains(&format!("{swift}:")), "{error}");
+    // A fresh launch would now open the root. A restart must keep the running URL.
+    config["start_url"] = json!("/");
+    fs::write(&manifest, config.to_string()).unwrap();
     edit(swift, "nothing", "\"changed\"");
     runner.reload(None).unwrap();
     assert_ne!(uuid(), first);
+    check_detail(&runner);
 
     edit(
         "app.contract",
@@ -1066,7 +1117,8 @@ let package = Package(name: "MeterKit",
     let database = dir.join(".exact/build/ios/work/ExactEditor/compile_commands.json");
     let authored = provider.canonicalize().unwrap();
     let link = || {
-        exact_apple_tool::build::actor::link_interactive(dir, out.path()).unwrap();
+        let product = exact_apple_tool::build::actor::link_interactive(dir, out.path()).unwrap();
+        assert!(ios::edit_key(&product.bundle).is_some());
         assert!(!snapshot.exists());
         let commands = fs::read_to_string(&database).unwrap();
         assert!(!commands.contains("swift-snapshot"), "{commands}");

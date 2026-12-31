@@ -54,6 +54,70 @@ object SurfaceTouchTest {
             scene.shownSurfaces = listOf(row)
         }
 
+        fun refusesPicturesWithVisibleSurfacePixels() {
+            val terminal = scene.nodes.getValue(TERMINAL)
+            val pixels = 400L * 700
+            val label = SceneNode(31).apply {
+                parentId = PAGE
+                width = 20f
+                height = 20f
+                bgColor = 0xffff0000.toInt()
+            }
+            scene.nodes[label.id] = label
+            page.children = intArrayOf(label.id, TERMINAL)
+
+            fun onlyLabel() {
+                label.y = page.scrollY
+                val picture = canvas.sharePicture(page, pixels)
+                check(picture.getPixel(5, 5) == label.bgColor)
+                check(picture.getPixel(25, 50) == 0)
+                picture.recycle()
+            }
+
+            fun refusesVisibleSurface() {
+                val shared = listOf(terminal, page).filter { node ->
+                    try {
+                        canvas.sharePicture(node, pixels).recycle()
+                        true
+                    } catch (_: IllegalStateException) {
+                        false
+                    }
+                }
+                check(shared.isEmpty()) { "Shared without the surface: ${shared.map { it.id }}" }
+            }
+
+            terminal.kind = KIND_SURFACE
+            terminal.flags = FLAG_FOCUSABLE or (1 shl 14)
+            check(terminal.takesKeys)
+            refusesVisibleSurface()
+            terminal.opacity = 0f
+            onlyLabel()
+            terminal.opacity = 1f
+            terminal.y = page.height
+            onlyLabel()
+            page.scrollY = 100f
+            terminal.y = 0f
+            onlyLabel()
+            terminal.y = page.height + page.scrollY + 100f
+            onlyLabel()
+            page.scrollY = 0f
+            page.flags = 0
+            page.clipEnabled = true
+            page.clipW = page.width
+            page.clipH = 40f
+            terminal.y = page.clipH
+            onlyLabel()
+
+            // A fifth or failed surface still has a place in the scene.
+            check(canvas.hasCanvas())
+            canvas.changeSurface(canvas.surfaces.single(), false)
+            check(!canvas.hasCanvas())
+            scene.shownSurfaces = emptyList()
+            terminal.y = 0f
+            terminal.bgColor = 0
+            refusesVisibleSurface()
+        }
+
         /** Around the page and the surface. */
         fun surround(policy: Int) {
             scene.nodes.getValue(1).motion = CanvasMotion(0, 0, policy, 0f, 0f, 1f, null)
@@ -143,6 +207,7 @@ object SurfaceTouchTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        Trial().refusesPicturesWithVisibleSurfacePixels()
         Trial().run {
             touch(MotionEvent.ACTION_DOWN, 40)
             check(!holdsPress()) { "the page took a press" }

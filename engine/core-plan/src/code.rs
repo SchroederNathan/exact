@@ -18,6 +18,44 @@ pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> 
     hit
 }
 
+/// The keyed loops over a router.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum RouteLoop {
+    /// `nav.tabs`.
+    Tabs,
+    /// `stack(nav)`, or `t.stack` of an enclosing loop over the tabs.
+    Stack,
+}
+
+/// Whether `region` repeats over the router's tabs or over a stack of visits.
+pub(crate) fn route_loop(plan: &Plan, region: u32) -> Option<RouteLoop> {
+    let router = plan.router?;
+    let row = &plan.regions[region as usize];
+    if row.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    let code = plan.code_at(row.subject);
+    let mut ops = Scan::instructions(&code)
+        .take_while(|i| i.op != Opcode::Return)
+        .map(|i| (i.op, i.args[0]));
+    let first = ops.next()?;
+    let second = ops.next();
+    let last = ops.last();
+    match (first, second, last) {
+        // Each of `nav.tabs` and `t.stack` is field 1 of its record.
+        ((Opcode::LoadSlot, slot), Some((Opcode::Field, 1)), None) => {
+            (u64::from(router.0) == slot).then_some(RouteLoop::Tabs)
+        }
+        ((Opcode::LoadItem, depth), Some((Opcode::Field, 1)), None) => {
+            let around = |r: &u32| Some(plan.arm(plan.regions[*r as usize].arm?).region.0);
+            let tabs = core::iter::successors(around(&region), around).nth(depth as usize)?;
+            (route_loop(plan, tabs) == Some(RouteLoop::Tabs)).then_some(RouteLoop::Stack)
+        }
+        _ => (last.or(second) == Some((Opcode::Call, exact_plan::Stdlib::Stack as u64)))
+            .then_some(RouteLoop::Stack),
+    }
+}
+
 // Contract inlines ordinary action calls. Inspect the resulting body once at
 // admission or mount, never while delivering a key.
 pub(crate) fn action_command(
@@ -1386,4 +1424,14 @@ pub(crate) fn word_domain<const REJECT_NUMBERS: bool>(
         accepted.then_some(())
     })
     .is_some()
+}
+
+/// Whether a binding can take a matching word, including values outside a closed set.
+pub fn any_word(p: &Plan, b: &BindingsRow, pred: impl Fn(&str) -> bool) -> bool {
+    if let Some(val) = crate::literal_value(p, b) {
+        return val.as_str().is_some_and(pred);
+    }
+    let mut active = false;
+    let closed = crate::closed_words(p, b, |w| active |= pred(w));
+    !closed || active
 }

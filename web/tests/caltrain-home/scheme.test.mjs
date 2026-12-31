@@ -119,17 +119,18 @@ for (const mode of ['release', 'development']) {
     const browser = await suiteBrowser();
     try {
       const failures = [];
-      for (const path of ['timer', 'request', 'scan', 'schedule']) {
-        const dispatch = path === 'timer' ? 'timer' : 'request';
-        for (const throws of path === dispatch ? [true, false] : [true]) {
+      for (const dispatch of ['timer', 'request', 'write']) {
+        const refusals = dispatch === 'write' ? ['scan', 'schedule'] : [dispatch];
+        for (const path of [...refusals, null]) {
           const page = await browser.newPage();
           try {
             let requests = 0;
             await page.route('https://sample.example/value', route => {
               requests++;
-              return route.fulfill({json: [{value: 'Received'}], headers: {'access-control-allow-origin': '*'}});
+              const reply = {value: 'Received'};
+              return route.fulfill({json: dispatch === 'write' ? reply : [reply], headers: {'access-control-allow-origin': '*'}});
             });
-            if (throws) await page.addInitScript(path => {
+            if (path) await page.addInitScript(path => {
               self.dispatchAttempts = 0;
               const reject = () => {
                 self.dispatchAttempts++;
@@ -140,22 +141,25 @@ for (const mode of ['release', 'development']) {
               else self.refuseDispatch = () => { if (self.armRefusal) reject(); };
             }, path);
             if (path === 'scan' || path === 'schedule') {
-              const anchor = path === 'scan' ? 'scan(true);' : 'schedule();tick(timing);';
-              await interceptPublication(page, site.url.href, anchor, 'self.refuseDispatch();' + anchor);
+              const anchor = 'scan(true);schedule();';
+              const call = path === 'scan' ? 'scan(true);' : 'schedule();';
+              await interceptPublication(page, site.url.href, anchor, anchor.replace(call, 'self.refuseDispatch();' + call));
             }
             await page.goto(site.url.href);
             await page.evaluate(() => { self.armRefusal = true; });
             await page.getByTestId(dispatch).click();
-            if (throws) {
+            if (path) {
               expect(await page.evaluate(() => dispatchAttempts)).toBe(1);
+              expect(requests).toBe(0);
               const actual = [await rootScheme(page), (await page.context().cookies()).length];
               if (actual[0] !== 'light dark' || actual[1] !== 0) failures.push([path, ...actual]);
             } else {
-              await page.waitForFunction(path => document.querySelector(path === 'timer'
-                ? '[data-testid=beats]' : '[data-testid=reply]').textContent === '1', path);
+              if (dispatch === 'write') expect(await page.getByTestId('saved').textContent()).toBe('Received');
+              else await page.waitForFunction(id => document.querySelector(`[data-testid=${id}]`).textContent === '1',
+                dispatch === 'timer' ? 'beats' : 'reply');
               expect(await rootScheme(page)).toBe('dark');
               expect((await page.context().cookies()).length).toBe(1);
-              expect(requests).toBe(path === 'request' ? 1 : 0);
+              expect(requests).toBe(dispatch === 'timer' ? 0 : 1);
             }
           } finally {
             await page.context().close();

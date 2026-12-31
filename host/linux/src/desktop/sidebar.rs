@@ -63,6 +63,17 @@ impl SidebarPane {
     }
 }
 
+/// What `report` sends once a window that opens hidden shows. GTK allocates no hidden pane.
+#[cfg(feature = "tray")]
+pub(super) fn foretell(tx: &Sender<Action>) {
+    const DIVIDER: i32 = 1;
+    let _ = tx.send(Action::Sidebar(SidebarHost {
+        width: (DEFAULT_WIDTH + DIVIDER) as u32,
+        height: 0,
+        separated: true,
+    }));
+}
+
 // Read both widths in the same allocation. The page excludes the divider too. The pane goes
 // first, so that the size opens the session with both. It is as high as the window, also when
 // the window changes while the pane is hidden, so it sends no height of its own.
@@ -81,6 +92,6 @@ pub(super) fn report(paned: &gtk4::Paned, tx: &Sender<Action>, page: i32, height
     let _ = tx.send(Action::Size(width, height));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "context-menus"))]
 #[path = "sidebar_tests.rs"]
 mod tests;

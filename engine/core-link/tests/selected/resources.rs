@@ -663,3 +663,21 @@ fn a_table_selects_the_grid_solver_without_a_grid_display() {
         );
     }
 }
+
+#[test]
+fn font_leading_is_selected_for_both_apple_products() {
+    let marker = exact_plan::code_links::FONT_LEADING;
+    for (height, selected) in [
+        ("normal", false),
+        ("-exact-tight", true),
+        ("-exact-loose", true),
+    ] {
+        let source = format!("component App:\n  view:\n    text \"One\" font=\"-exact-body\" line-height=\"{height}\"\n");
+        let plan = contract::compile(&source).unwrap();
+        for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+            let product = emit(&plan, false, false, true, false).unwrap();
+            assert_eq!(product.contains(marker), selected, "{source}");
+        }
+        assert_eq!(exact_core_link::archive_code(&plan).links(marker), selected);
+    }
+}

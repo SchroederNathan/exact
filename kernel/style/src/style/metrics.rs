@@ -35,7 +35,9 @@
 pub use crate::generated::MetricValue;
 use crate::generated::{StyleCodec, StyleId};
 use crate::style::{roles, StyleValue};
-pub use exact_schema::metrics::{length_in, named, number_in, value, Column, READABLE_ROW_INSET};
+pub use exact_schema::metrics::{
+    length_in, named, number_in, value, Column, FONT_LEADING, READABLE_ROW_INSET,
+};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Default section label padding on a card with a fixed outer inset.

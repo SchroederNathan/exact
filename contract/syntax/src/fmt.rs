@@ -636,13 +636,15 @@ impl<'a> Layout<'a> {
         for step in file
             .launch
             .iter()
-            .chain(file.tests.iter().flat_map(|t| &t.steps).flat_map(|s| {
+            .chain(file.tests.iter().flat_map(|t| &t.steps))
+            .flat_map(crate::Step::flat)
+            .flat_map(|s| {
                 let inner: &[crate::Step] = match s {
                     crate::Step::Perf { steps, .. } => steps,
                     _ => &[],
                 };
                 std::iter::once(s).chain(inner)
-            }))
+            })
         {
             let Some(start) = self.position(step.span()) else {
                 continue;
@@ -664,7 +666,12 @@ impl<'a> Layout<'a> {
                 if t.kind == TokenKind::Punct("-") && !subtracts {
                     self.prefixes.insert(t.span);
                 }
-                if matches!(step, crate::Step::Size { .. } | crate::Step::Resize { .. })
+                if matches!(
+                    step,
+                    crate::Step::Size { .. }
+                        | crate::Step::Resize { .. }
+                        | crate::Step::Capture { .. }
+                ) && matches!(&next.kind, TokenKind::Ident(word) if word.starts_with('x'))
                     && matches!(t.kind, TokenKind::Number(_))
                 {
                     self.attached.insert(next.span);

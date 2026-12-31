@@ -85,13 +85,13 @@ afterAll(() => {
   rmSync(work, {recursive: true, force: true});
 });
 
-function build(name, text, settings, sdk = true) {
+function build(name, text, settings, sdk = true, ...flags) {
   const app = join(work, name), out = join(work, name + '-site');
   mkdirSync(join(app, 'node_modules'), {recursive: true});
   writeFileSync(join(app, 'app.json'), JSON.stringify(settings));
   writeFileSync(join(app, 'app.contract'), text);
   if (sdk) cpSync(zxing, join(app, 'node_modules/zxing-wasm'), {recursive: true});
-  const built = Bun.spawnSync([cli, '--static-web', 'build', app, '--out', out, '--json']);
+  const built = Bun.spawnSync([cli, '--static-web', 'build', app, '--out', out, '--json', ...flags]);
   writeFileSync(out + '.json', built.stdout);
   return {out, code: built.exitCode, text: built.stdout.toString()};
 }
@@ -273,6 +273,30 @@ test.each(engines)('%s: the decoder reports each code once until it was gone for
   expect(await live()).toBe(1);
   expect(errors).toEqual([]);
 }, 90000);
+
+test('an app embedded from another origin starts its decoder', async () => {
+  const app = publish('embed', source, manifest, true, '--embed');
+  const files = Bun.serve({hostname: '127.0.0.1', port: 0, fetch(request) {
+    const name = new URL(request.url).pathname;
+    return new Response(Bun.file(app + name), {headers: {'access-control-allow-origin': '*', 'content-type': webContentType(name)}});
+  }});
+  const host = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: () => new Response('<!doctype html><main></main>', {headers: {'content-type': 'text/html'}})});
+  const browser = await suiteBrowser('chromium'), page = await browser.newPage({viewport: {width: 700, height: 800}});
+  page.setDefaultTimeout(15000);
+  try {
+    await page.addInitScript(camera, {});
+    await page.goto(host.url.href + 'shop/item');
+    await page.evaluate(async url => (await import(url)).mount(document.querySelector('main')), files.url.href + 'index.js');
+    await page.locator('exact-barcode-scanner video').waitFor();
+    await page.evaluate(next => camera.show(next), [await code('QRCode', 'TICKET-1', 400, 100)]);
+    await page.getByRole('button', {name: 'Scan'}).click();
+    await page.getByTestId('codes').filter({hasText: 'qr_code TICKET-1'}).waitFor();
+  } finally {
+    await page.context().close();
+    files.stop(true);
+    host.stop(true);
+  }
+}, 60000);
 
 test.each(engines)('%s: a covered page stops its camera, and the list beside a detail keeps it', async engine => {
   site = publish('split', split, manifest);

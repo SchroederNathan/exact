@@ -307,6 +307,9 @@ func isAppBackdropSubview(_ v: NSView) -> Bool {
 }
 func isMacSidebarBacking(_: NSView) -> Bool { false }
 struct MacSidebarLists {
+  @inline(__always) func countColours(
+    _: SessionView, _: Snapshot, _: UInt32, _: inout (UInt32, UInt32)?, _: inout ExactScenePaint?
+  ) {}
   func sync(_: SessionView, _: Snapshot, _: Revision, _: Set<UInt32>) {}
 }
 extension SessionView {

@@ -28,7 +28,7 @@ private func columns(
       source.addAttribute(.foregroundColor, value: ink(color as? UIColor), range: range)
     }
   }
-  let line = fixedLine(height) ?? normalLineHeight(font as UIFont)
+  let line = fontLine(height, font)?.pitch ?? fixedLine(height) ?? normalLineHeight(font as UIFont)
   return VerticalText(source, font, line, lineRoom(height), length, wrap: wrap)
 }
 

@@ -1068,6 +1068,10 @@ pub(super) fn sample(v: Viewport) -> Result<Option<(Constraints, BodyFont)>, Lay
     }
 }
 
+/// The engine that reloads a plan has the same one.
+#[cfg(exact_tier2_text)]
+pub(super) type Tier2Driver = Rc<core::cell::RefCell<Tier2DriverHook>>;
+
 #[cfg(exact_tier2_text)]
 pub(super) enum Tier2DriverHook {
     Override(Box<dyn FnMut() -> Box<dyn LayoutDriver>>),
@@ -1076,6 +1080,10 @@ pub(super) enum Tier2DriverHook {
 
 #[cfg(exact_tier2_text)]
 impl Tier2DriverHook {
+    fn shared(self) -> Tier2Driver {
+        Rc::new(core::cell::RefCell::new(self))
+    }
+
     pub(super) fn apply(&mut self, inputs: &mut SessionInputs) {
         match self {
             Self::Override(make) => inputs.driver_instance = Some(make()),
@@ -1096,7 +1104,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         factory: Box<dyn FnMut() -> Box<dyn LayoutDriver>>,
         host_handle: Box<dyn Any>,
     ) {
-        self.host.tier2_driver = Some(Tier2DriverHook::Override(factory));
+        self.host.tier2_driver = Some(Tier2DriverHook::Override(factory).shared());
         self.host.tier2_handle = Some(host_handle);
     }
 
@@ -1109,7 +1117,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         attach: Box<dyn FnMut() -> ShaperAttachHook>,
         host_handle: Box<dyn Any>,
     ) {
-        self.host.tier2_driver = Some(Tier2DriverHook::Attach(attach));
+        self.host.tier2_driver = Some(Tier2DriverHook::Attach(attach).shared());
         self.host.tier2_handle = Some(host_handle);
     }
 

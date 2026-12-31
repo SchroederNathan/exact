@@ -112,7 +112,7 @@ pub(super) fn host_fact_answer(
             }),
         s if s == viewport::SOURCE => {
             require_record()?;
-            if plan.str(ty.name) == Plan::SPLIT_READ {
+            if plan.is_split_viewport(row.ty) {
                 use exact_core_plan::viewport_data::{project_splits, Sample};
                 let mut sample = Sample::from_points([vp.width as f32, vp.height as f32]);
                 sample.fold.cols = vp.fold.cols.min(2) as u8;
@@ -121,7 +121,12 @@ pub(super) fn host_fact_answer(
                     .map(Some)
                     .ok_or_else(|| BakeRunError::Shape {
                         resource: plan.str(row.name).into(),
-                        why: "splitCollapsed needs a declared split".into(),
+                        why: if plan.str(ty.name) == Plan::SPLIT_READ {
+                            "splitCollapsed needs a declared split"
+                        } else {
+                            "Recompile the Mac sidebar to restore its size fields."
+                        }
+                        .into(),
                     });
             }
             let default_page = page::Page::default();

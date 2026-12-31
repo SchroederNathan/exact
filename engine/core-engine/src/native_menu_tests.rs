@@ -498,11 +498,12 @@ fn page_button_opens_the_menu_beside_it_and_routes_the_choice() {
               text a
       text picked testId="picked"
 "#;
-    page_menu_routes_the_choice(
-        &source
-            .replace(r#"popovertarget="picker" popovertargetaction="hide" "#, "")
-            .replace("menuitemradio", "menuitemcheckbox"),
-    );
+    let persistent = source.replace(r#"popovertarget="picker" popovertargetaction="hide" "#, "");
+    page_menu_routes_the_choice(&persistent.replace("menuitemradio", "menuitemcheckbox"));
+    page_menu_routes_the_choice(&persistent.replace(
+        r#"role="menuitemradio" aria-checked=(a == picked)"#,
+        r#"role="menuitem""#,
+    ));
     for shared in [
         source.replace(
             "        button popovertarget=",
@@ -566,10 +567,10 @@ fn page_menu_routes_the_choice(source: &str) {
     assert_eq!(h.scene.row::<DialogPart>(second).unwrap().0.owner, menu);
     assert_eq!(
         h.scene.row::<DialogPart>(second).unwrap().0.part,
-        if source.contains("menuitemcheckbox") {
-            6
-        } else {
+        if source.contains("popovertargetaction") {
             4
+        } else {
+            6
         }
     );
     let checked = |h: &Host| {
@@ -587,7 +588,7 @@ fn page_menu_routes_the_choice(source: &str) {
     );
     assert_eq!(h.engine.run(), Verdict::Accepted);
     assert!(h.apply(&Op::Present).starts_with("taken"));
-    assert!(checked(&h));
+    assert_eq!(checked(&h), source.contains("aria-checked"));
 }
 
 #[test]
@@ -1414,5 +1415,66 @@ component App:
             h.scene.row::<exact_scene::Text>(edits).unwrap().1,
             "1 edits"
         );
+    }
+}
+
+#[test]
+fn list_menu_resolves_the_panel_in_each_keyed_component() {
+    use crate::failure_tests::{Host, Op};
+    use exact_engine_api::{Engine, Event, Verdict};
+    use exact_scene::{ContextMenu, NativeEvent, Target};
+    let source = r#"component App:
+  view:
+    column:
+      for name in ["x", "y"] key=name:
+        Deck(name=name)
+component Deck(name: string):
+  state selected: string[] = []
+  state saved = ""
+  action archive(e: ListActionEvent):
+    saved = e.keys.join(",")
+  view:
+    column:
+      text saved testId=`saved-${name}-${saved}`
+      column id="actions" role="menu" popover="auto" testId=`menu-${name}`:
+        button "Archive" press=archive testId=`file-${name}` popovertarget="actions" popovertargetaction="hide"
+      list virtualized=true bind=selected contextPopover="actions" height=60 testId=name:
+        for id in ["A", "B"] key=id:
+          row height=20 testId=`${name}-${id}`:
+            text id
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut h = Host::new(&plan);
+    h.apply(&Op::Open("/"));
+    let frame = h.apply(&Op::Present);
+    assert!(frame.starts_with("taken"), "{frame}");
+    for (list, menu) in [("x", "menu-x"), ("y", "menu-y")] {
+        let name = list;
+        let list = h.node(list);
+        let menu = h.node(menu);
+        assert_eq!(h.scene.row::<ContextMenu>(list).unwrap().0.target, menu);
+        for (button, kind) in [
+            (format!("{name}-A"), NativeEvent::Contextmenu),
+            (format!("file-{name}"), NativeEvent::Activate),
+        ] {
+            let id = h.node(&button);
+            let target = Target::new(
+                h.scene.header.revision,
+                id,
+                h.scene.item(id).unwrap().node.generation,
+            );
+            assert_eq!(
+                h.engine.post(Event::Native {
+                    target,
+                    kind,
+                    request: 0,
+                    value: String::new(),
+                }),
+                Verdict::Queued
+            );
+            assert_eq!(h.engine.run(), Verdict::Accepted);
+            h.apply(&Op::Present);
+        }
+        h.node(&format!("saved-{name}-A"));
     }
 }

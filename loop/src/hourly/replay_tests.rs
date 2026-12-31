@@ -226,7 +226,7 @@ fn seeded_linux_rows_measured_past_the_ceiling_are_refused_back_in_place() {
     let mut base_units = Units::load(root, None).unwrap();
     check_replay(&base_units, (record_path, &records), (ceiling_path, &ceilings), false);
 
-    let timings = Timings::parse_at(record_path, &records, || {}).unwrap();
+    let timings = declared_timings(&base_units, record_path, &records);
     let [ceiling, _, _] = crate::pieces::replay_bounds(ceiling_path, &ceilings).unwrap();
     let ceiling = ceiling as f64;
     let linux_cold = |units: &Units, extra_shared_seconds: Option<f64>| {
@@ -321,6 +321,14 @@ fn timing_paths_replay_names_the_relocated_input_on_parse_errors() {
     }
 }
 
+fn declared_timings(units: &Units, path: &str, records: &str) -> Timings {
+    let mut timings = Timings::parse_at(path, records, || {}).unwrap();
+    for host in HOSTS {
+        timings.declare(units, hourly::commands_for(units, host).iter());
+    }
+    timings
+}
+
 fn check_replay(
     units: &Units,
     (record_path, records): (&str, &str),
@@ -333,7 +341,7 @@ fn check_replay(
         .collect();
     let collisions = hourly::timings::collisions(units, &every);
     assert!(collisions.is_empty(), "{}", collisions.join("\n"));
-    let timings = Timings::parse_at(record_path, records, || {}).unwrap();
+    let timings = declared_timings(units, record_path, records);
     let bounds = crate::pieces::replay_bounds(ceiling_path, ceilings).unwrap();
     let mut seeded = BTreeSet::new();
     let provisional = HOSTS
@@ -358,10 +366,9 @@ fn check_host(
     let rows: Vec<_> = commands
         .iter()
         .map(|c| {
-            let identity = hourly::timings::identity(c.command.as_str(), hourly::unit_for(units, c));
-            timings.get(identity).unwrap_or_else(|| {
-                panic!("missing replay timing for {identity:?}; run scripts/gate against the revision that changed the declaration")
-            })
+            let identity =
+                hourly::timings::identity(c.command.as_str(), hourly::unit_for(units, c));
+            timings.get(identity).unwrap()
         })
         .collect();
     let provisional: BTreeSet<_> = rows
@@ -624,16 +631,12 @@ fn merge_records(legacy: bool) {
             .unwrap();
         } else {
             let extra = addition.map_or(String::new(), |(b, s)| {
-                let mut records = format!(
-                    "{}\n{}\n",
-                    row(b, "hourly", s, Evidence::Apportioned),
-                    row(b, "blocking", 1, Evidence::Measured)
-                );
-                if b == "lane" {
-                    records.push_str(&row("main", "hourly", 2, Evidence::Measured));
-                    records.push('\n');
-                }
-                records
+                // Nobody appends a time for the hourly row of the lane.
+                let hourly = match b {
+                    "lane" => row("main", "hourly", 2, Evidence::Measured),
+                    _ => row(b, "hourly", s, Evidence::Apportioned),
+                };
+                format!("{}\n{hourly}\n", row(b, "blocking", 1, Evidence::Measured))
             });
             repo.write(timing, &format!("{}{extra}", RECORD_PATHS.checkout().1));
             let (seconds, writers) = addition.map_or_else(Default::default, |(b, s)| {

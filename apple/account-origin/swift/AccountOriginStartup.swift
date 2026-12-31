@@ -19,7 +19,7 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
   var window: UIWindow?
   var pageID: UInt64 { 1 }
   var mounted: SessionView? { sessions.first }
-  private var host: AccountOriginHost?
+  private(set) var host: AccountOriginHost?
   private var refusal: UILabel?
 
   override func openSessions(in area: CGRect) { begin(area) }
@@ -40,9 +40,13 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
         if let session { exact_session_free(session) }
         return
       }
+      // Discard any credential retry belonging to the previous mount.
+      self.host?.onUpdate = { [weak self] in
+        self?.mounted?.take()
+        pumpAccountModules(self?.mounted)
+      }
       self.mount(session, pictures: self.host?.entries.showPictures)
     }
-    host.onUpdate = { [weak self] in self?.mounted?.take() }
     host.onRefusal = { [weak self] why in self?.show(why) }
     host.onAuthorize = { [weak self] url, callback, done in
       guard let view = self?.mounted else { return done(2, nil) }
@@ -89,7 +93,9 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
     _ session: UnsafeMutableRawPointer?, at url: String = "exact3:///",
     pictures: ((AnyObject) -> Void)? = nil
   ) {
+    if mounted != nil { mountCallReader(self, nil) }
     remount { session.flatMap { self.shown($0, pictures: pictures) } }
+    mountCallReader(self, mounted)
     guard let mounted, let session else { return }
     let resumed = AccountLinks.of(deliveryOwner)?.take(self)
     let start = openingShortcut(self, resumed ?? url)
@@ -137,6 +143,7 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
   }
 
   func show(_ message: String) {
+    mountCallReader(self, nil)
     let label = UILabel()
     label.text = message
     label.font = .preferredFont(forTextStyle: .body)
@@ -157,6 +164,11 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
   func scene(
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
   ) {
+    let startup = connectingAccount(self)
+    if startup !== self {
+      scene.delegate = startup
+      return startup.scene(scene, willConnectTo: session, options: options)
+    }
     guard let scene = scene as? UIWindowScene else { return }
     prepareLaunch(session, options)
     let window = UIWindow(windowScene: scene)
@@ -167,14 +179,27 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
   }
 
   func prepareLaunch(_ session: UISceneSession, _ options: UIScene.ConnectionOptions) {
+    observeWallClock(self)
     let launch = (UIApplication.shared.delegate as? AppDelegate)?.takeLaunchURL()
     let target =
       options.urlContexts.first?.url.absoluteString
       ?? options.userActivities.first?.webpageURL?.absoluteString ?? launch
     location = target.flatMap { sceneLocation(self, $0, options.urlContexts.count) } ?? ""
-    if location.isEmpty {
-      keepOriginRecord(self, session, options)
-      connectShortcut(self, options)
+    // A push may already have opened the session before UIKit supplied the launch.
+    let view = windowlessView(self)
+    guard location.isEmpty else {
+      if view != nil { openLink(location) }
+      return
+    }
+    keepOriginRecord(self, session, options)
+    if view != nil, let item = options.shortcutItem, pressIconRow(self, item) { return }
+    connectShortcut(self, options)
+    guard let view, let raw = view.session else { return }
+    let shortcut = openingShortcut(self, "")
+    if !shortcut.isEmpty {
+      view.open(shortcut)
+    } else if !waitingForLogin(raw), let record = takeOriginRecord(self) {
+      _ = view.restoreWindowActivity(record)
     }
   }
 
@@ -207,9 +232,11 @@ class AccountOriginStartup: ScreenController, UIWindowSceneDelegate {
 
   // https://developer.apple.com/documentation/uikit/uiscenedelegate/scenediddisconnect(_:)
   func sceneDidDisconnect(_ scene: UIScene) {
+    stopObservingWallClock(self)
     _ = AccountLinks.of(deliveryOwner)?.take(self)
     location = ""
     // The view goes before the origin it was made from.
+    disconnectCalls(self)
     remount { nil }
     end()
     window = nil
@@ -282,6 +309,19 @@ private final class AccountLinks {
   }
 }
 
+@inline(__always)
+@MainActor private func windowlessView(_: some UIViewController) -> SessionView? { nil }
+@inline(__always)
+@MainActor private func connectingAccount<T>(_ scene: T) -> T { scene }
+@inline(__always)
+@MainActor private func disconnectCalls(_: some UIViewController) {}
+@inline(__always)
+@MainActor private func mountCallReader(_: some UIViewController, _: SessionView?) {}
+@inline(__always)
+@MainActor private func pumpAccountModules<T>(_: T?) {}
+
+@MainActor private func observeWallClock(_: some UIViewController) {}
+@MainActor private func stopObservingWallClock(_: some UIViewController) {}
 @MainActor private func followPage(_: some UIViewController, _: some UIView) {}
 
 // Without delivery these private generic fallbacks compile to nothing; an app with
@@ -295,6 +335,10 @@ private func keepOriginDelivery<T: NSObject>(_: T, from _: SessionView) {}
 @inline(__always)
 private func closeOriginDelivery<T: NSObject>(_: T) {}
 
+@MainActor private func pressIconRow(_: some UIViewController, _: UIApplicationShortcutItem) -> Bool
+{
+  false
+}
 @MainActor private func connectShortcut(_: some UIViewController, _: UIScene.ConnectionOptions) {}
 @MainActor private func openingShortcut(_: some UIViewController, _ fallback: String) -> String {
   fallback

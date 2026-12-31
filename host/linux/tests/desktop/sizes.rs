@@ -24,8 +24,8 @@ const PAGE: &str = r#"component App:
       BOX
 "#;
 
-struct Page {
-    host: Host,
+pub(super) struct Page {
+    pub host: Host,
     sizes: crate::desktop::worker::sizes::Sizes,
 }
 
@@ -35,8 +35,12 @@ impl Page {
         let root = tempfile::tempdir().unwrap();
         api::describe(root.path(), &plan, false).unwrap();
         let links = api::window_links(&plan);
+        Self::show(Host::boot_product(plan, "/", (), (), (200, 400), links).unwrap())
+    }
+
+    pub fn show(host: Host) -> Self {
         let mut page = Self {
-            host: Host::boot_product(plan, "/", (), (), (200, 400), links).unwrap(),
+            host,
             sizes: Default::default(),
         };
         page.draw();
@@ -44,7 +48,7 @@ impl Page {
     }
 
     /// Present frames and deliver the sizes, as the worker does, until nothing changes.
-    fn draw(&mut self) {
+    pub fn draw(&mut self) {
         for _ in 0..8 {
             self.host.frame().unwrap();
             self.sizes.report(&mut self.host, 0).unwrap();
@@ -55,17 +59,25 @@ impl Page {
         panic!("the sizes never settle");
     }
 
-    fn press(&mut self, name: &str) {
-        let shown = self.host.presented().unwrap();
-        let mut nodes = shown.controls.iter().map(|c| c.node);
-        let named = |&node: &u32| self.host.snapshot().content_name(node).as_deref() == Some(name);
-        let node = nodes.find(named).unwrap();
+    pub fn press(&mut self, name: &str) {
+        let node = self.control(name).unwrap();
         self.host.press(node).unwrap();
         self.draw();
     }
 
-    fn log(&self) -> String {
+    pub fn log(&self) -> String {
         self.host.text("log").unwrap()
+    }
+
+    pub fn shows(&self, name: &str) -> bool {
+        self.control(name).is_some()
+    }
+
+    fn control(&self, name: &str) -> Option<u32> {
+        let shown = self.host.presented().unwrap();
+        let mut nodes = shown.controls.iter().map(|c| c.node);
+        let named = |&node: &u32| self.host.snapshot().content_name(node).as_deref() == Some(name);
+        nodes.find(named)
     }
 }
 

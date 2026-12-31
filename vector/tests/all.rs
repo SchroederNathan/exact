@@ -5,6 +5,8 @@ mod arguments;
 mod clips;
 #[path = "convergence_boundaries.rs"]
 mod convergence_boundaries;
+#[path = "course.rs"]
+mod course;
 #[path = "dashes.rs"]
 mod dashes;
 #[path = "folding.rs"]

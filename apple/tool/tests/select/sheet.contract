@@ -1,0 +1,14 @@
+component App:
+  state open: string? = none
+  state count = "5"
+  action show:
+    open = some("number")
+  view:
+    column padding=40:
+      button "Choose" press=show
+      dialog id="chooser" bind=open closedby="any" aria-label="Choose a number" padding=16:
+        column gap=8:
+          text `Chosen: ${count}` color="#224466"
+          select bind=count appearance="-exact-wheel" aria-label="Number" height=120:
+            for n in range(20) key=n:
+              option `${n}` value=`${n}`

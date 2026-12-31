@@ -239,7 +239,7 @@ fn checks(app: &Path, w: &Walked) -> Result<String, Wrong> {
         "site 5 [0, 2])",
         r#"declared at app.contract "text n.title color="note.ink" testId=`title-${formatId(n.id)}`""#,
         &mounted,
-        r#"handler lands list at app.contract "resource list = allNotes() as shape Note[] else empty() keep""#,
+        r#"handler lands list at app.contract "resource list = allNotes() as shape Note[10000] else empty() keep""#,
     ];
     reads(app, name, &["why", "title-2"], &last, &holds)?;
     let name = "why the save's error is absent names the condition that keeps it out";

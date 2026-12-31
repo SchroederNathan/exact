@@ -1,0 +1,20 @@
+// Blood gap program for `packages` (LLP 1279 step 5c).
+namespace app
+
+pub const EXACT_SOURCES: str = "probePackages, probeRefusal"
+
+pub struct App {
+    pub unused: u32
+}
+
+pub fn app_init() -> App {
+    App { unused: 0 }
+}
+
+pub fn probePackages(mut app: App, call: exact.Call) needs { exact.Host } {
+    exact_types.answer_probePackages(call, "unsupported")
+}
+
+pub fn probeRefusal(mut app: App, call: exact.Call) needs { exact.Host } {
+    exact_types.answer_probeRefusal(call, "unsupported")
+}

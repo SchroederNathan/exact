@@ -1,6 +1,6 @@
 --- a/delivery/src/collection.rs
 +++ b/delivery/src/collection.rs
-@@ -135,7 +135,6 @@
+@@ -138,7 +138,6 @@
          for (digest, length) in boot
              .active
              .into_iter()

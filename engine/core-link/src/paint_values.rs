@@ -164,7 +164,7 @@ fn uses_filter(plan: &Plan, draw: impl Fn(&FilterList) -> bool) -> bool {
         }
         (!draw(&FilterList::parse(value.as_str()?)?)).then_some(())
     };
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         b.is_style(StyleId::Filter)
             && binding_closed_values_with::<GUARD_CALLS>(plan, &b, true, inactive).is_none()
     })
@@ -313,6 +313,14 @@ pub fn animation_bindings(p: &Plan) -> impl Iterator<Item = BindingsId> + '_ {
 /// Whether an entry animation can play, so an Android host needs its player.
 pub fn plan_uses_entry_keyframes(p: &Plan) -> bool {
     active_bindings(p, &[StyleId::Animation]).next().is_some()
+}
+
+/// Only a player that can receive a start needs the session clock.
+pub fn plan_uses_animation_start(p: &Plan) -> bool {
+    plan_uses_entry_keyframes(p)
+        && p.bindings
+            .unique_iter()
+            .any(|b| has_style_value(p, &b, &[StyleId::AnimationStartTime]))
 }
 
 /// Whether an animation can follow a drag instead of the clock. A name that nothing declares
@@ -600,7 +608,10 @@ pub(super) fn parse(
     let resolved = v
         .as_str()
         .filter(|s| !allow_roles.keeps_name(p, s))
-        .and_then(|s| exact_core_plan::theme_paint_value(p, k, s));
+        .and_then(|s| {
+            exact_core_plan::theme_paint_value(p, k, s)
+                .or_else(|| super::platform_token(p, s).map(Value::str))
+        });
     let v = resolved.as_ref().unwrap_or(v);
     if v.as_str().is_some_and(|s| {
         if matches!(f, PaintField::Corner(_))
@@ -661,12 +672,14 @@ pub(super) fn parse(
         c => literal_pair(c),
     };
     Some(match f {
+        // The style row stores a float. Take whole milliseconds from the original number.
+        F::AnimationStart => PaintOp::animation_start(exact_core_plan::paint::session_ms(
+            v.as_number()
+                .unwrap_or(f64::from(patch.animation_start_time)),
+        )?),
         F::Tint => PaintOp::tint(match patch.tint_color {
             None => Tint::Current,
             Some(ColorValue::Role(id)) if allow_roles.keeps(p, id) => Tint::Role(id + 1),
-            Some(ColorValue::Platform(pid)) if allow_roles != Roles::Scene => {
-                Tint::Pair(literal_pair(roles::platform(pid)?.fallback)?)
-            }
             Some(c) => Tint::Pair(pair(c)?),
         }),
         F::Fill | F::Stroke => {
@@ -770,6 +783,12 @@ fn parse_row(
         (F::SymbolRendering, RowValue::Enum(_)) => {
             Some(PaintOp::symbol_rendering(patch.symbol_rendering as u32))
         }
+        (F::SymbolVariableValueMode, RowValue::Enum(_)) => Some(
+            PaintOp::symbol_variable_value_mode(patch.symbol_variable_value_mode as u32),
+        ),
+        (F::SymbolColorRenderingMode, RowValue::Enum(_)) => Some(
+            PaintOp::symbol_color_rendering_mode(patch.symbol_color_rendering_mode as u32),
+        ),
         (F::SymbolScale, RowValue::Enum(_)) => {
             Some(PaintOp::symbol_scale(patch.symbol_scale as u32))
         }
@@ -789,12 +808,6 @@ fn parse_row(
         (F::Border(i), RowValue::Enum("currentcolor")) => Some(PaintOp::border_current(i)),
         (field, RowValue::ColorValue(colour)) => {
             let supports_roles = matches!(field, F::Background | F::Border(_));
-            let colour = match colour {
-                ColorValue::Platform(pid) if allow_roles != Roles::Scene || !supports_roles => {
-                    roles::platform(pid)?.fallback
-                }
-                other => other,
-            };
             let pair = match colour {
                 ColorValue::Role(role)
                     if field == F::Background

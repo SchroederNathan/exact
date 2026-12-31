@@ -110,6 +110,60 @@ fn zero_list_padding_preserves_row_width_and_scroll_extent_in_a_flex_row() {
     }
 }
 
+/// A press opens the upper answer and closes the lower one, so the list keeps its height. The
+/// picture between them is taller than its box and then reaches below the list.
+#[test]
+fn a_list_scrolls_to_the_end_of_a_picture_that_an_opened_answer_pushes_out_of_it() {
+    use exact_engine_api::{Cause, ScrollMotion};
+    let plan = contract::compile(
+        r#"component App:
+  state upper = false
+  action toggle:
+    upper = !upper
+  view:
+    view:
+      scroll height=200 testId="list":
+        column:
+          for i in range(16) key=i:
+            view height=10
+          view:
+            text (upper ? "a\nb\nc\nd\ne" : "a")
+          view height=10:
+            view height=60
+          view:
+            text (upper ? "a" : "a\nb\nc\nd\ne")
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for end in [66., 100., 66., 100.] {
+        super::present(&mut engine, &mut scene);
+        let node = super::find(&mut engine, "list").unwrap();
+        let (motion, position) = (ScrollMotion::End, None);
+        let scroll = Event::Scroll {
+            node,
+            motion,
+            position,
+        };
+        assert_eq!(engine.post(scroll), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let Cause::Event(Event::Scroll {
+            position: Some(position),
+            ..
+        }) = engine.turns(0).last().unwrap().cause
+        else {
+            panic!("missing scroll position");
+        };
+        assert_eq!(position.maximum, end);
+        let node = super::find(&mut engine, "toggle").unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}
+
 #[test]
 fn bound_scroll_overflow_keeps_the_clip_and_horizontal_position() {
     for port in [r#"list listStyle="none""#, "scroll"] {

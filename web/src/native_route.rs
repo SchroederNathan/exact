@@ -1,9 +1,8 @@
-//! A native document is proved from a cold SSR snapshot and navigate action probe.
+//! A cold render and the instructions of each `navigate` action determine whether a page can stay static.
 use crate::plan::Plan;
 use exact_core_engine::DevStyleSnapshot;
-use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
 use exact_kernel_style::PropId;
-use exact_plan::{EventKind, Opcode, RenderPolicy, SlotsId, StrId, Value};
+use exact_plan::{EventKind, Opcode, RenderPolicy, Value};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,13 +36,6 @@ pub(crate) struct NodeLocation {
 pub(crate) enum SlotReason {
     Owner,
     Persist,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LinkEffect {
-    Request,
-    Command,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -82,15 +74,8 @@ pub(crate) enum Reason {
         location: NodeLocation,
         action: String,
     },
-    LinkEffect {
-        target: String,
-        effect: LinkEffect,
-    },
-    LinkSlotWrite {
-        target: String,
-        slot: String,
-    },
-    LinkFailed {
+    /// The `navigate` action does more than open the address of the link.
+    LinkAction {
         target: String,
     },
     BootFailed,
@@ -109,7 +94,7 @@ pub(crate) struct SplitOutcome {
     /// The cold documents that carry a region boot, whose policies are read once each is final.
     pub scripted: Vec<String>,
     pub verified_template_modules: bool,
-    pub file_mask: bool,
+    pub file_mask: Option<crate::projection::props::artwork::Retry>,
 }
 
 pub(crate) struct RouteRecord {
@@ -512,85 +497,6 @@ fn active_timer_task(plan: &Plan, snap: &DevStyleSnapshot) -> Option<Option<Stri
     best.map(|(_, name)| Some(name))
 }
 
-struct NavigateProbe<'a> {
-    plan: &'a exact_plan::Plan,
-    routes: Option<&'a exact_core_route::Routes>,
-    slots: Vec<Value>,
-    params: Vec<Value>,
-    sent: bool,
-    commanded: bool,
-}
-
-impl Scope for NavigateProbe<'_> {
-    fn routes(&self) -> Option<&exact_core_route::Routes> {
-        self.routes
-    }
-    fn slot(&mut self, slot: SlotsId, pc: usize) -> Result<Value, Trap> {
-        self.slots
-            .get(slot.0 as usize)
-            .cloned()
-            .ok_or(Trap::Malformed { pc })
-    }
-    fn store(&mut self, slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap> {
-        let Some(cell) = self.slots.get_mut(slot.0 as usize) else {
-            return Err(Trap::WriteNotDeclared { pc, slot: slot.0 });
-        };
-        *cell = value;
-        Ok(())
-    }
-    fn derive(&mut self, index: u32, pc: usize) -> Result<Value, Trap> {
-        let body = self
-            .plan
-            .derives
-            .get(index as usize)
-            .ok_or(Trap::Malformed { pc })?
-            .body;
-        let steps = lower_eval(self.plan.code(body)).map_err(|_| Trap::Malformed { pc })?;
-        eval_run(&steps, self.plan, self)
-    }
-    fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>> {
-        let body = self.plan.derives.get(id as usize)?.body;
-        lower_eval(self.plan.code(body)).ok().map(std::rc::Rc::from)
-    }
-    fn cut(&self, _region: Option<u32>) -> Option<u16> {
-        Some(0)
-    }
-    fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
-        let param = self.params.get(usize::from(index)).cloned();
-        param.ok_or(Trap::BadParam { pc, index })
-    }
-    fn send(
-        &mut self,
-        _index: usize,
-        _source: StrId,
-        _args: Vec<Value>,
-        _pc: usize,
-    ) -> Result<(), Trap> {
-        self.sent = true;
-        Ok(())
-    }
-    fn command(&mut self, _name: StrId, _args: Vec<Value>, _pc: usize) -> Result<(), Trap> {
-        self.commanded = true;
-        Ok(())
-    }
-    fn call_action_prop(
-        &mut self,
-        action: exact_plan::ActionsId,
-        args: Vec<Value>,
-        pc: usize,
-    ) -> Result<(), Trap> {
-        if self.plan.component_action_prop(action).is_some() {
-            return Err(Trap::Malformed { pc });
-        }
-        let body = self.plan.code(self.plan.action(action).body);
-        let steps = lower_eval(body).map_err(|_| Trap::Malformed { pc })?;
-        let params = std::mem::replace(&mut self.params, args);
-        let result = eval_run(&steps, self.plan, self);
-        self.params = params;
-        result.map(drop)
-    }
-}
-
 pub(crate) fn prove(
     plan: &Plan,
     map: &contract::SourceMap,
@@ -660,7 +566,7 @@ pub(crate) fn prove(
             });
         }
     }
-    let (mut owners, mut targets) = (BTreeMap::new(), BTreeSet::new());
+    let mut followed = None;
     let (mut visible_sites, mut active_arms) = (BTreeSet::new(), BTreeSet::new());
     let visible_nodes = crate::routes::split::visible_views(plan, runner);
     if let Some(reason) = crate::routes::split::scripted_width(plan, runner) {
@@ -710,13 +616,9 @@ pub(crate) fn prove(
             }
         }
         for handler in row.handlers.iter().map(|h| plan.handler(h)) {
-            if handler.event == EventKind::Navigate {
-                owners.entry(site.0).or_insert(handler.action);
-            } else if !crate::snapshot::navigation(
-                plan,
-                site,
-                node.props.str(PropId::Href).is_some(),
-            ) {
+            if handler.event != EventKind::Navigate
+                && !crate::snapshot::navigation(plan, site, node.props.str(PropId::Href).is_some())
+            {
                 return Proof::Refused(Reason::Handler {
                     location: node_location(site, map, app),
                     action: authored_name(plan.str(plan.action(handler.action).name)),
@@ -724,7 +626,15 @@ pub(crate) fn prove(
             }
         }
         if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
-            targets.insert(target.to_string());
+            // Match routes::NATIVE_LINK. The browser owns links to another window.
+            if node
+                .props
+                .str(PropId::Target)
+                .is_some_and(|t| !t.is_empty() && !t.eq_ignore_ascii_case("_self"))
+            {
+                continue;
+            }
+            followed.get_or_insert_with(|| target.to_owned());
         }
     }
     for region in &plan.regions {
@@ -755,55 +665,8 @@ pub(crate) fn prove(
             }
         }
     }
-    let initial_slots: Vec<Value> = plan
-        .slots
-        .iter()
-        .map(|s| {
-            runner
-                .slot(plan.str(s.name))
-                .cloned()
-                .unwrap_or(Value::Unit)
-        })
-        .collect();
-    let routes = plan.evaluation_router().ok().flatten();
-    for action in owners.into_values() {
-        let action = plan.action(action);
-        let Ok(steps) = lower_eval(plan.code(action.body)) else {
-            return Proof::Refused(Reason::BootFailed);
-        };
-        for target in &targets {
-            let mut probe = NavigateProbe {
-                plan,
-                routes: routes.as_deref(),
-                slots: initial_slots.clone(),
-                params: vec![Value::str(target)],
-                sent: false,
-                commanded: false,
-            };
-            if eval_run(&steps, plan, &mut probe).is_err() {
-                return Proof::Refused(Reason::LinkFailed {
-                    target: target.clone(),
-                });
-            }
-            if probe.sent || probe.commanded {
-                return Proof::Refused(Reason::LinkEffect {
-                    target: target.clone(),
-                    effect: if probe.sent {
-                        LinkEffect::Request
-                    } else {
-                        LinkEffect::Command
-                    },
-                });
-            }
-            if let Some((i, _)) = initial_slots.iter().enumerate().find(|(i, value)| {
-                plan.router != Some(SlotsId(*i as u32)) && probe.slots.get(*i) != Some(*value)
-            }) {
-                return Proof::Refused(Reason::LinkSlotWrite {
-                    target: target.clone(),
-                    slot: authored_name(plan.str(plan.slots[i].name)),
-                });
-            }
-        }
+    if let Some(target) = followed.filter(|_| crate::regions::redirects(plan)) {
+        return Proof::Refused(Reason::LinkAction { target });
     }
     let bindings = visible_sites
         .iter()

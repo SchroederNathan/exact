@@ -8,6 +8,7 @@ impl Helper {
             Helper::Slice => ("$slice", "slug.slice(0, 1)"),
             Helper::Graphemes => ("$segments", "graphemes(slug).length"),
             Helper::FoldAccents => ("$foldAccents", "foldAccents(slug)"),
+            Helper::FoldLatinAccents => ("$foldLatinAccents", "foldLatinAccents(slug)"),
             Helper::FirstGraphemes => ("$graphemes", "firstGraphemes(slug, 1)"),
             Helper::Locale => ("$locale", "canonicalLocale(slug)"),
             Helper::Number => ("$num", "parseNumber(slug)"),
@@ -27,7 +28,8 @@ impl Helper {
             // Only development pages count evaluations and list steps.
             Helper::DeriveWork | Helper::ListSteps => return None,
             // Only an action or a development page that counts its list steps calls these.
-            Helper::ActionEach
+            Helper::ActionFind
+            | Helper::CountedLookup
             | Helper::CountedRange
             | Helper::CountedJoin
             | Helper::CountedSum
@@ -91,12 +93,17 @@ impl Helper {
             Helper::Custom
             | Helper::PressRole
             | Helper::SelectIds
+            | Helper::SlotGroup
+            | Helper::ResourceField
             | Helper::StringExtent
             | Helper::CheckedConcat
             | Helper::CheckedText
             | Helper::CheckedJoin
+            | Helper::ListBudget
+            | Helper::ListMap
             | Helper::CheckedList
             | Helper::RangeLimit
+            | Helper::Membership
             | Helper::InvalidLength
             | Helper::Finite
             | Helper::FiniteParts => return None,
@@ -359,14 +366,38 @@ fn live_native_props_write_required_fields_directly() {
         b.derive(&format!("props{i}"), text, code);
         code
     });
+    let list = b.list(row);
+    let init = b.constant(&exact_plan::Value::list(vec![]));
+    let rows = b.slot("rows", list, init);
+    let mut subject = Asm::new();
+    subject.load_slot(rows);
+    let subject = b.code(subject);
+    let mut key = Asm::new();
+    key.load_item(0).field(0);
+    let key = b.code(key);
+    let (_, arms) = b.region(exact_plan::RegionKind::Each, None, None, 0, subject, key, 1);
+    let fields = [0, 1].map(|field| {
+        let mut read = Asm::new();
+        read.str(b.str("name"))
+            .load_item(0)
+            .field(field)
+            .native_props(1);
+        b.code(read)
+    });
     let plan = b.finish().unwrap();
     let plan = crate::plan::Plan::new(&plan);
     let [required, optional] = [required, optional]
         .map(|code| super::collect_native_props(&plan, code, &Default::default()).unwrap());
     assert!(!required.contains("..."), "{required}");
+    let scope = crate::expr::Scope::at_arm(&plan, arms[0]);
+    let [title, label] =
+        fields.map(|code| super::collect_native_props(&plan, code, &scope).unwrap());
+    assert!(!title.contains("..."), "{title}");
     let script = format!(
         r#"{}
 const props=s0=>[{required},{optional}];
+const row=v=>[{title},{label}];
+if(JSON.stringify(row(["New",null]))!=='[{{"name":"New"}},{{}}]')throw Error("row props");
 console.log(JSON.stringify([props(["New",null]),props(["","B"])]));
 let message;
 try{{props(["\0",null])}}catch(e){{message=e.message}}

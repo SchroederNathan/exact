@@ -130,6 +130,7 @@ extension MultilineLineHeightMain {
     projectedLines(view)
     trimmedLines(view)
     editors()
+    inputs()
 
     let worker = WorkerCoreTextMeasurer()
     let faults =

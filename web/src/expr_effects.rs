@@ -150,11 +150,14 @@ pub(super) fn command(
         if let ("share", Some(picture)) = (command, picture) {
             return Err(crate::outbound::picture_refusal(&picture));
         }
+        let author = crate::commands::dialog_command(plan, &ops[at])
+            .then(|| crate::projection::props::idref::command_author(plan, scope.action, ops, at));
         statements.push_str(&crate::commands::lower(
             plan,
             command,
             &args,
             scope.command_site.as_ref(),
+            author.flatten(),
             scope.callback_event,
         )?);
     }
@@ -195,9 +198,7 @@ pub(super) fn shared_action(
     }
     let callee = plan.action(target);
     let gesture = reads_fields(plan, target);
-    let lists = plan.any_instruction(vec![callee.body], |op| {
-        printer::list_work(&[*op]) != printer::ListWork::None
-    });
+    let lists = plan.any_instruction(vec![callee.body], |op| printer::list_work(&[*op]));
     let inner = Scope {
         gesture,
         counts_steps: lists && caller_joins(plan, target),

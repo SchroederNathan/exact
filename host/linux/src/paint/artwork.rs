@@ -1,7 +1,7 @@
 //! Symbols and vector drawings in the software frame (LLP 1271.003 D2).
 use super::*;
 use crate::frame::Place;
-use crate::host::artwork::{Art, Artwork, Part, Subject};
+use crate::host::artwork::{Art, Part, Subject};
 use exact_core_engine::VectorNodeRow;
 
 /// Draw the symbol or `svg` at `id` over `rect`, in the colours it has now.
@@ -14,7 +14,7 @@ pub(super) fn draw(
     alpha: u32,
     (palette, text): (Palette, u32),
 ) {
-    let Some(artwork) = view.artwork else {
+    let Some((artwork, drawings)) = view.artwork else {
         return;
     };
     let dest = grid.rect(rect);
@@ -51,7 +51,7 @@ pub(super) fn draw(
             );
         }
     };
-    if let Some(symbol) = artwork.symbols.get(&id) {
+    if let Some(symbol) = drawings.symbols.get(&id) {
         let source = view
             .companion
             .node(id)
@@ -66,7 +66,7 @@ pub(super) fn draw(
             .map(|pair| palette.pick(pair))
             .or_else(|| symbol.role.and_then(|role| platform(palette, role.into())));
         art(Subject::Symbol(name), tint.unwrap_or(text));
-    } else if let Some(rows) = artwork.vectors.get(&id) {
+    } else if let Some(rows) = drawings.vectors.get(&id) {
         let parts = parts(rows, palette, text);
         let subject = Subject::Vector {
             site: rows[0].0.site,
@@ -74,7 +74,7 @@ pub(super) fn draw(
         };
         art(subject, parts[0].current);
     } else if let Some(meta) = view.companion.node(id) {
-        if let Some(source) = &meta.image_source {
+        if let Some(source) = still(view.companion, &id, meta) {
             let place = Place {
                 size: (rect.w, rect.h),
                 fit: meta.object_fit,
@@ -126,7 +126,7 @@ pub(super) fn icon<const HARDWARE: bool>(
     batch: &mut Option<&mut Vec<Quad>>,
     native: &mut impl Native,
 ) -> Option<Rect> {
-    let artwork: &Artwork = view.artwork.filter(|all| !all.symbols.is_empty())?;
+    let (_, drawings) = view.artwork.filter(|(_, d)| !d.symbols.is_empty())?;
     let mut stack = vec![button];
     let mut after_text = false;
     let (id, symbol) = loop {
@@ -134,7 +134,7 @@ pub(super) fn icon<const HARDWARE: bool>(
         if view.snapshot.display_none(id) {
             continue;
         }
-        if let Some(symbol) = artwork.symbols.get(&id) {
+        if let Some(symbol) = drawings.symbols.get(&id) {
             break (id, symbol);
         }
         let item = view.snapshot.item(id)?;

@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 
 /// An angle in degrees: `deg`, `rad`, `grad`, `turn`, or a bare number.
-fn angle(word: &str) -> Option<f32> {
+pub fn angle(word: &str) -> Option<f32> {
     let lower = word.to_ascii_lowercase();
     let (number, per_degree) = [
         ("deg", 1.0),

@@ -91,6 +91,8 @@ pub struct Fonts {
     variations: FastHashMap<(u32, u16), u32>,
     /// Lazily resolved `(stack_idx, italic, weight)` face indices for custom stacks.
     custom_resolved: FastHashMap<(u16, bool, u16), u32>,
+    /// Faces with small capitals, by the face and whether its capitals are small too.
+    capitals: FastHashMap<(u32, bool), u32>,
     sized: FastHashMap<FontId, CtFont>,
     /// Cached Core Text attribute dictionaries keyed by `(FontId, Lang)`.
     attrs_cache: FastHashMap<(FontId, Lang), CfDictionary>,
@@ -121,6 +123,7 @@ impl Fonts {
             bundled_face_ids: FastHashMap::default(),
             variations: FastHashMap::default(),
             custom_resolved: FastHashMap::default(),
+            capitals: FastHashMap::default(),
             sized: FastHashMap::default(),
             attrs_cache: FastHashMap::default(),
             metrics_cache: FastHashMap::default(),
@@ -348,6 +351,26 @@ impl Fonts {
         }
         base.at_size(size)
     }
+    /// A face whose lowercase letters are small capitals, and with `all` its capitals too. A font
+    /// without them has its ordinary letters.
+    pub(crate) fn small_capitals(&mut self, id: FontId, all: bool) -> FontId {
+        let id = self.concrete_id(id);
+        let index = match self.capitals.get(&(id.0, all)) {
+            Some(&index) => index,
+            None => {
+                let face = &self.faces[id.0 as usize];
+                // A run of the plain face is found by the name of the font, which is the same.
+                let name = format!("{} small capitals {all}", face.name);
+                let font = face.font.with_small_capitals(all);
+                let index = self.push(name, font).0;
+                // They are for the letters without the feature.
+                self.faces[index as usize].rules = Some(None);
+                self.capitals.insert((id.0, all), index);
+                index
+            }
+        };
+        FontId(index).at_size(id.size())
+    }
     /// Clears cached sized handles, attribute dictionaries, and metrics on host
     /// typography environment changes (Dynamic Type, Bold Text, locale, fonts).
     pub(crate) fn clear_environment_caches(&mut self) {
@@ -357,6 +380,7 @@ impl Fonts {
         self.met = FastHashMap::default();
         self.generic_faces = [None; 16];
         self.custom_resolved = FastHashMap::default();
+        self.capitals = FastHashMap::default();
         let sys = CtFont::system(16.);
         for (&(weight, italic), &idx) in &self.system_faces {
             let font = system_font(&sys, weight, italic);

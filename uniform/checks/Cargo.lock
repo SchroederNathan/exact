@@ -478,6 +478,7 @@ dependencies = [
  "exact-route",
  "exact-scene",
  "exact-schema",
+ "exact-slab",
  "exact-stdlib",
  "exact-text",
  "exact-vector",
@@ -851,6 +852,7 @@ dependencies = [
  "oxc_span",
  "serde",
  "serde_json",
+ "sha2",
  "syn 2.0.119",
  "toml",
 ]
@@ -923,6 +925,7 @@ name = "exact-painted"
 version = "0.1.0"
 dependencies = [
  "exact-scene",
+ "exact-schema",
 ]
 
 [[package]]
@@ -1113,8 +1116,10 @@ dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-metal",
+ "exact-motion",
  "exact-painted",
  "exact-scene",
+ "exact-schema",
  "exact-uniform",
  "exact-vector",
  "objc2",

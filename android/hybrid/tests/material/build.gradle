@@ -7,6 +7,7 @@ plugins {
 def repo = file('../../../..')
 // The fields of an app without `maxlength` end a composition by themselves. An app that reads and sets no
 // scheme takes the mode of the system by itself.
+// Pictures that all have a size of their own keep none of the file's.
 def plain = project.hasProperty('plainHost')
 def painted = project.hasProperty('paintedFocus')
 layout.buildDirectory = new File(repo, painted ? 'target/android/painted-focus' : plain ? 'target/android/plain-host' : 'target/android/material-controls')
@@ -17,16 +18,16 @@ def host = tasks.register('hostSources', Sync) {
         include '**/*.kt'
         // tests/updates.rs compiles the host with updates. Ibex carries the app sources here.
         // tests/jvm_regressions.rs compiles FrameTabs, which needs androidx.webkit.
-        exclude '**/*Stub.kt', '**/delivery/**', '**/RustSources.kt', '**/QueryFolders.kt', '**/FrameTabs.kt'
+        exclude '**/*Stub.kt', '**/LibraryTransfersUnused.kt', '**/delivery/**', '**/RustSources.kt', '**/QueryFolders.kt', '**/FrameTabs.kt'
         // The tests take the markdown text with inline atoms.
         exclude '**/atoms/MarkdownLabels.kt', '**/appcode/*Dev.kt'
         exclude '**/world/SurfaceKeyboard.kt', '**/world/ExactSurfaceHost.kt', '**/world/SurfaceNative.kt'
-        if (plain) exclude '**/FieldLength.kt', '**/WindowScheme.kt', '**/AppScheme.kt', '**/settings/**'
+        if (plain) exclude '**/FieldLength.kt', '**/WindowScheme.kt', '**/AppScheme.kt', '**/settings/**', '**/ImageSizes.kt', '**/LoadSizes.kt'
     }
     from("$repo/android/hybrid/app/src/main/java") {
         include '**/ExactProtocolStub.kt', '**/DeliveryStub.kt', '**/RustSourcesStub.kt', '**/FrameTabsStub.kt'
         if (painted) include '**/ExactControlsStub.kt'
-        if (plain) include '**/FieldLengthStub.kt', '**/WindowSchemeStub.kt', '**/AppSchemeStub.kt', '**/SettingsStub.kt'
+        if (plain) include '**/FieldLengthStub.kt', '**/WindowSchemeStub.kt', '**/AppSchemeStub.kt', '**/SettingsStub.kt', '**/ImageSizesStub.kt', '**/LoadSizesStub.kt'
     }
     if (!painted) from("$repo/android/hybrid/app/src/material/controls") { into 'controls' }
     from("$repo/android/hybrid/tests/jvm/url/Grants.kt")

@@ -88,7 +88,8 @@ export function site(root) {
         }
       }
       if (editor?.ready) {
-        body = once(body, /<script>([\s\S]+?)<\/script>/, (_, script) => {
+        // Leave the early input recorder in place while the editor waits for activation.
+        body = once(body, /<script>(\(\(\)=>\{[\s\S]+?)<\/script>/, (_, script) => {
           editor.script = script;
           return '<script defer src="/activation.js"></script>';
         });

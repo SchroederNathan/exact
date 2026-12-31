@@ -183,3 +183,18 @@ fn a_host_reads_each_reason_by_its_name() {
         assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
     }
 }
+
+#[test]
+fn incompatible_stage_keeps_its_reason_on_restart_and_reoffer() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open();
+    fixture.install(&mut store, 1, ONE);
+    let offered = fixture.signed(2, &fixture.manifest(ONE));
+    let id = stage(&mut store, &offered).unwrap();
+    store.reject_staged(id).unwrap();
+    let mut store = fixture.restart(store);
+    let restarted = refused(&store);
+    stage(&mut store, &offered).unwrap_err();
+    let incompatible = Some((Incompatible, 2));
+    assert_eq!((restarted, refused(&store)), (incompatible, incompatible));
+}

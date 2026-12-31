@@ -119,7 +119,7 @@ fn check_mac_module(name: &str, operation: &str, page: &str, grants: &[&str]) ->
 }
 
 #[test]
-fn login_item_installs_for_macos_and_windows() {
+fn login_item_installs_for_each_desktop() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     fs::write(
@@ -139,12 +139,17 @@ fn login_item_installs_for_macos_and_windows() {
             .collect::<Vec<_>>();
         exact_cli::run(&args, app)
     };
-    for line in ["module install login-item", "check macos", "check windows"] {
+    for line in [
+        "module install login-item",
+        "check macos",
+        "check windows",
+        "check linux",
+    ] {
         let out = run(line);
         assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
     }
     assert!(!app.join("modules").exists());
-    for host in ["ios", "android", "web", "linux"] {
+    for host in ["ios", "android", "web"] {
         let out = run(&format!("check {host}"));
         assert_ne!(out.verdict, Verdict::Pass);
         assert!(

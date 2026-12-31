@@ -7,17 +7,15 @@
 
 use crate::lint::{reached, shown};
 use crate::LowerError;
-use contract_syntax::Node;
-use contract_types::Checked;
+use contract_syntax::{File, Node};
 
-pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
+/// The warning for a parsed file. Beside a type error it can name the cause: the parts of the app
+/// that only a root may have are refused in a component below it.
+pub fn unshown_app(file: &File) -> Option<LowerError> {
     const APP: &str = "App";
-    let file = checked.file;
-    let Some((root, below)) = file.components.split_first() else {
-        return;
-    };
+    let (root, below) = file.components.split_first()?;
     if below.is_empty() || root.declared_name() == APP {
-        return;
+        return None;
     }
     let shown = shown(file);
     let own = |i: &usize| !shown[*i] && file.components[*i].span.source_id == root.span.source_id;
@@ -31,14 +29,13 @@ pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
         .or_else(|| {
             unshown().find(|i| !used(&file.components[*i].name) && reached(file, vec![*i])[0])
         });
-    if let Some(meant) = meant.map(|i| &file.components[i]) {
-        let (meant_name, root_name) = (meant.declared_name(), root.declared_name());
-        out.push(LowerError {
-            id: "lower-unshown-app",
-            message: format!(
-                "nothing shows `{meant_name}`: the app opens the first component in the file, which is `{root_name}`. Move `{meant_name}` above `{root_name}`"
-            ),
-            span: meant.span,
-        });
-    }
+    let meant = &file.components[meant?];
+    let (meant_name, root_name) = (meant.declared_name(), root.declared_name());
+    Some(LowerError {
+        id: "lower-unshown-app",
+        message: format!(
+            "nothing shows `{meant_name}`: the app opens the first component in the file, which is `{root_name}`. Move `{meant_name}` above `{root_name}`"
+        ),
+        span: meant.span,
+    })
 }

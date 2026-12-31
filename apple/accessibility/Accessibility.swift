@@ -176,6 +176,9 @@ import UIKit
         // UIKit's own name, "In progress", where the author gave none; no trait.
         traits = []
         spinner.accessibilityLabel = name.isEmpty ? nil : name
+        if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
+          spinner.color = labelInk(ink)
+        }
         if !spinner.isAnimating { spinner.startAnimating() }
       } else if role == .separator {
         view.isAccessibilityElement = state & SceneState.valued != 0 || !name.isEmpty
@@ -962,6 +965,12 @@ private final class ListedElement: UIAccessibilityElement {
     }
     set { super.accessibilityFrame = newValue }
   }
+}
+
+// The container can still be the nearest box while accessibleTree builds its lists.
+@MainActor func dragContainer(_ element: UIAccessibilityElement, _ parent: UIView) -> UIView? {
+  guard let item = element as? ListedElement else { return parent }
+  return item.list
 }
 
 @inline(__always) private func taskElements(_: some UIView, _: UInt32) -> [Any]? { nil }

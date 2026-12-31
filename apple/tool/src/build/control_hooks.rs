@@ -23,15 +23,23 @@ const SMART_TYPING: &str = r"  private func applySmartTyping(_ input: TextInputV
 ";
 
 /// Neither setting reaches spelling, correction or the suggestions above the keyboard.
-const WRITING_SUGGESTIONS: &str = r"  private func applyWritingSuggestions(_ input: TextInputView, _ off: Bool) -> Bool {
-    guard #available(iOS 17.0, *), (input.inlinePredictionType == .no) != off else { return false }
+const WRITING_SUGGESTIONS: &str = r"  private func applyWritingSuggestions(_ input: TextInputView, _ disabled: UInt32) -> Bool {
+    guard #available(iOS 17.0, *) else { return false }
+    let off = disabled & 8 != 0
+    let toolsOff = disabled & 32 != 0
+    var changed = false
+    if #available(iOS 18.0, *), (input.writingToolsBehavior == UIWritingToolsBehavior.none) != toolsOff {
+      let tools: UIWritingToolsBehavior = toolsOff ? .none : .default
+      if let field = input as? UITextField { field.writingToolsBehavior = tools }
+      if let area = input as? UITextView { area.writingToolsBehavior = tools }
+      changed = true
+    }
+    guard (input.inlinePredictionType == .no) != off else { return changed && input.isFirstResponder }
     let predictions: UITextInlinePredictionType = off ? .no : .default
     if let field = input as? UITextField {
       field.inlinePredictionType = predictions
-      if #available(iOS 18.0, *) { field.writingToolsBehavior = off ? .none : .default }
     } else if let area = input as? UITextView {
       area.inlinePredictionType = predictions
-      if #available(iOS 18.0, *) { area.writingToolsBehavior = off ? .none : .default }
     }
     return input.isFirstResponder
   }
@@ -63,7 +71,7 @@ pub fn text_input_hints(selection: bool, smart_typing: bool, writing: bool) -> S
     );
     out.when(
         writing,
-        "    let writing = applyWritingSuggestions(input, r.secure != 0 || r.substitutions_off & 8 != 0)\n",
+        "    let writing = applyWritingSuggestions(input, r.secure != 0 ? 40 : r.substitutions_off)\n",
     );
     out += "    return ";
     out += r"input.textInputApplyTraits(

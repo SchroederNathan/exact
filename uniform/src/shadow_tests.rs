@@ -87,8 +87,8 @@ fn a_shadow_is_its_box_blurred_by_a_gaussian() {
 fn cast(shadow: exact_painted::Shadow) -> Page {
     let drawing = Drawing {
         decor: Some(Box::new(Decor {
-            gradient: None,
             shadows: vec![shadow; 2],
+            ..Decor::default()
         })),
         ..boxed(filled())
     };
@@ -156,8 +156,8 @@ fn a_shadow_inside_a_box_is_over_its_background_and_under_its_border() {
     let page = |shadow| {
         let drawing = Drawing {
             decor: Some(Box::new(Decor {
-                gradient: None,
                 shadows: vec![shadow],
+                ..Decor::default()
             })),
             ..boxed(Paint {
                 background_light: 0xffffffff,

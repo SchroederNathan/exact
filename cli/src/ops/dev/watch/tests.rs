@@ -27,6 +27,16 @@ fn seeded_macos_dev_watch_tracks_only_reachable_package_inputs() {
         inputs.rebuild(false, |_| built = true);
         assert_eq!(built, watches, "{host:?}");
     }
+    fs::rename(app.join("app.ts"), app.join("watchos.ts")).unwrap();
+    let mut watch = InputWatch::new(&app);
+    watch.opens(Some("ios"));
+    for next in [11, 123] {
+        fs::write(&value, format!("export const answer = {next};")).unwrap();
+        let mut rebuilt = false;
+        watch.rebuild(false, |_| rebuilt = true);
+        assert!(rebuilt, "watchos.ts dependency changed to {next}");
+    }
+    fs::rename(app.join("watchos.ts"), app.join("app.ts")).unwrap();
     let mut inputs = InputWatch::new(&app);
     inputs.watch_typescript();
     fs::write(package.join("unused.ts"), "unreachable").unwrap();

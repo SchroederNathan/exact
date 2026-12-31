@@ -6,7 +6,7 @@
 14:3: forma-duplicate: `twice` is declared twice (line 13)
 16:3: forma-duplicate: `secondary-label` is declared twice (line 15)
 17:3: forma-duplicate: `accent` is a dial's name
-18:3: forma-name-reserved: `white` is a CSS word; name the token otherwise
-19:3: forma-name-reserved: `inherit` is a CSS word; name the token otherwise
+18:3: forma-name-reserved: `white` is a CSS word, and a style that names it gets the CSS value; name the token otherwise, such as `app-white`
+19:3: forma-name-reserved: `inherit` is a CSS word, and a style that names it gets the CSS value; name the token otherwise, such as `app-inherit`
 20:3: forma-unknown-role: `-exact-nonesuch` names no role
 25:3: forma-unknown-token: `not.declared` is no token this design declares

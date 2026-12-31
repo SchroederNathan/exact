@@ -5,12 +5,7 @@ use exact_windows::{Display, Held, Input::*};
 use exact_windows_app::Standard;
 use support::*;
 
-const NONE: Held = Held {
-    control: false,
-    alt: false,
-    shift: false,
-    meta: false,
-};
+const NONE: Held = Held::NONE;
 const SHIFT: Held = Held {
     shift: true,
     ..NONE
@@ -125,4 +120,55 @@ fn stopping_a_key_keeps_the_default_button_press() {
     show(&mut display);
     send(&mut display, Stroke("Enter", NONE, false));
     assert_eq!(log(&display), "kept press");
+}
+
+#[test]
+fn key_facts_follow_the_focused_button_through_bubbling() {
+    let mut display = open(
+        r#"component App:
+  state log = ""
+  action keep(key: string):
+    if key == "Enter":
+      preventDefault()
+  action hear(key: string, e: KeyboardEvent):
+    log = `${log}${e.target}:${e.defaultPrevented} `
+  view:
+    column keydown=hear:
+      button "Save" id="save" testId="save" keydown=keep
+      text log testId="log"
+"#,
+    );
+    display.host.set_focus(display.host.find("save"));
+    for key in ["Enter", "ArrowDown"] {
+        send(&mut display, Stroke(key, NONE, false));
+    }
+    assert_eq!(log(&display), "save:true save:false");
+}
+
+#[test]
+fn a_key_keeps_the_order_of_its_commands_beside_a_picker() {
+    let mut display = open(
+        r#"component App:
+  action pick:
+    showPicker("docs")
+  action hear(k: string):
+    focus()
+    hideWindow()
+  view:
+    column keydown=hear:
+      button -exact-menu="status" aria-label="Import" press=pick:
+        image "symbol:star"
+      button "Import" testId="import" press=pick
+      input id="docs" type="file" display="none" aria-label="Document"
+"#,
+    );
+    for pressed in [false, true] {
+        if pressed {
+            click(&mut display, "import");
+            assert!(display.host.take_file().is_some());
+        }
+        display.host.take_window();
+        send(&mut display, Typed('h', NONE, false));
+        assert_eq!(display.host.take_window(), Some(false), "{pressed}");
+    }
 }

@@ -20,14 +20,15 @@ pub fn read(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(refused(e.to_string())),
     };
-    let tests = contract::app_tests(&text, &app.join("app.contract")).map_err(|error| {
+    let mode = CompileMode::verification(platform);
+    let entry = app.join("app.contract");
+    let tests = contract::app_tests(&text, &entry, mode.runs_as()).map_err(|error| {
         if error.pass == "syntax" {
             Refusal::Syntax(Box::new(test_driver::syntax_finding(file, &text, &error)))
         } else {
             refused(error.to_string())
         }
     })?;
-    let mode = CompileMode::verification(platform);
     test_driver::check_calls(&tests, app, mode, Some(plan)).map_err(refused)?;
     Ok(tests)
 }

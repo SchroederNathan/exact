@@ -623,6 +623,36 @@ fn let_starts_a_statement_only_before_a_name_and_records_build_with_named_argume
 }
 
 #[test]
+fn only_a_record_field_can_start_with_a_dollar_sign() {
+    let app = |state: &str, action: &str| {
+        format!("type Item = {{ $type: string, _id: string }}\ncomponent A\n  state {state}\n  action go\n    {action}\n  view\n    text \"a\"\n")
+    };
+    let made = "item = Item($type=\"post\", _id=\"1\")";
+    let file = parse(&app(made, "item = item with { $type: item.$type }")).unwrap();
+    assert_eq!(file.shapes[0].fields[0].name, "$type");
+    let Stmt::Assign { expr, .. } = &file.components[0].actions[0].body[0] else {
+        panic!("{:?}", file.components[0].actions[0].body);
+    };
+    let read = format!("{expr:?}");
+    assert_eq!(read.matches("\"$type\"").count(), 2, "{read}");
+    parse(&app("item = none", "let next = item?.$type")).unwrap();
+
+    for (state, action) in [
+        ("$item = 1", "go()"),
+        ("item = 1", "let $next = 1"),
+        ("item = 1", "item = $type"),
+        ("item = 1", "item = $type(1)"),
+    ] {
+        let e = parse(&app(state, action)).unwrap_err();
+        assert_eq!(e.id, "syntax-expected-name", "{state} {action}: {e:?}");
+        assert!(e.message.contains("a field of a `type`"), "{e:?}");
+    }
+    for alone in ["$", "$1"] {
+        assert!(parse(&app("item = 1", &format!("item = {alone}"))).is_err());
+    }
+}
+
+#[test]
 fn template_text_decodes_the_escapes_a_string_does_and_escaped_interpolation_is_literal() {
     fn parts(template: &str) -> Vec<TemplatePart> {
         let src = format!("component A\n  state x = 1\n  view\n    text {template}\n");

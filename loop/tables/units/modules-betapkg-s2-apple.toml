@@ -13,6 +13,8 @@ package = "exact-module-registry"
 
 paths = [
   "modules/apple-runtime",
+  "modules/packages/age-range",
+  "modules/registry/declarations/age-range.json",
   "modules/packages/auth-session/swift",
   "modules/packages/background/swift",
   "modules/packages/clipboard/swift",

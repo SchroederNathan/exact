@@ -1,0 +1,11 @@
+// Laser S gap stub for `http_transfer` (LLP 1279 D1, step 5).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "transferOp"
+
+record App:
+	_unused: u32
+
+fn transferOp(edit app: App, call: u64, op: u8[]):
+	exact_fail(call, "E_UNSUPPORTED", "http_transfer gap in Laser S")

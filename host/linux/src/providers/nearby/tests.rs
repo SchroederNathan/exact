@@ -1,5 +1,5 @@
 use super::super::{
-    tests::{private_session, LIMIT},
+    tests::{private_session, Wakers, LIMIT},
     *,
 };
 use super::Nearby;
@@ -11,7 +11,7 @@ use gtk4::{
 use std::{
     fs,
     future::Future,
-    sync::{atomic::AtomicBool, mpsc::Receiver, Mutex},
+    sync::{atomic::AtomicBool, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
@@ -337,16 +337,6 @@ fn seeded_a_refused_search_and_a_missing_network_are_not_an_empty_list() {
     fs::write(&wifi, "down\n").unwrap();
     avahi.browser("ItemRemove", "Kitchen", V6);
     window.shows(&[("status", "unavailable"), ("Kitchen", "")]);
-}
-
-/// The threads that wake a search.
-#[derive(Default)]
-struct Wakers(Mutex<Vec<thread::ThreadId>>);
-
-impl std::task::Wake for Wakers {
-    fn wake(self: Arc<Self>) {
-        self.0.lock().unwrap().push(thread::current().id());
-    }
 }
 
 /// GLib before 2.86 can free the context of a search while another thread wakes its future.

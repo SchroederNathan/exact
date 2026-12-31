@@ -190,3 +190,58 @@ fn a_colour_button_shows_black_for_a_malformed_value_and_opens_only_when_enabled
     confirm(&mut page, &odd, "#cc3366");
     assert_eq!(pixel(&page, x, y), 0xcc3366);
 }
+
+#[test]
+fn the_first_control_with_autofocus_takes_the_first_focus() {
+    let colour =
+        r##"input type="color" value="#336699" autofocus=true aria-label="Accent" testId="tint""##;
+    let field = r#"input autofocus=true aria-label="Name" testId="name""#;
+    let page = |rows: &[&str]| {
+        let mut page = open(&format!(
+            "component App:\n  state count = 0\n  action add:\n    count = count + 1\n  view:\n    column:\n      button \"Add\" press=add testId=\"add\"\n      {}\n      text count.toString()\n",
+            rows.join("\n      ")
+        ));
+        show(&mut page);
+        page
+    };
+    let focus = |page: &Display<Standard>, name: &str| {
+        assert!(page.host.focus().is_some());
+        assert_eq!(page.host.focus(), page.host.find(name));
+    };
+    let mut only = page(&[colour]);
+    focus(&only, "tint");
+    send(&mut only, Input::Stroke("Enter", Held::default(), false));
+    asked(&mut only);
+    // A page that changes leaves the focus where the person put it.
+    send(
+        &mut only,
+        Input::Stroke(
+            "Tab",
+            Held {
+                shift: true,
+                ..Held::default()
+            },
+            false,
+        ),
+    );
+    focus(&only, "add");
+    send(&mut only, Input::Stroke("Enter", Held::default(), false));
+    focus(&only, "add");
+
+    focus(&page(&[colour, field]), "tint");
+    focus(&page(&[field, colour]), "name");
+    for no in ["disabled=true", "display=\"none\"", "inert=true"] {
+        let passed = colour.replace("autofocus=true", &format!("autofocus=true {no}"));
+        focus(&page(&[&passed, field]), "name");
+    }
+    let mut late = page(&["if count > 0:", &format!("  {colour}")]);
+    assert_eq!(late.host.focus(), None);
+    let add = late.host.find("add").unwrap();
+    late.host.press(add).unwrap();
+    show(&mut late);
+    focus(&late, "tint");
+    late.host.set_focus(None);
+    late.host.press(add).unwrap();
+    show(&mut late);
+    assert_eq!(late.host.focus(), None, "the same mount gets one request");
+}

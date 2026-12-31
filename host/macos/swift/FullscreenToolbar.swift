@@ -13,22 +13,12 @@
   return hidden ? nil : current ?? fallback
 }
 
-extension MacToolbarHost {
-  @MainActor func observeToolbar(_ window: NSWindow) {
-    let center = NotificationCenter.default
-    let name = NSWindow.didExitFullScreenNotification
-    center.removeObserver(self, name: name, object: nil)
-    center.addObserver(self, selector: #selector(restoreWindowToolbar), name: name, object: window)
-  }
-
-  // AppKit can restore the toolbar from before it entered its own full-screen Space.
-  @MainActor @objc private func restoreWindowToolbar(_ note: Notification) {
-    guard let host, !host.retired, let window = host.window, note.object as? NSWindow === window,
-      let scene = host.snapshot
-    else { return }
-    let roots = host.routeRoots
-    installMacToolbar(
-      host, scene, window, self, self, roots.toolbarRoutes, roots.showBack, roots.backRoute)
-    if let bar = window.toolbar, !bar.isVisible { bar.isVisible = true }
-  }
+// AppKit can restore the toolbar from before the window entered its own full-screen Space.
+@MainActor private func restoreWindowToolbar(_ window: ExactWindow) {
+  guard let host = window.sessionView, let scene = host.snapshot,
+    let toolbar = host.toolbarHostStorage as? MacToolbarHost
+  else { return }
+  let roots = host.routeRoots
+  installMacToolbar(
+    host, scene, window, toolbar, toolbar, roots.toolbarRoutes, roots.showBack, roots.backRoute)
 }

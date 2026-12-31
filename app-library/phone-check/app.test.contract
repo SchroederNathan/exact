@@ -1,0 +1,28 @@
+test "phone-check probes run cleanly under hostless exact test":
+  answer call "getInfo" with {"arch": "arm64", "logicalCpus": 8, "os": "hostless"}
+  answer call "getNetwork" with {"connection": "wifi", "isInternetReachable": true, "revision": 1, "saveData": false}
+  answer call "networkChanges" with {"connection": "wifi", "isInternetReachable": true, "revision": 1, "saveData": false}
+  tap "secret"
+  expect text "status" == "SECRET OK"
+  tap "face"
+  expect text "status" == "FACE UNLOCK OK"
+  tap "enclave"
+  expect text "status" == "HARDWARE KEYS OK"
+  tap "life"
+  expect text "status" == "LIFE OK"
+  tap "packages"
+  expect text "status" == "PACKAGES OK"
+  tap "platform"
+  expect text "status" == "PLATFORM OK"
+  tap "background"
+  expect text "status" == "BG REGISTERED OK"
+  clock +900000
+  tap "background"
+  expect text "status" == "BG WOKE OK"
+  tap "refresh"
+  clock +25
+  expect text "status" == "REFRESH OK"
+  tap "bg-refresh"
+  expect text "bg-refresh-out" == "bg-refresh-ok"
+  tap "bg-process"
+  expect text "bg-process-out" == "bg-process-ok"

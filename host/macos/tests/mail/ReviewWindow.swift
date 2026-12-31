@@ -58,6 +58,13 @@ extension ExactMacAppDelegate {
     // Simulate AppKit restoring the old toolbar when leaving its full-screen Space.
     let center = NotificationCenter.default
     func exitSpace() { center.post(name: NSWindow.didExitFullScreenNotification, object: window) }
+    let proposed: NSApplication.PresentationOptions = [
+      .fullScreen, .autoHideMenuBar, .autoHideDock,
+    ]
+    func options() -> NSApplication.PresentationOptions {
+      window.delegate?.window?(window, willUseFullScreenPresentationOptions: proposed) ?? proposed
+    }
+    precondition(options() == proposed)
     window.toolbar = toolbar
     exitSpace()
     precondition(window.toolbar == nil && host.safeAreaInsets.top == title)
@@ -78,9 +85,35 @@ extension ExactMacAppDelegate {
     exitSpace()
     until("exit after Done") { library(window) && inset() == initial }
     checkWindows()
+    // Only the worker fixture opts into hover. The two windows share a delegate.
+    precondition(options() == (expectsWorker ? proposed.union(.autoHideToolbar) : proposed))
+    if expectsWorker {
+      func enterSpace(_ win: NSWindow) {
+        center.post(name: NSWindow.willEnterFullScreenNotification, object: win)
+      }
+      toolbar.isVisible = false
+      enterSpace(window)
+      enterSpace(other)
+      toolbar.isVisible = true
+      exitSpace()
+      precondition(!toolbar.isVisible)
+      second.isVisible = false
+      center.post(name: NSWindow.didExitFullScreenNotification, object: other)
+      precondition(!toolbar.isVisible && second.isVisible)
+
+      // A late exit after a failed entry must leave the user's new choice intact.
+      enterSpace(window)
+      window.delegate?.windowDidFailToEnterFullScreen?(window)
+      toolbar.isVisible = true
+      exitSpace()
+      precondition(toolbar.isVisible)
+      until("library visible") { library(window) && inset() == initial }
+      checkWindows()
+    }
     precondition(host.performAccessiblePress(find("page")!))
     until("ordinary push") { find("done") != nil && toolbar.items.isEmpty }
     precondition(window.toolbar === toolbar && toolbar.isVisible && inset() == initial)
+    precondition(options() == proposed)
     checkWindows()
   }
 }

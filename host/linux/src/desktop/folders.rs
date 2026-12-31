@@ -14,8 +14,7 @@ pub(crate) fn data_dir(app: &api::App) -> Result<std::path::PathBuf, String> {
 }
 
 pub(super) fn app_dir(id: &str, dev: bool) -> Result<std::path::PathBuf, String> {
-    let space = if dev { "dev" } else { "apps" };
-    Ok(data_root()?.join(space).join(id))
+    Ok(api::app_dir(&data_root()?, id, dev))
 }
 
 /// The files that the live queries of `app` keep. Its pictures and requests read the same data

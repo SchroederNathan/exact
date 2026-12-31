@@ -18,6 +18,11 @@ component App:
     ReadingRun(id="shinjuku", base="新宿", reading=some("しんじゅく"), spans=[]),
     ReadingRun(id="to", base="駅まで", reading=none, spans=[]),
   ]
+  state blanks: string[] = []
+  action practice:
+    blanks = blanks.length > 0 ? [] : ["east", "capital"]
+    picked = ""
+    shown = ["tokyo"]
   state visits = 0
   action visit:
     let next = visits + 1
@@ -29,10 +34,12 @@ component App:
     picked = id
   view:
     column gap=12 padding=16:
-      reading-text runs=sentence revealed=shown highlighted=[picked] scale=0.45 activated=openPart width="100%" min-height=1
+      reading-text runs=sentence revealed=shown hiddenSpans=blanks placeholder="空欄" highlighted=[picked] scale=0.45 activated=openPart width="100%" min-height=1
       button (shown.length > 0 ? "Hide readings" : "Show readings") press=toggle
+      button (blanks.length > 0 ? "Show answers" : "Practice") press=practice
       text picked
-      button press=visit aria-label="東京駅から新宿駅まで" appearance="none" width="9rem" height="3.5rem":
-        row width="100%" gap=8 pointer-events="none":
-          reading-text lang="ja" font-family="Hiragino Sans" font-size="-exact-scaled(21px, -exact-headline)" color="-exact-secondary-label" runs=route revealed=["tokyo", "shinjuku"] singleLine=true flex=1 min-width=0 min-height=1
-          text "12"
+      if blanks.length == 0:
+        button press=visit aria-label="東京駅から新宿駅まで" appearance="none" width="9rem" height="3.5rem":
+          row width="100%" gap=8 pointer-events="none":
+            reading-text lang="ja" font-family="Hiragino Sans" font-size="-exact-scaled(21px, -exact-headline)" color="-exact-secondary-label" runs=route revealed=["tokyo", "shinjuku"] singleLine=true flex=1 min-width=0 min-height=1
+            text "12"

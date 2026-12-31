@@ -220,6 +220,8 @@ pub struct Sites {
     pub page_task: Option<Span>,
     /// First use of the choice to hide a split's pane, and its spelling.
     pub pane_choice: Option<(String, Span)>,
+    /// First width or bound on an inspector column.
+    pub inspector_width: Option<Span>,
     /// First preferred width requested by a form sheet.
     pub form_width: Option<Span>,
     /// First explicit placement on a sheet route.
@@ -238,8 +240,8 @@ pub struct Sites {
         std::collections::BTreeMap<(exact_plan::ActionsId, usize), (Span, Option<String>)>,
     /// A grip that offers both copy and move.
     pub reorder_copy: Option<Span>,
-    /// The `files=` of each `DataTransfer`, for a host that starts no drags.
-    pub drag_files: Vec<Span>,
+    /// Each file list and the optional public field offered with it.
+    pub drag_files: Vec<(Span, Option<&'static str>)>,
     /// What the source says about the paths in them.
     pub drag_paths: Vec<DragPath>,
     /// The rows that a press gives a named child, for the hosts that leave them out.
@@ -280,6 +282,10 @@ pub struct Sites {
     pub compact_group: Option<Span>,
     /// First editable navigation title.
     pub title_editor: Option<Span>,
+    /// First command in the navigation title's menu.
+    pub title_menu: Option<Span>,
+    /// First header with a user arrangement.
+    pub bar_customization: Option<Span>,
     /// First button reserved for a navigation item’s trailing edge or overflow.
     pub bar_placement: Option<Span>,
     /// First priority on a button in the iOS bottom toolbar.
@@ -302,6 +308,10 @@ pub struct Sites {
     pub picker_suggestions: Option<Span>,
     /// First element that says where VoiceOver's touch starts.
     pub activation_point: Option<Span>,
+    /// First element naming drag destinations for VoiceOver.
+    pub drop_points: Option<Span>,
+    /// First element naming drag sources for VoiceOver.
+    pub drag_points: Option<Span>,
     /// First button designated for Magic Tap.
     pub magic_tap: Option<Span>,
     /// First button designated for accessibility Escape.
@@ -334,6 +344,8 @@ pub struct Sites {
     pub button_role: Option<Span>,
     /// First native button that shows a spinner.
     pub button_spinner: Option<Span>,
+    /// First alert with an explicit Quit policy.
+    pub alert_quit: Option<Span>,
     /// First alert with a severity.
     pub severity: Option<Span>,
     /// First picture in an alert.
@@ -365,8 +377,12 @@ pub struct Sites {
     pub interest: Option<Span>,
     /// First `aria-actions`, for host admission.
     pub access_actions: Option<Span>,
+    /// First one on an element that has a press or a link of its own.
+    pub pressed_access_actions: Option<Span>,
     /// First `lang`, for host admission.
     pub text_language: Option<Span>,
+    /// First bottom bar that reserves room on a sibling scroller.
+    pub bottom_bar: Option<Span>,
     /// First `-exact-scroller-style`, for host admission.
     pub scroller_style: Option<Span>,
     /// First `-exact-scroll-clip-margin`, for host admission.

@@ -35,6 +35,8 @@ exact-slab = { path = "../../app-library/slab", optional = true }
 exact-plan = { path = "../../plan" }
 exact-service-authority = { path = "../../services/authority" }
 exact-service-http = { path = "../../services/http" }
+exact-service-secrets = { path = "../../services/secrets" }
+exact-service-timers = { path = "../../services/timers" }
 url = "2.5"
 ibex-bc.workspace = true
 ibex-heap.workspace = true
@@ -76,3 +78,7 @@ path = "tests/host_copies.rs"
 [[test]]
 name = "idle_arraybuffer_release"
 path = "tests/idle_arraybuffer_release.rs"
+
+[[test]]
+name = "bench_10mb_bytes"
+path = "tests/bench_10mb_bytes.rs"

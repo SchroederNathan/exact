@@ -266,7 +266,12 @@ fn a_draft_and_its_commit_go_in_and_the_cursor_comes_out() {
     // SAFETY: One thread makes the calls in order, with texts and places that outlive them.
     unsafe {
         let session = open(rows::<Ear>(), "probe".as_ptr(), 5, host(&released));
-        for (kind, text) in [(2, "日🗾"), (3, "日本"), (3, "")] {
+        for (kind, text) in [
+            (2, "日🗾"),
+            (4, "\x01\0\0\0\x03\0\0\0日🗾"),
+            (3, "日本"),
+            (3, ""),
+        ] {
             exact_linux_surface_pass_v1(session, 0, kind, text.as_ptr(), text.len());
         }
         let (mut picture, mut text, mut len) = (std::ptr::null(), std::ptr::null(), 0);
@@ -281,6 +286,7 @@ fn a_draft_and_its_commit_go_in_and_the_cursor_comes_out() {
     }
     let heard = [
         r#"Compose { text: "日🗾", marked: [0, 3] }"#,
+        r#"Compose { text: "日🗾", marked: [1, 3] }"#,
         r#"Commit("日本")"#,
         r#"Commit("")"#,
         "2 3.5 4",

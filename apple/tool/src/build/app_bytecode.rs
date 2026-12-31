@@ -18,8 +18,12 @@ pub(super) fn admit_origin(plan: &Plan, map: &SourceMap) -> super::Result<()> {
         finding.range = range.or_else(|| super::origin::collection_declaration_range(map));
         finding
     };
+    let own = super::app_code::sources(map.compiled_app_root()).unwrap_or_default();
     let mut findings = Vec::new();
     for name in exact_core_plan::app_source_names(plan) {
+        if own.iter().any(|s| s == name) {
+            continue;
+        }
         let range = map.collection_call(name).map(|(file, text, range)| {
             Range::in_text(file.to_string_lossy(), text, range.start, range.end)
         });
@@ -47,11 +51,7 @@ pub(super) fn admit_origin(plan: &Plan, map: &SourceMap) -> super::Result<()> {
 /// select the store. A precompiled module can be older than the names that `app.json` and the
 /// plan reserve now, and `app.ts` can import a file that the check of the Contract does not read.
 /// `host` names the platform in a refusal of a presence policy.
-pub fn admit_kept(
-    host: &str,
-    bytes: &[u8],
-    reserved: &Reservations,
-) -> Result<(), String> {
+pub fn admit_kept(host: &str, bytes: &[u8], reserved: &Reservations) -> Result<(), String> {
     let kept = &exact_js_ibex::secret_grants(bytes).unwrap_or_default();
     return_if!(kept.is_empty() => Ok(()));
     let names = kept
@@ -63,15 +63,16 @@ pub fn admit_kept(
     exact_js_ts_build::unapplied_policy(host, kept).map_or(Ok(()), Err)
 }
 
-/// Both Apple account workers return one complete in-memory response per request.
-pub fn admit_account_actor(dir: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn admit_release_sockets(module: &Path, bytes: &[u8]) -> Result<(), String> {
+    let lines = exact_js_ibex::socket_grants(bytes).map_err(|why| format!("{why:?}"))?;
+    contract::Manifest::admit_release_sockets(module, lines)
+}
+
+pub fn admit_account_actor(bytes: &[u8]) -> Result<(), String> {
     reject_if!(super::app_secrets(Some(bytes)) =>
-        "An account dataActor cannot load `exact:secrets`. The account keeps the login and adds it to requests of exact:http. Remove the import.");
-    if super::app_upload(Some(bytes))
-        || super::app_download(Some(bytes))
-        || calls::imports_reader(dir)
-    {
-        return Err("An account dataActor cannot stream a response with exact:fetch or transfer files. Use fetch from exact:http with an in-memory body.".into());
+        "An account dataActor cannot load `exact:secrets`. The account keeps the login and adds it to requests at the issuer origin. Remove the import.");
+    if super::app_upload(Some(bytes)) || super::app_download(Some(bytes)) {
+        return Err("An account dataActor cannot transfer files. Remove exactBodyFrom and exactBodyTo and use an in-memory body.".into());
     }
     Ok(())
 }
@@ -84,16 +85,33 @@ pub fn resolve(
     development: bool,
     resident: bool,
 ) -> Result<Option<Vec<u8>>, String> {
+    resolve_for_host(dir, plan, map, development, resident, false)
+}
+
+/// The calls left for app.ts or its bytecode after compiled app code has answered its own.
+pub(super) fn remaining_sources(plan: &Plan, own: &[String]) -> Vec<String> {
+    let mut sources = exact_core_plan::app_sources(plan);
+    sources.retain(|source| !own.contains(source));
+    sources
+}
+
+pub(super) fn resolve_for_host(
+    dir: &Path,
+    plan: &Plan,
+    map: &SourceMap,
+    development: bool,
+    resident: bool,
+    host_answers: bool,
+) -> Result<Option<Vec<u8>>, String> {
     // Only an account collection can supply app sources on iOS.
     let store = exact_js_ts_build::secret_store("ios", map.collection_source().is_some());
     let sidecar = dir.join("app.ibc");
-    let mut sources = exact_core_plan::app_sources(plan);
     let own = if resident {
         Vec::new()
     } else {
         super::app_code::sources(dir)?
     };
-    sources.retain(|source| !own.contains(source));
+    let sources = remaining_sources(plan, &own);
     let authored = !resident && dir.join("app.ts").is_file();
     let manifest = map.admitted_manifest().map(|(m, _)| m);
     let actor = manifest.map_or_else(Vec::new, |m| m.data_actor());
@@ -109,17 +127,9 @@ pub fn resolve(
         let declarations = map
             .publication_declarations_excluding(plan, true, false, &own)?
             .ok_or("missing TypeScript declarations for app.ts")?;
-        let mut expected =
-            exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-        expected.retain(|source| !own.contains(source));
-        let mut env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
-        if map
-            .admitted_manifest()
-            .is_some_and(|(m, _)| m.json.pointer("/share_target/handle").is_some())
-        {
-            env.include_reads(dir, "share.ts")
-                .map_err(|e| format!("share.ts: {e}"))?;
-        }
+        let expected =
+            remaining_sources(declarations.widget_sources.as_ref().unwrap_or(plan), &own);
+        let env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
         let reserved = reserved()?;
         let direct_surface = if super::app_code::file(dir).is_some() {
             let inspected = super::app_code::direct::inspect(dir)?;
@@ -142,17 +152,21 @@ pub fn resolve(
         )?;
         admit_kept(store, &bytes, &reserved).map_err(|why| format!("app.ts: {why}"))?;
         if map.collection_source().is_some() && !actor.is_empty() {
-            admit_account_actor(dir, &bytes)?;
+            admit_account_actor(&bytes)?;
         }
         return Ok(Some(bytes));
     }
     if !authored && (!sources.is_empty() || own.is_empty()) && sidecar.is_file() {
-        let bytes = fs::read(&sidecar).map_err(|e| format!("read {}: {e}", sidecar.display()))?;
+        let bytes = if host_answers {
+            super::EmbeddedSwift::read_bytecode(&sidecar, plan)?
+        } else {
+            fs::read(&sidecar).map_err(|e| format!("read {}: {e}", sidecar.display()))?
+        };
         admit_kept(store, &bytes, &reserved()?)
             .map_err(|why| format!("app.ibc keeps a secret this app cannot give it. {why}"))?;
         return Ok(Some(bytes));
     }
-    if !sources.is_empty() && !(development && resident) {
+    if !host_answers && !sources.is_empty() && !(development && resident) {
         let flavor = if development {
             "standalone development"
         } else {

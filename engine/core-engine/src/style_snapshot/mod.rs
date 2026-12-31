@@ -27,6 +27,7 @@ use exact_plan::{
     RegionKind, RegionsId, SlotsId, Value,
 };
 use exact_plan_kernel_helpers::bridge;
+#[cfg(exact_engine_development)]
 pub(crate) use helpers::row_keys_for;
 use helpers::{parse_core_row_keys, static_resources, with_row_address};
 pub use index::{IndexTables, PlanIndex};
@@ -554,10 +555,15 @@ impl Scope for DevScope<'_> {
             return index.steps(code).ok();
         }
         if std::ptr::eq(self.plan, index.plan.as_ref()) {
-            return index.derive_steps(id as usize);
+            return match id & exact_core_eval::FUNCTION {
+                0 => index.derive_steps(id as usize),
+                _ => index
+                    .steps(exact_core_eval::executable_code(self.plan, id)?)
+                    .ok(),
+            };
         }
         // A selection program can extend the mounted plan's bytecode pool.
-        let body = self.plan.derives.get(id as usize)?.body;
+        let body = exact_core_eval::executable_code(self.plan, id)?;
         exact_core_eval::lower(&self.plan.code_at(body))
             .ok()
             .map(Into::into)

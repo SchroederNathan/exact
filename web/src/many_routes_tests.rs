@@ -3,7 +3,7 @@ use crate::regressions_tests::fixture;
 
 /// A site whose routes each show a page of their own, in one chain of conditions. With `live`,
 /// each page also lists live posts and has a button.
-fn site(routes: usize, live: bool) -> String {
+pub(crate) fn site(routes: usize, live: bool) -> String {
     use std::fmt::Write;
     let mut source = String::from("type Post = { id: number, title: string }\n");
     if live {

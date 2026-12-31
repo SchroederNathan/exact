@@ -321,6 +321,37 @@ fn a_shader_canvas_that_android_cannot_draw_is_refused() {
     assert_eq!(built.unwrap_err(), why);
 }
 
+/// A constant argument from a `fn` that the plan stores once is held to the uniform's type.
+#[test]
+fn a_shader_canvas_checks_a_constant_of_a_shared_fn() {
+    let arms: Vec<_> = (0..80).map(|i| format!("(x == {i} ? {i} : 0)")).collect();
+    let (dir, _) = shaded(
+        json!({}),
+        &TINTED.replace("level=level", "level=1, renderScale=1"),
+    );
+    let file = dir.path().join("app.contract");
+    let source = fs::read_to_string(&file).unwrap().replacen(
+        "  view:\n",
+        "  derive one = 1\n  action grow:\n    level = scale(level) + scale(level + 1) + scale(level + 2)\n  view:\n",
+        1,
+    );
+    let long = format!("fn scale(x: number) -> number = {}\n", arms.join(" + "));
+    fs::write(
+        &file,
+        long + &source.replace("renderScale=1", "renderScale=scale(one) + 4"),
+    )
+    .unwrap();
+    let plan = match contract::compile_path_ported_for_target(&file, "android").unwrap() {
+        contract::PortCompiled::Ordinary(plan, _) => plan,
+        contract::PortCompiled::Collection(_) => panic!("no collection was declared"),
+    };
+    assert_eq!(plan.functions.len(), 1);
+    let refusals = surfaces::shader_refusals(&plan, dir.path());
+    let why = "shader: renderScale: expected a number above 0 and at most 1";
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].1, why);
+}
+
 /// Checks a package whose `assets/event-streams` holds `rows`, compressed as `aapt2` leaves it.
 fn check_streams(rows: Option<&str>, classes: &[&str], calls: &[&str]) -> Result<(), String> {
     check_streams_of(None, rows, classes, calls)

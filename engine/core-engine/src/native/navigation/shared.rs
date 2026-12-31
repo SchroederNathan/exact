@@ -59,7 +59,8 @@ impl SharedNames {
                 }
             }
             for (&visit, &holder) in &holders {
-                let beneath = Navigation::beneath(visit, sides).map(|entry| entry.visit);
+                let beneath = crate::routing::source_page(visit, &sides.entries, false)
+                    .map(|entry| entry.visit);
                 let source = beneath.and_then(|visit| holders.get(&visit).copied()?);
                 if let Some((node, source)) = holder.zip(source) {
                     rows.push(RouteSource::new(node, source));

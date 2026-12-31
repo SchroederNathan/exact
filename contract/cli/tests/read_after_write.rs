@@ -30,7 +30,7 @@ fn every_read_after_write_shape_has_a_positive_and_negative_fixture() {
             (_, result) => failures.push(format!("{name}: {result:?}; warnings={warnings:?}")),
         }
     }
-    assert_eq!(counts, [19, 19]);
+    assert_eq!(counts, [20, 20]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

@@ -1,15 +1,10 @@
-use super::format::{revision_refusals, revision_refusals_with_work};
+use super::format::{refusals_at, revision_refusals, revision_refusals_with_work};
 use crate::{hourly::timings::FILE, pieces::REPLAY, tests::Repo};
 
 const FIRST: &str = "loop/tables/units/first.toml";
 const SECOND: &str = "copied/second.toml";
 const OLD: &str = r#"{"command":"true # old","seconds":1,"build_seconds":0}"#;
-const NEW: &str = r#"{"command":"false # first","build_prepare":"true # build","seconds":13.0,"build_seconds":0.0,"evidence":"apportioned"}"#;
-const OTHER: &str =
-    r#"{"command":"false # second","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}"#;
-
 const FMT: &str = "cargo fmt --all -- --check";
-const BARE_FMT: &str = r#"{"command":"cargo fmt --all -- --check","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}"#;
 
 fn fixture() -> Repo {
     let repo = Repo::new();
@@ -155,11 +150,9 @@ fn a_manifest_only_edit_replays_with_a_retained_reading() {
     });
     assert_eq!(failures.len(), 2, "{failures:?}");
     assert!(
-        failures.iter().all(|f| {
-            f.unit == "revision:hourly-timing"
-                && f.append.is_none()
-                && f.reason.contains("20.000 s")
-        }),
+        failures
+            .iter()
+            .all(|f| { f.unit == "revision:hourly-timing" && f.reason.contains("20.000 s") }),
         "{failures:?}"
     );
 }
@@ -324,6 +317,71 @@ fn replay_blocks_a_critical_timing_append_and_accepts_its_growth() {
 }
 
 #[test]
+fn a_command_without_a_reading_takes_its_declared_time() {
+    let unit = |time: &str| {
+        format!(
+            "check = 'true # new'\ngate = false\npaths = ['leaf']\nexclusive = ['fixture']\n{time}"
+        )
+    };
+    // The row waits for the critical row, whose reading is 10 s, under a ceiling of 11 s.
+    for (time, total) in [
+        ("", None),
+        ("hourly_seconds = 1\n", None),
+        ("hourly_seconds = 13\n", Some("23.000")),
+        ("hourly_seconds = 13\nmeasured_ms = 1\n", Some("23.000")),
+        ("measured_ms = 4000\n", Some("14.000")),
+    ] {
+        let (repo, _) = replay_fixture();
+        let failures = revision_refusals(&repo, |repo| {
+            repo.write("loop/tables/units/new.toml", &unit(time));
+        });
+        // The time is declared and not measured, so only the full ceiling counts it.
+        assert_eq!(failures.len(), usize::from(total.is_some()), "{time}: {failures:?}");
+        for (failure, total) in failures.iter().zip(total) {
+            assert_eq!(failure.unit, "revision:hourly-timing");
+            assert!(failure.reason.contains("[seconds]"), "{failure:?}");
+            assert!(failure.reason.contains(total), "{failure:?}");
+        }
+    }
+}
+
+#[test]
+fn a_landing_leaves_the_replay_ceilings_to_main() {
+    let refusals = |admission, records: &str| {
+        let (repo, retained) = replay_fixture();
+        let change = |repo: &Repo| repo.write(FILE, &format!("{retained}{records}\n"));
+        refusals_at(&repo, change, admission, Default::default())
+    };
+    let slow =
+        r#"{"command":"cargo test -p leaf --lib critical","seconds":13.25,"build_seconds":0}"#;
+    assert_eq!(refusals(false, slow).len(), 2);
+    assert!(refusals(true, slow).is_empty());
+    let malformed = refusals(true, "{bad json}");
+    assert_eq!(malformed.len(), 1, "{malformed:?}");
+}
+
+#[test]
+fn a_landing_leaves_a_timing_fault_of_main_to_main() {
+    let refusals = |admission| {
+        let repo = fixture();
+        repo.write(
+            SECOND,
+            "[[copy]]\ncheck = 'true # old'\nrequires = ['true']\ngate = false\npaths = ['leaf']\n",
+        );
+        repo.commit();
+        let change = |repo: &Repo| {
+            let unit = "check = 'true'\ngate = false\npaths = ['app']\n";
+            repo.write("loop/tables/units/other.toml", unit);
+        };
+        refusals_at(&repo, change, admission, Default::default())
+    };
+    let found = refusals(false);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].reason.contains("share hourly timing identity"), "{found:?}");
+    assert!(refusals(true).is_empty());
+}
+
+#[test]
 fn replay_accepts_an_off_path_timing_append_until_ownership_serializes_it() {
     let (repo, records) = replay_fixture();
     let accepted = revision_refusals(&repo, |repo| {
@@ -344,25 +402,6 @@ fn replay_accepts_an_off_path_timing_append_until_ownership_serializes_it() {
     assert!(serialized[0].reason.contains("[seconds]"), "{serialized:?}");
 }
 
-fn check(repo: &Repo, change: impl FnOnce(&Repo), expected: &[&str]) {
-    let failures = revision_refusals(repo, change);
-    let actual: Vec<_> = failures
-        .iter()
-        .map(|f| {
-            assert_eq!(f.unit, "revision:hourly-timing");
-            let append = f.append.as_ref().unwrap();
-            assert_eq!(append.file, FILE);
-            append.line.as_str()
-        })
-        .collect();
-    assert_eq!(actual, expected, "{failures:?}");
-}
-
-#[test]
-fn changed_hourly_commands_need_readings() {
-    check(&fixture(), changed, &[NEW]);
-}
-
 #[test]
 fn a_configured_replay_refuses_a_missing_index() {
     let repo = Repo::new();
@@ -377,164 +416,9 @@ fn a_configured_replay_refuses_a_missing_index() {
     for path in crate::hourly::timings::RECORD_PATHS.0 {
         assert!(failure.reason.contains(path), "{failure:?}");
     }
-    assert!(failure.append.is_none(), "{failure:?}");
 
     let failures = revision_refusals(&repo, |repo| repo.write(FILE, ""));
-    assert_eq!(failures.len(), 7, "{failures:?}");
-    assert!(failures.iter().all(|f| f.unit == "revision:hourly-timing"));
-    assert!(failures.iter().any(|f| f.append.as_ref().is_some_and(|append| append.line == NEW)));
-}
-
-#[test]
-fn the_gate_prints_appendable_json_for_commands_with_paths() {
-    let repo = fixture();
-    let command = r"false # \\fixture\share";
-    repo.write(FIRST, &format!("check = '{command}'\ngate = false\npaths = ['leaf']\n"));
-    let printed = serde_json::to_value(crate::gate::evaluate(
-        &repo.options(),
-        crate::gate::Invocation::Qualification,
-        false,
-        crate::tests::fixture_commands(Default::default()),
-    ))
-    .unwrap();
-    assert_eq!(printed["passed"], false, "{printed}");
-    let failure = printed["failures"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["unit"] == "revision:hourly-timing")
-        .unwrap();
-    assert_eq!(failure["append"]["file"], FILE);
-    let line = failure["append"]["line"].as_str().unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(line).unwrap()["command"], command);
-    let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
-    repo.write(FILE, &format!("{records}{line}\n"));
-    let result = crate::tests::gate(&repo.options());
-    assert!(result.passed, "{:?}", result.failures);
-}
-
-#[test]
-fn missing_hourly_readings_are_reported_together() {
-    check(
-        &fixture(),
-        |repo| {
-            changed(repo);
-            repo.write(
-                SECOND,
-                "[[copy]]\ncheck = 'false # second'\ngate = false\npaths = ['leaf']\n",
-            );
-        },
-        &[NEW, OTHER],
-    );
-}
-
-#[test]
-fn appended_timings_supply_evidence_and_retired_identities_are_kept() {
-    let repo = fixture();
-    let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
-    check(
-        &repo,
-        |repo| {
-            changed(repo);
-            repo.write(FILE, &format!("{records}{NEW}\n"));
-        },
-        &[],
-    );
-    let changed_preparation = NEW.replace("# build", "# next build");
-    check(
-        &repo,
-        |repo| {
-            let file = repo.directory.path().join(FIRST);
-            let declaration = std::fs::read_to_string(file).unwrap();
-            repo.write(FIRST, &declaration.replace("# build", "# next build"));
-        },
-        &[&changed_preparation],
-    );
-    check(&repo, changed, &[]);
-    check(&repo, |repo| repo.write("leaf/readme.md", "Changed prose.\n"), &[]);
-    check(&repo, |repo| repo.command(&["git", "rm", FIRST]), &[]);
-}
-
-fn joined_formatter() -> Repo {
-    let repo = fixture();
-    let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
-    let updated: String = records
-        .lines()
-        .map(|line| {
-            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
-            if row["command"] == FMT {
-                row["build_prepare"] = "true".into();
-            }
-            format!("{row}\n")
-        })
-        .collect();
-    repo.write(
-        SECOND,
-        &format!("[[copy]]\ncheck = '{FMT}'\nbuild_prepare = 'true'\nbuilds = 'fixture'\ngate = false\npaths = ['leaf']\n"),
-    );
-    repo.write(FILE, &updated);
-    repo.commit();
-    repo
-}
-
-#[test]
-fn dropping_a_workspace_joiner_requires_the_bare_reading() {
-    check(&joined_formatter(), |repo| repo.command(&["git", "rm", SECOND]), &[BARE_FMT]);
-}
-
-#[test]
-fn a_requirement_on_a_workspace_joiner_requires_the_bare_reading() {
-    check(
-        &joined_formatter(),
-        |repo| {
-            let row = std::fs::read_to_string(repo.directory.path().join(SECOND)).unwrap();
-            repo.write(SECOND, &format!("{row}requires = ['true']\n"));
-        },
-        &[BARE_FMT],
-    );
-}
-
-#[test]
-fn a_workspace_member_without_a_declaration_needs_a_reading() {
-    let repo = fixture();
-    repo.write(
-        "extra/Cargo.toml",
-        "[package]\nname = 'extra'\nversion = '0.1.0'\nedition = '2021'\n",
-    );
-    repo.write("extra/src/lib.rs", "");
-    repo.commit();
-    check(
-        &repo,
-        |repo| {
-            repo.write(
-                "Cargo.toml",
-                "[workspace]\nmembers = ['leaf', 'app', 'spare', 'extra']\nresolver = '2'\n",
-            );
-            repo.command(&["cargo", "generate-lockfile", "--offline"]);
-        },
-        &[
-            r#"{"command":"cargo test -p extra","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}"#,
-        ],
-    );
-}
-
-#[test]
-fn editing_workspace_commands_checks_the_schedule() {
-    let repo = fixture();
-    let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
-    repo.write(
-        FILE,
-        &records.lines().filter(|line| !line.contains(FMT)).collect::<Vec<_>>().join("\n"),
-    );
-    repo.write("loop/src/hourly.rs", "// workspace commands\n");
-    repo.commit();
-    check(
-        &repo,
-        |repo| {
-            repo.write("loop/src/hourly.rs", &format!("const WORKSPACE: [&str; 1] = [{FMT:?}];\n"))
-        },
-        &[BARE_FMT],
-    );
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]
@@ -556,6 +440,7 @@ fn unrelated_and_nested_copy_edits_read_no_timing_input() {
             &inputs,
             &[path.into()],
             || panic!("read base timings"),
+            false,
             &work,
         )
         .unwrap()
@@ -656,43 +541,6 @@ fn invalid_durations_name_the_timing_line_before_replay() {
             assert!(failures[0].reason.contains("86400"), "{failures:?}");
         }
     }
-}
-
-#[test]
-fn losing_the_last_package_unit_needs_a_default_reading() {
-    let repo = fixture();
-    let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
-    repo.write(
-        FILE,
-        &records
-            .lines()
-            .filter(|line| !line.contains("cargo test -p leaf"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-    let declaration = std::fs::read_to_string(repo.directory.path().join(FIRST)).unwrap();
-    repo.write(FIRST, &format!("{declaration}package = 'leaf'\n"));
-    repo.commit();
-    check(
-        &repo,
-        |repo| repo.command(&["git", "rm", FIRST]),
-        &[
-            r#"{"command":"cargo test -p leaf","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}"#,
-        ],
-    );
-}
-
-#[test]
-fn a_linux_assignment_needs_its_own_timing() {
-    let (repo, _) = replay_fixture();
-    let failures = revision_refusals(&repo, |repo| {
-        repo.write(
-            "loop/tables/units/linux-only.toml",
-            "check = 'true # linux only'\ngate = false\npaths = ['leaf']\nplatform = 'linux'\n",
-        );
-    });
-    // The audit projects the Linux tier as well, so its new row needs a reading too.
-    assert!(failures.iter().any(|f| f.reason.contains("missing hourly reading")), "{failures:?}");
 }
 
 #[test]

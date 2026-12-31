@@ -185,13 +185,17 @@ function omitInput(seed) {
     const old = (typeof $c === 'undefined' ? bindingCache : $c.bindingCache).get(id + '|' + key);
     const target = seed.catalogue
       ? old?.value?.children?.some(row => row.attrs?.['data-testid'] === 'catalogue')
-      : String(id).startsWith('binding:') && old?.value === seed.before;
+      : typeof id === 'number' && old?.value === seed.before;
     if (target) {
       const index = inputs.findIndex(input => seed.failure
         ? Array.isArray(input) && input[0] === seed.input
         : Object.is(input, seed.input));
       if (index >= 0) {
-        // Drop the dependency at both comparisons while leaving the read intact.
+        // Development can also cache the label's comparison with the empty string.
+        if (old.inputs[index] === '' && old.inputs[index + 1] === true && inputs[index + 1] === false) {
+          old.inputs = old.inputs.with(index + 1, undefined);
+          inputs = inputs.with(index + 1, undefined);
+        }
         old.inputs = old.inputs.with(index, undefined);
         inputs = inputs.with(index, undefined);
         omissions++;

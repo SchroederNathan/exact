@@ -462,6 +462,8 @@ component App:
     stage_package(&writer, &out);
     assert!(out.join("Write.kt").exists() && out.join("WriteClip.kt").exists());
     for unused in [
+        "WriteUrl.kt",
+        "ClipboardKinds.kt",
         "ReadText.kt",
         "WriteHtml.kt",
         "WriteImage.kt",

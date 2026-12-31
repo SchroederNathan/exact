@@ -229,3 +229,29 @@ fn only_what_is_within_the_box_is_drawn() {
     assert_eq!([mask.left, mask.top], [0, 0]);
     assert_eq!(mask.coverage, [255; 6]);
 }
+
+/// A texture holds no larger mask.
+#[test]
+fn a_large_outline_is_drawn_in_parts_that_cover_the_same() {
+    let line = shape(&[Seg::Move(3., 2.5), Seg::Line(9000., 6.)]);
+    let within = [0, 0, 10_000, 9];
+    for of in [Outline::stroke, Outline::fill] {
+        let small = of(&line, PLAIN, ALL).pieces();
+        assert_eq!(small, [of(&line, PLAIN, ALL)]);
+    }
+    let whole = Outline::stroke(&line, PLAIN, within);
+    let pieces = whole.clone().pieces();
+    assert_eq!(pieces.len(), 3);
+    let whole = whole.rasterize().unwrap();
+    let mut covered = vec![0; whole.coverage.len()];
+    for piece in pieces {
+        let mask = piece.rasterize().unwrap();
+        assert!(mask.width <= 4096);
+        for (nth, part) in mask.coverage.iter().enumerate() {
+            let x = mask.left - whole.left + nth as i32 % mask.width as i32;
+            let y = mask.top - whole.top + nth as i32 / mask.width as i32;
+            covered[(y * whole.width as i32 + x) as usize] += part;
+        }
+    }
+    assert_eq!(covered, whole.coverage);
+}

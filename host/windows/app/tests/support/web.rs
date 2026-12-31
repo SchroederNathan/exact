@@ -621,23 +621,30 @@ fn seeded_the_app_takes_the_links_of_a_document() -> Result<()> {
         let window = Window::open_with(desktop, program, Some(&[(QUIET.0, &mapped(port))]))?;
         window.shows("Loads 1");
         follow(&window, "Same")?;
-        window.shows("Link 1 https://pages.test/two from about:blank");
+        window.shows("Link 1 push https://pages.test/two from about:blank");
         follow(&window, "Window")?;
-        window.shows("Link 2 https://pages.test/two?window from about:blank");
-        // Neither a form nor a link that no web page has reports anything. A place in the
-        // document is no other page.
+        window.shows(
+            "Link 2 push https://form.invalid/#https://pages.test/two?window from about:blank",
+        );
+        // A form reports its own address, or that of its button, without what it would send.
         window.press("Send")?;
+        window.shows("Link 3 form https://pages.test/two?list=1 from about:blank");
+        window.press("Save")?;
+        window.shows("Link 4 form https://pages.test/two?second from about:blank");
+        window.press("Order")?;
+        window.shows("Link 5 form https://pages.test/two?order from about:blank");
+        // A link that no web page has reports nothing. A place in the document is no other page.
         follow(&window, "Elsewhere")?;
         follow(&window, "Place")?;
         follow(&window, "Same")?;
-        window.shows("Link 3 https://pages.test/two from about:blank");
+        window.shows("Link 6 push https://pages.test/two from about:blank");
         window.shows("Loads 1");
         assert_eq!(served.visits.load(Ordering::Relaxed), 0);
         // The next document has no history either.
         window.press("Next")?;
         window.shows("Loads 2");
         follow(&window, "Second")?;
-        window.shows("Link 4 https://pages.test/two?second from about:blank");
+        window.shows("Link 7 push https://pages.test/two?second from about:blank");
         assert_eq!(served.visits.load(Ordering::Relaxed), 0);
         close(window)
     }
@@ -656,17 +663,18 @@ fn seeded_a_document_with_scripts_reports_only_what_the_person_presses() -> Resu
         window.press("Turn")?;
         window.shows("Page two");
         follow(&window, "Same")?;
-        window.shows("Link 1 https://pages.test/two from about:blank");
+        window.shows("Link 1 push https://pages.test/two from about:blank");
         follow(&window, "Window")?;
-        window.shows("Link 2 https://pages.test/two?window from about:blank");
-        // A form reports nothing. A script can press a link while it answers a press.
+        window.shows("Link 2 push https://pages.test/two?window from about:blank");
         window.press("Send")?;
+        window.shows("Link 3 form https://pages.test/two?send from about:blank");
+        // A script can press a link while it answers a press.
         window.press("Script")?;
-        window.shows("Link 3 https://pages.test/two from about:blank");
+        window.shows("Link 4 push https://pages.test/two from about:blank");
         window.shows("Page two");
         // This document has no `message` handler.
         follow(&window, "Endnotes")?;
-        window.shows("Link 4 https://pages.test/two?notes from about:blank");
+        window.shows("Link 5 push https://pages.test/two?notes from about:blank");
         assert_eq!(served.visits.load(Ordering::Relaxed), 0);
         close(window)
     }

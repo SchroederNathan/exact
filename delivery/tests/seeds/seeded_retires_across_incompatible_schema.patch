@@ -1,0 +1,10 @@
+--- a/delivery/src/retention.rs
++++ b/delivery/src/retention.rs
+@@ -118,7 +118,6 @@
+         if trust.owner != self.owner
+             || trust.targets_floor < boot.targets_floor()
+             || boot.binary != self.binary
+-            || !self.schema.reads(schema)
+             || boot
+                 .active
+                 .is_some_and(|r| !boot.stable || !self.schema.reads(r.schema.writes))

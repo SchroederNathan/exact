@@ -118,6 +118,14 @@ impl HeadSources {
         }
     }
 
+    /// A script reads the pictures that a decoder of the app gets, so the list of connections takes
+    /// their addresses too.
+    pub fn read_pictures(&mut self) {
+        let mut sources = self.0.get("img-src").cloned().unwrap_or_default();
+        sources.push("blob:".into());
+        self.connect(&sources);
+    }
+
     /// The origins of the app's WebSockets join a list of connections. Without a list the browser
     /// limits no connection, and a new one would also stop the app's requests.
     pub fn connect(&mut self, sockets: &[String]) {
@@ -182,7 +190,8 @@ pub(crate) fn reader_policies(
     };
     let mut workers = plan.facts.modules.workers;
     workers.own |= worker.is_some();
-    let rows = policies(documents, files, map, false, true, workers, head)?;
+    let wasm = plan.facts.links_wasm() || plan.facts.replies.reads();
+    let rows = policies(documents, files, map, false, wasm, workers, head)?;
     Ok((rows, worker))
 }
 

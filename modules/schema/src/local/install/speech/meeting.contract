@@ -1,0 +1,25 @@
+use startProcessListening, stopProcessListening, processTranscript, ProcessTranscript, startProcessRecording, stopProcessRecording from "local/process-speech"
+
+component App:
+  resource remote = processTranscript() as shape ProcessTranscript
+  mutation listening as shape bool
+  mutation heard as shape ProcessTranscript
+  mutation recording as shape bool
+  mutation saved as shape bool
+  action listen:
+    send listening = startProcessListening(pid=123, locale="en-US")
+  action finish:
+    send heard = stopProcessListening()
+  action record:
+    send recording = startProcessRecording(pid=123)
+  action save:
+    send saved = stopProcessRecording()
+  view:
+    column:
+      button "Caption" press=listen
+      button "Finish" press=finish
+      button "Record" press=record
+      button "Save" press=save
+      text remote.source
+      text remote.text
+      text remote.state

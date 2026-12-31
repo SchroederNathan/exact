@@ -22,6 +22,61 @@ fn compile_plan(source: &str) -> Vec<u8> {
         .encode()
 }
 
+#[cfg(all(exact_android_canvas, exact_transforms))]
+#[test]
+fn sticky_top_follows_the_mounted_row_into_android_geometry() {
+    let plan = compile_plan(
+        r#"component App:
+  state pinned = true
+  action toggle:
+    pinned = !pinned
+  view:
+    scroll testId="port" position="sticky" top=0 height=300:
+      column:
+        button "Switch" press=toggle testId="switch"
+        row testId="header" position=(pinned ? "sticky" : "static") top=0 height=32
+        column testId="own" position="sticky" top=0 overflow-y="scroll" height=80:
+          view height=400
+        view height=3000
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = Mirror::default();
+    for (step, expected) in [true, false, true].into_iter().enumerate() {
+        if step > 0 {
+            let button = mirror.by_test_id("switch").unwrap();
+            assert!(session.press(
+                mirror.revision,
+                button,
+                mirror.nodes[&button].generation,
+                step as u64 * 20
+            ));
+        }
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let header = mirror.by_test_id("header").unwrap();
+        let own = &mirror.nodes[&mirror.by_test_id("own").unwrap()];
+        let port = &mirror.nodes[&mirror.by_test_id("port").unwrap()];
+        assert_eq!(
+            session.snapshot().item(header).unwrap().node.flags
+                & exact_scene::flag::STICKYTOPHEADER
+                != 0,
+            expected
+        );
+        assert_eq!(mirror.nodes[&header].sticky, expected);
+        assert_ne!(port.flags & wire::SCROLLS, 0);
+        assert!(!port.windowed);
+        assert_eq!(own.flags & wire::SCROLLS, 0);
+        assert!(own.sticky);
+    }
+}
+
 fn moving_interactive_app(n: usize) -> String {
     let items: String = (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
     format!(

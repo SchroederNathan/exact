@@ -47,6 +47,7 @@ func exact_origin_modules_publish() {}
 func exact_origin_modules_reply() {}
 func exact_origin_modules_retire() {}
 func attachRangeReader(_: SessionView, _: UnsafeMutableRawPointer) {}
+func enableListPlacement(_: UnsafeMutableRawPointer) {}
 
 @MainActor
 final class StubState {
@@ -58,6 +59,8 @@ final class StubState {
   var resizeCalls: [(UnsafeMutableRawPointer, Float, Float, Float)] = []
   var resizeShouldSucceed = true
   var refuseSites = false
+  var releases = 0
+  var transfers = 0
   var deliveryAttached = false
   var openedURLs: [String] = []
   var witnesses: [String] = []
@@ -79,6 +82,8 @@ final class StubState {
     resizeCalls = []
     resizeShouldSucceed = true
     refuseSites = false
+    releases = 0
+    transfers = 0
     deliveryAttached = false
     openedURLs = []
     witnesses = []
@@ -101,8 +106,12 @@ func originDeliveryPlan(_: OriginStartup) -> String? {
   return nil
 }
 
+@MainActor func transferOriginDelivery(_: OriginStartup, to: SessionView) { stub.transfers += 1 }
+
 @MainActor
-func closeOriginDelivery(_: OriginStartup) { stub.deliveryAttached = false }
+func closeOriginDelivery(_ owner: OriginStartup) {
+  if !(owner is LocalScene) { stub.deliveryAttached = false }
+}
 
 @MainActor
 func installOriginSites(_: OriginStartup, _: UnsafeMutableRawPointer) throws {
@@ -331,7 +340,7 @@ func runScenarioB_DisconnectWhileParkedFreesSession() {
 @MainActor
 func runScenarioC_ResizeRefusalOnUnparkDisposesHost() {
   stub.reset()
-  let vc = OriginStartup()
+  let vc = LocalScene()
   let refusedPtr = UnsafeMutableRawPointer(bitPattern: 0xFEED_FACE)!
   stub.nextStatus = ExactOriginWaiting
   stub.nextSession = refusedPtr
@@ -347,6 +356,8 @@ func runScenarioC_ResizeRefusalOnUnparkDisposesHost() {
   setLayoutSize(window, vc, CGSize(width: 375, height: 812))
 
   check(vc.mounted == nil, "refused resize must not leave mounted host")
+  check(OriginScenes.current() == nil, "refused scene retained the shared writer")
+  check(stub.transfers == 0, "refused host received delivery before disposal")
   check(stub.disposedHosts == 1, "refused resize must dispose SessionView")
   check(stub.freeCalls.count == 1 && stub.freeCalls[0] == refusedPtr, "refused resize must free session")
   check(stub.witnesses.last == "refused", "expected refused witness, got \(stub.witnesses)")
@@ -371,10 +382,17 @@ func refusedSitesReleaseTheSessionAndDelivery() {
 @MainActor func openAppSession(
   _: SessionView, _: UnsafeMutableRawPointer, _ url: String, launching: Bool
 ) -> Bool {
+  if url == "/unknown" { check(launching, "detached call opened link before adoption") }
   stub.openedURLs.append(url)
-  return !stub.refuseRoot
+  return !stub.refuseRoot && url != "/unknown"
 }
-func exact_session_open(_: UnsafeMutableRawPointer, _: UnsafePointer<UInt8>, _: Int) -> Bool { false }
+@MainActor func exact_session_open(_: UnsafeMutableRawPointer, _: UnsafePointer<UInt8>, _: Int) -> Bool {
+  stub.openedURLs.append("/")
+  return true
+}
+func appProtocolRoute(_ raw: String) -> String? {
+  raw.replacingOccurrences(of: "notes://", with: "/")
+}
 func pumpAppTransport(_: SessionView) {}
 func pumpIbexCarrier(_: SessionView) -> Bool { false }
 
@@ -384,6 +402,7 @@ func pressIconRow(_: IconScreen, _: UIApplicationShortcutItem) -> Bool { false }
 
 // UIKit constructs the session and connection options. Lend their Objective-C getters.
 @objcMembers final class Connection: NSObject {
+  @objc(URL) var url = URL(string: "exact3:///other")!
   var delegate: UISceneDelegate?
   var stateRestorationActivity = NSUserActivity(activityType: "saved")
   var userActivities = Set<NSUserActivity>()
@@ -402,6 +421,74 @@ func pressIconRow(_: IconScreen, _: UIApplicationShortcutItem) -> Bool { false }
 @MainActor final class UIApplication {
   static let shared = UIApplication()
   var delegate: Any? = AppDelegate()
+  final class Scene {
+    let delegate: UISceneDelegate
+    init(_ delegate: LocalScene) { self.delegate = delegate }
+    var session: Scene { self }
+    let role = UISceneSession.Role.windowApplication
+  }
+  var connectedScenes = [Scene]()
+  var openSessions: [Scene] { connectedScenes }
+  var intents = [Int]()
+  var activated: Scene?
+  var destroyed: Scene?
+  let supportsMultipleScenes = true
+  func requestSceneSessionActivation(
+    _ session: Scene?, userActivity: NSUserActivity?, options: Any?, errorHandler: Any?
+  ) {
+    check(userActivity == nil, "reuse reopened the destination")
+    activated = session
+  }
+  func requestSceneSessionDestruction(
+    _ session: Scene, options: Any?, errorHandler: Any?
+  ) { destroyed = session }
+}
+
+func exact_origin_view_join(
+  _ raw: UnsafeMutableRawPointer, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ measure: () -> Void
+) -> UnsafeMutableRawPointer? { UnsafeMutableRawPointer(bitPattern: 0x5678) }
+func exact_session_error(_: UnsafeMutableRawPointer, _: Int) {}
+func exact_session_url(_ raw: UnsafeMutableRawPointer, _: Int) -> String {
+  Int(bitPattern: raw) == 0x5678 ? "/note" : "/"
+}
+func stringBytes(_ body: (Int) -> String) -> String { body(0) }
+func stringBytes(_ body: (Int) -> Void) -> String { fatalError() }
+func exact_session_run(_: UnsafeMutableRawPointer) -> Bool { true }
+@MainActor func exact_origin_view_take_window_intent(
+  _: UnsafeMutableRawPointer, _ url: inout UnsafePointer<UInt8>?, _ length: inout Int,
+  _: inout UnsafePointer<UInt8>?, _: inout Int, _ reuse: inout Bool, _: inout UInt64
+) -> Int {
+  let app = UIApplication.shared
+  guard !app.intents.isEmpty else { return 0 }
+  let place: StaticString = "/note"
+  url = place.utf8Start
+  length = place.utf8CodeUnitCount
+  reuse = true
+  return app.intents.removeFirst()
+}
+
+@MainActor func releaseCollectionDelivery(_: SessionView) { stub.releases += 1 }
+@MainActor func closeCollectionDelivery(_: OriginScenes) { stub.deliveryAttached = false }
+
+@MainActor func reuseAndClose() {
+  stub.reset()
+  stub.nextStatus = ExactOriginReady
+  stub.nextSession = UnsafeMutableRawPointer(bitPattern: 0x1234)
+  let app = UIApplication.shared
+  let a = LocalScene(), b = LocalScene()
+  let windows = [a, b].map { makeHostWindow(for: $0, size: UIScreen.main.bounds.size) }
+  defer { windows.forEach { $0.isHidden = true } }
+  app.connectedScenes = [.init(a), .init(b)]
+  app.intents = [1, 2]
+  OriginScenes.open(askedBy: a.mounted!)
+  check(app.activated === app.connectedScenes[1], "reuse missed the existing scene")
+  check(app.destroyed === app.connectedScenes[0], "close missed the requesting scene")
+  let scene = unsafeBitCast(NSObject(), to: UIScene.self)
+  a.sceneDidDisconnect(scene)
+  check(stub.releases == 1 && stub.deliveryAttached, "first disconnect closed delivery")
+  b.sceneDidDisconnect(scene)
+  check(stub.releases == 2 && !stub.deliveryAttached, "last disconnect kept delivery")
+  app.connectedScenes = []
 }
 
 @MainActor
@@ -420,7 +507,7 @@ func returningCollection() {
       connection.userActivities.insert(link)
     }
     let scene = unsafeBitCast(NSObject(), to: UIWindowScene.self)
-    connectOriginRecord(
+    connectOriginRoute(
       vc, unsafeBitCast(connection, to: UISceneSession.self),
       unsafeBitCast(connection, to: UIScene.ConnectionOptions.self))
     let record = connection.stateRestorationActivity
@@ -441,9 +528,22 @@ func returningCollection() {
     defer { window.isHidden = true }
     let host = vc.mounted!
     let saved = launch == .restore ? record : nil
+    if launch == .link {
+      check(stub.openedURLs == ["https://example.org/item"], "launch link opened \(stub.openedURLs)")
+    }
     check(host.restored === saved, "wrong record after \(launch)")
     check(vc.stateRestorationActivity(for: scene) === host.current, "still saving old activity")
     check(host.frames.count == 1 && host.frames[0] === saved, "wrong first frame after \(launch)")
+    let activity = NSUserActivity(activityType: "exact.window.open")
+    activity.userInfo = ["exactUrl": "/note"]
+    vc.scene(scene, continue: activity)
+    check(stub.openedURLs.last == "/note", "activity missed the mounted view")
+    activity.userInfo = ["exactUrl": ""]
+    vc.scene(scene, continue: activity)
+    check(stub.openedURLs.last == "/note", "empty activity replaced the route")
+    connection.url = URL(string: "notes://other")!
+    vc.scene(scene, openURLContexts: [unsafeBitCast(connection, to: UIOpenURLContext.self)])
+    check(stub.openedURLs.last == "/other", "URL missed the mounted view")
   }
 }
 
@@ -507,7 +607,9 @@ func adoptLaunchedModules(_: OriginStartup, _: SessionView) {}
   opening.sceneDidDisconnect(scene)
   visible.isHidden = true
 
-  for shortcut in [true, false] {
+  for destination in ["", "shortcut", "link"] {
+    let shortcut = destination == "shortcut"
+    let link = destination == "link"
     stub.reset()
     stub.nextStatus = ExactOriginReady
     stub.nextSession = UnsafeMutableRawPointer(bitPattern: 0x1234)
@@ -521,6 +623,11 @@ func adoptLaunchedModules(_: OriginStartup, _: SessionView) {}
     check(!failed && app.pendingSession === host, "lost the ready call before layout")
     check(connectingOrigin(OriginStartup()) === vc, "lost the writer on reconnect")
     let connection = Connection()
+    if link {
+      let context = Connection()
+      context.url = URL(string: "notes://unknown")!
+      connection.urlContexts.insert(unsafeBitCast(context, to: UIOpenURLContext.self))
+    }
     if shortcut {
       connection.shortcutItem = UIApplicationShortcutItem(
         type: "exact.url", localizedTitle: "Inbox", localizedSubtitle: nil, icon: nil,
@@ -531,7 +638,7 @@ func adoptLaunchedModules(_: OriginStartup, _: SessionView) {}
     connection.delegate = delegate
     let session = unsafeBitCast(connection, to: UISceneSession.self)
     delegate.scene(unsafeBitCast(connection, to: UIScene.self), willConnectTo: session, options: options)
-    connectOriginRecord(vc, session, options)
+    connectOriginRoute(vc, session, options)
     connectShortcut(vc, options)
     let window = UIWindow(frame: UIScreen.main.bounds)
     vc.window = window
@@ -540,8 +647,9 @@ func adoptLaunchedModules(_: OriginStartup, _: SessionView) {}
     window.layoutIfNeeded()
     check(app.pendingSession == nil && vc.mounted === host, "window missed the call session")
     check(stub.witnesses == ["begin", "ready", "mounted"], "missing adoption witness")
-    check(stub.openedURLs == (shortcut ? ["exact3:///inbox"] : []), "wrong opening shortcut")
-    check(host.restored === (shortcut ? nil : connection.stateRestorationActivity), "lost record")
+    let expected = shortcut ? ["exact3:///inbox"] : link ? ["/unknown", "/"] : []
+    check(stub.openedURLs == expected, "wrong launch URLs after adoption")
+    check(host.restored === (shortcut || link ? nil : connection.stateRestorationActivity), "lost record")
     check(host.firstFont == vc.bodyFont, "first frame used the detached font")
     check(host.frames.count == 1 && stub.beginCalls == 1, "reopened at adoption")
     let owner = connection.delegate as! OriginStartup
@@ -565,6 +673,7 @@ struct OriginPrelayoutTests {
     runScenarioB_DisconnectWhileParkedFreesSession()
     runScenarioC_ResizeRefusalOnUnparkDisposesHost()
     refusedSitesReleaseTheSessionAndDelivery()
+    reuseAndClose()
     returningCollection()
     collectionCalls()
     print("ORIGIN_PRELAYOUT_PARKED_TESTS_PASSED")
@@ -614,6 +723,8 @@ fn compile_simulator_binary(dir: &Path, origin_startup_source: &str) -> PathBuf 
         ])
         .arg(repo_root().join("apple/intents/CollectionSession.swift"))
         .arg(repo_root().join("apple/restoration/OriginRecord.swift"))
+        .arg(repo_root().join("apple/origin/OriginLinks.swift"))
+        .arg(repo_root().join("apple/origin/OriginScenes.swift"))
         .arg(repo_root().join("apple/quick-actions/Collection.swift"))
         .arg("-o")
         .arg(&bin_path)

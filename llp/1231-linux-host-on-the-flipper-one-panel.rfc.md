@@ -19,7 +19,7 @@
 | `1231/shown` | A key reaches only what the presented frame shows (D2). | `cargo test -p exact-linux --test all session::a_button_not_yet_shown_takes_no_key` | holds |
 | `1231/acknowledged` | A revision is acknowledged when its frame is presented, and what changes before that arrives as one revision afterwards (D2). | `cargo test -p exact-linux --test all session::changes_made_while_a_frame_is_on_its_way_arrive_after_it` | holds |
 | `1231/headless` | An exported frame pairs CPU pixels with the requested revision’s accessibility tree even when the opening frame still awaits presentation (D2). | `cargo test -p exact-linux --features headless --test headless` | holds |
-| `1231/frames` | An app drawn into another program's picture keeps the alpha it declares, blends its round corners, hands over the links to other sites, follows only the clock, the time of day, the colour scheme and the motion preference it is given, reports what changed, and shares no state with a second one (D2). | `cargo test -p exact-linux --features frames --test frames` | holds |
+| `1231/frames` | An app drawn into another program's picture keeps the alpha it declares, blends its round corners, hands over the links to other sites, follows only the clock, the time of day, the colour scheme and the motion preference it is given, reports what changed, and shares no state with a second one (D2). | `cargo test -p exact-linux --features frames --lib --test frames` | holds |
 | `1231/frame-work` | A frame walks each node of the scene once, and one is due only when the session changed (D3, W10). | `cargo test -p exact-linux --test all session::a_frame_visits_each_node_once` | holds |
 | `1231/late-answer` | An app function's answer given later, from another thread, reaches the page, and one dropped without being given fails its call (D8). | `cargo test -p exact-linux --test all answers::` | holds |
 | `1231/keyboard` | On a keypad, Ok on a field asks the system's keyboard and types what it gives (D8). | `cargo test -p exact-linux --test all keyboard::` | holds |
@@ -149,12 +149,16 @@ These are the system interface's own rules, from its guide to writing an app (`d
       uses. A plain alert reserves the height of its title at the width
       inside the card, including every wrapped line. Glyphs have grey
       edges, because subpixel edges are wrong over a clear ground.
-    - A scroll can move plain text without changing the scene. Keep the
-      bounds of offscreen ink relative to its label for that revision,
-      font context and font map. At the same line width and box height,
-      skip shaping only while those bounds, including the antialiasing
-      margin, still miss the clip. A glyph can extend beyond its box
-      (`seeded_new_text_can_reach_into_the_clip`).
+    - A scroll can move plain text without changing its ink. Record
+      offscreen ink relative to its label, for that scene generation,
+      font context and font map. Across revisions, keep bounds for up to
+      4096 labels of at most 128 bytes each. Check the text, type, language,
+      alignment, wrapping and ellipsis again. At the same line width and box
+      height, skip shaping only while the ink and its antialiasing margin
+      miss the clip. A longer word or a larger face can bring a glyph into
+      view even when its box stays outside
+      (`seeded_new_text_can_reach_into_the_clip` and
+      `seeded_larger_letters_can_reach_into_the_clip`).
     - Opening refuses by name what a frame would leave out: lists,
       sideways scrolling, fields, popovers, a `transform` that skews,
       `transform-origin`, a turn about another axis, motion of a dialog or of
@@ -345,7 +349,11 @@ These are the system interface's own rules, from its guide to writing an app (`d
   same physical radii and widths as the border painter so the edges meet
   even at 125% scale. Measure source coordinates from the full fitted
   picture so cropping keeps the same samples. When the widths match,
-  each visible column maps directly to its source column.
+  each visible column maps directly to its source column. For nearest
+  sampling, divide once to get the horizontal step. Starting at the first
+  visible column must give the same source pixels as integer division at
+  each column, even on either side of a boundary in a wide picture
+  (`clipped_picture_keeps_its_source_coordinates`).
 
   Nearest sampling is the default. With `smooth-pictures`, a session
   can register a still provider through `Host::smooth_pictures_with`.
@@ -429,7 +437,7 @@ Each is a limit of this slice, stated so that no reader assumes otherwise.
 - **Text.** One font and one weight, ASCII only. A field's Return is not sent: text typed reaches the page's `input` handler and no `submit`.
 - **Typing.** A keyboard is read as a US keyboard whatever keymap the compositor holds, and there is no input method. A field is typed at its end: the caret does not move, and there is no selection and no clipboard. A `keydown` handler is given the key's name and not the modifiers held.
 - **Streams.** A stream is a call answered when there is more, which the page asks again. The answer can now come later; no app here streams yet.
-- **Input.** No horizontal scrolling. Tab and the D-pad skip a negative `tabindex` while allowing explicit focus. A box can opt in with `tabindex=0`. Tab goes to the positive indexes first, from the lowest, and then follows page order. It stops at a box with `tabindex` before the controls in it, which the D-pad does not. A key's release reaches no page: the engine has a door for `keydown` and none for `keyup`. A `keydown` handler cannot tell a repeat from a press.
+- **Input.** No horizontal scrolling. Tab and the D-pad skip a negative `tabindex` while allowing explicit focus. A box can opt in with `tabindex=0`. Tab goes to the positive indexes first, from the lowest, and then follows page order. It stops at a box with `tabindex` before the controls in it, which the D-pad does not. A key's release reaches no page: the loop of the panel keeps no element for a key that is down, as a GTK window does (LLP 1231.000). A `keydown` handler cannot tell a repeat from a press.
 - **Pointer and touch.** Only the pointer's first button is read, and nothing is told that the pointer is over it. One finger is followed, and a scroller stops where the finger lifts. A control is hit by its box: a box that takes no input does not shield a control painted under it.
 - **Density.** A display is served at a whole multiple; a fraction is left to the compositor to scale.
 - **Settings rows.** A row that uses Left and Right to change a value needs a `keydown` handler that calls `preventDefault()` to keep those keys from moving focus (`session.rs`, `a_settings_row_changes_its_value_with_left_and_right`).

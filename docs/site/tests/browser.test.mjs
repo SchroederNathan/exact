@@ -1212,18 +1212,24 @@ for (const path of ['/docs', '/docs/start-site', '/dev-components']) {
     const devtools = await page.context().newCDPSession(page);
     const { root } = await devtools.send('DOM.getDocument');
     await devtools.send('CSS.enable');
-    const { nodeIds } = await devtools.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: '#exact-root a[data-exact-control][href]' });
+    const selector = await page.evaluate(() => {
+      const names = new Set([...document.querySelectorAll('#exact-root a[href]')]
+        .flatMap(a => a.getAttributeNames().filter(name => /^data-exact-control-\d+$/.test(name))));
+      return [...names].map(name => `#exact-root a[${name}][href]`).join(',');
+    });
+    expect(selector).not.toBe('');
+    const { nodeIds } = await devtools.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector });
     expect(nodeIds.length).toBeGreaterThan(0);
     for (const nodeId of nodeIds) await devtools.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover', 'focus-visible'] });
-    const textLinks = await page.evaluate(() => {
+    const textLinks = await page.evaluate(selector => {
       const text = document.createElement('span');
       text.style.color = 'var(--exact-linktext, var(--exact-accent, light-dark(#0b66d6, #68a5fe)))';
       document.getElementById('exact-root').append(text);
       const drawnAsTextLink = a => getComputedStyle(a).color === getComputedStyle(text).color || getComputedStyle(a).textDecorationLine.includes('underline');
-      const links = [...document.querySelectorAll('#exact-root a[data-exact-control][href]')].filter(a => drawnAsTextLink(a));
+      const links = [...document.querySelectorAll(selector)].filter(a => drawnAsTextLink(a));
       text.remove();
       return links.map(a => a.getAttribute('href'));
-    });
+    }, selector);
     expect(textLinks).toEqual([]);
   }));
 }

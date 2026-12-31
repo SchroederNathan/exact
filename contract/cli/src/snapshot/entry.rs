@@ -393,6 +393,7 @@ pub(crate) fn inspect_entries<T>(
     if widgets.is_empty() && activities.is_empty() && watch.is_none() {
         return Ok(BTreeMap::new());
     }
+    let manifest = &manifest.outside_window();
     let root = app
         .canonicalize()
         .map_err(|e| refusal("snapshot-app", e.to_string(), Span::default()))?;
@@ -1093,6 +1094,29 @@ pub(super) fn compile_file(
         None,
     )
     .map(crate::lowered::ordinary)?;
+    {
+        let asks = exact_core_plan::requests_leading(&plan);
+        for (index, node) in plan.nodes.iter().enumerate() {
+            if !exact_core_plan::node_bindings(&plan, &node).any(&asks) {
+                continue;
+            }
+            let location = sites
+                .as_ref()
+                .and_then(|s| s.nodes.get(index))
+                .and_then(|s| {
+                    s.rows
+                        .iter()
+                        .find(|(id, _)| *id == exact_kernel_style::StyleId::LineHeight)
+                })
+                .and_then(|(_, origin)| origin.written())
+                .map_or(span, |w| w.span);
+            return Err(vec![refusal(
+                "snapshot-value",
+                crate::terminal::no_font_leading("snapshot"),
+                location,
+            )]);
+        }
+    }
     let props = plan
         .slots
         .iter()

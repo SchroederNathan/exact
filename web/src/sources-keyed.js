@@ -38,10 +38,10 @@ function gates(){
       });
       for(const i of seen.values())if(i<0){resources[-i]={free:family};changed=true;}
       f.members=order;
-      const state=()=>JSON.stringify([f.value,f.pending,f.failed,f.failure]);
+      const state=()=>[f.pending,f.failed,f.failure,f.value];
       const before=state(),rows=familyRows(f);
       f.value=f.each?rows.map(r=>r.value):rows[0].value;
-      if(before!==state())changed=true;
+      changed||=!cacheEqual(before,state());
     });
     forced.clear();
   }while(changed);

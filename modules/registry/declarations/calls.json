@@ -31,6 +31,14 @@
           "max_bytes": null
         }
       },
+      "registration": {
+        "optional": false,
+        "type": "string",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
       "token": {
         "optional": false,
         "type": "string",

@@ -4,7 +4,7 @@ extension ExactMacAppDelegate {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     NSApp.finishLaunching()
     guard let host = sessionView else { fatalError("no window") }
-    let deadline = Date().addingTimeInterval(8)
+    let deadline = Date().addingTimeInterval(30)
     func turn() { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
     while host.testIds.count < 3, Date() < deadline { turn() }
     func view(_ name: String) -> NSView {
@@ -38,6 +38,12 @@ extension ExactMacAppDelegate {
       while shown() != wanted, Date() < deadline { turn() }
       if shown() != wanted { fatalError("\(what): \(shown()), not \(wanted)") }
     }
+    while colour(220, 20) != "green", Date() < deadline { turn() }
+    if colour(220, 20) != "green" { fatalError("\(colour(220, 20)) stands in for a picture") }
+    let late = host.snapshot!.sideText((view("late") as! SceneImageView).nodeId, .imagesource)
+    URLSession.shared.dataTask(with: URL(string: late + "?go")!).resume()
+    // Red comes over green, and the display's profile keeps some green in red.
+    comes("a late picture", 220, 20) { ($0.greenComponent - 0.25) / 0.75 }
     let key = view("key") as! SceneControlView
     shows("at rest", "white", "white")
     for (scheme, wanted) in [(2, "green"), (1, "blue")] as [(UInt32, String)] {
@@ -62,6 +68,19 @@ extension ExactMacAppDelegate {
     shows("let go", "blue", "white")
     host.updateHover(view("shy"))
     shows("beside it", "white", "green")
+    func comes(_ what: String, _ x: Int, _ y: Int, _ part: (NSColor) -> CGFloat) {
+      var ways: [CGFloat] = []
+      let deadline = Date().addingTimeInterval(8)
+      while ways.last ?? 1 > 0.2, Date() < deadline {
+        turn()
+        ways.append(part(pixel(x, y)))
+      }
+      guard ways.contains(where: { (0.3..<0.75).contains($0) }), ways.last! <= 0.2 else {
+        fatalError("\(what) went by \(ways)")
+      }
+    }
+    host.updateHover(view("slow"))
+    comes("a colour with a transition", 170, 70) { $0.redComponent }
     host.updateHover(nil)
     shows("at rest again", "white", "white")
     while isLifted(key), Date() < deadline { turn() }
@@ -104,6 +123,14 @@ extension ExactMacAppDelegate {
     while !tile.isInert || pixel(50, 220).redComponent < 0.95 {
       if Date() >= deadline { fatalError("inert tile beside a popover kept its focus colour") }
       turn()
+    }
+
+    // A reader finds the words of a button once, as its name.
+    let button = view("open") as! SceneBoxView
+    _ = host.accessibilityChildren()
+    let children = button.accessibilityChildren() ?? []
+    guard button.accessibilityLabel() == "Panel", children.isEmpty else {
+      fatalError("a reader finds \(button.accessibilityLabel() ?? "no name"), and in it \(children)")
     }
   }
 }

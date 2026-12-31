@@ -1,7 +1,8 @@
 use super::*;
+use exact_auth_test_idp::{FaultConfig, TestIdp};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 #[path = "../support/ui.rs"]
 mod ui;
@@ -72,7 +73,11 @@ fn a_share_queue_is_reviewed_in_one_visit() -> Result<()> {
 }
 
 /// Reads one request and answers by the text that it carries.
-fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) -> std::io::Result<()> {
+fn answer(
+    mut stream: TcpStream,
+    seen: &Mutex<Vec<String>>,
+    provider: Option<&TestIdp>,
+) -> std::io::Result<()> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
     let request = loop {
@@ -96,33 +101,88 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) -> std::io::Result<(
     seen.lock()
         .unwrap()
         .push(format!("{line} {token} {kind} {body}"));
-    let (status, extra, reply) = match body {
-        _ if body.contains("Throw") => ("401 Unauthorized", "", String::new()),
-        _ if body.contains("Practice") => ("409 Conflict", "", String::new()),
-        _ if body.contains("Multiline") => ("307 Moved", "location: /elsewhere\r\n", String::new()),
-        _ if body.contains("Oversized") => ("200 OK", "", "x".repeat(65 << 10)),
-        _ if body.contains("Timeout") => {
-            // Hold the connection past the sheet's 10 seconds.
-            std::thread::sleep(std::time::Duration::from_secs(15));
-            return Ok(());
+    let rank = ("200 OK", "", r#"{"rank":2,"of":4}"#.to_owned());
+    let unauthorized = ("401 Unauthorized", "", String::new());
+    let (status, extra, reply) = match (provider, body) {
+        (Some(idp), _) => {
+            let count = seen.lock().unwrap().len();
+            eprintln!("score {count}, refreshes {}", idp.refreshes());
+            if matches!(count, 1 | 3 | 5) {
+                let profile = exact_apple_tool::run(
+                    "curl",
+                    &exact_apple_tool::strings(&[
+                        "--silent",
+                        "--fail",
+                        "--header",
+                        &format!("Authorization: {token}"),
+                        &format!("{}/api/me", idp.issuer()),
+                    ]),
+                )
+                .unwrap();
+                assert!(profile.contains("ada"), "{profile}");
+            }
+            match count {
+                // Keep the rotated refresh token, even when the new access token arrives expired.
+                2 => {
+                    idp.set_faults(FaultConfig {
+                        expired_token: true,
+                        ..Default::default()
+                    });
+                    unauthorized
+                }
+                // The next profile read and the next share challenge the same turn.
+                3 => {
+                    idp.expire_access();
+                    idp.hold_refresh();
+                    rank
+                }
+                4 => {
+                    assert!(idp.wait_refresh_held(std::time::Duration::from_secs(5)));
+                    unauthorized
+                }
+                5 => {
+                    idp.revoke_refresh();
+                    rank
+                }
+                6 => unauthorized,
+                _ => rank,
+            }
         }
-        _ => ("200 OK", "", r#"{"rank":2,"of":4}"#.to_owned()),
+        (None, body) => match body {
+            _ if body.contains("Throw") => ("401 Unauthorized", "", String::new()),
+            _ if body.contains("Practice") => ("409 Conflict", "", String::new()),
+            _ if body.contains("Multiline") => {
+                ("307 Moved", "location: /elsewhere\r\n", String::new())
+            }
+            _ if body.contains("Oversized") => ("200 OK", "", "x".repeat(65 << 10)),
+            _ if body.contains("Timeout") => {
+                // Hold the connection past the sheet's 10 seconds.
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                return Ok(());
+            }
+            _ => rank,
+        },
     };
     let length = reply.len();
     write!(
         stream,
         "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n{extra}\r\n{reply}"
-    )
+    )?;
+    if let Some(idp) = provider.filter(|_| body.contains("Practice")) {
+        idp.release_refresh();
+    }
+    Ok(())
 }
 
 /// Answers each request on its own thread and returns what arrives.
-fn listen(server: TcpListener) -> Arc<Mutex<Vec<String>>> {
+fn listen(server: TcpListener, provider: Option<Weak<TestIdp>>) -> Arc<Mutex<Vec<String>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     std::thread::spawn(move || {
         for stream in server.incoming().flatten() {
             let log = log.clone();
-            std::thread::spawn(move || answer(stream, &log));
+            let provider = provider.as_ref().and_then(Weak::upgrade);
+            std::thread::spawn(move || answer(stream, &log, provider.as_deref()));
         }
     });
     seen
@@ -151,7 +211,7 @@ fn a_share_posts_once_and_shows_the_answer() -> Result<()> {
     let sender =
         build::build_simulator_app("sender", &fixtures.join("sender").join("app.contract"))?;
 
-    let seen = listen(server);
+    let seen = listen(server, None);
     let mut device = Simulator::named_for_automation("share-post")?;
     device.install(&ranking)?;
     device.install(&sender)?;
@@ -181,7 +241,7 @@ fn a_share_posts_once_and_shows_the_answer() -> Result<()> {
 #[test]
 #[ignore = "signs in to a provider on this Mac and posts from the system share sheet"]
 fn a_share_uses_the_apps_own_sign_in() -> Result<()> {
-    use exact_auth_test_idp::{IdpConfig, TestIdp};
+    use exact_auth_test_idp::IdpConfig;
     let fixtures = root().join("apple/tool/tests/simulator/share");
     let provider = TestIdp::spawn(IdpConfig {
         accounts: vec!["ada".into()],
@@ -194,14 +254,12 @@ fn a_share_uses_the_apps_own_sign_in() -> Result<()> {
     let app = tempfile::tempdir()?;
     let issuer = provider.issuer().to_owned();
     for (file, authored, live) in [
-        ("app.contract", "", ""),
+        ("app.contract", "http://127.0.0.1:8787", issuer.as_str()),
         ("app.json", "http://127.0.0.1:8787", issuer.as_str()),
         ("share.ts", "4173", port.as_str()),
     ] {
         let mut source = fs::read_to_string(fixtures.join("club").join(file))?;
-        if !authored.is_empty() {
-            source = source.replace(authored, live);
-        }
+        source = source.replace(authored, live);
         fs::write(app.path().join(file), source)?;
     }
     // The product of `exact build ios --sdk simulator`.
@@ -213,43 +271,47 @@ fn a_share_uses_the_apps_own_sign_in() -> Result<()> {
     let club = build::build_path(options, "club", &app.path().join("app.contract"), true)?;
     let sender =
         build::build_simulator_app("sender", &fixtures.join("sender").join("app.contract"))?;
-    let seen = listen(server);
+    let provider = Arc::new(provider);
+    let seen = listen(server, Some(Arc::downgrade(&provider)));
     let mut device = Simulator::named_for_automation("share-club")?;
     device.install(&club)?;
     device.install(&sender)?;
-    let result = ui::run_xctest(
-        &device,
-        "testPostSignedIn",
-        include_str!("share/Observe.swift"),
-    );
+    let observe = include_str!("share/Observe.swift");
+    let result = ui::run_xctest(&device, "testPostSignedIn", observe).and_then(|()| {
+        assert_eq!(provider.refreshes(), 1, "401 should refresh once");
+        provider.set_faults(Default::default());
+        ui::run_xctest(&device, "testExpiredShare", observe)
+    });
+    provider.release_refresh();
     device.delete()?;
     result?;
     // The share before the sign-in sends nothing.
     let seen = seen.lock().unwrap();
-    let [sent, refused] = seen.as_slice() else {
-        panic!("two requests: {seen:?}")
+    let [sent, challenged, expired, together, retry, refused] = seen.as_slice() else {
+        panic!("expected six score requests, got {}", seen.len())
     };
-    let token = sent.split(' ').nth(4).unwrap();
-    assert!(
-        sent.starts_with("POST /scores HTTP/1.1 Bearer ") && token.len() > 20,
-        "{sent}"
-    );
+    let tokens: Vec<_> = seen.iter().map(|r| r.split(' ').nth(4).unwrap()).collect();
+    assert!(tokens.iter().all(|t| t.len() > 20));
+    assert!(sent.starts_with("POST /scores HTTP/1.1 Bearer "));
     assert!(sent.ends_with(&json!({ "text": "Puzzle 0:39 + 5% & #place café" }).to_string()));
-    assert!(
-        refused.contains(token) && refused.contains("Throw"),
-        "{refused}"
+    assert!(challenged.contains("Throw"));
+    let (_, body) = expired.split_once("application/json ").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(body)?,
+        json!({"puzzleDate":"2026-12-30", "timeAsSeconds":39})
     );
-    // The provider knows the token as its own.
-    let profile = exact_apple_tool::run(
-        "curl",
-        &exact_apple_tool::strings(&[
-            "--silent",
-            "--fail",
-            "--header",
-            &format!("Authorization: Bearer {token}"),
-            &format!("{issuer}/api/me"),
-        ]),
-    )?;
-    assert!(profile.contains("ada"), "{profile}");
+    assert!(together.contains("Practice") && retry.contains("Practice"));
+    assert!(refused.contains("Multiline"));
+    assert!(tokens[0] == tokens[1] && tokens[1] != tokens[2]);
+    assert!(tokens[2] == tokens[3] && tokens[3] != tokens[4] && tokens[4] == tokens[5]);
+    assert_eq!(provider.refreshes(), 4);
+    let grants: Vec<_> = provider
+        .served()
+        .into_iter()
+        .filter(|r| r.path == "/oauth/token")
+        .map(|r| r.status)
+        .collect();
+    // Two sign-ins, the expired rotation, the next share, the joint refresh and a refusal.
+    assert_eq!(grants, [200, 200, 200, 200, 200, 400]);
     Ok(())
 }

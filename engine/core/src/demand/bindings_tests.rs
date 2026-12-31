@@ -76,3 +76,32 @@ fn readers_enter_the_queue_in_declaration_order_after_their_last_dependency() {
     }
     assert_eq!(order.resolvable(), [0, 1, 2, 5, 3, 4]);
 }
+
+#[test]
+fn a_first_change_compares_its_source_once_and_an_undo_leaves_no_change() {
+    use alloc::rc::Rc;
+    use core::cell::Cell;
+
+    let compared = Rc::new(Cell::new(0));
+    let mut core = CoreSession::new(1);
+    let mut graph = Bindings::<(u32, Rc<Cell<usize>>), (), ()>::new(1);
+    graph.source(&mut core, (0, compared.clone())).unwrap();
+    let mut candidate = Candidate::default();
+    core.turn(|turn| {
+        // A repeat stops at the staged value. Only a later change can restore the committed one.
+        for (value, comparisons) in [(0, 1), (1, 1), (1, 1), (2, 2), (0, 2)] {
+            compared.set(0);
+            let mut affected = BTreeSet::new();
+            let staged = (value, compared.clone());
+            candidate.stage(&graph, turn, 0, staged, &mut affected, |a, b| {
+                a.1.set(a.1.get() + 1);
+                a.0 == b.0
+            })?;
+            assert_eq!(compared.get(), comparisons, "staging {value}");
+            let change = candidate.changes.get(&0).map(|change| change.0);
+            assert_eq!(change, (value != 0).then_some(value));
+        }
+        Ok(())
+    })
+    .unwrap();
+}

@@ -157,6 +157,19 @@ pub enum WindowIntent {
     Close { force: bool, issued_epoch: u64 },
 }
 
+/// An authored reply to a pending captureScreenshot command.
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptureReply {
+    pub id: String,
+    pub path: String,
+    pub clip: Option<[f64; 4]>,
+    pub width: u32,
+    pub height: u32,
+    pub error: String,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     #[cfg(exact_native)]
@@ -178,7 +191,8 @@ pub enum Event {
     DismissModal {
         modal_root_visit: u64,
     },
-    /// Scroll the addressed container; `position` is filled in the turn record.
+    /// Scroll the addressed container. A host that reports its own scrolling sets `position`; a
+    /// command leaves it out. The turn record holds the position that the scroll reached.
     Scroll {
         node: Node,
         motion: ScrollMotion,
@@ -247,7 +261,10 @@ pub enum Event {
     },
     /// The motion of `motion("id", then=action)` with this ticket ended while the host showed
     /// `revision`. Another motion or a removal can stop it before it has finished.
-    #[cfg(feature = "motion-results")]
+    #[cfg(any(
+        feature = "motion-results",
+        not(any(exact_core_no_std, exact_core_product))
+    ))]
     MotionEnd {
         revision: u64,
         ticket: u32,
@@ -272,6 +289,8 @@ pub enum Event {
     },
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     Touch(Touch),
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    Capture(Box<CaptureReply>),
     /// An event that an authored test sends as a native view.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     View(ViewEvent),
@@ -865,7 +884,8 @@ pub trait Engine {
     /// at the oldest record still kept.
     fn forget_turns(&mut self, _before: u64) {}
     /// The next line for a development log that the host has not logged, each only once: a refusal
-    /// by the step limit, or a `visibleKeys` whose list has keys of another type. A reply causes
+    /// by the step limit, a `visibleKeys` whose list has keys of another type, or an answer that a
+    /// header keeps out of `keep`. A reply causes
     /// most of the refusals, and a refused reply shows nothing but `failed` on the screen.
     fn next_limit(&mut self) -> Option<String> {
         None
@@ -1259,8 +1279,8 @@ pub struct WindowInsets {
 
 impl WindowInsets {
     /// Reduce Motion, Reduce Transparency, Increase Contrast, Differentiate
-    /// Without Color, Show Borders, screen orientation and Liquid Glass availability.
-    pub const DISPLAY: u32 = 0b111 | (0b11 << 19) | (0b1111 << 21) | (1 << 28);
+    /// Without Color, Show Borders, screen orientation, sidebar size and Liquid Glass availability.
+    pub const DISPLAY: u32 = 0b111 | (0b11 << 19) | (0b1111 << 21) | (0b111 << 27);
 }
 
 /// A native host reports all four insets with the viewport before opening the

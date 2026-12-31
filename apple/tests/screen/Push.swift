@@ -38,6 +38,7 @@ final class SessionView: NSObject {
   var font: Float = 17
   var transport: TransportOwner?
   var bodies = [String]()
+  var actions = [String]()
   var pending = Set<UInt64>()
   var frames = 0
   var turns = 0
@@ -79,6 +80,7 @@ final class URLCarrier {
   let record = try! JSONDecoder().decode(
     [String: String].self, from: Data(bytes: bytes!, count: count))
   view.bodies.append(record["data"]!)
+  view.actions.append(record["action"]!)
   first = UInt64(view.bodies.count)
   end = first + 1
   view.pending.insert(first)
@@ -109,11 +111,16 @@ final class URLCarrier {
     let view = app.pendingSession!
     precondition(view.bodies == [#"{"visitor":2}"#, #"{"visitor":3}"#])
     precondition(replies[2].isEmpty && replies[3].isEmpty)
+    var answers = 0
+    wakeAfterAnswer(app, "approve", #"{"body":"Approved"}"#, .now() + 1) { answers += 1 }
+    precondition(ui.connectedScenes.isEmpty && view.actions == ["", "", "approve"])
+    precondition(view.bodies.last == #"{"body":"Approved"}"# && answers == 0)
+    view.pending.remove(3)
     let carrier = view.transport!.carrier
-    precondition(carrier.pumps == 2)
+    precondition(carrier.pumps == 3)
     view.pending.remove(2)
     carrier.changed!()
-    guard view.frames == 0 && view.turns == 3 else {
+    guard view.frames == 0 && view.turns == 4 else {
       print("published before adoption")
       exit(1)
     }
@@ -141,6 +148,7 @@ final class URLCarrier {
     ) { _, _ in CFRunLoopStop(CFRunLoopGetMain()) }
     CFRunLoopAddObserver(CFRunLoopGetMain(), pass, .commonModes)
     CFRunLoopRunInMode(.defaultMode, 1, false)
+    precondition(answers == 1)
     guard replies == [[.noData], [.noData], [.failed], [.newData]] else {
       print(replies)
       exit(1)

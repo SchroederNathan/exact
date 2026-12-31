@@ -79,9 +79,9 @@ mod passwords {
                 let mut bindings = node.bindings.iter().map(|id| plan.binding(id));
                 bindings.find(|b| b.is_prop(key))
             };
-            let tag = prop(PropId::SemanticTag);
             if NodeType::from_wire(node.node_type) != Some(NodeType::TextInput)
-                || tag.is_some_and(|tag| tag.direct_text(plan) == Some("textarea"))
+                || prop(PropId::SemanticTag)
+                    .is_some_and(|tag| tag.direct_text(plan) == Some("textarea"))
             {
                 return None;
             }

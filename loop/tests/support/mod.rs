@@ -108,6 +108,7 @@ pub fn prepare(command: &mut Command) -> usize {
     visits
 }
 
+#[allow(dead_code)]
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     prepare(&mut command);

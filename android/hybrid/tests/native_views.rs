@@ -1076,6 +1076,14 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
         )
         .unwrap();
 
+        // The renderer's stub names the picture type, whose own file needs the image store.
+        let picture = scratch.0.join("Decoded.kt");
+        std::fs::write(
+            &picture,
+            "package exact.android.images\n\ninternal typealias Decoded = android.graphics.Bitmap\n",
+        )
+        .unwrap();
+
         // 1. Compile production Kotlin sources strictly against the real Android SDK android.jar.
         let status = kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
@@ -1083,6 +1091,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg("-d")
             .arg(&prod_classes)
             .arg(&stub_kt)
+            .arg(&picture)
             .arg(root.join("app/src/main/java/exact/android/Scene.kt"))
             .arg(root.join("app/src/main/java/exact/android/ScenePositions.kt"))
             .arg(root.join("app/src/main/java/exact/android/order/ChildOrder.kt"))
@@ -1149,6 +1158,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/AtomsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LineRoomStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/FieldDecorationsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/FieldToolbarStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/MarkdownFieldStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactBackdropBlurStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasEffects.kt"))
@@ -1293,6 +1303,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
         std::fs::remove_file(prod_classes.join("exact/android/AtomsStubKt.class")).unwrap();
         std::fs::remove_file(prod_classes.join("exact/android/FieldDecorationsStubKt.class"))
             .unwrap();
+        std::fs::remove_file(prod_classes.join("exact/android/FieldToolbarStubKt.class")).unwrap();
         std::fs::remove_file(prod_classes.join("exact/android/MarkdownFieldStubKt.class")).unwrap();
         // D8 keeps field reads even when every backdrop has a null gradient.
         let plan = jdk

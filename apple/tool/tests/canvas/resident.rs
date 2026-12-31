@@ -1212,8 +1212,8 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
     let expected = serde_json::json!({
         "focus": {"text": "focused", "firstResponder": true},
         "blur": {"text": "blurred", "firstResponder": false},
-        // A callback for another node in the field's slot runs no turn. One that an earlier
-        // publication issued for this field runs once.
+        // A callback for another node in the field's slot runs no turn, nor does one from two
+        // canvases ago. One from the canvas just before the shown one runs once.
         "stale": {"text": "blurred", "firstResponder": false, "turns": 0, "publications": 0},
         "held": {"text": "blurred", "firstResponder": false, "turns": 1, "publications": 0},
         "press": {"text": "pressed"},

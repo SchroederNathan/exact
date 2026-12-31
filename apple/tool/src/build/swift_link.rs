@@ -205,7 +205,7 @@ pub(super) fn select_system_bars(sources: &mut Vec<PathBuf>, plan: &Plan, reload
 // different font size.
 fn needs_ink_edges(plan: &Plan, mounts: &Mounts) -> bool {
     use exact_core_link::parse_style;
-    use exact_core_plan::StyleValue::{Auto, Em, Factor, Length};
+    use exact_core_plan::StyleValue::{Auto, Em, Factor, Keyword, Length};
     use exact_core_plan::{binding_closed_values, literal_value, node_bindings, Declaration::Set};
     let is_text = |node: &NodesRow| node.node_type == exact_schema::NodeType::Text as u8;
     let sized_run = plan.nodes.iter().any(|node| {
@@ -224,7 +224,7 @@ fn needs_ink_edges(plan: &Plan, mounts: &Mounts) -> bool {
         let styles = |id| node_bindings(plan, &node).filter(move |b| b.is_style(id));
         styles(LineHeight).any(|b| {
             binding_closed_values(plan, &b, |v| match parse_style(plan, &b, &v)? {
-                Set(Auto) => Some(()),
+                Set(Auto | Keyword(1)) => Some(()),
                 Set(Factor(bits)) => fits(f32::from_bits(bits)),
                 // Room between lines, which keep the height of their font.
                 Set(Length(room)) if room < 0 => Some(()),
@@ -245,12 +245,6 @@ fn needs_ink_edges(plan: &Plan, mounts: &Mounts) -> bool {
     })
 }
 
-pub(super) fn vertical_sources(sources: &mut Vec<PathBuf>, enabled: bool) {
-    if enabled {
-        sources.group("vertical", &["VerticalText", "UIKitColumns"]);
-    }
-}
-
 /// `reload` is the host of a plan that can change. It has images and hover only if it links them.
 pub(super) fn text_sources(
     sources: &mut Vec<PathBuf>,
@@ -259,27 +253,43 @@ pub(super) fn text_sources(
     plan: &Plan,
     reload: Option<&swift_hooks::SwiftHooks>,
 ) -> (bool, bool) {
-    let reloadable = reload.is_some();
     if text_styles {
         let sizing = swift(typography, "TextMeasureTypography", "TextMeasureLabel");
         let measuring = ["TextStyle", "TextMeasurement", "FittingWidth", sizing];
         sources.group("swift", &measuring);
     }
+    sources.swift(typography, "swift/Typography");
+    text_companions(sources, typography, plan, reload)
+}
+
+/// An embedded session supplies its own styled measurer and base label presenters.
+pub(super) fn text_companions(
+    sources: &mut Vec<PathBuf>,
+    typography: bool,
+    plan: &Plan,
+    reload: Option<&swift_hooks::SwiftHooks>,
+) -> (bool, bool) {
+    let reloadable = reload.is_some();
+    sources.swift(
+        reloadable || selection::inline_paragraphs(plan),
+        "swift/InlineParagraph",
+    );
     let mut cache = Default::default();
     let mounts = Mounts::new(plan, &mut cache);
     let pressed = exact_core_plan::atom_press(plan);
     let rooms = reloadable || exact_core_plan::pads_runs(plan);
     let symbols = reload.is_some_and(|h| h.images) || exact_core_plan::symbol_runs(plan);
     if typography {
-        vertical_sources(sources, reloadable || selection::vertical_text(plan));
+        if reloadable || selection::vertical_text(plan) {
+            sources.group("vertical", &["VerticalText", "UIKitColumns"]);
+        }
         let markdown = reloadable || selection::markdown_labels(plan);
         let trim = reloadable || plan.bindings.iter().any(|b| b.is_style(TextBoxTrim));
-        sources.push(root().join("apple/swift/Typography.swift"));
         sources.swift(markdown, "scene/MarkdownWire");
         sources.swift(markdown, "fonts/MarkdownText");
         if exact_core_plan::atom_faces(plan) {
-            sources.group("fonts", &["AtomPill", "AtomText"]);
-            sources.push(root().join(ATOM_PRESS[usize::from(pressed)]));
+            let press = swift(pressed, "AtomPress", "NoAtomPress");
+            sources.group("fonts", &["AtomPill", "AtomText", press]);
         }
         sources.swift(rooms, "fonts/RunRoom");
         if reloadable || exact_core_plan::text_language(plan) {
@@ -325,12 +335,6 @@ pub(super) fn text_sources(
     }
     (inline, standalone)
 }
-
-/// What a pill's row says of a press, without and with an app that hears one.
-const ATOM_PRESS: [&str; 2] = [
-    "apple/fonts/NoAtomPress.swift",
-    "apple/fonts/AtomPress.swift",
-];
 
 pub(super) fn link_label_layout(sources: &mut Vec<PathBuf>) {
     let layout = root().join("apple/swift/TextSelectionLayout.swift");
@@ -485,6 +489,7 @@ pub(super) fn select_opt_in_hosts(
     sources.swift(own.config.playback.audio, "video/AudioPlayer");
     sources.swift(own.config.playback.audio_reports, "video/AudioReports");
     sources.swift(own.config.playback.audio_level, "video/AudioLevel");
+    sources.swift(own.config.playback.video_cuts, "video/VideoCuts");
     sources.swift(own.config.playback.video_start, "video/VideoStart");
     sources.swift(video, "video/VideoResolution");
     sources.swift(video, "video/VideoView");
@@ -585,14 +590,14 @@ pub(super) fn select_opt_in_hosts(
         hooks.slider && (reloadable || exact_core_plan::slider_thumbless(plan));
     hooks.slider_limits = hooks.slider && (reloadable || exact_core_plan::slider_limits(plan));
     let suggests = |kind| !canvas && (reloadable || exact_core_plan::suggests(plan, kind));
-    let fields = suggests(exact_core_plan::SuggestionKind::Text);
+    hooks.field_suggestions = suggests(exact_core_plan::SuggestionKind::Text);
     sources.swift(hooks.date_picker.multiple, "calendar/MultipleDates");
     hooks.date_suggestions = suggests(exact_core_plan::SuggestionKind::Date);
     hooks.slider_marks = hooks.slider && suggests(exact_core_plan::SuggestionKind::Range);
-    hooks.suggestions = fields || hooks.date_suggestions || hooks.slider_marks;
+    hooks.suggestions = hooks.field_suggestions || hooks.date_suggestions || hooks.slider_marks;
     sources.swift(hooks.slider_marks, "scene/SliderMarks");
     sources.swift(hooks.slider_marks, "controls/SliderTicks");
-    sources.swift(fields, "search/FieldSuggestions");
+    sources.swift(hooks.field_suggestions, "search/FieldSuggestions");
     sources.swift(hooks.date_suggestions, "calendar/DateSuggestions");
     sources.swift(hooks.suggestions, "scene/Suggestions");
     sources.swift(hooks.checkbox, "checkbox/Checkbox");
@@ -648,6 +653,8 @@ pub(super) fn select_opt_in_hosts(
         sources.group("motion", &tracks);
         hooks.shared_press = reloadable || plan.looks.iter().any(|look| look.follows_controls());
         sources.swift(hooks.shared_press, "motion/SharedPress");
+        hooks.animation_start = reloadable || selection::animation_start(plan);
+        sources.swift(hooks.animation_start, "motion/AnimationStart");
         let (named, view) = if reloadable {
             (true, true)
         } else if animations {
@@ -695,11 +702,15 @@ pub(super) fn select_opt_in_hosts(
     hooks.symbol_variants = reloadable || selection::symbol_variants(plan);
     hooks.middle_ellipsis = reloadable || selection::middle_ellipsis(plan);
     hooks.line_room = reloadable || selection::line_room(plan);
+    hooks.font_leading = reloadable || exact_core_plan::font_leading(plan);
     sources.swift(hooks.refresh, "refresh/RefreshHost");
     sources.swift(hooks.inset_clip, "clip/InsetClip");
     sources.swift(hooks.inset_clip && hooks.button, "clip/ButtonClip");
     sources.swift(
-        hooks.text_size_limit || own.config.uikit.button_metrics || selection::grouped_labels(plan),
+        hooks.text_size_limit
+            || hooks.font_leading
+            || own.config.uikit.button_metrics
+            || selection::grouped_labels(plan),
         "text-size/TextSizeCategory",
     );
     sources.swift(hooks.text_size_limit, "text-size/TextSizeLimit");
@@ -968,29 +979,7 @@ pub(super) fn optimized_module(name: &str, version: &str, sdk: &str, triple: &st
     module_command(name, version, sdk, triple, [SWIFT_OPTIMIZATION.into()])
 }
 
-/// The archive worker needs the line tables before either image is stripped.
-pub(super) fn device_symbols(args: &mut Vec<String>, options: Options) -> Option<PathBuf> {
-    if options.simulator || options.development {
-        return None;
-    }
-    let path = std::env::var_os("EXACT_DEVICE_DSYM")?;
-    args.push("-gline-tables-only".into());
-    Some(path.into())
-}
-
-pub(super) fn save_dsym(executable: &Path, destination: &Path) -> Result<()> {
-    let source = dsym_path(executable);
-    match fs::rename(&source, destination) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            fs::create_dir(destination)?;
-            resident::copy_dir(&source, destination, false)?;
-            fs::remove_dir_all(source)?;
-            Ok(())
-        }
-        Err(e) => Err(format!("preserve device dSYM: {e}").into()),
-    }
-}
+pub(super) use product::{device_symbols, save_dsym};
 
 pub(super) fn module_runtime(triple: &str) -> Vec<PathBuf> {
     let runtime = root().join("modules/apple-runtime");
@@ -1063,6 +1052,13 @@ pub(super) fn compile_and_link(
     mut sources: Vec<PathBuf>,
     action: BuildAction<'_>,
 ) -> Result<Option<Product>> {
+    // A restored link copies the token along with the executable. Signing changes
+    // the executable's bytes even when the link is unchanged.
+    if ctx.own.config.uikit.simulator_saves {
+        let mut token = [0; 16];
+        getrandom::fill(&mut token).map_err(|e| format!("read a link identifier: {e}"))?;
+        fs::write(ctx.bundle.join(actor::EDIT_LINK), token)?;
+    }
     let hooks = &ctx.hooks;
     let Options {
         simulator,
@@ -1101,8 +1097,14 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.packages.calls {
         bridge.push_str(&native_views::calls::ios_header(ctx.origin.is_some()));
+        if ctx.origin.is_some_and(|o| o.account.is_some()) {
+            bridge.push_str("const uint8_t *exact_account_view_registration(void *, size_t *);\n");
+        }
         if hooks.ibex_carrier {
             bridge.push_str(native_views::calls::WORKER);
+            sources.push(root().join("apple/native-views/ModuleCarrier.swift"));
+        } else if ctx.own.config.app_services.packages {
+            bridge.push_str("bool exact_mac_calls_transfer(void *, void *);\n");
             sources.push(root().join("apple/native-views/ModuleCarrier.swift"));
         }
     }
@@ -1201,6 +1203,7 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.background_tasks {
         sources.push(root().join("apple/background/BackgroundHost.swift"));
+        sources.swift(hooks.ibex_carrier, "background/BackgroundIbex");
         sources.swift(
             ctx.own.packages.background_calls,
             "background/BackgroundModules",
@@ -1273,21 +1276,7 @@ pub(super) fn compile_and_link(
     }
     fs::write(ctx.out.join("Bridge.h"), bridge)?;
     if hooks.vectors || hooks.sdui {
-        let archive = vectors::swift(
-            ctx.out,
-            ctx.sdk,
-            ctx.triple,
-            development,
-            [
-                ctx.shared_host || ctx.own.config.uikit.vector_clips,
-                ctx.shared_host || ctx.own.config.uikit.vector_gradients,
-                ctx.shared_host || hooks.vector_motion,
-                ctx.shared_host || hooks.vector_loops,
-            ],
-            &hooks.vector_colours,
-            ctx.swift_cache_root,
-            separate.then_some(&mut args),
-        )?;
+        let archive = vectors::swift(ctx, separate.then_some(&mut args))?;
         if !ctx.compile_only {
             let linker = if separate { &mut link } else { &mut args };
             linker.push(archive.display().to_string());

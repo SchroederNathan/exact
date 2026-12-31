@@ -4,56 +4,69 @@ use exact_diag::Range;
 use exact_plan::{Code, ComponentUsesId, Opcode};
 use std::path::Path;
 
-/// An expression of the view, its source text and the range of that text.
-type Reader<'a> = (Code, Option<(&'a str, Range)>);
-type Places<'a> = Option<(&'a contract::SourceMap, &'a Path)>;
+type Place<'a> = (&'a str, Range);
 
-fn readers<'a>(plan: &'a Plan<'_>, places: Places<'a>) -> impl Iterator<Item = Reader<'a>> + 'a {
-    let bindings = plan.nodes.iter().enumerate().flat_map(move |(site, node)| {
-        let place = move |row: &exact_plan::BindingsRow| {
-            let (map, app) = places?;
-            // The content of a `text` has no name of its own.
-            crate::provenance::binding(map, site, row, app)
-                .or_else(|| crate::provenance::first_line(map, map.node(site)?, app))
-        };
-        crate::plan::bindings(plan, &node)
-            .map(move |row| (row.expr, place(&row)))
-            .collect::<Vec<_>>()
-    });
-    let regions = plan.regions.iter().enumerate().flat_map(move |(id, row)| {
-        let place =
-            places.and_then(|(map, app)| crate::provenance::first_line(map, map.region(id)?, app));
-        [(row.subject, place.clone()), (row.key, place)]
-    });
-    let calls = plan.component_uses.iter().enumerate();
-    let calls = calls.flat_map(move |(id, row)| {
-        let place = places.and_then(|(map, app)| {
+/// Keep the first reader in view order, even if it has no source location.
+/// Resolving a span can scan the source up to that line.
+fn find_reader<'a, T>(
+    plan: &Plan,
+    (map, app): (&'a contract::SourceMap, &Path),
+    check: impl Fn(Code, &dyn Fn() -> Option<Place<'a>>) -> Option<T>,
+) -> Option<T> {
+    for (site, node) in plan.nodes.iter().enumerate() {
+        for row in crate::plan::bindings(plan, &node) {
+            let place = || {
+                crate::provenance::binding(map, site, &row, app)
+                    .or_else(|| crate::provenance::first_line(map, map.node(site)?, app))
+            };
+            if let Some(result) = check(row.expr, &place) {
+                return Some(result);
+            }
+        }
+    }
+    for (id, row) in plan.regions.iter().enumerate() {
+        let place = || crate::provenance::first_line(map, map.region(id)?, app);
+        if let Some(result) = check(row.subject, &place).or_else(|| check(row.key, &place)) {
+            return Some(result);
+        }
+    }
+    for (id, row) in plan.component_uses.iter().enumerate() {
+        let place = || {
             let call = map.component_use(ComponentUsesId(id as u32))?;
             crate::provenance::first_line(map, call, app)
-        });
-        row.args
+        };
+        if let Some(result) = row
+            .args
             .iter()
-            .map(|id| (plan.arg(id).expr, place.clone()))
-            .collect::<Vec<_>>()
-    });
-    bindings.chain(regions).chain(calls)
+            .find_map(|id| check(plan.arg(id).expr, &place))
+        {
+            return Some(result);
+        }
+    }
+    None
 }
 
-fn message(plan: &Plan, slot: u32, place: Option<&(&str, Range)>) -> String {
+const MISSING: &str = ", which is missing from the page's dependencies";
+
+fn dependency(plan: &Plan, slot: u32) -> String {
     let name = plan.str(plan.slots[slot as usize].name);
-    let reader = place.map_or_else(
-        || "The view".into(),
-        |(text, at)| format!("`{text}` at {}:{}:{}", at.file, at.line, at.column),
-    );
-    format!("{reader} reads the state `{name}`, which is missing from the page's dependencies")
+    format!(" reads the state `{name}`{MISSING}")
+}
+
+fn reader((text, at): &Place<'_>) -> String {
+    format!("`{text}` at {}:{}:{}", at.file, at.line, at.column)
 }
 
 /// Why the page cannot print or follow a read of this slot in `code`.
 pub(crate) fn why(plan: &Plan, slot: u32, code: Code) -> String {
     // A read in a derive belongs to the expression that takes the derive.
-    let reads = |root: Code| root == code || crate::active::walks_through(plan, root, code);
-    let reader = readers(plan, plan.places).find(|&(root, _)| reads(root));
-    message(plan, slot, reader.and_then(|(_, place)| place).as_ref())
+    let place = plan.places.and_then(|places| {
+        find_reader(plan, places, |root, locate| {
+            (root == code || crate::active::walks_through(plan, root, code)).then(locate)
+        })?
+    });
+    let name = place.as_ref().map_or_else(|| "The view".into(), reader);
+    name + &dependency(plan, slot)
 }
 
 /// The range that a message of [`why`] names.
@@ -63,12 +76,17 @@ pub(crate) fn range(
     app: &Path,
     why: &str,
 ) -> Option<Range> {
-    readers(plan, Some((map, app))).find_map(|(code, place)| {
-        let place = place?;
+    if !why.ends_with(MISSING) {
+        return None;
+    }
+    find_reader(plan, (map, app), |code, locate| {
         crate::active::access(plan, code, Opcode::LoadSlot)
             .into_iter()
-            .any(|slot| message(plan, slot, Some(&place)) == why)
-            .then_some(place.1)
+            .find_map(|slot| {
+                let name = why.strip_suffix(&dependency(plan, slot))?;
+                let place = locate()?;
+                (reader(&place) == name).then_some(place.1)
+            })
     })
 }
 

@@ -110,7 +110,7 @@ type Carried = BTreeMap<String, (f64, f64)>;
 fn growth(name: &str, form: Option<&Expr>) -> Option<f64> {
     match (name, form) {
         ("normalize", Some(Expr::Str(form, _))) if form.starts_with("NFK") => Some(11.0),
-        ("normalize" | "foldAccents", _) => Some(3.0),
+        ("normalize" | "foldAccents" | "foldLatinAccents", _) => Some(3.0),
         ("toUpperCase", _) => Some(2.0),
         _ => None,
     }

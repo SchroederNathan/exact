@@ -20,9 +20,19 @@ extension SearchEvents {
     guard let row: ExactSceneChromeItem = scene.row(id, .chromeitem),
       let parent = UInt32(exactly: scene.parent(id))
     else { return }
-    let item = scene.children(parent).lazy.compactMap {
-      scene.row($0, .chromeitem) as ExactSceneChromeItem?
-    }.first { $0.flags & 2048 != 0 && $0.header == row.header }
+    var item: ExactSceneChromeItem?
+    var tokens: UInt32?
+    for child in scene.children(parent) {
+      guard let control: ExactSceneChromeItem = scene.row(child, .chromeitem),
+        control.flags & 2048 != 0, control.header == row.header
+      else { continue }
+      if isTokenSelect(scene, child) {
+        tokens = child
+      } else {
+        item = control
+      }
+    }
+    syncSearchTokens(host, field, scene, tokens)
     let selector = (item?.flags ?? 0) & 1024 != 0
     if let old, item == nil || selector {
       (field.leftView, field.leftViewMode) = old.previous
@@ -70,3 +80,8 @@ extension SearchEvents {
   return !gates.isEmpty
     || touched.contains { owns($0) || UInt32(exactly: scene.parent($0)).map(owns) == true }
 }
+
+@inline(__always) private func isTokenSelect<T>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func syncSearchTokens<T>(
+  _ host: T, _ field: UISearchTextField, _ scene: Snapshot, _ id: UInt32?
+) {}

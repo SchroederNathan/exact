@@ -15,6 +15,13 @@ impl Facts<'_> {
     }
 }
 
+pub(crate) fn input_read<T>(facts: Option<&Facts>, read: impl FnOnce() -> T) -> T {
+    if let Some(facts) = facts {
+        facts.count_input();
+    }
+    read()
+}
+
 impl Role {
     /// Parse an authored ARIA `role` attribute token list against `scene/tables/scene.json`.
     pub fn authored(value: &str) -> Refused<Option<Role>> {

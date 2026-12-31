@@ -345,7 +345,9 @@ pub fn reminder_provider(
     id: &str,
     mut schema: ModuleSchema,
 ) -> Result<ModuleSchema, String> {
-    omit_reminder_actions(&mut schema);
+    if !reminds_with(plan, REMINDER_ACTIONS) {
+        omit_reminder_actions(&mut schema);
+    }
     linked_slice(
         plan,
         id,
@@ -375,7 +377,15 @@ pub fn recording_schema(
     match target {
         Target::Ios | Target::Macos => allowed.push((media::VIDEO, media::VIDEO_CALLS)),
         Target::Android => {
-            allowed.push((media::VIDEO, &[media::START_VIDEO, media::STOP_VIDEO]));
+            let mute = plan.modules.iter().any(|row| {
+                plan.str(row.package) == id && plan.str(row.declared) == media::MUTE_VIDEO
+            });
+            let calls = if mute {
+                media::VIDEO_CALLS
+            } else {
+                &[media::START_VIDEO, media::STOP_VIDEO]
+            };
+            allowed.push((media::VIDEO, calls));
             allowed.push((media::STILL, &[media::STILL_PHOTO]));
         }
         _ => {}
@@ -394,9 +404,6 @@ pub fn recording_schema(
         include_bytes!("../../../registry/declarations/media.json"),
     )?;
     for view in &mut schema.views {
-        if target == Target::Ios {
-            view.events.retain(|event| event.name != "settingschange");
-        }
         view.props
             .retain(|p| !media::WEB_VIEW_PROPS.contains(&p.name.as_str()));
     }

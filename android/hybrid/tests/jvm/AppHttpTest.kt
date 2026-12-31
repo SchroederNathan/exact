@@ -23,7 +23,10 @@ import kotlin.concurrent.thread
 /** The host declares it beside its JNI calls. */
 interface AuthFenceWaker
 
-internal fun Context.flushSettings() = Unit
+/** Stands in for `SettingsStub.kt`, whose class the build of an app without settings removes. */
+internal const val ROOT_SETTINGS = false
+
+internal inline fun Context.flushSettings() {}
 
 /**
  * Sends large and slow bodies through [AppHttpClient] to servers of this process. The arguments name each

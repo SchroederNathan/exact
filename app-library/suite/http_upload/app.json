@@ -1,0 +1,4 @@
+{
+  "app": { "id": "dev.exact.suite.http-upload", "name": "SuiteHttpUpload" },
+  "grants": ["net.fetch https://api.example.test"]
+}

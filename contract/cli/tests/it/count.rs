@@ -1,7 +1,7 @@
 //! `Count` of `exact:content` (LLP 1084 D4): the number at the end of a link's row.
 
 use crate::exact_runner::{DataError, DataSource, Frame, Kernel, Offer, Runner, Value};
-use exact_kernel_style::{style::roles::role, ColorValue, PropId, StyleId};
+use exact_kernel_style::{style::roles::role, Color, ColorValue, PropId, StyleId};
 use std::path::Path;
 
 struct NoData;
@@ -338,4 +338,121 @@ fn an_arm_for_the_platform_holds_the_count_where_it_works() {
     for host in [None, Some("web"), Some("android"), Some("ios")] {
         assert_eq!(refused(&wrong, host).len(), 1, "{host:?}");
     }
+}
+
+#[test]
+fn count_prominence_keeps_the_number_and_changes_its_backing() {
+    let source = app(
+        r#"link href="/a" testId="plain"
+  text "Inbox"
+  Count(value=128)
+link href="/b" testId="strong"
+  text "Due today"
+  Count(value=128, prominence="increased")
+link href="/c" testId="quiet"
+  text "Archived"
+  Count(value=128, prominence="decreased")
+link href="/d" testId="standard"
+  text "Later"
+  Count(value=128, prominence="standard")"#,
+        "",
+    );
+    for (host, plan) in crate::button_role::each_target(&source) {
+        if host == "test" {
+            continue;
+        }
+        let runner = Runner::boot(
+            plan.unwrap(),
+            NoData,
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let kernel = runner.kernel();
+        let [plain, strong, quiet, standard] = ["plain", "strong", "quiet", "standard"].map(|id| {
+            let row = kernel.node_by_key(kernel.find_by_test_id(id)[0]).unwrap();
+            let digits = kernel.node(row.children()[1]).unwrap();
+            assert_eq!(digits.props.str(PropId::Text), Some("128"), "{host}");
+            let style = &digits.style;
+            (
+                style.background_color,
+                style.text_color,
+                style.border_radius_top_left.clone(),
+            )
+        });
+        assert_eq!(standard, plain, "{host}");
+        assert!(matches!(quiet.0, None | Some(ColorValue::Fixed(Color(0)))));
+        assert_eq!(
+            quiet.1,
+            ColorValue::Role(role("-exact-secondary-label").unwrap())
+        );
+        assert!(strong.0.is_some());
+        assert_ne!(strong.2, quiet.2);
+        assert_eq!(
+            strong.1,
+            if matches!(host, "ios" | "macos" | "linux") {
+                ColorValue::Fixed(Color(0xffffffff))
+            } else {
+                ColorValue::Role(role("AccentColorText").unwrap())
+            },
+            "{host}"
+        );
+        assert_ne!(strong.0, quiet.0, "{host}");
+        assert_eq!(
+            &plain,
+            if matches!(host, "windows" | "linux") {
+                &strong
+            } else {
+                &quiet
+            },
+            "{host}"
+        );
+        if matches!(host, "ios" | "macos") {
+            assert_eq!(
+                strong.0,
+                Some(ColorValue::Role(role("-exact-system-red").unwrap()))
+            );
+        }
+    }
+}
+
+#[test]
+fn computed_prominence_is_refused_only_where_the_count_appears() {
+    let row = r#"    Count(value=3, prominence=(on ? "increased" : "decreased"))"#;
+    let source = by_platform(row);
+    let found = refused(&source, Some("ios"));
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1.contains("prominence as a literal"));
+    assert_eq!(refused(&source, Some("linux")), []);
+    let both = app(
+        &format!("link href=\"/a\"\n  text \"A\"\n{}", &row[2..]),
+        "Count(value=4)",
+    );
+    let all = refused(&both, None);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.iter().any(|(at, _)| at.starts_with("Count(value=4)")));
+}
+
+#[test]
+fn a_component_can_forward_a_literal_prominence() {
+    let source = app(
+        "link href=\"/a\"\n  text \"A\"\n  Notes(p=\"increased\")",
+        "",
+    ) + r#"component Notes:
+  props:
+    p: enum<"standard", "increased", "decreased">
+  view:
+    Count(value=3, prominence=p)
+"#;
+    assert_eq!(refused(&source, None), []);
+}
+
+#[test]
+fn a_dynamic_row_look_outside_count_is_not_a_count() {
+    let source = app(
+        r#"text "A" -exact-row-look=(on ? "platform" : "platform")"#,
+        "",
+    );
+    assert_eq!(refused(&source, None), []);
 }

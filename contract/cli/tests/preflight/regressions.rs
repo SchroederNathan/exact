@@ -1173,3 +1173,31 @@ fn popover_offsets_require_an_apple_editor() {
         );
     }
 }
+
+#[test]
+fn gles_fallback_needs_an_embedded_world_before_target_selection() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    );
+    let mut manifest = json!({
+        "app": {"id":"example.game", "name":"Game"},
+        "host": {"android":{"glesFallback":false}}
+    });
+    app.manifest(&manifest);
+    contract::preflight(&app.0, None).unwrap();
+    manifest["host"]["android"]["glesFallback"] = json!(true);
+    app.manifest(&manifest);
+    let errors = contract::preflight(&app.0, None).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.pointer == "/host/android/glesFallback"
+                && error.remedy.contains("worlds.world")),
+        "{errors:?}"
+    );
+    manifest["worlds"] = json!({"world":"chronobounce"});
+    app.manifest(&manifest);
+    contract::preflight(&app.0, None).unwrap();
+}

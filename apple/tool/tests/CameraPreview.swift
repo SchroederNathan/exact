@@ -23,17 +23,17 @@
     precondition(feed.hold(back))
     feed.close()
     precondition(!feed.select(false) && feed.open(Lens.init) == nil)
-    feed.background = true
+    feed.hidden = true
     feed.close()
-    feed.background = false
+    feed.hidden = false
     precondition(feed.state.rawValue == "review" && feed.open(Lens.init) == nil)
     precondition(feed.retake() && !feed.retake())
     let next = feed.open(Lens.init)!
     precondition(!next.front && feed.ready(next) && feed.shutter() === next)
-    feed.background = true
+    feed.hidden = true
     feed.close()
     precondition(feed.select(true) && feed.open(Lens.init) == nil)
-    feed.background = false
+    feed.hidden = false
     let last = feed.open(Lens.init)!
     precondition(last.front && !feed.hold(next))
     feed.destroy()

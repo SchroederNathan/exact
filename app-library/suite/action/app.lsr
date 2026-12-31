@@ -1,0 +1,17 @@
+// Typed Laser S suite program for `action` (LLP 1279 D2, D6).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "saveItem"
+
+record App:
+	_unused: u32
+
+fn saveItem(edit app: App, call: u64, item: u8[]):
+	if item == "bad":
+		exact_fail(call, "E_REFUSED", "bad item")
+		return
+	var out: u8[+]
+	out.add_all("saved:")
+	out.add_all(item)
+	answer_saveItem(call, out)

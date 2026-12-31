@@ -43,6 +43,8 @@ extension ExactMacAppDelegate {
     }
     area.insertText("🌊", replacementRange: typing)
     check("🌊", "insertText[🌊]2-2;")
+    let side = area.selectionAffinity == .upstream ? "upstream" : "downstream"
+    precondition(text("side") == side, "input lost the caret side")
     area.insertText("a", replacementRange: typing)
     area.insertText("b", replacementRange: typing)
     area.doCommand(by: #selector(NSResponder.deleteBackward(_:)))

@@ -443,7 +443,7 @@ describe('web RTL and BiDi IME composition refusal', () => {
     const mutate = html =>
       once(
         html,
-        'n.setSelectionRange(a,b,selectionDirection)',
+        'n.setSelectionRange(a,b,d)',
         "n.setSelectionRange(n.value.length,n.value.length,'forward')",
       );
     const expectedText = PREFIX_TEXT + SERVER_REWRITE;

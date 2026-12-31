@@ -415,7 +415,9 @@ impl FontColumn {
 pub struct FontStart {
     pub weight: u16,
     pub leading: u32,
-    pub weight_said: bool,
+    // Bit zero marks an authored weight. A child can ask for leading
+    // separately from the named style it inherits in the remaining bits.
+    pub(super) source: u8,
     pub leading_kind: LeadingKind,
 }
 /// Named typography supplies a multiplier, unless a nearer declaration supplies
@@ -433,6 +435,10 @@ pub enum LeadingKind {
     /// the face, and the room in 1/64 px in its low half.
     FallbackGap,
     Gap,
+    /// The low bit selects loose leading. The next four hold the size category,
+    /// followed by the text style index plus one (zero for the current face).
+    #[cfg(exact_font_leading)]
+    Font,
 }
 const _: () = assert!(core::mem::size_of::<FontStart>() == 8);
 
@@ -460,10 +466,37 @@ pub fn line_and_room(height: f32) -> (Option<f32>, f32) {
         return (Some(height), 0.);
     }
     let line = bits >> 15 & 0xffff;
+    #[cfg(exact_font_leading)]
+    if bits & MAX_ROOM as u32 == 0 {
+        return (None, 0.);
+    }
     let room = (bits & MAX_ROOM as u32) as f32 / 64.;
     ((line != 0).then_some(line as f32 / 64.), room)
 }
 impl FontStart {
+    pub fn weight_said(self) -> bool {
+        self.source & 1 != 0
+    }
+
+    pub(super) fn set_weight_said(&mut self, said: bool) {
+        self.source = self.source & !1 | u8::from(said);
+    }
+
+    #[cfg(exact_font_leading)]
+    pub(super) fn resolve_leading(&mut self, body: BodyFont, family: u16) {
+        if self.leading_kind != LeadingKind::Font {
+            return;
+        }
+        const _: () = assert!(BODY_COUNT <= 16 && ROWS.len() <= 64);
+        let style = if matches!(family, 0..=2 | TITLE_FAMILY) {
+            self.source >> 1
+        } else {
+            0
+        };
+        let category = BODIES.iter().position(|&n| n == body.points()).unwrap_or(0);
+        self.leading = u32::from(style) << 5 | (category as u32) << 1 | (self.leading & 1);
+    }
+
     /// The height of each line. [`line_and_room`] reads one that is less than zero.
     pub fn line_height(self, font: f32) -> Option<f32> {
         let value = f32::from_bits(self.leading);
@@ -471,6 +504,12 @@ impl FontStart {
             LeadingKind::Number => Some(value * font),
             LeadingKind::Points => Some(value),
             LeadingKind::Normal => None,
+            // A gap of zero never travels in a negative height. Use its empty
+            // slot for a font request, keeping the float finite and normal.
+            #[cfg(exact_font_leading)]
+            LeadingKind::Font => {
+                (self.leading >> 5 != 0).then(|| f32::from_bits(0xa000_0000 | self.leading << 15))
+            }
             LeadingKind::FallbackGap | LeadingKind::Gap => {
                 let line = (self.leading >> 16) as f32 / MULTIPLIER * font;
                 lines_with_room(line, self.leading & 0xffff)
@@ -487,6 +526,8 @@ impl FontStart {
             LeadingKind::Normal => 2 | 16,
             LeadingKind::FallbackGap => 32,
             LeadingKind::Gap => 2 | 32,
+            #[cfg(exact_font_leading)]
+            LeadingKind::Font => 2 | 64,
         }
     }
     pub(super) fn set_leading(&mut self, v: StyleValue) -> Result<(), CoreFault> {
@@ -509,6 +550,8 @@ impl FontStart {
             StyleValue::Points(n) => (LeadingKind::Points, n),
             StyleValue::Factor(n) => (LeadingKind::Number, n),
             StyleValue::Auto => (LeadingKind::Normal, 0),
+            #[cfg(exact_font_leading)]
+            StyleValue::Keyword(i) => (LeadingKind::Font, u32::from(i)),
             _ => return Err(MalformedStyle),
         };
         Ok(())
@@ -655,6 +698,10 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
         style.system_line = SystemLine((ratio * size.min(cap)).to_bits());
     }
     style.inherits &= !2;
+    #[cfg(exact_font_leading)]
+    {
+        style.text.start.source |= (id as u8 + 1) << 1;
+    }
     #[cfg(any(exact_grouped_labels, not(exact_core_product)))]
     if index == IOS_COLUMN && !style.written(StylePropId::FONT_SIZE) {
         // A grouped heading already has its weight. An authored headline still
@@ -673,9 +720,9 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
     if shorthand {
         style.inherits &= !(32 | 64);
     }
-    if !style.text.own_weight() && (shorthand || !style.text.start.weight_said) {
+    if !style.text.own_weight() && (shorthand || !style.text.start.weight_said()) {
         style.text.start.weight = row.weights[index];
-        style.text.start.weight_said = shorthand;
+        style.text.start.set_weight_said(shorthand);
         if style.text.weight != 0 {
             style.text.weight = row.weights[index];
         }

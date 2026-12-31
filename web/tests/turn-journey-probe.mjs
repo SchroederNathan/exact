@@ -2,7 +2,7 @@
 function observe(seed, sites) {
   // A page that holds the elements that leave has its walk in `patchHeld`.
   const held = typeof patchHeld !== 'undefined';
-  const native = {turn, derived, kept, region, each, patch: held ? patchHeld : patch, scopeUse, scopeKeep,
+  const native = {turn, kept, region, each, patch: held ? patchHeld : patch, scopeUse, scopeKeep,
     scopeCapture, scopeCovered, scopePrune, scopeRetire, shapeSameInputs};
   let active, cataloguePatch;
   const visit = name => { if (active) active.sites[name]++; };
@@ -105,7 +105,7 @@ function observe(seed, sites) {
   else patch = walkRows;
 
   function recordBinding(id, key, inputs, compute, cache) {
-    if (!active || !String(id).startsWith('binding:')) return compute;
+    if (!active || typeof id !== 'number') return compute;
     const previous = cache.get(id + '|' + key)?.inputs;
     const equal = (a, b) => Object.is(a, b) || (Array.isArray(a) && Array.isArray(b)
       && a.length === b.length && a.every((value, i) => equal(value, b[i])));
@@ -125,29 +125,27 @@ function observe(seed, sites) {
     }
     return native.kept(id, key, inputs, recordBinding(id, key, inputs, compute, cache), site);
   };
-  region = (id, key, visible, version, compute, members, site) => {
-    visit('region');
-    let inputs;
-    const trackVersion = (...args) => inputs = version(...args);
-    const trackCompute = (...args) => recordBinding(id, key, inputs, compute, typeof $c === 'undefined' ? regionCache : $c.regionCache)(...args);
-    return native.region(id, key, visible, trackVersion, trackCompute, members, site);
-  };
+  region = count('region');
 
-  derived = (id, key, inputs, compute) => {
-    visit('derived');
-    return native.derived(id, key, inputs, () => {
-      const run = () => {
-        if (active) {
-          const identity = id + '|' + key;
-          active.deriveSites[identity] = (active.deriveSites[identity] || 0) + 1;
-        }
-        return compute();
-      };
-      const result = run();
-      if (active && seed === 'derive' && id === 0) run();
-      return result;
-    });
-  };
+  // V8 can discard the binding when the publication has no calls to derived.
+  if (typeof derived !== 'undefined') {
+    const computeDerived = derived;
+    derived = (key, inputs, compute, ...options) => {
+      visit('derived');
+      return computeDerived(key, inputs, () => {
+        const run = () => {
+          if (active) {
+            const identity = key.slice(2);
+            active.deriveSites[identity] = (active.deriveSites[identity] || 0) + 1;
+          }
+          return compute();
+        };
+        const result = run();
+        if (active && seed === 'derive' && key.startsWith('d|0|')) run();
+        return result;
+      }, ...options);
+    };
+  }
   turn = (body, ...args) => {
     if (active && seed === 'row') visitRow(catalogue(), 0);
     const run = (...args) => {

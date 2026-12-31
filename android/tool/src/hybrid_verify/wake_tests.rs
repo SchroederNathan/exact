@@ -719,13 +719,22 @@ fn only_a_picture_app_has_the_png_provider_in_dex() {
 }
 
 #[test]
-fn only_an_app_that_shows_a_file_has_the_viewer_and_its_provider() {
-    for (command, shows) in [
-        (r#"openURL("app-settings:")"#, false),
-        (r#"showFile("app:/data/plan.pdf")"#, true),
+fn only_an_app_that_lends_a_file_has_the_viewer_and_its_provider() {
+    let sheet = "exact.android.ShareKt";
+    let pictures = "exact.modules.exact_share.SharedPngs";
+    for (command, shows, also) in [
+        (r#"openURL("app-settings:")"#, false, &[] as &[&str]),
+        (r#"showFile("app:/data/plan.pdf")"#, true, &[]),
+        (r#"share(text="Hi")"#, false, &[sheet]),
+        (r##"share(files=["#go"])"##, false, &[sheet, pictures]),
+        (
+            r#"share(files=["app:/data/plan.pdf"])"#,
+            true,
+            &[sheet, pictures],
+        ),
     ] {
         let plan = contract::compile(&format!(
-            "component App:\n  action go:\n    {command}\n  view:\n    button \"Go\" press=go\n"
+            "component App:\n  action go:\n    {command}\n  view:\n    button(\"Go\", id=\"go\", press=go)\n"
         ))
         .unwrap();
         let symbol = "00000100 T Java_exact_android_OpenUrlNative_take";
@@ -743,7 +752,8 @@ fn only_an_app_that_shows_a_file_has_the_viewer_and_its_provider() {
                 false,
             ),
         ] {
-            let dex = classes.iter().map(|class| class.to_string()).collect();
+            let dex = classes.iter().chain(also).map(|class| class.to_string());
+            let dex = dex.collect();
             let verified = verify(&plan, false, &dex, symbol);
             assert_eq!(
                 verified.is_ok(),

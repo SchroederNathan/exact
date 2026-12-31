@@ -19,9 +19,17 @@ expo/exact on GitHub and star the repo.
 
 Written in Rust and built around a single retained scene, Exact targets **the web, iOS, macOS, Android, Windows, Linux, games, and terminals** from one source.
 
-**Using a build service that compiles your iOS app?** Upload the app source to check it. Fix any compiler errors it reports and upload again. Skip the local install and `exact check` below unless you also need to build locally.
+## Softwear
+
+[Softwear](apps/softwear) is Exact’s official e-commerce showcase. Browse 46 styles, share a filtered collection, zoom in on a color, and take a bag through checkout. The sample store checks stock and prices each order locally. Nothing is charged or shipped.
+
+[![Softwear running on the web with the Eco-Fleece collection and nine clothing categories](apps/softwear/storefront.png)](apps/softwear)
+
+[Run Softwear and try a demo order](apps/softwear/README.md#run-the-store)
 
 ## Install
+
+**Using a build service that compiles your iOS app?** Upload the app source to check it. Fix any compiler errors it reports and upload again. Skip the local install and `exact check` below unless you also need to build locally.
 
 Exact builds from source. Install [Git](https://git-scm.com), [Rust](https://rustup.rs) and [Bun](https://bun.sh), then clone the repository and install the `exact` command:
 

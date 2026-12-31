@@ -41,6 +41,12 @@ impl Drawn {
         }
     }
 
+    /// Whether anything can be drawn in a row of the frame.
+    #[cfg(feature = "poses")]
+    pub(super) fn touches(&self, row: usize) -> bool {
+        self.tiles[row / TILE] != 0
+    }
+
     /// Whether anything can be drawn in `area`, which is inside the frame.
     #[cfg(feature = "drawn-elsewhere")]
     pub(crate) fn has(&self, area: Rect) -> bool {

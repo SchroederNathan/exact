@@ -43,7 +43,10 @@ pub(crate) fn from_manifest(
     if !manifest.declared {
         return Ok(());
     }
-    if sources.watch_entry && app_root.join("app.ts").is_file() {
+    if sources.watch_entry
+        && app_root.join("app.ts").is_file()
+        && !app_root.join("watchos.ts").is_file()
+    {
         crate::watch::check_app_sources(file, plan, sources)?;
     }
     let actor = manifest.data_actor();
@@ -53,9 +56,9 @@ pub(crate) fn from_manifest(
             errors[0].file = Some(app_root.join("app.json").into());
             errors
         };
-        manifest
-            .admit_data_actor(file.collections().is_empty() || account_actor, true)
-            .map_err(error)?;
+        if !file.collections().is_empty() && !account_actor {
+            return Err(error("Only an iOS or macOS app whose collection belongs to an account can use dataActor beside a collection. Remove dataActor or the collection.".into()));
+        }
         if plan
             .routes
             .iter()
@@ -77,10 +80,22 @@ pub(crate) fn from_manifest(
             if !exact_core_plan::app_source_names(plan).any(|s| s == name)
                 || !app_root.join("app.ts").is_file()
             {
-                if app_root.join("app.rs").is_file() && !app_root.join("app.ts").is_file() {
-                    return Err(error(
-                        "Remove dataActor from app.json, or move its sources to app.ts; a data actor cannot use app.rs.".into(),
-                    ));
+                if exact_library_build::file(app_root).is_some()
+                    && !app_root.join("app.ts").is_file()
+                {
+                    let files = exact_library_build::detect_all(app_root)
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                        .map(|v| {
+                            v.into_iter()
+                                .map(|(lang, _)| lang.file_name())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_else(|| exact_library_build::FILE.to_owned());
+                    return Err(error(format!(
+                        "Remove dataActor from app.json, or move its sources to app.ts; a data actor is for app.ts ({files} keeps its own state)."
+                    )));
                 }
                 return Err(error(format!(
                     "Declare `{name}` as an app source in Contract and export it from app.ts."

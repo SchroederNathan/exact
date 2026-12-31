@@ -31,7 +31,7 @@ internal object AppHttpNative {
 }
 
 internal fun installAppHttp(handle: Long, context: Context, waker: AuthFenceWaker) {
-    var client = if (APP_UPLOAD) appUploadClient(context) else AppHttpClient(context::flushSettings)
+    var client = if (APP_UPLOAD) appUploadClient(context) else AppHttpClient { if (ROOT_SETTINGS) context.flushSettings() }
     if (APP_DOWNLOAD) client = appDownloadClient(context, client)
     AppHttpNative.install(handle, client, waker)
 }

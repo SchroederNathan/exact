@@ -16,6 +16,8 @@ const INPUTS: &[(&str, &[&str])] = &[
         "Event",
         &[
             "Back",
+            // Only an authored test answers a screenshot request.
+            "Capture",
             "Clock",
             "ContextMenu",
             "DismissModal",
@@ -54,9 +56,18 @@ const INPUTS: &[(&str, &[&str])] = &[
     // No engine issues durable work, so no capability the explorer holds admits
     // Reply::Durable: both engines refuse it on the work they issue, which the
     // completion matrix's durable row tests (engine/api/tables/completions.toml).
+    // Reply::CalledTable ends the call that Reply::Called ends. That table's call row
+    // delivers both, and the explorer answers its calls with bytes.
     (
         "Reply",
-        &["Called", "Drawn", "Durable", "Failed", "Response"],
+        &[
+            "Called",
+            "CalledTable",
+            "Drawn",
+            "Durable",
+            "Failed",
+            "Response",
+        ],
     ),
 ];
 

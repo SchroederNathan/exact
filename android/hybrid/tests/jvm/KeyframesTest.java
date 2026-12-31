@@ -22,7 +22,7 @@ final class KeyframesTest {
     private final SceneState scene = new SceneState();
     private final SceneNode page = new SceneNode(1);
     private final SceneNode box = new SceneNode(2);
-    private final Context context = new Context();
+    private final Context context = new android.app.Activity();
     private final ExactCanvasView canvas;
     private final CanvasAccessibility heard;
     /** How often the canvas asked its host for the images and other overlays. */
@@ -609,7 +609,22 @@ final class KeyframesTest {
         }
     }
 
+    private void take() {
+        Native.active = false;
+        // The session starts at boot millisecond 5200. Its 1000 ms beat falls at 6200.
+        SystemClock.setElapsedRealtimeForTest(6500);
+        row("@6200:note");
+        check(canvas.gestureTransform$main(2).getTx() == 30, "late note missed 30% of the strip");
+        SystemClock.setElapsedRealtimeForTest((1L << 32) + 6700);
+        canvas.setWindowVisibilityForTest(View.INVISIBLE);
+        canvas.setWindowVisibilityForTest(View.VISIBLE);
+        check(canvas.gestureTransform$main(2).getTx() == 50, "note lost time while hidden");
+        row("@6700:note");
+        check(canvas.gestureTransform$main(2).getTx() == 0, "new take kept the previous start");
+    }
+
     static void run() {
+        new KeyframesTest().take();
         new KeyframesTest().dialogTransition();
         new KeyframesTest().interruptTransition();
         new KeyframesTest().transition();
@@ -643,6 +658,11 @@ final class KeyframesNative {
 
     /** 0 for a broken row, 1 for keyframes on the clock and 2 for those on a drag. */
     static int play(long handle, long node, String wire, double now, boolean still) {
+        // A linear one-second trip of 100 dp. The Rust player samples the same trip.
+        if (wire.endsWith(":note")) {
+            double age = wire.split(":").length == 3 ? Integer.parseInt(wire.split(":")[1]) : 0;
+            Native.style = new double[]{age / 10, 0, 1, 0, 1, Double.NaN, 0, 0, 1};
+        }
         if (!wire.isEmpty()) played.add(node + " " + wire + " " + still);
         return wire.startsWith("drag") ? 2 : 1;
     }

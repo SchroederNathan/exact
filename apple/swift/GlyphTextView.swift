@@ -37,11 +37,14 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
     isAccessibilityElement = true
     accessibilityTraits = .staticText
 
-    let longPress = UILongPressGestureRecognizer(
-      target: self, action: #selector(handleLongPress(_:)))
-    longPress.minimumPressDuration = 0.28
-    longPress.delegate = self
-    addGestureRecognizer(longPress)
+    // With this renderer a text that a person may select is a paragraph of UIKit's.
+    #if !UNIFORM
+      let longPress = UILongPressGestureRecognizer(
+        target: self, action: #selector(handleLongPress(_:)))
+      longPress.minimumPressDuration = 0.28
+      longPress.delegate = self
+      addGestureRecognizer(longPress)
+    #endif
   }
 
   /// Adds what only selected text needs. A long page has hundreds of texts, and few are ever selected.

@@ -31,20 +31,21 @@ component App:
         };
         let runtime = hooks.runtime("", "", "").unwrap();
         let source = crate::bindings::dom(&runtime, false, "", false, hooks.placement()).unwrap();
-        let render = |s| dom(&plan, s, "");
+        let render = |s| dom(&plan, s, "", "");
         let generated = render(source.clone()).unwrap();
         assert_eq!(generated.contains("!viewportHolds("), stable_focus);
-        for &(anchor, _) in DOM_HOOKS {
+        // Both ends of a range share the focus found while claiming its rows.
+        assert!(!generated.contains("...slots.values()"));
+        for anchor in DOM_HOOKS.iter().map(|h| h.0).chain(["if(node===cursor||"]) {
             check_anchor(&source, anchor, render);
         }
-        for anchor in ORDERED_HOOKS
-            .iter()
-            .map(|h| h.0)
-            .chain(["if(node===cursor||"])
-        {
-            check_anchor(&generated, anchor, ordered);
+        for &(anchor, _) in CHANGES_HOOKS {
+            check_anchor(&generated, anchor, |mut source| {
+                source.patch_all(CHANGES_HOOKS)?;
+                Ok(source)
+            });
         }
-        let cursor = "let cursor=viewportCursor(parent,parent.firstChild)";
+        let cursor = "let cursor=ordered?null:viewportCursor(parent,parent.firstChild)";
         check_anchor(&generated, cursor, |s| preserve(&plan, s, &hooks));
     }
     for source in [include_str!("mutation.js"), include_str!("region-turn.js")] {
@@ -72,6 +73,9 @@ fn check_edits(source: &str, script: impl Fn(&str) -> String, edits: &[(&str, &s
         check_script(&script(&changed), error);
     }
 }
+
+/// A page without rows, for a script that undoes a turn.
+const EMPTY_PAGE: &str = "const r={},document={createNodeIterator:()=>({nextNode(){}})};";
 
 fn check_script(script: &str, expected: &str) {
     let output = crate::tests::bun::run(script);
@@ -124,7 +128,7 @@ if(art.dataset.k!=='svg:n3:a'||field.dataset.k!=='n4:a')throw Error('lost row');
 #[test]
 fn viewport_retains_keys_without_staging_row_arrays() {
     let compiled = contained_plan();
-    let cursor = "let cursor=viewportCursor(parent,parent.firstChild);";
+    let cursor = "let cursor=ordered?null:viewportCursor(parent,parent.firstChild);";
     let prune = preserve(
         &Plan::new(&compiled),
         cursor.to_owned(),
@@ -132,7 +136,7 @@ fn viewport_retains_keys_without_staging_row_arrays() {
     )
     .unwrap();
     let fixture = r#"
-const parent={firstChild:null},removed=[];
+const parent={firstChild:null},removed=[],ordered=false;
 const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));
 const rows=[
   {key:'kept'},
@@ -156,7 +160,7 @@ class Set extends globalThis.Set {
                 "new Set()",
                 "new Set(rows.map(r=>r.key))",
             ),
-            ("wrong survivors", "viewportFlatten(item.children)", "[]"),
+            ("wrong survivors", "rowLeaves(item.children)", "[]"),
         ],
     );
 }
@@ -181,7 +185,7 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
         RUNTIME,
         |runtime| {
             format!(
-                "{}{}{runtime}{check}",
+                "{EMPTY_PAGE}{}{}{runtime}{check}",
                 crate::bindings::EQUALITY,
                 crate::bindings::tests::plain_runtime()
             )
@@ -194,13 +198,13 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
             ),
             (
                 "cache assertion",
-                "for(const [identity,entry]of journal)if(entry)",
-                "for(const [identity,entry]of [])if(entry)",
+                "of viewportJournals.at(-1)??[])",
+                "of [])",
             ),
             (
                 "cache assertion",
-                "if(parent)for(const [identity,entry]of journal)",
-                "if(false)for(const [identity,entry]of journal)",
+                "of viewportJournals){",
+                "of viewportJournals.slice(-1)){",
             ),
         ],
     );
@@ -273,7 +277,7 @@ if(!Object.is(back.children[0].x,0)||back.children[3]!==mixed.children[5])throw 
     let ordinary = compared_rows(false).unwrap();
     let script = |src: &str| {
         format!(
-            "{}{}{RUNTIME}{src}{check}",
+            "{EMPTY_PAGE}{}{}{RUNTIME}{src}{check}",
             crate::bindings::EQUALITY,
             crate::bindings::tests::plain_runtime()
         )
@@ -324,7 +328,7 @@ fn filtered_indexes_follow_the_source_and_release_the_predecessor() {
 const all=[2,1,2,3],other=all.slice(),identity='viewport-list:5|';
 function see(items,selected,source=all){
   const compared=viewportEach(5,[selected],items,x=>x,(x,key)=>[{key,on:x===selected}],[''],source);
-  viewportRemember(identity);
+  viewportRemember(identity,viewportRegions.get(identity));
   viewportRegions.set(identity,{value:{compared}});
   return compared;
 }
@@ -352,7 +356,7 @@ if(see(all,1).children[3]===start.children[3])throw Error('retired');
     assert!(!compared_rows(false).unwrap().contains("hidden"));
     check_edits(
         &body,
-        |source| format!("{RUNTIME}{source}{check}"),
+        |source| format!("{EMPTY_PAGE}{RUNTIME}{source}{check}"),
         &[
             ("weak", "new WeakMap(", "new Map("),
             (
@@ -401,9 +405,15 @@ if(removed.length!==2||removed[0]!==stale||removed[1]!==duplicate)throw Error('w
 
 #[test]
 fn navigation_lists_compare_a_shared_version_only_at_the_outer_list() {
-    for (key, extra) in [
-        ("t.name", false),
-        (r#"(shown ? t.name : "alternate")"#, true),
+    let changed_key = r#"(shown ? t.name : "alternate")"#;
+    let single = "[t.stack.at(0) ?? top(nav)]";
+    let selected = "(shown ? t.stack : [top(nav)])";
+    for (key, visits, extra) in [
+        ("t.name", "t.stack", false),
+        (changed_key, "t.stack", true),
+        ("t.name", single, false),
+        (changed_key, single, true),
+        ("t.name", selected, false),
     ] {
         let source = r#"type Screen = { width: number }
 type Group = { rows: number[] }
@@ -418,14 +428,19 @@ component App:
     shown = !shown
   action open:
     nav = push(nav, "/next")
+  action close:
+    nav = back(nav)
   view:
     main navigationKey=top(nav).url:
       button "Open" press=open
       button "Toggle" press=toggle
       for t in nav.tabs key=KEY:
-        for visit in t.stack key=visit.id:
+        for visit in VISITS key=visit.id:
           column navigationKey=visit.url:
             text `${visit.id} ${screen.width}`
+        if screen.width > 0:
+          for other in t.stack key=other.id:
+            text `${top(nav).url} ${other.id} ${screen.width}`
       for i in range(48) key=INDEX:
         button press=toggle:
           text `${i} of ${screen.width}`
@@ -435,8 +450,24 @@ component App:
           for i in group.rows key=i:
             button press=toggle:
               text `${i} of ${screen.width}`
+      column:
+        for j in range(2) key=j:
+          column:
+            text LABEL
+            for i in range(64) key=i:
+              button `City ${i}` press=toggle
+      button "Close" press=close
 "#
         .replace("KEY", key)
+        .replace("VISITS", visits)
+        .replace(
+            "LABEL",
+            if extra {
+                "`Cities at ${screen.width}`"
+            } else {
+                r#""Cities""#
+            },
+        )
         .replace("INDEX", if extra { "(shown ? i : i + 1)" } else { "i" });
         let (_dir, mut request) = crate::regressions_tests::fixture(&source);
         request.development = false;
@@ -447,14 +478,22 @@ component App:
             .filter_map(|b| std::str::from_utf8(b).ok())
             .find(|s| s.contains("function viewportList("))
             .unwrap();
-        assert!(scripts.contains("viewport-list:1"));
+        assert_eq!(scripts.contains("viewport-list:1"), visits != single);
         assert!(scripts.contains("viewportList(0,"));
         assert_eq!(scripts.contains("viewportList(1,"), extra);
+        assert!(scripts.contains("viewport-list:3"));
+        // Only the first inner list reads the selection flag.
+        assert_eq!(
+            scripts.contains("viewportList(3,"),
+            extra || visits == selected
+        );
         // A change to the key alone can leave each button unchanged.
-        assert!(scripts.contains("viewportList(2,"));
-        assert_eq!(scripts.contains("kept('n7',"), extra);
+        assert!(scripts.contains("viewportList(4,"));
+        assert_eq!(scripts.contains("kept('n8',"), extra);
         // A group can change size while a surviving button keeps the same inputs.
-        assert!(scripts.contains("kept('n11',"));
+        assert!(scripts.contains("kept('n12',"));
+        assert!(scripts.contains("viewport-list:8"));
+        assert_eq!(scripts.contains("viewportList(8,"), extra);
     }
 }
 
@@ -476,4 +515,48 @@ component App:
     plan.facts.binding_graph.set(true);
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
+}
+
+#[test]
+fn nested_lists_compare_their_own_counters() {
+    let page = crate::expr_tests::build(
+        r#"type Window = { width: number }
+component App:
+  state shown = true
+  resource vp = exactViewport() as shape Window
+  view:
+    column:
+      text `${vp.width} ${shown}`
+      for n in range(48) key=n:
+        Counter(start=n)
+
+component Counter(start: number):
+  state count = start
+  action add:
+    count = count + 1
+  view:
+    column:
+      button "Add" press=add
+      for part in ["a", "b"] key=part:
+        text `${part} ${count}`
+"#,
+    )
+    .unwrap();
+    assert!(page.contains("viewportList(0,k,[$bv[1],items]"));
+    assert!(page.contains("viewportList(1,k,[(routeLocal(1,k).value),items]"));
+    // The inner list already checks the count for both labels.
+    assert!(!page.contains("kept('n5',"));
+}
+
+#[test]
+fn nested_adoption_collects_present_rows_in_one_array() {
+    let check = r#"
+const a={key:"a"},b={key:"b"},group=children=>({group:true,children});
+const rows=[a,,group([group([]),group([,b,a])])];
+const out=[];
+if(rowLeaves(rows,out)!==out)throw Error("replaced output");
+if(out.length!==3||out[0]!==a||out[1]!==b||out[2]!==a)throw Error("wrong order");
+if(rowLeaves([]).length)throw Error("shared output");
+"#;
+    check_script(&format!("{RUNTIME}{check}"), "");
 }

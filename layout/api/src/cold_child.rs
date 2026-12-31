@@ -162,8 +162,9 @@ impl FragmentArena {
         })
     }
 
-    /// Whether the children of `list` overflow neither edge of a patched box that got shorter,
-    /// to `height`. What they overflowed was inside it, and the later ones have moved up.
+    /// Whether the children of `list` overflow neither edge of a patched box of this `height`. A
+    /// patch in which a child shrank asks it even where others grew by as much: a child between
+    /// them can have moved out of the box.
     pub fn holds_overflow(
         &self,
         tree: &dyn LayoutTree,

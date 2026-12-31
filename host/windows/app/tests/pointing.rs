@@ -113,6 +113,168 @@ fn seeded_sideways_travel_rests_on_snap_positions() {
     assert_eq!(offsets(&display).0, 150.);
 }
 
+/// Pages of 390 by 200 along one axis. "By" moves 1200 pixels.
+fn pager(axis: &str, stop: &str) -> Display<()> {
+    let row = if axis == "x" { "row" } else { "column" };
+    let by = if axis == "x" { "1200, 0" } else { "0, 1200" };
+    let source = format!(
+        r#"component App
+  action by
+    scrollBy("pages", {by})
+  view
+    column
+      scroll id="pages" testId="pages" display="flex" flex-direction="{row}" width=390 height=200 overflow="scroll" scroll-snap-type="{axis} mandatory"
+        for i in range(12) key=i
+          view width=390 height=200 flex-shrink=0 scroll-snap-align="start" scroll-snap-stop="{stop}"
+      button "By" press=by testId="by"
+"#
+    );
+    let mut display = Display::boot(contract::compile(&source).unwrap(), (400, 300), 96).unwrap();
+    send(&mut display, Expose);
+    display
+}
+
+/// The pages come from Chromium 159: a touch fling and `scrollBy` for `always`, and turns of the
+/// wheel and `scrollBy` for `normal`.
+#[test]
+fn a_swipe_ends_at_the_first_card_that_stops_it() {
+    use exact_linux::bars::Axis;
+    use std::time::{Duration, Instant};
+    for (name, axis, page) in [("x", Axis::Across, 390.), ("y", Axis::Down, 200.)] {
+        for (stop, fused, burst) in [("normal", 1200., 6.), ("always", page, 1.)] {
+            let at = |display: &Display<()>| {
+                let node = display.host.find("pages").unwrap();
+                display.host.extent(node, axis).unwrap().0
+            };
+            let mut now = Instant::now();
+            let mut turns = |display: &mut Display<()>, count: usize, by: f32, gap: u64| {
+                for _ in 0..count {
+                    now += Duration::from_millis(gap);
+                    display
+                        .host
+                        .wheel_turn_at(100., 100., axis, by, now)
+                        .unwrap();
+                }
+                send(display, Expose);
+                at(display) / page
+            };
+            let mut display = pager(name, stop);
+            // One long turn, and one that goes back to the start.
+            let far = (fused / page).round();
+            assert_eq!(turns(&mut display, 1, 1200., 500), far, "{name} {stop}");
+            assert_eq!(turns(&mut display, 1, -1200., 10), 0., "{name} {stop} back");
+            // Six notches in a row, and 40 small steps of a touchpad.
+            assert_eq!(
+                turns(&mut display, 6, 48., 30),
+                burst,
+                "{name} {stop} notches"
+            );
+            assert_eq!(
+                turns(&mut display, 1, -5000., 500),
+                (burst - 1.).min(0.),
+                "{name} {stop}"
+            );
+            assert_eq!(
+                turns(&mut display, 40, 9., 16),
+                burst,
+                "{name} {stop} touchpad"
+            );
+            // After a rest the next swipe goes on.
+            assert_eq!(
+                turns(&mut display, 1, 48., 200),
+                burst + 1.,
+                "{name} {stop} next"
+            );
+
+            let mut display = pager(name, stop);
+            press(&mut display, "by");
+            assert_eq!(at(&display) / page, far, "{name} {stop} scrollBy");
+        }
+    }
+}
+
+#[test]
+fn a_swipe_stays_in_the_pane_whose_last_card_stopped_it() {
+    use exact_linux::bars::Axis;
+    use std::time::Duration;
+    let mut display = open(
+        r#"component App:
+  view:
+    scroll testId="page" width=200 height=200:
+      column width=200:
+        scroll testId="cards" width=200 height=100 scroll-snap-type="y mandatory":
+          for i in range(2) key=i:
+            view height=100 scroll-snap-align="start" scroll-snap-stop="always"
+        box width=200 height=600
+"#,
+    );
+    let at = |display: &Display<()>| {
+        ["cards", "page"].map(|name| {
+            let node = display.host.find(name).unwrap();
+            display.host.extent(node, Axis::Down).unwrap().0
+        })
+    };
+    for _ in 0..3 {
+        send(&mut display, Wheel(20, 20, 48.));
+    }
+    assert_eq!(at(&display), [100., 0.]);
+    // The next swipe finds no room in the cards and moves the page.
+    std::thread::sleep(2 * Duration::from_millis(120));
+    send(&mut display, Wheel(20, 20, 48.));
+    assert_eq!(at(&display), [100., 48.]);
+}
+
+#[test]
+fn a_small_step_aside_or_back_does_not_free_a_swipe_from_its_stop() {
+    use exact_linux::bars::Axis;
+    use std::time::{Duration, Instant};
+    let rests = [(Axis::Down, -9.), (Axis::Across, 9.), (Axis::Across, -9.)].map(|(axis, by)| {
+        let mut display = pager("y", "always");
+        let mut now = Instant::now();
+        let on = [(Axis::Down, 9.); 10];
+        for (axis, by) in on.into_iter().chain([(axis, by)]).chain(on) {
+            now += Duration::from_millis(16);
+            let turned = display.host.wheel_turn_at(100., 100., axis, by, now);
+            turned.unwrap();
+        }
+        let node = display.host.find("pages").unwrap();
+        display.host.extent(node, Axis::Down).unwrap().0
+    });
+    assert_eq!(rests, [200.; 3]);
+}
+
+#[test]
+fn a_swipe_goes_on_inside_a_card_longer_than_the_pane() {
+    use exact_linux::bars::Axis;
+    use std::time::{Duration, Instant};
+    let mut display = open(
+        r#"component App:
+  view:
+    scroll testId="cards" width=200 height=200 scroll-snap-type="y mandatory":
+      for i in range(3) key=i:
+        view height=500 scroll-snap-align="start" scroll-snap-stop="always"
+"#,
+    );
+    let start = Instant::now();
+    let swipe = |display: &mut Display<()>, second: u64, by: f32, turns: u32| {
+        for turn in 0..turns {
+            let now = start + Duration::from_secs(second) + turn * Duration::from_millis(16);
+            display
+                .host
+                .wheel_turn_at(20., 20., Axis::Down, by, now)
+                .unwrap();
+        }
+        let node = display.host.find("cards").unwrap();
+        display.host.extent(node, Axis::Down).unwrap().0
+    };
+    assert_eq!(swipe(&mut display, 1, 50., 4), 200.);
+    // The next card begins at 500, and stops the swipe there.
+    assert_eq!(swipe(&mut display, 2, 50., 12), 500.);
+    assert_eq!(swipe(&mut display, 3, 50., 4), 700.);
+    // Back over the start of this card, to the end of the one before.
+    assert_eq!(swipe(&mut display, 4, -50., 12), 300.);
+}
+
 #[test]
 fn seeded_sideways_travel_starts_at_the_visible_position_after_a_resize() {
     let strip = STRIP.replace(r#" scroll-snap-type="x mandatory""#, "");
@@ -300,6 +462,9 @@ component Edit:
     assert_eq!(log(&display), "in out ");
 
     send(&mut display, Stroke("BrowserBack", Held::default(), false));
+    // The mouse has not moved since the sheet closed.
+    assert_eq!(log(&display), "in out ");
+    send(&mut display, Move(31, 20));
     assert_eq!(log(&display), "in out in ");
     send(&mut display, Wheel(20, 20, 30.));
     send(&mut display, Pan(20, 20, 30.));
@@ -615,4 +780,29 @@ fn seeded_the_wheel_passes_a_scroller_on_its_last_stop() {
     assert_eq!(down(&display), [0., 100.]);
     send(&mut display, Wheel(20, 20, 60.));
     assert_eq!(down(&display), [60., 100.]);
+}
+
+#[test]
+fn scrollbar_width_changes_only_the_painted_thumb_on_both_axes() {
+    for (width, expected) in [("auto", 191..197), ("thin", 192..196), ("none", 0..0)] {
+        let mut display = open(&format!(
+            r##"component App:
+  view:
+    scroll width=200 height=200 overflow="scroll" scrollbar-width="{width}":
+      box width=1000 height=1000 background-color="#ff0000"
+"##
+        ));
+        let vertical = (188..200).filter(|&x| pixel(&display, x, 20) != 0xff0000);
+        let horizontal = (188..200).filter(|&y| pixel(&display, 20, y) != 0xff0000);
+        let ink = expected.collect::<Vec<_>>();
+        assert_eq!(vertical.collect::<Vec<_>>(), ink, "{width}");
+        assert_eq!(horizontal.collect::<Vec<_>>(), ink, "{width}");
+        if width != "none" {
+            // The unpainted edge still takes a drag.
+            send(&mut display, Down(188, 20));
+            send(&mut display, Move(188, 200));
+            assert_eq!(offsets(&display), (0., 800.));
+            send(&mut display, Up(188, 200));
+        }
+    }
 }

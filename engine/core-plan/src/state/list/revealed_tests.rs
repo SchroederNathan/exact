@@ -1261,3 +1261,61 @@ fn mac_nearest_reveals_reuse_the_opening_rows_in_both_directions() {
     settle(&mut s, id, observed);
     assert!(mounted_rows(&s, id).len() > slots);
 }
+
+#[test]
+fn a_virtualized_list_of_routes_keeps_its_window() {
+    for each in ["t in nav.tabs key=t.name", "e in stack(nav) key=e.id"] {
+        let mut s = boot(&format!(
+            r#"routes nav:
+  tab home "/"
+  tab away "/away"
+  notfound
+component App:
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=20 height=20 width=120 testId="list":
+      for {each}:
+        view height=20
+"#,
+        ));
+        let id = s.target("list").unwrap();
+        s.report_window(id, 0.)
+            .unwrap_or_else(|e| panic!("{each}: {e:?}"));
+        assert_eq!(s.window_position(id).unwrap().0, 0.);
+    }
+}
+
+#[test]
+fn a_window_keeps_survivors_in_order_across_moves_and_insertions() {
+    let mut s = boot(
+        r#"component App
+  state values: number[] = []
+  action replace(next: number[])
+    values = next
+  view
+    list listStyle="none" virtualized=true estimated-item-height=1 height=100 width=120 testId="list"
+      for i in values key=i
+        view height=1
+"#,
+    );
+    let list = s.target("list").unwrap();
+    let mut previous = BTreeMap::new();
+    for keys in [&[0, 1, 2, 3][..], &[2, 4, 0, 3], &[3, 0, 4, 2], &[]] {
+        let values = Value::list(keys.iter().map(|&i| Value::Number(i as f64)).collect());
+        crate::state::work_tests::allocations(|| {
+            s.action(exact_plan::ActionsId(0), &[values]).unwrap();
+        });
+        settle(&mut s, list, 0.);
+        let reader = s.reader();
+        let children = reader.child_order(list);
+        assert_eq!(children.len() as usize, keys.len());
+        let mut next = BTreeMap::new();
+        for (i, &key) in keys.iter().enumerate() {
+            let node = children.get(i as u32).unwrap();
+            if let Some(old) = previous.get(&key) {
+                assert_eq!(*old, node);
+            }
+            next.insert(key, node);
+        }
+        previous = next;
+    }
+}

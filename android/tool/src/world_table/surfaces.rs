@@ -111,7 +111,7 @@ pub(crate) fn check(workspace: Option<&Path>, app: &Path, plan: &Plan) -> Result
     if rows.is_empty() {
         return Ok(());
     }
-    let path = app.join("delivery.json");
+    let path = contract::delivery_file(app);
     if path.is_file() {
         let delivery = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let config = serde_json::from_slice::<serde_json::Value>(&delivery).unwrap_or_default();

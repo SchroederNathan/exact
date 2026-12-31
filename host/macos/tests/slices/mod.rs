@@ -67,18 +67,27 @@ fn slice1a_builds_launches_and_measures_hello_appearance_and_text_against_appkit
     // Verify `apps/hello` paints real non-zero glyph pixels into its rendered window (`P16`).
     let hello_png = out_root.join("hello.png");
     let _ = fs::remove_file(&hello_png);
-    let st_snap = Command::new(&hello.executable)
+    let socket = out_root.join("hello.sock");
+    let snap = Command::new(&hello.executable)
         .args([
             "--exact-background",
+            "--exact-control-socket",
+            socket.to_str().unwrap(),
             "--exact-probe",
             out_root.join("hello-snap.json").to_str().unwrap(),
             "--exact-snapshot-png",
             hello_png.to_str().unwrap(),
             "--exact-exit-after-probe",
         ])
-        .status()
+        .output()
         .unwrap();
-    assert!(st_snap.success());
+    let said = String::from_utf8_lossy(&snap.stderr);
+    assert!(snap.status.success(), "{said}");
+    assert!(
+        said.contains("a release app has no control socket"),
+        "{said}"
+    );
+    assert!(!socket.exists());
     assert!(
         hello_png.is_file() && fs::metadata(&hello_png).unwrap().len() > 2000,
         "Hello.app PNG snapshot missing or blank: {}",

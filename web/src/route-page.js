@@ -5,7 +5,7 @@ const r=document.currentScript.parentElement;/*prelude*/
 /*}else{*/while(row.parent!==null){depth++;row=routeRows[row.parent];}/*}reserved*/
 nav=[/*tabs{*/d.row.notfound?roots.length:depth?roots.length+depth-1:roots.findIndex(r=>r.name===row.name)/*}else{*/d.row.notfound?1:depth/*}tabs*/,
 d.row.name,d.url,/*tabs{*/(row.notfound?roots[0]:row).name/*}else{*/routeRows.find(r=>!r.notfound&&r.parent===null).name/*}tabs*/,
-paramNames.map(n=>d.params[n]),/*own{*/location.hash.slice(1)/*}else{*//*embed.fragment*//*}own*/];
+paramNames.map(n=>d.params[n]||''),/*own{*/location.hash.slice(1)/*}else{*//*embed.fragment*//*}own*/];
 /*depth{*//*own{*/var /*}else{*//*}own*/visitCount=d.row.notfound||d.ctx?2:depth+1;/*}else{*//*}depth*/
 /*own{*/if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);/*}else{*//*embed.stamp*//*}own*/
 }catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';

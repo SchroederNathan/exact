@@ -19,6 +19,7 @@ extension SceneBox {
 
 private func boxEdgeContent(_ view: some UIView) -> UIView { view }
 private func hasActiveHatch(_: some UIView, _: UIView) -> Bool { false }
+@inline(__always) private func looseLeading<T>(_: T) -> Bool { false }
 private func hasHoverLook<T>(_: T, _: UInt32) -> Bool { false }
 
 @MainActor func settleRoundedClips(
@@ -121,7 +122,7 @@ private func hasHoverLook<T>(_: T, _: UInt32) -> Bool { false }
       guard let label = view as? UILabel, label.shadowColor == nil else { return false }
       #if TYPOGRAPHY || NATIVE_HINTS
         if let style: ExactSceneTextStyle = scene.row(id, .textstyle), style.line_height_set != 0,
-          CGFloat(style.line_height) < label.font.lineHeight
+          CGFloat(style.line_height) < label.font.lineHeight, !looseLeading(style.line_height)
         {
           return false
         }

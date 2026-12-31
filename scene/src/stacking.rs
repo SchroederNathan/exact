@@ -1,6 +1,6 @@
 //! The paint order of a projected tree and the inputs that can change it (LLP 1172.023.000 R15).
 use crate::{PaintOrder, Side, Tables};
-use exact_schema::paint_order::{contribution, place, place_by_order, Child, Own, Potentials};
+use exact_schema::paint_order::{contribution, place_by_order, placement, Child, Own, Potentials};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -140,8 +140,11 @@ impl Stacking {
             }
             let ordered = ORDER && children.iter().any(|(own, _)| own.order != 0);
             let mut pot = Potentials { ordered, ..Potentials::default() };
-            let placed = if ordered { place_by_order(children) } else { place(children) };
-            for ((&node, &(own, potentials)), placed) in nodes.iter().zip(children).zip(placed) {
+            let ranks = ordered.then(|| place_by_order(children));
+            let mut place = placement();
+            for (i, (&node, child)) in nodes.iter().zip(children).enumerate() {
+                let placed = ranks.as_ref().map_or_else(|| place(child), |ranks| ranks[i]);
+                let (own, potentials) = *child;
                 let (rank, isolated) = (placed.rank, placed.isolated);
                 let holds = isolated || potentials.ordered && !own.outside;
                 if rank != 0 || holds || own.policy {

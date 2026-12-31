@@ -2,6 +2,7 @@
 
 mod fmt;
 mod parse;
+mod parse_stream;
 mod wrapped;
 
 mod migrate;

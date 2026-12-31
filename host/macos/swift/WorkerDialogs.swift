@@ -5,10 +5,10 @@ func acknowledgeAppRevision(
 }
 
 func publishAppDialogStack(
-  _ session: UnsafeMutableRawPointer, _ open: [UInt32], _ snapshot: Snapshot?
+  _ host: SessionView, _ session: UnsafeMutableRawPointer, _ open: [UInt32]
 ) -> Bool {
   open.withUnsafeBufferPointer {
-    exact_worker_set_presented_dialogs(session, $0.baseAddress, $0.count, snapshot?.raw) >= 0
+    exact_worker_set_presented_dialogs(session, $0.baseAddress, $0.count, host.snapshot?.raw) >= 0
   }
 }
 

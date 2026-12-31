@@ -72,13 +72,13 @@ fn bounded_body_cache_evicts_oldest_and_relowers_identically() {
 }
 
 #[test]
-fn step_budget_evicts_large_bodies_and_skips_oversized_entries() {
+fn large_bodies_share_a_separate_budget() {
     use exact_plan::Opcode::{Number, Pop, Return};
     let mut plan = Plan::default();
-    let mut push_body = |n: u32, pairs: usize| -> Code {
+    let mut push_body = |n: u32, steps: usize| -> Code {
         let code = plan.code.to_mut();
         let offset = code.len() as u32;
-        for _ in 0..pairs {
+        for _ in 1..steps / 2 {
             code.push(Number as u8);
             code.extend_from_slice(&0.0f64.to_le_bytes());
             code.push(Pop as u8);
@@ -91,9 +91,12 @@ fn step_budget_evicts_large_bodies_and_skips_oversized_entries() {
             len: code.len() as u32 - offset,
         }
     };
-    let spans: Vec<_> = (0..120).map(|i| push_body(i, 20)).collect();
-    let oversized = push_body(999, BODY_CACHE_STEP_LIMIT / 2 + 16);
-    let full = push_body(1000, BODY_CACHE_STEP_LIMIT / 2 - 1);
+    let spans: Vec<_> = (0..120).map(|i| push_body(i, 42)).collect();
+    let oversized = push_body(999, BODY_CACHE_STEP_LIMIT + 2);
+    let other = push_body(997, LARGE_STEP_LIMIT - BODY_CACHE_STEP_LIMIT - 2);
+    let too_big = push_body(998, LARGE_STEP_LIMIT + 2);
+    let next = push_body(1001, BODY_CACHE_STEP_LIMIT * 2);
+    let full = push_body(1000, BODY_CACHE_STEP_LIMIT);
 
     let bodies = Bodies::new(exact_core_eval::lower);
     for &sp in &spans {
@@ -107,15 +110,30 @@ fn step_budget_evicts_large_bodies_and_skips_oversized_entries() {
     assert_eq!(retained_steps, retained_entries * 42);
     assert_eq!(retained_entries, BODY_CACHE_STEP_LIMIT / 42);
 
-    // Oversized body resolves cleanly without flushing the hot cache.
+    // Alternating handlers share the full large-body allowance. A body that
+    // cannot fit should leave both handlers and the small expressions intact.
+    let hot = bodies.resolve(&plan, spans[119]).unwrap();
     let big = bodies.resolve(&plan, oversized).unwrap();
     assert!(big.len() > BODY_CACHE_STEP_LIMIT);
-    assert_eq!(bodies.cache.borrow().by_span.len(), retained_entries);
+    let second = bodies.resolve(&plan, other).unwrap();
+    let skipped = bodies.resolve(&plan, too_big).unwrap();
+    assert_eq!(Rc::strong_count(&skipped), 1);
+    assert!(Rc::ptr_eq(&big, &bodies.resolve(&plan, oversized).unwrap()));
+    assert!(Rc::ptr_eq(&second, &bodies.resolve(&plan, other).unwrap()));
+    let replaced = bodies.resolve(&plan, next).unwrap();
+    assert_eq!(Rc::strong_count(&big), 1);
+    assert_eq!(Rc::strong_count(&second), 1);
+    assert!(Rc::ptr_eq(
+        &hot,
+        &bodies.resolve(&plan, spans[119]).unwrap()
+    ));
+    assert_eq!(bodies.cache.borrow().order.len(), retained_entries);
     assert_eq!(bodies.cache.borrow().steps, retained_steps);
     bodies.resolve(&plan, full).unwrap();
     let cache = bodies.cache.borrow();
     assert_eq!(cache.steps, BODY_CACHE_STEP_LIMIT);
-    assert_eq!(cache.by_span.len(), 1);
+    assert_eq!(cache.by_span.len(), 2);
+    assert_eq!(Rc::strong_count(&replaced), 2);
     assert!(cache.order.capacity() <= 64);
     #[cfg(not(exact_core_no_std))]
     {

@@ -1,4 +1,4 @@
-//! One Tab stop and arrow keys in each toolbar and grid (LLP 1172.011 E6).
+//! One Tab stop and arrow keys in each keyboard group (LLP 1172.011 E6).
 
 use super::interaction::{END, HOME};
 use super::*;
@@ -13,7 +13,7 @@ impl Model {
         Some(controls)
     }
 
-    /// The toolbar or grid with built-in keys around a control.
+    /// The group with built-in keys around a control.
     pub(super) fn group_of(&self, member: Target) -> Option<&Control> {
         recovery::owner(self.grouped()?, member).filter(|owner| owner.keys.is_some())
     }
@@ -35,7 +35,7 @@ impl Model {
         });
     }
 
-    /// The members of toolbars and grids that Tab passes over.
+    /// The group members that Tab passes over.
     pub(super) fn passed(&self) -> HashSet<Target> {
         let mut passed = HashSet::new();
         let Some(controls) = self.grouped() else {
@@ -47,7 +47,7 @@ impl Model {
             let last = self.stops.get(&node(owner.target));
             let last = |t: &Target| Some(&node(*t)) == last;
             let stop = (group.stops.iter().position(focused))
-                .or(group.selected)
+                .or(group.entry())
                 .or_else(|| group.stops.iter().position(last))
                 .unwrap_or(0);
             let others = group.stops.iter().enumerate().filter(|(i, _)| *i != stop);
@@ -56,14 +56,14 @@ impl Model {
         passed
     }
 
-    /// Whether the focused control is in a toolbar or a grid that has the arrow keys.
+    /// Whether the focused control is in a group that has the arrow keys.
     pub(super) fn in_group(&self) -> bool {
         matches!(self.focused, Some(Hit::Control(t)) if self.group_of(t).is_some())
     }
 
-    /// Move the focus within its toolbar or grid. False leaves the key to the focused control.
+    /// Move the focus within its group. False leaves the key to the focused control.
     pub(super) fn move_in_group(&mut self, symbol: u32, control: bool) -> bool {
-        use exact_core_engine::recovery::{key_order, Step};
+        use exact_core_engine::recovery::Step;
         let step = match symbol {
             HOME => Step::Home,
             0xff51 => Step::Left,
@@ -80,21 +80,23 @@ impl Model {
         let moved = self.group_of(focused).and_then(|owner| {
             let group = recovery::read_direct(controls, owner);
             let at = group.stops.iter().position(|&t| t == focused)?;
-            let order = key_order(&group.cells, at, owner.keys?, step, control, owner.rtl)?;
-            Some(order.first().map(|&i| group.stops[i]))
+            let order = group.order(at, owner.keys?, step, control, owner.rtl)?;
+            Some((order.first().map(|&i| group.stops[i]), group.radio()))
         });
-        let Some(next) = moved else { return false };
+        let Some((next, radio)) = moved else {
+            return false;
+        };
         self.dirty |= !self.keyboard_focus;
         self.keyboard_focus = true;
         if let Some(target) = next {
             self.focus(Some(Hit::Control(target)));
             self.reveal(target);
+            if radio {
+                self.activate(Hit::Control(target));
+            }
         }
         true
     }
 }
 
-/// What survives a change of page.
-pub(super) fn node(t: Target) -> (u32, u32) {
-    (t.node, t.generation)
-}
+pub(super) use crate::desktop::groups::{node, Node};

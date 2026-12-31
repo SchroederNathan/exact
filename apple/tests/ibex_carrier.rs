@@ -133,7 +133,7 @@ fn apple_session_ibex_carrier_executes_precompiled_ibc_and_recovers_from_timeout
 #[test]
 fn ibex_carrier_pumps_session_app_calls_end_to_end() {
     use exact_apple_session::{core_engine, Session, DEFAULT_VIEWPORT};
-    use exact_engine_api::Platform;
+    use exact_engine_api::{Engine, Platform};
     use exact_scene::Metrics;
 
     struct Fixed;
@@ -162,6 +162,8 @@ fn ibex_carrier_pumps_session_app_calls_end_to_end() {
             (&mut carrier as *mut AppleIbexCarrier).cast(),
         )
     };
+    let engine = &mut session.engine().unwrap().engine;
+    assert_eq!(engine.turns(0).len(), 1, "retain only the latest turn");
     assert!(delivered, "expected initial app-source call to be pumped");
     assert!(
         !unsafe {
@@ -232,9 +234,15 @@ void *exact_ibex_carrier_create(const uint8_t *plan, size_t plan_len, const uint
 bool exact_ibex_carrier_call(void *handle, const uint8_t *source, size_t source_len, const uint8_t *args, size_t args_len, const uint8_t **out_ptr, size_t *out_len);\n\
 const uint8_t *exact_ibex_carrier_error(void *handle, size_t *out_len);\n\
 void exact_ibex_carrier_free(void *handle);\n\
-void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
-bool exact_mac_calls_pump(void *, void *);\n\
-void exact_mac_calls_close(void *);\n",
+static inline void *exact_mac_calls_start_in_app(void *app, const uint8_t *p, size_t n, const uint8_t *code, size_t len, const char *lib, void *ctx, void (*wake)(void *, bool), void (*release)(void *)) {
+  release(ctx);
+  // A staged plan must never reach startup when the window has its own plan.
+  if (n && *p == 'E') return NULL;
+  return app ? app : n ? (void *)(uintptr_t)*p : NULL;
+}
+bool exact_mac_calls_pump(void *, void *);
+static inline void exact_mac_calls_close(void *worker) {}
+",
     )
     .unwrap();
     let harness = dir.join("Harness.swift");
@@ -242,18 +250,7 @@ void exact_mac_calls_close(void *);\n",
         &harness,
         concat!(
             "import Foundation\n\
-func installIbexHTTP(_ worker: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? { worker }\n\
-func installLibraryHTTP(_ worker: UnsafeMutableRawPointer) -> Bool { true }\n\
-func installIbexSockets(_ worker: UnsafeMutableRawPointer) {}\n\
-let hasAppCode = false\n\
-func installAppCode(_: UnsafeMutableRawPointer) -> Bool { true }\n\
-final class SessionView: NSObject {\n\
-  func transferIbexImports(_: UnsafeMutableRawPointer?) -> Bool { false }\n\
-  func dispatchIbexImports() {}\n\
-  func refuse(_: String) {}\n\
-  func take() {}\n\
-}\n\
-@_cdecl(\"exact_swift_verify_ibex_carrier\")\n\
+@MainActor @_cdecl(\"exact_swift_verify_ibex_carrier\")\n\
 public func exactSwiftVerifyIbexCarrier(\n\
   _ planPtr: UnsafePointer<UInt8>, _ planLen: Int,\n\
   _ ibcPtr: UnsafePointer<UInt8>, _ ibcLen: Int,\n\
@@ -263,6 +260,8 @@ public func exactSwiftVerifyIbexCarrier(\n\
   let plan = Data(bytes: planPtr, count: planLen)\n\
   let ibc = Data(bytes: ibcPtr, count: ibcLen)\n\
   if let reason = deliveryScriptRefusal(plan, { ibc }) { return reason.contains(\"broken module\") ? -8 : -9 }\n\
+  let status = verifyWorkerPlans()
+  if status != 0 { return status }
   let host = IbexCarrierHost(plan: plan, ibc: ibc)\n\
   let args = Data(bytes: argsPtr, count: argsLen)\n\
   guard let first = try? host.callSync(\"formatNote\", args: args),\n\
@@ -283,6 +282,7 @@ public func exactSwiftVerifyIbexCarrier(\n\
   first.copyBytes(to: outPtr, count: first.count)\n\
   return first.count\n\
 }\n",
+            include_str!("swift/WorkerPlans.swift"),
             include_str!("../delivery/swift/ScriptCheck.swift")
         ),
     )
@@ -309,6 +309,7 @@ public func exactSwiftVerifyIbexCarrier(\n\
         .args(["-import-objc-header", &s(&header)])
         .args(["-module-cache-path", &s(&cache), "-o", &s(&library)])
         .args([s(&worker), s(&swift_host), s(&harness)])
+        .arg(manifest.join("../host/macos/swift/Calls.swift"))
         .output()
         .expect("xcrun swiftc runs");
     assert!(
@@ -702,6 +703,8 @@ component App:
     );
     let plan = plan.finish().unwrap().encode();
     let generic = "native provider declined the request";
+    let linked = cfg!(feature = "clipboard-html");
+    let clipboard = |code| (code, if linked { code } else { "error" }, generic);
     for (body, code, message) in [
         ("busy", "busy", generic),
         ("invalidArgument", "invalidArgument", generic),
@@ -709,10 +712,12 @@ component App:
         ("Cancelled", "Cancelled", generic),
         ("MissingEntitlement", "MissingEntitlement", generic),
         ("AccountUnavailable", "AccountUnavailable", generic),
-        #[cfg(feature = "clipboard-html")]
-        ("INVALID_PNG", "INVALID_PNG", generic),
-        #[cfg(feature = "clipboard-html")]
-        ("PAYLOAD_TOO_LARGE", "PAYLOAD_TOO_LARGE", generic),
+        clipboard("INVALID_IMAGE"),
+        clipboard("UNREADABLE_SOURCE"),
+        clipboard("INVALID_PNG"),
+        clipboard("PAYLOAD_TOO_LARGE"),
+        ("UNKNOWN_CODE", "error", generic),
+        ("INVALID_IMAGE: private", "error", generic),
         ("INVALID_PNG: private", "error", generic),
         ("MissingEntitlement: private", "error", generic),
         ("busy: private", "error", generic),
@@ -1056,13 +1061,13 @@ fn background_local_calls_support_concurrent_promises_errors_and_cancellation() 
     let contract = r#"
 component App:
   resource r1 = bgConcurrent() as shape bool else empty()
-  resource r2 = bgCatchError() as shape bool else empty()
+  resource r2 = bgCatchError() as shape string else empty()
   resource r3 = bgBadReply() as shape bool else empty()
   resource r4 = bgWrongType() as shape bool else empty()
   resource r5 = bgExpire() as shape bool else empty()
   resource r6 = bgUncaught() as shape bool else empty()
   view:
-    text `${r1 ? "1" : "0"}${r2 ? "1" : "0"}${r3 ? "1" : "0"}${r4 ? "1" : "0"}${r5 ? "1" : "0"}${r6 ? "1" : "0"}`
+    text `${r1 ? "1" : "0"}${r2}${r3 ? "1" : "0"}${r4 ? "1" : "0"}${r5 ? "1" : "0"}${r6 ? "1" : "0"}`
 "#;
     let mut builder = PlanBuilder::from_plan(contract::compile(contract).unwrap());
     let str_ty = builder.primitive(TypeKind::String);
@@ -1108,14 +1113,16 @@ export async function bgConcurrent() {
   return a === "val-a" && b === "val-b";
 }
 export async function bgCatchError() {
-  for (const key of ["fail", "busy", "invalidArgument", "PermissionDenied"]) {
-    try { await fetchLocal({ key }); return false; }
+  const codes = [];
+  for (const key of ["fail", "busy", "invalidArgument", "PermissionDenied",
+                     "UNREADABLE_SOURCE", "INVALID_IMAGE", "UNKNOWN_CODE"]) {
+    try { await fetchLocal({ key }); return "unexpected success"; }
     catch (e) {
       if (e.message !== "native provider declined the request") throw e;
-      if (e.code !== (key === "fail" ? undefined : key)) return false;
+      codes.push(e.code === undefined ? "none" : e.code);
     }
   }
-  return true;
+  return codes.join(",");
 }
 export async function bgUncaught() {
   await fetchLocal({ key: "fail" });
@@ -1187,11 +1194,10 @@ export async function bgExpire() {
                 let _ = tx.send(id);
             }
         } else {
-            let body: &[u8] = match args.as_str() {
-                r#"{"key":"busy"}"# => b"busy",
-                r#"{"key":"invalidArgument"}"# => b"invalidArgument",
-                r#"{"key":"PermissionDenied"}"# => b"PermissionDenied",
-                _ => b"busy: /private/WAKE_PATH/db SELECT WAKE_SQL",
+            let fields: serde_json::Value = serde_json::from_str(&args).unwrap();
+            let body = match fields["key"].as_str().unwrap() {
+                "fail" => b"busy: /private/WAKE_PATH/db SELECT WAKE_SQL".as_slice(),
+                code => code.as_bytes(),
             };
             exact_ibex_local_bridge_complete(bridge, id, false, body.as_ptr(), body.len());
         }
@@ -1296,7 +1302,12 @@ export async function bgExpire() {
 
         let (ok, bytes, err, _, _) = run("bgCatchError", false, false);
         assert!(ok, "caught provider error failed: {err}");
-        assert_eq!(Value::from_bytes(&bytes).unwrap(), Value::Bool(true));
+        let expected = if cfg!(feature = "clipboard-html") {
+            "none,busy,invalidArgument,PermissionDenied,UNREADABLE_SOURCE,INVALID_IMAGE,none"
+        } else {
+            "none,busy,invalidArgument,PermissionDenied,none,none,none"
+        };
+        assert_eq!(Value::from_bytes(&bytes).unwrap(), Value::str(expected));
 
         let (ok, _, err, started, _) = run("bgBadReply", false, false);
         assert!(!ok, "malformed JSON reply must fail");

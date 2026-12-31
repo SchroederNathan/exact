@@ -1,0 +1,17 @@
+// Laser S gap program for `timers` (LLP 1279 step 5).
+use exact_app
+use exact_types
+
+const EXACT_SOURCES = "waitFor, raceTimeout, checkClock"
+
+record App:
+	_unused: u32
+
+fn waitFor(edit app: App, call: u64, ms: f64):
+	answer_waitFor(call, "unsupported")
+
+fn raceTimeout(edit app: App, call: u64):
+	answer_raceTimeout(call, "unsupported")
+
+fn checkClock(edit app: App, call: u64):
+	answer_checkClock(call, "unsupported")

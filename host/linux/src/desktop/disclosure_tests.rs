@@ -558,21 +558,21 @@ async fn use_a_focus_that_nothing_can_take() {
     hand.key("space").await;
     // The summary gets the focus, as without the `focus`.
     hand.eventually(|_| focus().as_ref() == Some(&notes)).await;
-    for name in ["Gone", "Lock"] {
+    for (name, next) in [("Gone", "Lock"), ("Lock", "Next")] {
         assert!(button(name).grab_focus());
         hand.key("space").await;
-        // GTK gives the focus to another control.
-        hand.eventually(|window| {
-            labelled(window.upcast_ref(), name).is_none() && focus().is_some()
-        })
-        .await;
+        hand.eventually(|window| labelled(window.upcast_ref(), name).is_none())
+            .await;
+        // Tab goes on from the button's place.
+        hand.key("Tab").await;
+        hand.focused(next).await;
     }
     hand.0.close();
 }
 
 #[test]
 #[ignore = "requires an isolated X11 display with xdotool"]
-fn a_focus_that_nothing_can_take_leaves_the_focus_on_a_control() {
-    let name = "disclosure::tests::a_focus_that_nothing_can_take_leaves_the_focus_on_a_control";
+fn a_focus_that_nothing_can_take_changes_nothing() {
+    let name = "disclosure::tests::a_focus_that_nothing_can_take_changes_nothing";
     in_window(name, plan(MISAIMED), use_a_focus_that_nothing_can_take());
 }

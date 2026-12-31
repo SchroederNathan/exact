@@ -13,9 +13,8 @@ use exact_sdui_wire::{ScalarValue, StylePreset};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Mandatory Tier 2b sandbox CSP (`LLP 1020` §2; strict CSP3 scheme grammar, omitting
-/// `data:image/svg+xml` and all network origins). It does not cover WebRTC.
-pub const ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/// Sandbox CSP (LLP 1020 §2). It does not cover WebRTC.
+pub const ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /// Capability manifest shared between `apps/sdui-demo` clients and `sdui_demo_server`.
 pub fn demo_manifest() -> EnvelopeManifest {

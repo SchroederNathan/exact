@@ -31,7 +31,8 @@ impl CalleeCapture {
 #[derive(Debug, PartialEq)]
 pub(crate) struct StructuredDerive {
     pub(crate) params: Box<str>,
-    pub(crate) joined_frames: bool,
+    pub(crate) guard: Box<str>,
+    pub(crate) owned: bool,
     pub(crate) direct: bool,
     pub(crate) unsettled: bool,
     pub(crate) list_steps: bool,
@@ -214,6 +215,33 @@ pub(super) fn instantiate_callees(
     out
 }
 
+// The step counter follows the group flag even if the page never shares groups.
+pub(super) fn call_end(nested: bool, steps: bool) -> &'static str {
+    match (nested, steps) {
+        (true, true) => ",1,$run));}",
+        (false, true) => ",0,$run));}",
+        (true, false) => ",1);}",
+        (false, false) => ");}",
+    }
+}
+
+pub(super) fn return_prefix(steps: bool, unsettled: bool) -> &'static str {
+    match (steps, unsettled) {
+        (true, true) => "return $derive(true,$run=>",
+        (true, false) => "return $derive(false,$run=>",
+        (false, _) => "return ",
+    }
+}
+
+// A root has one entry even when a row calls it. Owned derives also need the row path.
+pub(super) fn key_end(owned: bool) -> &'static str {
+    if owned {
+        "|'+k,"
+    } else {
+        "|',"
+    }
+}
+
 impl StructuredDerive {
     fn raw_len(&self, id: u32) -> usize {
         let id_len = digits_len(id as usize);
@@ -222,9 +250,6 @@ impl StructuredDerive {
             len += 1 + self.params.len();
         }
         len += "){".len();
-        if self.joined_frames {
-            len += "const v=items[0];".len();
-        }
         if self.direct {
             len += "const $input=".len()
                 + instantiated_len(&self.body_template, &self.callees, &self.route_slots, None)
@@ -234,23 +259,12 @@ impl StructuredDerive {
             let sl = digits_len(self.route_slots[pos]);
             len += "const s".len() + sl + "=routeLocal(".len() + sl + ",k).value;".len();
         }
-        if self.list_steps {
-            len += "return $derive('".len()
-                + id_len
-                + "|'+k,".len()
-                + if self.unsettled { 4 } else { 5 }
-                + ",$run=>".len();
-        } else {
-            len += "return ".len();
-        }
-        len += "derived(".len()
+        len += self.guard.len() + return_prefix(self.list_steps, self.unsettled).len();
+        len += "derived('d|".len()
             + id_len
-            + ",k,".len()
+            + key_end(self.owned).len()
             + instantiated_len(&self.deps_template, &self.callees, &self.route_slots, None)
             + ",()=>".len();
-        if self.list_steps {
-            len += "$run(()=>".len();
-        }
         if self.development {
             len += "($wd(),".len() + id_len;
         }
@@ -268,17 +282,7 @@ impl StructuredDerive {
         if self.development {
             len += 1;
         }
-        if self.list_steps {
-            len += 1;
-        }
-        if self.nested {
-            len += ",1".len();
-        }
-        len += 1;
-        if self.list_steps {
-            len += 1;
-        }
-        len += ";}".len();
+        len += call_end(self.nested, self.list_steps).len();
         len
     }
 
@@ -286,9 +290,6 @@ impl StructuredDerive {
         use std::fmt::Write;
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(out, "function d{id}(k{comma}{}){{", self.params);
-        if self.joined_frames {
-            out.push_str("const v=items[0];");
-        }
         if self.direct {
             out.push_str("const $input=");
             write_instantiated(
@@ -304,12 +305,9 @@ impl StructuredDerive {
             let s = self.route_slots[pos];
             let _ = write!(out, "const s{s}=routeLocal({s},k).value;");
         }
-        if self.list_steps {
-            let _ = write!(out, "return $derive('{id}|'+k,{},$run=>", self.unsettled);
-        } else {
-            out.push_str("return ");
-        }
-        let _ = write!(out, "derived({id},k,");
+        out.push_str(&self.guard);
+        out.push_str(return_prefix(self.list_steps, self.unsettled));
+        let _ = write!(out, "derived('d|{id}{}", key_end(self.owned));
         write_instantiated(
             out,
             &self.deps_template,
@@ -318,9 +316,6 @@ impl StructuredDerive {
             None,
         );
         out.push_str(",()=>");
-        if self.list_steps {
-            out.push_str("$run(()=>");
-        }
         if self.development {
             let _ = write!(out, "($wd({id}),");
         }
@@ -347,17 +342,7 @@ impl StructuredDerive {
         if self.development {
             out.push(')');
         }
-        if self.list_steps {
-            out.push(')');
-        }
-        if self.nested {
-            out.push_str(",1");
-        }
-        out.push(')');
-        if self.list_steps {
-            out.push(')');
-        }
-        out.push_str(";}");
+        out.push_str(call_end(self.nested, self.list_steps));
     }
 
     fn template_len(
@@ -381,9 +366,6 @@ impl StructuredDerive {
             params_len += 3 + digits_len(i);
         }
         let mut len = "function ".len() + name_len + 1 + params_len + "){".len();
-        if self.joined_frames {
-            len += "const v=items[0];".len();
-        }
         if self.direct {
             len += "const $input=".len()
                 + instantiated_len(
@@ -398,14 +380,9 @@ impl StructuredDerive {
             let pl = digits_len(pos);
             len += "const $r".len() + pl + "=routeLocal($s".len() + pl + ",k).value;".len();
         }
-        if self.list_steps {
-            len += "return $derive($id+'|'+k,".len()
-                + if self.unsettled { 4 } else { 5 }
-                + ",$run=>".len();
-        } else {
-            len += "return ".len();
-        }
-        len += "derived($id,k,".len()
+        len += self.guard.len() + return_prefix(self.list_steps, self.unsettled).len();
+        len += "derived('d|'+$id+'".len()
+            + key_end(self.owned).len()
             + instantiated_len(
                 &self.deps_template,
                 &self.callees,
@@ -413,9 +390,6 @@ impl StructuredDerive {
                 Some(callee_modes),
             )
             + ",()=>".len();
-        if self.list_steps {
-            len += "$run(()=>".len();
-        }
         if self.development {
             len += "($wd($id),".len();
         }
@@ -441,17 +415,7 @@ impl StructuredDerive {
         if self.development {
             len += 1;
         }
-        if self.list_steps {
-            len += 1;
-        }
-        if self.nested {
-            len += ",1".len();
-        }
-        len += 1;
-        if self.list_steps {
-            len += 1;
-        }
-        len += ";}".len();
+        len += call_end(self.nested, self.list_steps).len();
         len
     }
 
@@ -478,9 +442,6 @@ impl StructuredDerive {
             let _ = write!(out, ",$s{i}");
         }
         out.push_str("){");
-        if self.joined_frames {
-            out.push_str("const v=items[0];");
-        }
         if self.direct {
             out.push_str("const $input=");
             write_instantiated(
@@ -495,12 +456,10 @@ impl StructuredDerive {
         for &pos in self.route_slot_decls.iter() {
             let _ = write!(out, "const $r{pos}=routeLocal($s{pos},k).value;");
         }
-        if self.list_steps {
-            let _ = write!(out, "return $derive($id+'|'+k,{},$run=>", self.unsettled);
-        } else {
-            out.push_str("return ");
-        }
-        out.push_str("derived($id,k,");
+        out.push_str(&self.guard);
+        out.push_str(return_prefix(self.list_steps, self.unsettled));
+        out.push_str("derived('d|'+$id+'");
+        out.push_str(key_end(self.owned));
         write_instantiated(
             out,
             &self.deps_template,
@@ -509,9 +468,6 @@ impl StructuredDerive {
             Some(callee_modes),
         );
         out.push_str(",()=>");
-        if self.list_steps {
-            out.push_str("$run(()=>");
-        }
         if self.development {
             out.push_str("($wd($id),");
         }
@@ -541,17 +497,7 @@ impl StructuredDerive {
         if self.development {
             out.push(')');
         }
-        if self.list_steps {
-            out.push(')');
-        }
-        if self.nested {
-            out.push_str(",1");
-        }
-        out.push(')');
-        if self.list_steps {
-            out.push(')');
-        }
-        out.push_str(";}");
+        out.push_str(call_end(self.nested, self.list_steps));
     }
 
     fn label_arg<'a>(&'a self, label_prefix: Option<&str>) -> &'a str {
@@ -690,15 +636,10 @@ pub(crate) fn derive_id(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-// Test hooks and filtered rows read the cache with a numeric root key or a scoped 'id|' key.
+// Test hooks and filtered rows read the cache with the key of a derive outside rows, 'd|id|'.
 fn cached_id(call: &str) -> Option<u32> {
     let (key, _) = call.strip_prefix("deriveCache.get(")?.split_once(')')?;
-    let digits = match key.as_bytes().first()? {
-        b'\'' => key[1..].strip_suffix("|'")?,
-        b'"' => key[1..].strip_suffix("|\"")?,
-        _ => key,
-    };
-    digits.parse().ok()
+    key.strip_prefix("'d|")?.strip_suffix("|'")?.parse().ok()
 }
 
 /// Generated JavaScript reserves standalone dN identifiers for derives. A property or
@@ -877,8 +818,8 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         predicted_len += len;
         if let DeriveEntry::Structured(t) = entry {
             let key = (
-                &t.params,
-                t.joined_frames,
+                (&t.params, &t.guard),
+                t.owned,
                 t.direct,
                 t.unsettled,
                 t.list_steps,

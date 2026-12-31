@@ -136,6 +136,7 @@ fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<Com
     use exact_core_plan::{node_bindings, BindingKey};
     let follows_box = exact_core_plan::follows_box_test(plan);
     let gaps_lines = exact_core_plan::gaps_lines(plan);
+    let requests_leading = exact_core_plan::requests_leading(plan);
     let scales_font = exact_core_plan::scales_font(plan);
     let intervals = matches!(target, "ios" | "macos" | "android");
     let corners = matches!(target, "web" | "terminal");
@@ -148,6 +149,11 @@ fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<Com
     };
     let refusal = |(index, node)| {
         let (value, message) = node_bindings(plan, &node).find_map(|b| {
+            if matches!(target, "web" | "terminal") && b.is_prop(PropId::EstimatedItemWidth) {
+                if let Some(value) = b.direct_text(plan) {
+                    return Some((b, format!(r#"`{target}` cannot size a strip with `estimated-item-width="{value}"`. Give the item width and `estimated-item-width` the same number."#)));
+                }
+            }
             if target == "macos" && b.is_prop(PropId::ContextPopover) && compact(node.parent) {
                 return Some((b, r#"A compact menu on macOS cannot open a button’s context menu. Remove `toolbarPlacement="menu"` to keep the button or move `contextPopover` to a separate button."#.into()));
             }
@@ -161,6 +167,9 @@ fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<Com
             }
             if !intervals && b.is_prop(PropId::Start) {
                 return Some((b, crate::terminal::no_interval_progress(target)));
+            }
+            if !matches!(target, "ios" | "macos") && requests_leading(b) {
+                return Some((b, crate::terminal::no_font_leading(target)));
             }
             if !matches!(target, "ios" | "macos") && scales_font(b) {
                 return Some((b, crate::terminal::no_scaled_font(target)));
@@ -616,6 +625,32 @@ fn check_node_features(
     map: Option<&SourceMap>,
     errors: &mut Vec<CompileError>,
 ) {
+    if !matches!(target, "ios" | "macos")
+        && exact_core_plan::any_command(plan, |name, n| name == "setSelectionRange" && n == 5)
+    {
+        let sites = map.map(|map| {
+            let actions = (0..plan.actions.len() as u32).map(ActionsId);
+            map.call_sites(plan, actions, |op, id| {
+                op.op == Opcode::Command && op.args[1] == 5 && plan.str(id) == "setSelectionRange"
+            })
+        });
+        let mut sites = sites.into_iter().flatten();
+        let site = sites.next();
+        let mut error = CompileError::from(contract_lower::LowerError {
+            id: "type-set-selection-range",
+            span: site.map_or(Span::default(), |(_, span)| span),
+            message: format!("Remove `affinity` from `setSelectionRange` on {target}. Only iOS and macOS can choose a line at a soft wrap."),
+        });
+        error.file = site.map(|(file, _)| file.into());
+        error.related = sites
+            .map(|(file, span)| RelatedLocation {
+                span,
+                file: Some(file.into()),
+                note: "this call too".into(),
+            })
+            .collect();
+        errors.push(error);
+    }
     if !matches!(target, "ios" | "macos") && exact_core_plan::native_tables::popover_range(plan) {
         let site = map.and_then(|map| {
             let actions = (0..plan.actions.len() as u32).map(ActionsId);
@@ -676,7 +711,21 @@ pub(crate) fn check_saved_host_support(
     input: &Path,
     target_result: Result<(), Vec<CompileError>>,
 ) -> Result<(), Vec<CompileError>> {
+    use exact_core_plan::{node_bindings, BindingKey};
     let mut errors = image_refusals(plan, target, None);
+    // Saved plans share TransferText between the url and text spellings.
+    if !matches!(target, "ios" | "macos")
+        && plan.nodes.iter().any(|node| {
+            let has = |key| node_bindings(plan, &node).any(|b| b.is_prop(key));
+            has(PropId::TransferFiles) && has(PropId::TransferText)
+        })
+    {
+        errors.push(contract_lower::LowerError {
+            id: "lower-attr-value",
+            span: Span::default(),
+            message: format!("`{target}` cannot drag `files` with `url` or `text`. Use this combination only in iOS and macOS entries."),
+        }.into());
+    }
     errors.extend(crate::dials::refusals(plan, target, None));
     check_layout_and_press(plan, target, None, &mut errors);
     errors.extend(middle_ellipsis_refusals(plan, target, None));
@@ -688,6 +737,7 @@ pub(crate) fn check_saved_host_support(
     errors.extend(route_result_refusal(plan, target, None));
     check_window_placement(plan, target, None, &mut errors);
     check_sidebar(plan, target, None, &mut errors);
+    check_tilts(plan, target, None, &mut errors);
     check_templates(plan, target, None, &mut errors);
     check_node_features(plan, target, None, &mut errors);
     if exact_core_plan::lists::uses_section_reorder(plan) {
@@ -788,6 +838,35 @@ pub(crate) fn reorder_refusals(
     plan.nodes.iter().enumerate().filter_map(refusal).collect()
 }
 
+fn check_tilts(plan: &Plan, target: &str, map: Option<&SourceMap>, errors: &mut Vec<CompileError>) {
+    use exact_core_plan::{node_bindings, BindingKey};
+    if matches!(target, "web" | "macos") {
+        return;
+    }
+    for (index, node) in plan.nodes.iter().enumerate() {
+        let Some(value) = node_bindings(plan, &node)
+            .find(|b| b.is_style(StyleId::Transform) && has_tilt(plan, b))
+        else {
+            continue;
+        };
+        let source = map.and_then(|m| {
+            m.binding_source(index, value.kind, value.id)
+                .or_else(|| m.node(index).map(|(file, (span, _))| (file, span)))
+        });
+        errors.push(contract_lower::LowerError {
+            id: "lower-attr-value",
+            span: source.map_or(Span::default(), |(_, span)| span),
+            message: format!("The web and macOS draw `rotateY()` with or without `perspective()` in `transform`. For `{target}`, omit the tilt and keep `translate` and `rotate`."),
+        }.into());
+    }
+}
+
+fn has_tilt(plan: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+    exact_core_plan::result_has(plan, binding.expr, |s| {
+        exact_kernel_style::style::space::Transform::tilt(s).is_some()
+    })
+}
+
 /// Whether the plan has a `transform` list, and the first function in one that has no property
 /// of its own.
 fn saved_transform(
@@ -811,7 +890,7 @@ fn saved_transform(
     });
     let bindings = boxes.flat_map(|node| node_bindings(plan, &node).collect::<Vec<_>>());
     let in_box = bindings
-        .filter(|b| b.is_style(StyleId::Transform))
+        .filter(|b| b.is_style(StyleId::Transform) && !has_tilt(plan, b))
         .map(|b| {
             let ops = exact_plan::bytecode::instructions_of(plan.read_code_at(b.expr).0);
             let texts = ops.flatten().filter(|op| op.op == Opcode::Str);

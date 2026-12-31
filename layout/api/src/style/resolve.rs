@@ -259,6 +259,19 @@ impl BoxStyle {
             | (u32::from(item) * SubtreeHints::NODE_PLAIN_ITEM)
     }
 
+    /// The flags for `NodeInfo::has_no_edges` and `NodeInfo::has_no_margin`.
+    #[inline]
+    pub(crate) fn zero_side_flags(&self) -> u32 {
+        (u32::from(self.has_no_edges()) * SubtreeHints::NODE_NO_EDGES)
+            | (u32::from(all_zero_edges(&self.margin)) * SubtreeHints::NODE_NO_MARGIN)
+    }
+
+    /// Whether each side of the padding is `0px`, and no side has a border.
+    #[inline]
+    pub(crate) fn has_no_edges(&self) -> bool {
+        all_zero_edges(&self.padding) && self.border == LayoutSides::default()
+    }
+
     /// [`SubtreeHints::held_width`] of a box with these flags. It fills the width offered to it,
     /// takes all of it by a percentage, or fits its content to it, and the maximum comes last
     /// (CSS 2 §10.4).

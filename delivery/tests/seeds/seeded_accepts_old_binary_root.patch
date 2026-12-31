@@ -1,8 +1,8 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -142,20 +142,6 @@
-         let lock = store.transaction()?;
-         let boot = match record::read_boot(&store.root, owner)? {
+@@ -176,20 +176,6 @@
+         let (lock, saved) = store.open_stream()?;
+         let boot = match saved {
              Some(mut boot) => {
 -                let root_rises = boot.root_floor < store.bootstrap.root_version;
 -                if root_rises || boot.bootstrap_time_floor < store.bootstrap.time_floor {

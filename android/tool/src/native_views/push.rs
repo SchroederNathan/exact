@@ -127,7 +127,7 @@ pub(crate) fn recorded(plan: &exact_plan::Plan) -> BTreeSet<&str> {
     ids.extend((used(plan) || waits(plan)).then_some(notifications::PACKAGE_ID));
     ids.extend(pictures(plan).map(local::provider_interface));
     ids.extend(sharing::used(plan).then_some(sharing::ID));
-    ids.extend(exact_core_plan::show_file_required(plan).then_some(sharing::SHOWN_ID));
+    ids.extend(crate::lends_files(plan).then_some(sharing::SHOWN_ID));
     ids.extend(webkit::used(plan).then_some(webkit::ID));
     ids.extend(language_model::provider(plan).map(|_| language_model::ID));
     ids.extend(vision::provider(plan).map(|_| vision::ID));
@@ -142,6 +142,15 @@ pub(crate) fn record(app: &Path, plan: &exact_plan::Plan) -> Result<Option<Vec<u
     let record = release(app, plan)?;
     let bytes = record.map(|record| serde_json::to_vec_pretty(&record));
     bytes.transpose().map_err(|e| e.to_string())
+}
+
+/// The module whose files differ between the release record of a build and the one of `now`.
+pub(crate) fn changed<'a>(was: &'a local::Release, now: Option<&[u8]>) -> &'a str {
+    let now = now.and_then(|now| serde_json::from_slice::<local::Release>(now).ok());
+    let now = now.map_or_else(BTreeMap::new, |now| now.implementations);
+    let mut was = was.implementations.iter();
+    let module = was.find(|(id, digest)| now.get(*id) != Some(digest));
+    module.map_or("app.json or a module.contract", |(id, _)| id)
 }
 
 pub(super) fn release(app: &Path, plan: &exact_plan::Plan) -> Result<Option<local::Release>> {
@@ -241,7 +250,7 @@ pub(super) fn release(app: &Path, plan: &exact_plan::Plan) -> Result<Option<loca
         let sources = [sharing::PROVIDER, sharing::LENT_FILES];
         linked.push(host_record(sharing::ID, sources));
     }
-    if exact_core_plan::show_file_required(plan) {
+    if crate::lends_files(plan) {
         let sources = [sharing::SHOWN_PROVIDER, sharing::LENT_FILES];
         linked.push(host_record(sharing::SHOWN_ID, sources));
     }

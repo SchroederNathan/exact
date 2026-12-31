@@ -198,6 +198,10 @@ impl PaintRows {
             let Value::Number(n) = value else { return None };
             return degrees(*n).map(f32::to_bits);
         }
+        // Every start of a take would add a number to the intern table.
+        if id == crate::vocab::StyleId::AnimationStartTime as u16 {
+            return super::session_ms(value.as_number()?);
+        }
         if id == crate::vocab::StyleId::SymbolValue as u16 {
             return match value {
                 Value::Number(n) if (0.0..=1.0).contains(n) => Some(super::symbol_level(*n as f32)),
@@ -319,7 +323,7 @@ impl PaintRows {
         journal: Option<(&mut Vec<String>, u32)>,
     ) -> Result<(), CoreFault> {
         let clear = |turn: &mut Turn<'_>| {
-            if kind == PaintField::TranslateZ {
+            if matches!(kind, PaintField::TranslateZ | PaintField::AnimationStart) {
                 turn.clear_style_choice(site, ordinal)
             } else {
                 turn.clear_style_choice_pair(site, ordinal)
@@ -327,6 +331,12 @@ impl PaintRows {
         };
         if matches!(value, Value::Option(None)) {
             return clear(turn);
+        }
+        if kind == PaintField::AnimationStart {
+            let at = self
+                .intern_binding(plan, binding, value)
+                .ok_or(CoreFault::InvalidPlan)?;
+            return turn.set_style_choice(site, ordinal, at);
         }
         // A refreshed list gives each field its part of a `translate` in numbers.
         match (kind, value) {

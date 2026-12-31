@@ -1,4 +1,6 @@
 //! Clipboard transfer for native Windows controls (LLP 1197 D2).
+#[path = "clipboard_data.rs"]
+pub(crate) mod data;
 use windows::core::{Error, Owned, Result};
 use windows::Win32::{
     Foundation::*,
@@ -21,7 +23,8 @@ pub(crate) fn drag_format() -> windows::Win32::System::Com::FORMATETC {
 }
 
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
-const MAX_UNITS: usize = 8 * 1024 * 1024;
+#[cfg(feature = "clipboard-paste")]
+use data::MAX_UNITS;
 
 struct Clipboard;
 impl Clipboard {
@@ -53,15 +56,6 @@ unsafe fn locked<T>(block: HGLOBAL, use_data: impl FnOnce(*mut u16) -> Result<T>
     result
 }
 
-fn lf(units: impl Iterator<Item = u16>) -> impl Iterator<Item = u16> {
-    let mut cr = false;
-    units.filter_map(move |u| {
-        let skip = cr && u == 10;
-        cr = u == 13;
-        (!skip).then_some(if cr { 10 } else { u })
-    })
-}
-
 /// Copy Unicode text, including the case where a chunk ends between CR and LF.
 /// The caller owns the window and decides whether the input may write.
 pub fn write<'a>(hwnd: HWND, chunks: impl Iterator<Item = &'a str> + Clone) -> Result<()> {
@@ -89,19 +83,17 @@ fn publish(
 }
 
 pub(crate) fn unicode<'a>(chunks: impl Iterator<Item = &'a str> + Clone) -> Result<Owned<HGLOBAL>> {
-    let mut size = 1;
-    for unit in lf(chunks.clone().flat_map(str::encode_utf16)) {
-        size += 1 + usize::from(unit == 10);
-        if unit == 0 || size > MAX_UNITS {
-            return Err(E_INVALIDARG.into());
-        }
-    }
+    let size = data::unicode_size(chunks.clone()).map_err(|_| E_INVALIDARG)?;
+    unicode_block(chunks, size)
+}
+
+fn unicode_block<'a>(chunks: impl Iterator<Item = &'a str>, size: usize) -> Result<Owned<HGLOBAL>> {
     unsafe {
         let block = Owned::new(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size * 2)?);
         locked(*block, |data| {
             // Leave the final zero from GlobalAlloc as the terminator.
             let mut dest = std::slice::from_raw_parts_mut(data, size - 1).iter_mut();
-            for unit in lf(chunks.flat_map(str::encode_utf16)) {
+            for unit in data::lf(chunks.flat_map(str::encode_utf16)) {
                 if unit == 0 {
                     return Err(E_INVALIDARG.into());
                 }
@@ -146,21 +138,7 @@ unsafe fn decode(block: HGLOBAL, multiline: bool, units: usize) -> Result<String
     }
     locked(block, |data| {
         let data = std::slice::from_raw_parts(data, size);
-        let end = data.iter().position(|&u| u == 0).ok_or(E_INVALIDARG)?;
-        // Each non-ASCII UTF-16 unit can need up to two extra UTF-8 bytes.
-        let wide = data[..end].iter().filter(|&&u| u >= 128).count();
-        let mut text = String::with_capacity(end + 2 * wide);
-        let mut cr = false;
-        for ch in char::decode_utf16(data[..end].iter().copied()) {
-            let ch = ch.map_err(|_| E_INVALIDARG)?;
-            if ch != '\r' && ch != '\n' {
-                text.push(ch);
-            } else if multiline && !(cr && ch == '\n') {
-                text.push('\n');
-            }
-            cr = ch == '\r';
-        }
-        Ok(text)
+        data::decode(data, multiline, usize::MAX).map_err(|_| E_INVALIDARG.into())
     })
 }
 
@@ -199,6 +177,8 @@ pub fn replacement(
 #[cfg(any(
     feature = "clipboard-image",
     feature = "clipboard-read-image",
+    feature = "clipboard-read-text",
+    feature = "clipboard-rich",
     feature = "clipboard-rgba"
 ))]
 const INTERVAL: windows_sys::core::PCWSTR = windows_sys::core::w!("ExactCopyInterval");
@@ -206,6 +186,8 @@ const INTERVAL: windows_sys::core::PCWSTR = windows_sys::core::w!("ExactCopyInte
 #[cfg(any(
     feature = "clipboard-image",
     feature = "clipboard-read-image",
+    feature = "clipboard-read-text",
+    feature = "clipboard-rich",
     feature = "clipboard-rgba"
 ))]
 fn interval(window: HWND) -> usize {
@@ -216,6 +198,8 @@ fn interval(window: HWND) -> usize {
 #[cfg(any(
     feature = "clipboard-image",
     feature = "clipboard-read-image",
+    feature = "clipboard-read-text",
+    feature = "clipboard-rich",
     feature = "clipboard-rgba"
 ))]
 pub fn lost_focus(window: HWND) {
@@ -227,25 +211,33 @@ pub fn lost_focus(window: HWND) {
 #[cfg(any(feature = "clipboard-image", feature = "clipboard-rgba"))]
 fn bitmap(width: u32, height: u32, rgba: &[u8]) -> Result<Owned<HGLOBAL>> {
     use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+    let len = rgba.len();
     let header = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: width as i32,
-        biHeight: -(height as i32),
+        biHeight: height as i32,
         biPlanes: 1,
         biBitCount: 32,
+        biSizeImage: len as u32,
         ..Default::default()
     };
     unsafe {
-        let len = rgba.len();
         let block = Owned::new(GlobalAlloc(GMEM_MOVEABLE, size_of_val(&header) + len)?);
         locked(*block, |data| {
             let start = data.cast::<BITMAPINFOHEADER>();
             start.write(header);
             let pixels = std::slice::from_raw_parts_mut(start.add(1).cast::<u8>(), len);
-            for (dest, pixel) in pixels.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-                // BI_RGB has no alpha. Composite on the white page of a plain editor.
-                let white = |v: u8| 255 - ((255 - v as u16) * pixel[3] as u16 / 255) as u8;
-                dest.copy_from_slice(&[white(pixel[2]), white(pixel[1]), white(pixel[0]), 0]);
+            // Windows can fail to synthesize CF_BITMAP from a top-down DIB.
+            let stride = width as usize * 4;
+            for (out, row) in pixels
+                .chunks_exact_mut(stride)
+                .zip(rgba.rchunks_exact(stride))
+            {
+                for (dest, pixel) in out.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                    // BI_RGB has no alpha. Composite on the white page of a plain editor.
+                    let white = |v: u8| 255 - ((255 - v as u16) * pixel[3] as u16 / 255) as u8;
+                    dest.copy_from_slice(&[white(pixel[2]), white(pixel[1]), white(pixel[0]), 0]);
+                }
             }
             Ok(())
         })?;
@@ -322,26 +314,49 @@ pub fn copy_rgba(
     copy().map_err(|e| e.to_string())
 }
 
-#[cfg(any(feature = "clipboard-image", feature = "clipboard-read-image"))]
-pub struct Pictures {
+#[cfg(any(
+    feature = "clipboard-image",
+    feature = "clipboard-read-image",
+    feature = "clipboard-read-text",
+    feature = "clipboard-rich",
+    feature = "clipboard-kinds"
+))]
+pub struct ClipboardService {
+    #[cfg(any(feature = "clipboard-image", feature = "clipboard-read-image"))]
     art: std::sync::Arc<crate::Artwork>,
-    #[cfg(feature = "clipboard-read-image")]
-    reader: crate::paste::Reader,
+    #[cfg(any(feature = "clipboard-read-image", feature = "clipboard-read-text"))]
+    reader: data::Reader,
 }
 
-#[cfg(any(feature = "clipboard-image", feature = "clipboard-read-image"))]
-impl Pictures {
-    pub fn new(art: std::sync::Arc<crate::Artwork>) -> Self {
+#[cfg(any(
+    feature = "clipboard-image",
+    feature = "clipboard-read-image",
+    feature = "clipboard-read-text",
+    feature = "clipboard-rich",
+    feature = "clipboard-kinds"
+))]
+impl ClipboardService {
+    pub fn new(
+        #[cfg(any(feature = "clipboard-image", feature = "clipboard-read-image"))]
+        art: std::sync::Arc<crate::Artwork>,
+    ) -> Self {
         Self {
+            #[cfg(any(feature = "clipboard-image", feature = "clipboard-read-image"))]
             art,
-            #[cfg(feature = "clipboard-read-image")]
+            #[cfg(any(feature = "clipboard-read-image", feature = "clipboard-read-text"))]
             reader: Default::default(),
         }
     }
 }
 
-#[cfg(any(feature = "clipboard-image", feature = "clipboard-read-image"))]
-impl crate::modules::Service for Pictures {
+#[cfg(any(
+    feature = "clipboard-image",
+    feature = "clipboard-read-image",
+    feature = "clipboard-read-text",
+    feature = "clipboard-rich",
+    feature = "clipboard-kinds"
+))]
+impl crate::modules::Service for ClipboardService {
     fn invoke(
         &mut self,
         context: &crate::modules::Context,
@@ -349,16 +364,27 @@ impl crate::modules::Service for Pictures {
         _args: &crate::modules::Fields,
     ) -> std::result::Result<crate::modules::Json, String> {
         use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        #[cfg(feature = "clipboard-kinds")]
+        if operation == exact_core_plan::clipboard_identity::CHANGES {
+            return kinds::follow(context.sender()?);
+        }
         let Some(window) = crate::app_window() else {
-            #[cfg(feature = "clipboard-read-image")]
-            return Err(crate::paste::no_window(operation).into());
-            #[cfg(not(feature = "clipboard-read-image"))]
+            #[cfg(any(feature = "clipboard-read-image", feature = "clipboard-read-text"))]
+            return Err(data::no_window(operation).into());
+            #[cfg(not(any(feature = "clipboard-read-image", feature = "clipboard-read-text")))]
             return Err("No app window".into());
         };
-        let live = || !context.cancelled() && unsafe { GetForegroundWindow() } == window;
+        let _live = || !context.cancelled() && unsafe { GetForegroundWindow() } == window;
         match operation {
+            #[cfg(feature = "clipboard-read-text")]
+            exact_core_plan::clipboard_identity::READ_TEXT => self.read_text(HWND(window), _live),
+            #[cfg(feature = "clipboard-rich")]
+            exact_core_plan::clipboard_identity::WRITE_HTML
+            | exact_core_plan::clipboard_identity::WRITE_URL => {
+                self.rich(HWND(window), operation, _args, _live)
+            }
             #[cfg(feature = "clipboard-read-image")]
-            exact_core_plan::clipboard_identity::READ_IMAGE => self.read(HWND(window), live),
+            exact_core_plan::clipboard_identity::READ_IMAGE => self.read(HWND(window), _live),
             #[cfg(feature = "clipboard-image")]
             exact_core_plan::clipboard_identity::WRITE_IMAGE => {
                 use crate::modules::Json;
@@ -366,7 +392,7 @@ impl crate::modules::Service for Pictures {
                     .get("source")
                     .and_then(Json::as_str)
                     .ok_or("UNREADABLE_SOURCE")?;
-                self.copy(HWND(window), source, live)?;
+                self.copy(HWND(window), source, _live)?;
                 Ok(Json::Null)
             }
             _ => Err(format!("Unknown clipboard operation {operation}")),
@@ -375,7 +401,7 @@ impl crate::modules::Service for Pictures {
 }
 
 #[cfg(feature = "clipboard-image")]
-impl Pictures {
+impl ClipboardService {
     fn file(&self, source: &str, limit: u64) -> std::result::Result<Vec<u8>, &'static str> {
         use std::io::Read;
         #[cfg(feature = "clipboard-read-image")]
@@ -459,7 +485,7 @@ fn offered(sequence: u32, format: u32) -> crate::paste::Offer {
 }
 
 #[cfg(feature = "clipboard-read-image")]
-impl Pictures {
+impl ClipboardService {
     pub fn read(
         &mut self,
         window: HWND,
@@ -495,5 +521,195 @@ impl Pictures {
             |sequence, format| self.reader.within(WAIT, move || offered(sequence, format)),
         )
         .map_err(String::from)
+    }
+}
+
+#[cfg(feature = "clipboard-read-text")]
+impl ClipboardService {
+    pub fn read_text(
+        &mut self,
+        window: HWND,
+        live: impl Fn() -> bool,
+    ) -> std::result::Result<crate::modules::Json, String> {
+        use data::UNAVAILABLE;
+        use exact_core_plan::clipboard_identity::MAX_READ_BYTES;
+        let focus = interval(window);
+        let active = || live() && interval(window) == focus;
+        let denied = "PermissionDenied: Paste needs the active window";
+        if !active() {
+            return Err(denied.into());
+        }
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        let text = self
+            .reader
+            .within(std::time::Duration::from_secs(5), move || unsafe {
+                let _clipboard = Clipboard::open(HWND::default()).map_err(|_| UNAVAILABLE)?;
+                if sequence != GetClipboardSequenceNumber() {
+                    return Err(UNAVAILABLE);
+                }
+                if !has_text() {
+                    return Ok(None);
+                }
+                let block = HGLOBAL(GetClipboardData(TEXT).map_err(|_| UNAVAILABLE)?.0);
+                let size = (GlobalSize(block) / 2).min(data::read_units(MAX_READ_BYTES));
+                locked(block, |data| {
+                    let units = std::slice::from_raw_parts(data, size);
+                    Ok(data::decode(units, true, MAX_READ_BYTES))
+                })
+                .map_err(|_| UNAVAILABLE)?
+                .map(|text| (!text.is_empty()).then_some(text))
+            })?;
+        if !active() {
+            return Err(denied.into());
+        }
+        Ok(serde_json::json!({"text":text}))
+    }
+}
+
+#[cfg(feature = "clipboard-rich")]
+impl ClipboardService {
+    pub fn rich(
+        &self,
+        window: HWND,
+        operation: &str,
+        args: &crate::modules::Fields,
+        live: impl Fn() -> bool,
+    ) -> std::result::Result<crate::modules::Json, String> {
+        use crate::modules::Json;
+        use windows::core::w;
+        let focus = interval(window);
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        if !live() {
+            return Err(format!("{operation} requires the active window"));
+        }
+        let field = |name| args.get(name).and_then(Json::as_str);
+        let link = operation == exact_core_plan::clipboard_identity::WRITE_URL;
+        let (html, text) = if link {
+            let url = field("url").unwrap_or_default();
+            (
+                exact_pkg_clipboard::link_html(url, field("title"))?,
+                url.to_owned(),
+            )
+        } else {
+            let (html, text) =
+                exact_pkg_clipboard::rich_html(field("html").unwrap_or_default(), field("text"))
+                    .map_err(|e| e.code())?;
+            (Some(html), text)
+        };
+        let chunks = std::iter::once(text.as_str());
+        let size = data::unicode_size(chunks.clone())?;
+        let formatted = html
+            .as_deref()
+            .map(|fragment| data::html_format(fragment, exact_pkg_clipboard::MAX_CLIPBOARD_BYTES))
+            .transpose()?;
+        let register = |name| {
+            let format = unsafe { RegisterClipboardFormatW(name) };
+            if format == 0 {
+                Err(Error::from_thread())
+            } else {
+                Ok(format)
+            }
+        };
+        let copy = || -> Result<()> {
+            let mut blocks = Vec::new();
+            if link {
+                blocks.push((
+                    register(w!("UniformResourceLocatorW"))?,
+                    unicode_block(chunks.clone(), size)?,
+                ));
+            }
+            if let Some(bytes) = formatted {
+                let block = unsafe {
+                    let block = Owned::new(GlobalAlloc(GMEM_MOVEABLE, bytes.len())?);
+                    locked(*block, |data| {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast(), bytes.len());
+                        Ok(())
+                    })?;
+                    block
+                };
+                blocks.push((register(w!("HTML Format"))?, block));
+            }
+            blocks.push((TEXT, unicode_block(chunks, size)?));
+            publish(window, blocks, || {
+                live()
+                    && focus == interval(window)
+                    && sequence == unsafe { GetClipboardSequenceNumber() }
+            })
+        };
+        copy().map_err(|e| {
+            if e.code() == ERROR_CANCELLED.to_hresult() {
+                format!("{operation} cancelled because the active window or clipboard changed")
+            } else {
+                e.to_string()
+            }
+        })?;
+        Ok(if link { Json::Null } else { html.into() })
+    }
+}
+
+#[cfg(feature = "clipboard-kinds")]
+#[path = "clipboard_listener.rs"]
+mod listener;
+
+#[cfg(feature = "clipboard-kinds")]
+pub mod kinds {
+    use crate::modules::{Json, Sender};
+    use windows::core::w;
+    use windows::Win32::{
+        System::{
+            DataExchange::*,
+            Ole::{CF_BITMAP, CF_DIB, CF_DIBV5, CF_HDROP},
+        },
+        UI::WindowsAndMessaging::*,
+    };
+
+    pub fn snapshot() -> Json {
+        let has = |format| format != 0 && unsafe { IsClipboardFormatAvailable(format) }.is_ok();
+        let named = |name| has(unsafe { RegisterClipboardFormatW(name) });
+        let image = [CF_DIB, CF_DIBV5, CF_BITMAP]
+            .iter()
+            .any(|f| has(u32::from(f.0)))
+            || [
+                w!("PNG"),
+                w!("image/png"),
+                w!("JPEG"),
+                w!("image/jpeg"),
+                w!("WebP"),
+                w!("image/webp"),
+            ]
+            .into_iter()
+            .any(named);
+        serde_json::json!({
+            "text": has(super::TEXT),
+            "url": has(CF_HDROP.0.into()) || named(w!("UniformResourceLocatorW")) || named(w!("UniformResourceLocator")),
+            "html": named(w!("HTML Format")),
+            "image": image,
+        })
+    }
+
+    pub(crate) use super::listener::activated;
+
+    pub(super) fn follow(sender: Sender<Json>) -> Result<Json, String> {
+        std::thread::Builder::new()
+            .spawn(move || {
+                if let Err(error) = unsafe { listen(&sender) } {
+                    sender.fail(&error.to_string());
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Json::Null)
+    }
+
+    unsafe fn listen(sender: &Sender<Json>) -> windows::core::Result<()> {
+        let mut last = None;
+        super::listener::listen(
+            |wake| sender.on_close(wake),
+            || sender.closed(),
+            |_| {
+                let active = crate::app_window().is_some_and(|app| GetForegroundWindow().0 == app);
+                super::data::changed(&mut last, active, snapshot)
+                    .is_none_or(|value| sender.send(value.clone()).is_ok())
+            },
+        )
     }
 }

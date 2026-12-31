@@ -492,6 +492,10 @@ fn only_audio_products_link_the_audio_row_and_player() {
         contract::compile("component App\n  view\n    audio \"assets/song.mp3\"\n").unwrap();
     let video =
         contract::compile("component App\n  view\n    video \"assets/demo.mp4\"\n").unwrap();
+    let cuts = contract::compile(
+        "component App\n  view\n    video \"assets/demo.mp4\" -exact-video-cuts=\"1:5,7:10\"\n",
+    )
+    .unwrap();
     let best = contract::compile(
         "component App\n  view\n    video \"https://example.com/master.m3u8\" -exact-video-start=\"best\"\n",
     ).unwrap();
@@ -531,6 +535,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
         (&timed_audio, true, false, true),
         (&measured, true, false, false),
         (&video, false, true, false),
+        (&cuts, false, true, false),
         (&best, false, true, false),
         (&poster, false, true, false),
         (&sought, false, true, false),
@@ -567,12 +572,20 @@ fn only_audio_products_link_the_audio_row_and_player() {
         let cut = std::ptr::eq(plan, &part) || std::ptr::eq(plan, &mixed_part);
         let covered = std::ptr::eq(plan, &poster);
         let start = std::ptr::eq(plan, &best);
+        let composed = std::ptr::eq(plan, &cuts);
+        if composed || std::ptr::eq(plan, &video) {
+            assert_eq!(playback.video_reports, composed);
+        }
         assert_eq!(unlinked, sound || drives || cut || covered || start);
         let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
         assert_eq!(args.iter().any(|a| a.contains("'exact_audio'")), sound);
         assert_eq!(
             args.iter().any(|a| a.contains("exact_video_poster")),
             covered
+        );
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_video_cuts")),
+            composed
         );
         assert_eq!(args.iter().any(|a| a.contains("exact_video_start")), start);
         let sentence = std::ptr::eq(plan, &timed_audio);
@@ -596,6 +609,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
             ("AudioReports", events),
             ("AudioLevel", level),
             ("VideoResolution", picture),
+            ("VideoCuts", composed),
             ("VideoStart", start),
             ("VideoSeek", playback.video_seek),
             ("VideoPart", cut),

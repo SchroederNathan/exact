@@ -4,8 +4,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 /// A connection as the server has it.
-struct Peer<S> {
-    stream: S,
+pub(crate) struct Peer<S> {
+    pub stream: S,
     head: Vec<String>,
 }
 
@@ -23,12 +23,12 @@ impl<S: Read + Write> Peer<S> {
         Self { stream, head }
     }
 
-    fn asked(&self, name: &str) -> Option<&str> {
+    pub fn asked(&self, name: &str) -> Option<&str> {
         let mut fields = self.head.iter().filter_map(|line| line.split_once(": "));
         fields.find_map(|(n, value)| (n == name).then_some(value))
     }
 
-    fn accept(&mut self, extra: &str) {
+    pub fn accept(&mut self, extra: &str) {
         let proof = proof(self.asked("Sec-WebSocket-Key").unwrap());
         self.answer(&proof, extra);
     }
@@ -39,11 +39,11 @@ impl<S: Read + Write> Peer<S> {
     }
 
     /// Send a frame whose first byte is `first`, without a mask.
-    fn send(&mut self, first: u8, body: &[u8]) {
+    pub fn send(&mut self, first: u8, body: &[u8]) {
         self.stream.write_all(&plain(first, body)).unwrap();
     }
 
-    fn receive(&mut self) -> (u8, Vec<u8>) {
+    pub fn receive(&mut self) -> (u8, Vec<u8>) {
         let mut head = [0; 2];
         self.stream.read_exact(&mut head).unwrap();
         assert!(
@@ -70,7 +70,7 @@ impl<S: Read + Write> Peer<S> {
         (head[0] & 0x0f, body)
     }
 
-    fn ends(&mut self) {
+    pub fn ends(&mut self) {
         // A socket that a shutdown cut off can read as reset.
         let end = self.stream.read(&mut [0]);
         assert!(end.map_or_else(|e| e.kind() == ErrorKind::ConnectionReset, |n| n == 0));
@@ -94,13 +94,13 @@ fn plain(first: u8, body: &[u8]) -> Vec<u8> {
     [frame, body.into()].concat()
 }
 
-fn listen() -> (TcpListener, String) {
+pub(crate) fn listen() -> (TcpListener, String) {
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = server.local_addr().unwrap().to_string();
     (server, address)
 }
 
-fn accept(server: &TcpListener) -> Peer<TcpStream> {
+pub(crate) fn accept(server: &TcpListener) -> Peer<TcpStream> {
     let (stream, _) = server.accept().unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     Peer::new(stream)
@@ -121,14 +121,9 @@ impl Client {
             let _ = wake.send(());
         }));
         let headers = protocol.map(|p| ("Sec-WebSocket-Protocol".into(), p.into()));
-        let request = Request {
-            id: 1,
-            url: format!("ws://{address}/feed?room=a"),
-            headers: Vec::from_iter(headers),
-            idle,
-            wait: Duration::ZERO,
-        };
-        let socket = Socket::open(request, &mailbox, |_| {}).unwrap();
+        let url = format!("ws://{address}/feed?room=a");
+        let times = (idle, Duration::ZERO);
+        let socket = stream(1, url, Vec::from_iter(headers), times, &mailbox, |_| {}).unwrap();
         Self {
             socket,
             mailbox,
@@ -478,6 +473,54 @@ fn closing_during_connect_retires_the_reader_without_waiting_for_the_system() {
     assert!(start.elapsed() < GOODBYE);
 }
 
+/// The app can close a connection between the system's answer and the first byte.
+#[test]
+fn closing_as_the_system_connects_reports_the_end() {
+    let hit = (0..1000).any(|_| {
+        let (server, address) = listen();
+        let request = Request {
+            url: format!("wss://{address}/"),
+            route: Arc::new(declared),
+            headers: Vec::new(),
+            connect: WAIT,
+            idle: WAIT,
+            wait: Duration::ZERO,
+            longest: LONGEST,
+            binary: false,
+        };
+        let (tell, told) = mpsc::channel();
+        let tell = move |event| tell.send(event).ok();
+        let socket = Socket::open(request, Arc::new(tell), |_| {}).unwrap();
+        let _peer = server.accept().unwrap();
+        // The reader takes `connected` some time before it sets `wire`.
+        let deadline = Instant::now() + WAIT;
+        let mut connected = false;
+        let between = loop {
+            let mut state = socket.line.state();
+            connected |= state.connected.is_some();
+            if state.wire.is_some() {
+                break false;
+            }
+            if connected && state.connected.is_none() {
+                state.close = Some((1000, String::new()));
+                state.closing = true;
+                break true;
+            }
+            drop(state);
+            assert!(Instant::now() < deadline);
+        };
+        if between {
+            let end = told.recv_timeout(WAIT);
+            assert!(
+                matches!(end, Ok(Told::End(Why::Failed(_)))),
+                "no end was reported"
+            );
+        }
+        between
+    });
+    assert!(hit, "never closed in between");
+}
+
 #[test]
 fn an_opening_write_obeys_the_deadline_even_when_the_peer_stops_reading() {
     let (server, address) = listen();
@@ -493,7 +536,7 @@ fn an_opening_write_obeys_the_deadline_even_when_the_peer_stops_reading() {
             let mut inbox = Inbox::of(&wire, deadline);
             let End(why, _) = inbox.upgrade(&uri, &headers).unwrap_err();
             assert!(Instant::now() >= deadline);
-            done.send(matches!(why, Some(Heard::Idle))).unwrap();
+            done.send(matches!(why, Some(Why::Idle))).unwrap();
         });
         let timed_out = result.recv_timeout(Duration::from_secs(3));
         drop(peer);
@@ -512,7 +555,7 @@ fn a_stalled_send_fails_even_while_the_reader_is_paused() {
         client.woken.recv_timeout(WAIT).unwrap();
     }
     for _ in 0..16 {
-        client.socket.send("x".repeat(1 << 20));
+        client.socket.send(Message::Text("x".repeat(1 << 20)));
     }
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
@@ -564,7 +607,7 @@ fn a_server_that_does_not_read_keeps_neither_its_messages_nor_the_end_waiting() 
     let mut peer = accept(&server);
     peer.accept("");
     // Wait for the start of a single frame too large for the sockets to hold.
-    client.socket.send("x".repeat(16 << 20));
+    client.socket.send(Message::Text("x".repeat(16 << 20)));
     assert_eq!(peer.stream.peek(&mut [0]).unwrap(), 1);
     peer.send(0x81, b"news");
     let deadline = Instant::now() + WAIT;
@@ -818,6 +861,25 @@ fn a_quiet_tls_client_answers_a_key_update() {
 }
 
 #[test]
+fn what_arrived_is_read_even_when_the_key_update_cannot_be_answered() {
+    let (wire, mut server, _) = secure_pair(true);
+    let deadline = Instant::now() + WAIT;
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            server.read_exact(&mut [0]).unwrap();
+            server.conn.refresh_traffic_keys().unwrap();
+            server.write_all(b"ok").unwrap();
+        });
+        wire.shake_hands(deadline).unwrap();
+        wire.write(b"x", deadline).unwrap();
+        wire.shutdown(Shutdown::Write);
+        let mut received = Vec::new();
+        wire.read(&mut received, deadline).unwrap();
+        assert_eq!(received, b"ok");
+    });
+}
+
+#[test]
 fn a_secure_connection_carries_both_directions_at_once() {
     let (wire, server, uri) = secure_pair(true);
     let deadline = Instant::now() + WAIT;
@@ -834,10 +896,12 @@ fn a_secure_connection_carries_both_directions_at_once() {
             }
             peer.stream.conn.send_close_notify();
             peer.stream.flush().unwrap();
+            // A close with unread key updates would reset the connection under the last text.
+            let _ = peer.stream.read(&mut [0]);
         });
         wire.shake_hands(deadline).unwrap();
         let mut inbox = Inbox::of(&wire, deadline);
-        if let Err(End(Some(Heard::Failed(why)), _)) = inbox.upgrade(&uri, &[]) {
+        if let Err(End(Some(Why::Failed(why)), _)) = inbox.upgrade(&uri, &[]) {
             panic!("{why}");
         }
         threads.spawn(|| {
@@ -847,11 +911,23 @@ fn a_secure_connection_carries_both_directions_at_once() {
             }
         });
         let line = Line::default();
+        let rules = Request {
+            url: String::new(),
+            route: Arc::new(declared),
+            headers: Vec::new(),
+            connect: WAIT,
+            idle: WAIT,
+            wait: Duration::ZERO,
+            longest: LONGEST,
+            binary: false,
+        };
         for _ in 0..32 {
-            assert_eq!(inbox.message(&line, WAIT).ok().unwrap(), text);
+            let message = inbox.message(&line, &rules);
+            assert!(matches!(message, Ok(Message::Text(got)) if got == text));
         }
-        let End(end, _) = inbox.message(&line, WAIT).unwrap_err();
-        assert!(matches!(end, Some(Heard::Failed(why)) if why.ends_with("1006")));
+        let end = inbox.message(&line, &rules);
+        assert!(matches!(end, Err(End(Some(Why::Failed(why)), _)) if why.ends_with("1006")));
+        wire.shutdown(Shutdown::Both);
     });
 }
 

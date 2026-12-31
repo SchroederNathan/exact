@@ -30,7 +30,7 @@ macro_rules! entry {
 }
 
 entry!(Java_exact_android_SoundOutput_open(
-    env, files: JObjectArray<'frame, JByteArray<'frame>>
+    env, files: JObjectArray<'frame, JByteArray<'frame>>, measure: jboolean
 ) -> jlong {
     let mut clips = Vec::new();
     for index in 0..files.len(env)? {
@@ -38,7 +38,7 @@ entry!(Java_exact_android_SoundOutput_open(
         // The compiler read the same bytes. An empty clip drops its hits.
         clips.push(wav::read(&env.convert_byte_array(&file)?).unwrap_or_default());
     }
-    let sounds = Sounds::new(clips);
+    let sounds = Sounds::new(clips, measure);
     Ok(Box::into_raw(Box::new(sounds)) as jlong)
 });
 
@@ -76,4 +76,16 @@ entry!(Java_exact_android_SoundOutput_close(_env, handle: jlong) -> () {
     // SAFETY: `open` made the handle, and the caller drops it here.
     unsafe { Box::from_raw(handle as *mut Sounds) }.stop();
     Ok(())
+});
+
+entry!(Java_exact_android_SoundOutput_latency(_env, sounds: &mut Sounds, baseline: jboolean) -> jint {
+    Ok(sounds.latency(baseline))
+});
+
+entry!(Java_exact_android_SoundOutput_disconnected(_env, sounds: &mut Sounds) -> jboolean {
+    Ok(sounds.stream.as_ref().is_some_and(|stream| stream.failed()))
+});
+
+entry!(Java_exact_android_SoundOutput_reopen(_env, sounds: &mut Sounds) -> jboolean {
+    Ok(sounds.reopen())
 });

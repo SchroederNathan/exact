@@ -1,0 +1,1 @@
+{"app":{"id":"dev.example.access","name":"Access"},"grants":["device.age-range"],"packages":["@exact/age-range"]}

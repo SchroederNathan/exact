@@ -1159,3 +1159,332 @@ fn a_wrapping_column_breaks_for_a_percentage_minimum_inside_an_item_of_percentag
         ],
     );
 }
+
+/// A flex container with a ratio and no automatic minimum, which does not shrink but by `edit`.
+fn frame(ratio: f32, size: [LengthValue; 2], edit: fn(&mut BoxStyle), kids: Vec<Tree>) -> Tree {
+    let ratio = Some(AspectRatio::new(ratio, 1.));
+    flex(
+        |s| {
+            (s.aspect_ratio, s.min_size, s.size) = (ratio, [px(0.); 2], size);
+            edit(s);
+        },
+        kids,
+    )
+}
+
+/// The sizes of [`check`], found without a general step, in two resizes too.
+fn check_fast(cases: impl IntoIterator<Item = (&'static str, Tree, Vec<[f64; 4]>)>) {
+    for (case, tree, expected) in cases {
+        let mut page = SimpleTree::default();
+        let root = insert(&mut page, None, &tree);
+        let works = super::declined::works_in(ConstraintSpace::default(), page, root, &[250., 90.]);
+        let steps: Vec<_> = works.iter().map(|work| work.1).collect();
+        assert_eq!(steps, [0; 3], "{case}");
+        check(case, tree, &expected);
+    }
+}
+
+#[test]
+fn a_frame_in_a_row_takes_its_width_from_its_height() {
+    let full = |height| [AUTO, height];
+    let filled = || flex(|s| s.size = [pct(1.), pct(1.)], vec![]);
+    fn edged(s: &mut BoxStyle) {
+        let [top, right, bottom, left] = [support::px(1.); 4];
+        s.padding = [px(5.); 4];
+        s.border = LayoutSides {
+            top,
+            right,
+            bottom,
+            left,
+        };
+    }
+    fn edged_inside(s: &mut BoxStyle) {
+        edged(s);
+        s.box_sizing = BoxSizing::BorderBox;
+    }
+    let row = |width, height, kids| flex(|s| s.size = [px(width), height], kids);
+    let page = [300., 100., 0., 0.];
+    check_fast([
+        (
+            "wider content",
+            row(
+                300.,
+                px(200.),
+                vec![frame(0.75, full(pct(1.)), |_| {}, vec![sized(500., 40.)])],
+            ),
+            vec![
+                [300., 200., 0., 0.],
+                [150., 200., 0., 0.],
+                [500., 40., 0., 0.],
+            ],
+        ),
+        (
+            "a frame that shrinks",
+            row(
+                150.,
+                px(100.),
+                vec![frame(
+                    2.,
+                    full(pct(1.)),
+                    |s| s.flex_shrink = 1.,
+                    vec![filled()],
+                )],
+            ),
+            vec![[150., 100., 0., 0.]; 3],
+        ),
+        (
+            "a frame that grows",
+            row(
+                300.,
+                px(100.),
+                vec![
+                    frame(1., full(pct(1.)), |s| s.flex_grow = 1., vec![filled()]),
+                    sized(50., 0.),
+                ],
+            ),
+            vec![
+                page,
+                [250., 100., 0., 0.],
+                [250., 100., 0., 0.],
+                [50., 0., 250., 0.],
+            ],
+        ),
+        (
+            "both sizes",
+            row(
+                300.,
+                AUTO,
+                vec![frame(1., [px(80.), px(40.)], |_| {}, vec![filled()])],
+            ),
+            vec![[300., 40., 0., 0.], [80., 40., 0., 0.], [80., 40., 0., 0.]],
+        ),
+        (
+            "limits",
+            row(
+                300.,
+                px(100.),
+                vec![
+                    frame(
+                        2.,
+                        full(pct(1.)),
+                        |s| s.max_size[1] = px(50.),
+                        vec![sized(10., 10.)],
+                    ),
+                    frame(
+                        1.,
+                        full(pct(1.)),
+                        |s| s.max_size[0] = px(60.),
+                        vec![sized(10., 10.)],
+                    ),
+                ],
+            ),
+            vec![
+                page,
+                [100., 50., 0., 0.],
+                [10., 10., 0., 0.],
+                [60., 100., 100., 0.],
+                [10., 10., 100., 0.],
+            ],
+        ),
+        (
+            "edges",
+            row(
+                300.,
+                px(100.),
+                vec![
+                    frame(2., full(pct(0.5)), edged, vec![filled()]),
+                    frame(2., full(pct(0.5)), edged_inside, vec![filled()]),
+                ],
+            ),
+            vec![
+                page,
+                [112., 62., 0., 0.],
+                [100., 50., 6., 6.],
+                [100., 50., 112., 0.],
+                [88., 38., 118., 6.],
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_frame_takes_its_height_from_its_width() {
+    let inside = |width, height| flex(|s| s.size = [width, pct(height)], vec![]);
+    let growing = |s: &mut BoxStyle| (s.flex_grow, s.flex_basis) = (1., pct(0.));
+    let row = |align, kids| flex(|s| (s.size[0], s.align_items) = (px(300.), align), kids);
+    let stack = |height, kids| column(|s| s.size = [px(300.), height], kids);
+    let beside = || sized(100., 120.);
+    check_fast([
+        (
+            "a frame that grows and is stretched",
+            row(
+                AlignItems::Stretch,
+                vec![
+                    frame(2., [AUTO; 2], growing, vec![inside(px(10.), 1.)]),
+                    beside(),
+                ],
+            ),
+            vec![
+                [300., 120., 0., 0.],
+                [200., 120., 0., 0.],
+                [10., 120., 0., 0.],
+                [100., 120., 200., 0.],
+            ],
+        ),
+        (
+            "a frame that grows",
+            row(
+                AlignItems::FlexStart,
+                vec![
+                    frame(2., [AUTO; 2], growing, vec![inside(px(10.), 1.)]),
+                    beside(),
+                ],
+            ),
+            vec![
+                [300., 120., 0., 0.],
+                [200., 100., 0., 0.],
+                [10., 100., 0., 0.],
+                [100., 120., 200., 0.],
+            ],
+        ),
+        (
+            "a width",
+            row(
+                AlignItems::FlexStart,
+                vec![frame(
+                    1.5,
+                    [pct(0.5), AUTO],
+                    |_| {},
+                    vec![inside(px(10.), 0.5)],
+                )],
+            ),
+            vec![
+                [300., 100., 0., 0.],
+                [150., 100., 0., 0.],
+                [10., 50., 0., 0.],
+            ],
+        ),
+        (
+            "the width of a column, and higher content",
+            stack(
+                AUTO,
+                vec![
+                    frame(2., [AUTO; 2], |_| {}, vec![sized(10., 400.)]),
+                    sized(5., 10.),
+                ],
+            ),
+            vec![
+                [300., 160., 0., 0.],
+                [300., 150., 0., 0.],
+                [10., 400., 0., 0.],
+                [5., 10., 0., 150.],
+            ],
+        ),
+        (
+            "both sizes in a column",
+            stack(
+                AUTO,
+                vec![frame(
+                    1.,
+                    [px(80.), px(60.)],
+                    |_| {},
+                    vec![inside(pct(1.), 1.)],
+                )],
+            ),
+            vec![[300., 60., 0., 0.], [80., 60., 0., 0.], [80., 60., 0., 0.]],
+        ),
+        (
+            "a frame that shrinks in a column",
+            stack(
+                px(100.),
+                vec![
+                    frame(
+                        2.,
+                        [AUTO; 2],
+                        |s| s.flex_shrink = 1.,
+                        vec![inside(pct(0.5), 1.)],
+                    ),
+                    sized(5., 20.),
+                ],
+            ),
+            vec![
+                [300., 100., 0., 0.],
+                [300., 80., 0., 0.],
+                [150., 80., 0., 0.],
+                [5., 20., 0., 80.],
+            ],
+        ),
+    ]);
+}
+
+/// An automatic minimum reads the content of a frame.
+#[test]
+fn the_ratio_alone_does_not_size_a_frame_with_an_automatic_minimum() {
+    let row = |height, kids| flex(|s| s.size = [px(300.), height], kids);
+    let full = [AUTO, pct(1.)];
+    let page = [300., 100., 0., 0.];
+    check(
+        "a width that the content exceeds",
+        row(
+            px(100.),
+            vec![frame(
+                1.,
+                full,
+                |s| s.min_size[0] = AUTO,
+                vec![sized(150., 20.)],
+            )],
+        ),
+        &[page, [150., 100., 0., 0.], [150., 20., 0., 0.]],
+    );
+    check(
+        "a frame that would shrink",
+        row(
+            px(100.),
+            vec![
+                frame(
+                    1.,
+                    full,
+                    |s| (s.min_size[0], s.flex_shrink) = (AUTO, 1.),
+                    vec![sized(60., 20.)],
+                ),
+                sized(250., 10.),
+            ],
+        ),
+        &[
+            page,
+            [100., 100., 0., 0.],
+            [60., 20., 0., 0.],
+            [250., 10., 100., 0.],
+        ],
+    );
+    check(
+        "a width over its maximum",
+        row(
+            AUTO,
+            vec![frame(
+                0.5,
+                [px(80.), px(200.)],
+                |s| (s.min_size[0], s.max_size[0]) = (AUTO, px(45.)),
+                vec![sized(10., 10.)],
+            )],
+        ),
+        &[
+            [300., 200., 0., 0.],
+            [45., 200., 0., 0.],
+            [10., 10., 0., 0.],
+        ],
+    );
+    check(
+        "a height that the content exceeds",
+        row(
+            AUTO,
+            vec![frame(
+                2.,
+                [px(100.), AUTO],
+                |s| (s.min_size[1], s.align_self) = (AUTO, AlignSelf::FlexStart),
+                vec![sized(10., 80.)],
+            )],
+        ),
+        &[[300., 80., 0., 0.], [100., 80., 0., 0.], [10., 80., 0., 0.]],
+    );
+}

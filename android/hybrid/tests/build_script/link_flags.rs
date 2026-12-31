@@ -4,7 +4,7 @@
 fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_calls() {
     let script = super::BUILD;
     let from = script.find(
-        "if [ \"$has_native_views$has_local_calls$has_event_streams\" != 000 ]; then\n    cargo_",
+        "if [ \"$has_native_views$has_local_calls$has_event_streams$app_code_streams\" != 0000 ]; then\n    cargo_",
     );
     let block = &script[from.unwrap()..];
     let block = &block[..block.find("\nfi\n").unwrap() + 4];
@@ -19,7 +19,7 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
         let output = std::process::Command::new("/bin/sh")
             .args(["-c", &probe])
             .envs([("has_native_views", "1"), ("has_local_calls", "1")])
-            .env("has_event_streams", "0")
+            .envs([("has_event_streams", "0"), ("app_code_streams", "0")])
             .env("lossless_changes", if shares == "1" { "0" } else { "1" })
             .envs([("profile", profile), ("shared_streams", shares)])
             .output()
@@ -34,6 +34,29 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
             flags.contains("exact_no_shared_streams"),
             omits,
             "{shares} {profile}"
+        );
+    }
+}
+
+/// An iterator of `app.ts` and a stream of compiled app code both stay open.
+#[test]
+fn a_release_core_keeps_open_reads_for_the_apps_that_have_them() {
+    let block = "[ \"$has_data_actor${app_code_streams:-0}\" = 00 ] ||";
+    let line = (super::BUILD.lines()).find(|line| line.trim().starts_with(block));
+    for (actor, streams, keeps) in [("0", "0", false), ("1", "0", true), ("0", "1", true)] {
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("rustflags=\n{}\necho \"$rustflags\"", line.unwrap()),
+            ])
+            .envs([("has_data_actor", actor), ("app_code_streams", streams)])
+            .output()
+            .unwrap();
+        let flags = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            flags.contains("exact_data_actor"),
+            keeps,
+            "{actor} {streams}"
         );
     }
 }
@@ -108,6 +131,24 @@ fn an_app_that_sends_requests_has_no_bridge_for_module_calls() {
             "--cfg exact_app_direct --cfg exact_app_library",
         ),
         ("rust direct", "0", "0", "0", "0", "--cfg exact_app_library"),
+        (
+            "host",
+            "0",
+            "0",
+            "0",
+            "0",
+            "--cfg exact_app_direct --cfg exact_app_code_dev --cfg exact_app_library",
+        ),
+        // Each service of compiled code that the app uses.
+        (
+            "rust timers life files background secrets",
+            "0",
+            "0",
+            "0",
+            "0",
+            "--cfg exact_app_background --cfg exact_app_files --cfg exact_app_library_secrets \
+             --cfg exact_app_life --cfg exact_app_timers --cfg exact_app_library",
+        ),
     ] {
         let has = |part| if code.contains(part) { "1" } else { "0" };
         let output = std::process::Command::new("/bin/sh")
@@ -117,6 +158,12 @@ fn an_app_that_sends_requests_has_no_bridge_for_module_calls() {
                 ("has_ibc", has("ts")),
                 ("has_app_code", has("rust")),
                 ("app_code_dev", has("dev")),
+                ("dev_host", has("host")),
+                ("app_code_timers", has("timers")),
+                ("app_code_life", has("life")),
+                ("app_code_secrets", has("secrets")),
+                ("app_code_files", has("files")),
+                ("app_code_background", has("background")),
                 ("has_app_direct", has("direct")),
                 ("has_app_http", http),
                 ("has_app_upload", upload),

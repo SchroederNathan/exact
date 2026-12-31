@@ -323,6 +323,12 @@ fn resident_editors_refuse_direction_before_stamping() {
 #[test]
 fn uikit_accepts_only_the_undirected_range() {
     let simple = contract::compile(&selection_source("")).unwrap();
+    let caret = selection_source(r#", affinity="upstream""#).replace("1, 3", "1, 1");
+    check_editor(
+        &contract::compile(&caret).unwrap(),
+        "command.setSelectionRange",
+        &["FieldRangeUIKit.swift"],
+    );
     let backward = contract::compile(&selection_source(r#", "backward""#)).unwrap();
     for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
         let report = exact_core_link::DYNAMIC
@@ -1168,6 +1174,7 @@ fn a_world_refuses_a_share_template_at_check_and_build() {
         app.path(),
         false,
         true,
+        false,
         None,
         Vec::new(),
         &["exact", "check", "ios"],

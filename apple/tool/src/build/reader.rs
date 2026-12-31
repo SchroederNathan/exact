@@ -3,10 +3,19 @@
 use super::{swift_hooks::SwiftHooks, CapturedInputs, SwiftFiles};
 use crate::swift_sources;
 use exact_core_plan::BindingKey;
-use exact_pkg_webview::artifact_jail::{WEBKIT_DOCUMENT_CSP, WEBKIT_DOCUMENT_RULES};
+use exact_pkg_webview::artifact_jail::{ARTIFACT_SANDBOX_CSP, WEBKIT_DOCUMENT_RULES};
 use exact_plan::{EventKind, Plan};
 use exact_schema::{NodeType, PropId};
 use std::{fmt::Write, fs, path::Path, path::PathBuf};
+
+/// Both Apple hosts send Find through the document command stream, even without a reader.
+pub fn document_commands(plan: &Plan) -> bool {
+    if exact_core_link::reader::selected(plan) {
+        exact_core_plan::document_commands_required(plan)
+    } else {
+        exact_core_plan::native_tables::editor_find(plan) && exact_core_plan::opens_find(plan)
+    }
+}
 
 /// One-based declaration numbers, shared by all instances of a frame.
 pub fn listeners(plan: &Plan, event: EventKind) -> Vec<usize> {
@@ -214,7 +223,7 @@ impl Reader {
             *prepared => ["    prepared: host.readerPreparation.next.take,\n"];
         }
         let passive =
-            WEBKIT_DOCUMENT_CSP.replace("script-src 'unsafe-inline'", "script-src 'none'");
+            ARTIFACT_SANDBOX_CSP.replace("script-src 'unsafe-inline'", "script-src 'none'");
         let scripts = match (messaging, !taps.is_empty()) {
             (true, true) => "receive != nil || tapped",
             (true, false) => "receive != nil",
@@ -224,7 +233,7 @@ impl Reader {
         let csp = if scripts.is_empty() {
             format!("{passive:?}")
         } else {
-            format!("{scripts} ? {WEBKIT_DOCUMENT_CSP:?} : {passive:?}")
+            format!("{scripts} ? {ARTIFACT_SANDBOX_CSP:?} : {passive:?}")
         };
         writeln!(swift, "    csp: {csp}, rules: {WEBKIT_DOCUMENT_RULES:?})").unwrap();
     }

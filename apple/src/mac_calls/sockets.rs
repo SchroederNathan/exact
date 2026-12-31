@@ -1,15 +1,18 @@
 //! The WebSockets of the actor, over callbacks that the host installs. Each event reaches the
 //! worker as a request, so it waits behind the turns before it.
 use exact_js_ibex::actor::sockets::{SocketEvent, SocketMessage, SocketRequest};
-use std::{collections::BTreeMap, ffi::c_void};
+use exact_service_http::SocketGrants;
+use std::ffi::c_void;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 
 /// Event 0 opens with the subprotocol, 1 is a text message, 2 a binary one, 3 reports as many
 /// sent bytes as its length, 4 closes with a code and a reason and 5 fails with a reason.
 /// Events of one socket come one after another. Event 6 frees the context, last.
 type Event = unsafe extern "C" fn(*const c_void, u8, u16, *const u8, usize);
 
-/// The first line is the address and the rest are subprotocols. Only the
-/// account door can append a NUL and the Authorization header value.
+/// The first two lines are the original URL and the numeric peer. Subprotocols follow.
+/// Only the account door can append a NUL and the Authorization header value.
 pub type Open = unsafe extern "C" fn(*const u8, usize, *const c_void, Event) -> *mut c_void;
 
 /// 0 sends text and 1 bytes, 2 reads another message, 3 closes with a code and a reason, and 4
@@ -59,22 +62,74 @@ pub struct Socket {
 // The handle takes commands from any thread.
 unsafe impl Send for Socket {}
 
+/// The name identifies the server to TLS and HTTP. Only the peer may be dialed.
+pub struct Destination {
+    url: String,
+    peer: SocketAddr,
+}
+
+impl Destination {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+type Lookup = dyn Fn(String) -> Result<Destination, String> + Send + Sync;
+
+pub struct Route(Arc<Lookup>);
+
+impl Route {
+    pub fn new(module: &[u8]) -> Result<Self, String> {
+        Self::with_resolver(module, |host| {
+            (host.trim_matches(['[', ']']), 0)
+                .to_socket_addrs()
+                .map(|addrs| addrs.map(|a| a.ip()).collect())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn with_resolver(
+        module: &[u8],
+        resolve: impl Fn(&str) -> Result<Vec<IpAddr>, String> + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let lines = exact_js_ibex::socket_grants(module).map_err(|e| e.to_string())?;
+        let grants = SocketGrants::parse(&lines)?;
+        Ok(Self(Arc::new(move |url| {
+            let peer = grants.peer(&url, &resolve)?;
+            Ok(Destination { url, peer })
+        })))
+    }
+
+    /// A slow lookup must not hold up the actor or a login lease.
+    pub fn resolve(
+        &self,
+        url: String,
+        done: impl FnOnce(Result<Destination, String>) + Send + 'static,
+    ) -> std::io::Result<()> {
+        let lookup = self.0.clone();
+        std::thread::Builder::new()
+            .name("exact-socket-dns".into())
+            .spawn(move || done(lookup(url)))
+            .map(drop)
+    }
+}
+
 impl Transport {
     pub fn connect(
         self,
-        url: &str,
+        destination: &Destination,
         protocols: &[String],
         authorization: Option<&str>,
         hear: impl Fn(SocketEvent) + Send + Sync + 'static,
     ) -> Option<Socket> {
         let invalid = |text: &str| text.contains(['\0', '\n', '\r']);
-        if invalid(url) || protocols.iter().any(|p| invalid(p)) {
+        if invalid(&destination.url) || protocols.iter().any(|p| invalid(p)) {
             hear(SocketEvent::Failed(
                 "Invalid WebSocket address or subprotocol".into(),
             ));
             return None;
         }
-        let mut head = url.to_owned();
+        let mut head = format!("{}\n{}", destination.url, destination.peer);
         for protocol in protocols {
             head.push('\n');
             head.push_str(protocol);
@@ -123,42 +178,5 @@ impl Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         self.control(4, 0, &[]);
-    }
-}
-
-#[derive(Default)]
-pub struct Sockets {
-    pub transport: Option<Transport>,
-    open: BTreeMap<u64, Socket>,
-}
-
-impl Sockets {
-    /// Carry out one request. Returns `false` for an opening without a transport.
-    pub fn ask<F>(&mut self, id: u64, request: &SocketRequest, hear: impl FnOnce() -> F) -> bool
-    where
-        F: Fn(SocketEvent) + Send + Sync + 'static,
-    {
-        if let SocketRequest::Open { url, protocols } = request {
-            let Some(to) = self.transport else {
-                return false;
-            };
-            if let Some(socket) = to.connect(url, protocols, None, hear()) {
-                self.open.insert(id, socket);
-            }
-        } else if let Some(socket) = self.open.get_mut(&id) {
-            socket.ask(request);
-        }
-        true
-    }
-
-    /// The actor is done with a message, so the host can hold another.
-    pub fn read(&self, id: u64) {
-        if let Some(socket) = self.open.get(&id) {
-            socket.read();
-        }
-    }
-
-    pub fn ended(&mut self, id: u64) {
-        self.open.remove(&id);
     }
 }

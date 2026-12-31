@@ -1,8 +1,8 @@
 //! Exercise the installed provider without reading a display.
-#![cfg(all(windows, feature = "modules"))]
 #![allow(dead_code)]
 
 mod api {
+    #[cfg(windows)]
     pub use windows_sys;
     pub struct Context;
     impl Context {
@@ -40,6 +40,7 @@ mod api {
     }
 }
 
+#[cfg(all(windows, feature = "modules"))]
 mod provider {
     include!("../../../../modules/schema/src/local/install/screen-capture/lib.rs");
 
@@ -54,6 +55,7 @@ mod provider {
     }
 }
 
+#[cfg(all(windows, feature = "modules"))]
 #[test]
 fn seeded_release_closes_both_stills_once() {
     use api::*;
@@ -70,4 +72,45 @@ fn seeded_release_closes_both_stills_once() {
     assert_eq!(files(), 0);
     assert!(first);
     assert!(!release());
+}
+
+mod authored {
+    include!("../../../../cli/src/ops/windows/display_fixture.rs");
+
+    #[test]
+    fn capture_reads_only_the_picture_of_this_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("modules/screen-capture");
+        let mut provider = Provider::default();
+        let take = |p: &mut Provider| p.take(dir.path(), &folder);
+        assert!(take(&mut provider).err().unwrap().contains("answer call"));
+        let mut bytes = Vec::new();
+        png::Encoder::new(&mut bytes, 2, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[17, 94])
+            .unwrap();
+        fs::write(dir.path().join("display.png"), &bytes).unwrap();
+        let snapshot = take(&mut provider).unwrap();
+        assert_eq!((snapshot.width, snapshot.height), (2., 1.));
+        let display = &snapshot.displays[0];
+        assert!(display.primary);
+        let file = dir
+            .path()
+            .join(display.image.strip_prefix("app:/data/").unwrap());
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        let reader = fs::File::open(&file).unwrap();
+        #[cfg(windows)]
+        assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
+        #[cfg(not(windows))]
+        fs::remove_file(&file).unwrap();
+        assert!(provider.release().unwrap());
+        assert!(!provider.release().unwrap());
+        drop(reader);
+        assert!(!file.exists());
+        take(&mut provider).unwrap();
+        fs::remove_file(dir.path().join("display.png")).unwrap();
+        assert!(take(&mut provider).is_err());
+        assert!(!folder.join("2-0.png").exists());
+    }
 }

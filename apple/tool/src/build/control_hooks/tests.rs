@@ -204,7 +204,7 @@ fn a_control_description_links_just_the_hint_reader() {
     let reader = |element: &str, reloadable| {
         let plan = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
         assert!(!crate::selection::native_hints(&plan));
-        if element.starts_with("button") {
+        if element.starts_with("button") || element.starts_with("column") {
             assert!(!crate::selection::accessibility(&plan));
         } else {
             assert!(crate::selection::switch_control(&plan, false, false));
@@ -218,6 +218,8 @@ fn a_control_description_links_just_the_hint_reader() {
             "-exact-input-labels",
             "-exact-accessibility-value",
             "-exact-accessibility-activation-point",
+            "-exact-accessibility-drag-points",
+            "-exact-accessibility-drop-points",
         ];
         let used = options.iter().any(|option| element.contains(option));
         assert_eq!(names, reloadable || used);
@@ -247,6 +249,14 @@ fn a_control_description_links_just_the_hint_reader() {
         r#"button "Favorites" -exact-accessibility-activation-point="80% 50%""#,
         false
     ));
+    for kind in ["drag", "drop"] {
+        let points = format!(r#"-exact-accessibility-{kind}-points="center: Clip""#);
+        assert!(reader(&format!(r#"button "Favorites" {points}"#), false));
+        assert!(reader(
+            &format!(r#"column role="button" aria-label="Clip" {points}"#),
+            false
+        ));
+    }
     assert!(!reader(r#"button "Favorites" title="Favorites""#, false));
 }
 
@@ -343,6 +353,7 @@ fn writing_suggestions_link_only_where_a_field_sets_them() {
     for (attribute, linked) in [
         ("spellcheck=false", false),
         ("writingsuggestions=false", true),
+        ("-exact-writing-tools=false", true),
     ] {
         let source =
             format!("component App:\n  view:\n    textarea aria-label=\"Answer\" {attribute}\n");

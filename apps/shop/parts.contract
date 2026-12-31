@@ -1,7 +1,7 @@
 use Card from "./shapes.contract"
 
 style SkeletonBase:
-  background-color="#EDE9E3"
+  background-color="skeleton"
   flex-shrink=0
 
 style SkeletonReducedMotion = SkeletonBase with:
@@ -13,7 +13,7 @@ style CardButton:
   display="flex"
   flex-direction="column"
   text-align="start"
-  color="#1C1B19"
+  color="ink"
 
 style ProductCardButton = CardButton with:
   width="100%"
@@ -21,11 +21,11 @@ style ProductCardButton = CardButton with:
 
 style MiniCardButton = CardButton with:
   flex-shrink=0
-  width=140
+  width="8.75rem"
   gap=6
 
 style priceTone(onSale: bool):
-  color=(onSale ? "#B4361E" : "#1C1B19")
+  color=(onSale ? "sale" : "ink")
 
 component Icon(name: string, size: number, stroke: number):
   view:
@@ -71,17 +71,17 @@ component Price(price: string, compare: string, size: number):
     row(gap=6, align-items="baseline"):
       text(price, style=[priceTone(compare != "")], font-size=size, font-weight=700)
       if compare != "":
-        text(compare, font-size=13, color="#6E6A63", text-decoration-line="line-through")
+        text(compare, font-size="0.8125rem", color="muted", text-decoration-line="line-through")
 
 component ProductCard(card: Card, testId: string, open: action(string)):
   view:
     button(press=open(card.handle), testId=testId, a11y-merge=true, style=[ProductCardButton]):
       image(
         card.image, width="100%", aspect-ratio="3 / 4", object-fit="cover", border-radius=8,
-        background-color="#F4F1EC", alt=""
+        background-color="surface", alt=""
       )
       text(
-        card.title, font-size=14, line-height="18px", line-clamp=2, overflow="hidden",
+        card.title, font-size="0.875rem", line-height="1.125rem", line-clamp=2, overflow="hidden",
         text-wrap="balance"
       )
       Price(price=card.price, compare=card.compare, size=15)
@@ -90,11 +90,11 @@ component MiniCard(card: Card, testId: string, open: action(string)):
   view:
     button(press=open(card.handle), testId=testId, a11y-merge=true, style=[MiniCardButton]):
       image(
-        card.image, width=140, height=187, object-fit="cover", border-radius=8,
-        background-color="#F4F1EC", alt=""
+        card.image, width="8.75rem", height=187, object-fit="cover", border-radius=8,
+        background-color="surface", alt=""
       )
       text(
-        card.title, font-size=14, line-height="18px", line-clamp=2, overflow="hidden",
+        card.title, font-size="0.875rem", line-height="1.125rem", line-clamp=2, overflow="hidden",
         text-wrap="balance"
       )
       Price(price=card.price, compare=card.compare, size=14)
@@ -105,19 +105,19 @@ component ErrorState(retry: action()):
       flex=1, align-items="center", justify-content="center", gap=12, padding-left=32,
       padding-right=32, text-align="center", testId="error-state"
     ):
-      with style(color="#6E6A63"):
+      with style(color="muted"):
         view:
           Icon(name="alert", size=48, stroke=1.25)
-      text("Couldn’t load products", font-size=17, font-weight=700, text-wrap="balance")
+      text("Couldn’t load products", font-size="1.0625rem", font-weight=700, text-wrap="balance")
       text(
-        "Check your connection and try again.", font-size=15, line-height="22px", color="#6E6A63"
+        "Check your connection and try again.", font-size="0.9375rem", line-height="1.375rem", color="muted"
       )
       button(
         press=retry, testId="error-retry", appearance="none", margin-top=8, height=48,
         padding-left=24, padding-right=24, border-radius=12, border-width=1, border-style="solid",
-        border-color="#1C1B19", background-color="#FFFFFF", display="flex", align-items="center"
+        border-color="ink", background-color="paper", display="flex", align-items="center"
       ):
-        text("Retry", font-size=16, font-weight=600, color="#1C1B19")
+        text("Retry", font-size="1rem", font-weight=600, color="ink")
 
 preview "ProductCard · Regular"(width=200, height=320):
   ProductCard(

@@ -616,7 +616,7 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     sent = sent + 1
   view:
     column width="100%" height="100%":
-      input value=query input=edit submit=send blur=leave aria-label="Query" testId="query" width=120 height=24
+      input value=query input=edit submit=send blur=leave maxlength=2 aria-label="Query" testId="query" width=120 height=24
       input value=query input=edit submit=send aria-label="Locked" testId="locked" disabled=true width=120 height=24
       input value=query input=edit aria-label="Fixed" testId="fixed" readonly=true width=120 height=24
       column inert=true:
@@ -673,14 +673,20 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     assert_eq!(typed["script"]["steps"], 2, "{typed}");
     assert!(probe_texts(&typed).contains(&"echo:ok"), "{typed}");
 
+    // A step enters what a paste would: `maxlength` cuts the rest.
+    let cut = run("type:query:okay");
+    assert_eq!(cut["script"]["steps"], 1, "{cut}");
+    assert!(probe_texts(&cut).contains(&"echo:ok"), "{cut}");
+
     let left = run("focus:query;blur:locked;blur:echo;type:query:ok;blur:query;blur:query");
     check_focus(&left, "", 3, &["blur:locked", "blur:echo", "blur:query"]);
     assert!(probe_texts(&left).contains(&"Blurs 1"), "{left}");
 
-    // A key goes to the app's listeners, never into the field with the focus.
-    let keyed = run("key:o:31;focus:query;key:o:31;type:query:ok");
-    check_focus(&keyed, "query", 3, &["key:o:31"]);
-    let reason = keyed["script"]["reasons"][0]["reason"].as_str().unwrap();
+    // Without a field, nothing here hears a key. In one, only a character is typed.
+    let keyed = run("key:o:31;focus:query;key:o:31;key:k:40;key:\u{1b}:53");
+    check_focus(&keyed, "query", 3, &["key:o:31", "key:\u{1b}:53"]);
+    assert!(probe_texts(&keyed).contains(&"echo:ok"), "{keyed}");
+    let reason = keyed["script"]["reasons"][1]["reason"].as_str().unwrap();
     assert!(reason.contains("write type:<testId>:<text>"), "{keyed}");
 
     let invalid = [

@@ -66,8 +66,11 @@ extension ExactMacAppDelegate {
         return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
       }.min()!
     }
-    // Each `place` scans the scene, so a query that calls it for every view stalls a large app.
-    let scans = time { for id in host.views.keys { _ = scene.place(id) } }
+    // Measure a full search per view even when storage slots happen to match reading order.
+    let order = scene.all
+    let scans = time {
+      for id in host.views.keys { precondition(order.contains(id)) }
+    }
     let query = time { _ = macReadingOrder(host, sorted) }
     guard host.views.count > 3000, query < scans / 2 else {
       fatalError("\(host.views.count) views: query \(query) ns, scans \(scans) ns")

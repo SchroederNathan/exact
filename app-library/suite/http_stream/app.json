@@ -1,0 +1,4 @@
+{
+  "app": { "id": "dev.exact.suite.http-stream", "name": "SuiteHttpStream" },
+  "grants": ["net.fetch https://api.example.test"]
+}

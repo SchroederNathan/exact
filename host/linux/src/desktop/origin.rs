@@ -66,7 +66,7 @@ pub fn run_product<const MOTION: bool>(commands: bool) -> Result<(), String> {
         provider,
         commands,
         |bytes| decode(bytes, provider),
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         |_| None,
     )
 }
@@ -88,16 +88,16 @@ fn run_presenter<const MOTION: bool>(
     provider: api::Provider,
     commands: bool,
     read: impl Fn(&[u8]) -> Result<Opened, String> + Sync,
-    #[cfg(any(feature = "script", feature = "providers"))] connect: impl FnOnce(
-        &mut api::App,
-    ) -> Option<
-        script::Connect,
-    >,
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
+    connect: impl FnOnce(&mut api::App) -> Option<script::Connect>,
 ) -> Result<(), String> {
     let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
         return Ok(());
     };
-    #[cfg_attr(not(any(feature = "script", feature = "providers")), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "script", feature = "providers", feature = "app-code")),
+        allow(unused_mut)
+    )]
     let (mut app, plan) = bundle.decode(read)?;
     // `package_for` leaves a package with a client to this check.
     if std::env::args_os()
@@ -128,7 +128,7 @@ fn run_presenter<const MOTION: bool>(
     {
         options.surfaces = surface::App::new(&app);
     }
-    #[cfg(any(feature = "script", feature = "providers"))]
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
     let calls = connect(&mut app);
     window(app.name.clone(), options, move |font, channels| {
         run::<MOTION>(
@@ -139,7 +139,7 @@ fn run_presenter<const MOTION: bool>(
             font,
             channels,
             dev,
-            #[cfg(any(feature = "script", feature = "providers"))]
+            #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
             calls,
         )
     })
@@ -225,6 +225,8 @@ pub(super) fn open_collecting(
         },
     )?;
     engine.engine_mut().deliver_list_seeks();
+    #[cfg(feature = "uniform")]
+    uniform::measure(engine.engine_mut());
     Ok(engine)
 }
 
@@ -265,7 +267,9 @@ pub(super) fn run<const MOTION: bool>(
     font: text::Font,
     mut channels: worker::Channels,
     dev: bool,
-    #[cfg(any(feature = "script", feature = "providers"))] calls: Option<script::Connect>,
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))] calls: Option<
+        script::Connect,
+    >,
 ) -> Result<(), String> {
     let Some(size) = first_size(&channels.events, &mut channels.seen)? else {
         return Ok(());
@@ -274,36 +278,74 @@ pub(super) fn run<const MOTION: bool>(
     let symbol = font.row;
     let path = directory.join("Origin");
     let mut startup = startup::Startup::new(&channels, size);
-    let Some(mut session) = startup.connect(&app, envelope, path, font, dev)? else {
+    let Some(session) = startup.connect(&app, envelope, path, font, dev)? else {
         return Ok(());
     };
-    #[cfg(any(feature = "script", feature = "providers"))]
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
     let calls = calls
         .map(|open| open(session.engine.0.engine().plan(), channels.input.clone()))
         .transpose()?;
-    let wall = WallPoll::start(wall::read)?;
-    let zero = wall.origin;
-    let timed = startup.open(&mut session.engine.0, &wall)?;
     let size = startup.size;
     channels.seen = startup.seen;
+    serve::<MOTION, _>(
+        session,
+        size,
+        catalogue,
+        app.images,
+        symbol,
+        channels,
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
+        calls,
+    )
+}
+
+/// Open the app over its started store and show it until the window closes.
+fn serve<const MOTION: bool, D: Store>(
+    mut session: Started<Local, D>,
+    size: (u32, u32),
+    catalogue: vector::Catalogue,
+    images: api::Images,
+    symbol: f32,
+    mut channels: worker::Channels,
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))] calls: Option<
+        script::CollectionCalls<exact_engine_origin::Capability>,
+    >,
+) -> Result<(), String> {
+    let wall = WallPoll::start(wall::read)?;
+    let zero = wall.origin;
+    let timed = startup::Startup::new(&channels, size).open(&mut session.engine.0, &wall)?;
     let mut host = Device {
         wall: timed.then_some(wall),
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         calls,
         session,
         input: channels.input.clone(),
         size,
         view: Display {
-            media: (!catalogue.is_empty() || !app.images.empty()).then(Box::default),
+            media: (!catalogue.is_empty() || !images.empty()).then(Box::default),
             ..Default::default()
         },
     };
     host.settle()?;
+    // The engine refuses a write until its first read is answered, so no control shows before.
+    while host.awaits_records() {
+        let action = channels.events.recv().unwrap_or(Action::End);
+        if matches!(action, Action::End) {
+            return host.finish(
+                &channels.events,
+                #[cfg(feature = "commands")]
+                &windows::Ticket::for_port(channels.port.as_ref()),
+            );
+        }
+        channels.seen.hear(&action);
+        host.input(action)?;
+    }
+    host.follow_hours(channels.seen.system.hours)?;
     worker::drive::<MOTION, _>(
         host,
         Default::default(),
         catalogue,
-        app.images,
+        images,
         symbol,
         zero,
         channels,
@@ -371,17 +413,24 @@ pub(super) struct Display {
     pub(super) held: bool,
 }
 
-struct Device {
+/// Where a window posts the work of its collection.
+trait Store: exact_origin_start::Door<CollectionCapability> + exact_origin_start::AsyncClose {}
+impl<D: exact_origin_start::Door<CollectionCapability> + exact_origin_start::AsyncClose> Store
+    for D
+{
+}
+
+struct Device<D> {
     wall: Option<WallPoll>,
-    #[cfg(any(feature = "script", feature = "providers"))]
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
     calls: Option<script::CollectionCalls<exact_engine_origin::Capability>>,
-    session: Started<Local>,
+    session: Started<Local, D>,
     input: Sender<Action>,
     size: (u32, u32),
     view: Display,
 }
 
-impl Backend for Device {
+impl<D: Store> Backend for Device<D> {
     fn surface(&self) -> Surface<'_> {
         self.view.surface(&self.session.engine.0, self.size)
     }
@@ -456,7 +505,7 @@ impl Backend for Device {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         if let Some(calls) = &mut self.calls {
             let engine = &mut self.session.engine.0;
             calls.receive(|capability, arrived| match arrived {
@@ -470,8 +519,12 @@ impl Backend for Device {
             });
         }
         turn(&mut self.session);
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         self.dispatch(false);
+        // The view keeps the first scene that it reads until the window shows it.
+        if self.awaits_records() {
+            return Ok(());
+        }
         self.view.update(&mut self.session.engine.0)
     }
 
@@ -515,7 +568,7 @@ impl Backend for Device {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
-        #[cfg(any(feature = "script", feature = "providers"))]
+        #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         drop(self.calls);
         let notify = self.input;
         let closing = self.session.begin_close(move || {
@@ -525,10 +578,16 @@ impl Backend for Device {
     }
 }
 
-#[cfg(any(feature = "script", feature = "providers"))]
-impl Device {
+impl<D: Store> Device<D> {
+    /// Whether the first read of the records has no answer yet. An answer that the app cannot show
+    /// leaves the collection `opening` with nothing outstanding.
+    fn awaits_records(&self) -> bool {
+        self.session.outstanding > 0 && self.session.engine.0.collection_opening()
+    }
+
     /// Send the calls that the engine released. Only those of a `press` can read the clipboard,
     /// and only its texts are written.
+    #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
     fn dispatch(&mut self, press: bool) {
         use exact_engine_api::Calls;
         let Some(calls) = &mut self.calls else {
@@ -554,7 +613,7 @@ impl Device {
 }
 
 /// Deliver the store's answers, run the engine, and post the edits and reads that it released.
-fn turn(session: &mut Started<Local>) {
+fn turn(session: &mut Started<Local, impl Store>) {
     session.pump();
     while session.engine.0.run() != Verdict::Idle {}
     session.post_released();
@@ -671,7 +730,7 @@ impl Display {
             #[cfg(feature = "commands")]
             {
                 let commands = engine.take_host_commands(Some(shown));
-                self.obey(commands);
+                self.obey(engine.engine(), commands);
             }
         }
     }
@@ -695,10 +754,14 @@ impl Display {
         };
         let (placed, hidden) = page.place(commands);
         self.nav.hidden.extend(hidden);
-        self.placed = Some(placed);
+        self.placed.get_or_insert_default().follow(placed);
     }
 
-    fn obey(&mut self, commands: Vec<exact_core_engine::HostCommand>) {
+    fn obey(
+        &mut self,
+        _engine: &exact_core_engine::CoreEngine,
+        commands: Vec<exact_core_engine::HostCommand>,
+    ) {
         for command in commands {
             use exact_core_engine::HostCommand::*;
             match command {
@@ -708,7 +771,30 @@ impl Display {
                 HideWindow => self.asks.push_back(tray::Ask::Hide),
                 Fullscreen(full) => self.fill = Some(full),
                 #[cfg(feature = "commands")]
-                ShowPicker { id, .. } => {
+                ShowPicker {
+                    id,
+                    opener: _opener,
+                    ..
+                } => {
+                    let kind = self.scene.item(id).map(|item| item.node.kind);
+                    // Only a file input opens while the page does not show it.
+                    if kind != Some(exact_scene::Kind::File as u32)
+                        && !crate::host::displayed(&self.scene, id)
+                    {
+                        continue;
+                    }
+                    #[cfg(feature = "tray")]
+                    if self.placed.as_ref().is_some_and(|p| p.pressed(_opener)) {
+                        let (scene, companion) = (&self.scene, &self.companion);
+                        if self.nav.covered(scene, id)
+                            || self.nav.inert(scene, companion, id)
+                            || self.menus.hidden(scene, companion, id)
+                            || !crate::host::opens_picker(scene, companion, _engine, id, true)
+                        {
+                            continue;
+                        }
+                        self.asks.push_back(tray::Ask::Show);
+                    }
                     self.aim.push((id, Aimed::Picker));
                     self.dirty = true;
                 }
@@ -749,7 +835,7 @@ impl Display {
 
     pub(super) fn update(&mut self, engine: &mut Collecting) -> Result<(), String> {
         let commands = engine.take_host_commands(None);
-        self.obey(commands);
+        self.obey(engine.engine(), commands);
         self.closes |= engine.take_window_close();
         if !self.held && self.revision.is_none() {
             #[cfg(feature = "commands")]
@@ -846,7 +932,7 @@ impl Display {
                 #[cfg(feature = "commands")]
                 {
                     let commands = engine.take_host_commands(None);
-                    self.obey(commands);
+                    self.obey(engine.engine(), commands);
                 }
             }
             self.scroll(engine.engine(), scrolls);
@@ -888,8 +974,7 @@ impl Display {
                     if menu.anchor.is_some() {
                         self.menus.dismiss(0);
                     }
-                    self.menus.activate(menu);
-                    self.dirty = true;
+                    self.dirty |= self.menus.activate(menu);
                 }
             }
             #[cfg(feature = "commands")]
@@ -1046,15 +1131,22 @@ impl Display {
             }
             #[cfg(feature = "tray")]
             Action::Status(_, node, generation) => {
-                let mut rows = self.placed.iter().flat_map(|placed| placed.icons());
-                if !rows.any(|row| row.takes(node, generation)) {
+                let placed = self.placed.as_mut();
+                if !placed.is_some_and(|placed| placed.press(node, generation)) {
                     return Ok(());
                 }
                 return self.shown(engine, generation, Event::Press { node });
             }
             #[cfg(feature = "notifications")]
-            Action::Reminder(url) => {
-                reminders::open(engine, &url);
+            Action::Reminder(tap) => {
+                match tap {
+                    reminders::Tap::Open(url) => reminders::open(engine, &url),
+                    reminders::Tap::Run(event) => {
+                        reminders::run(&event, |package, name, decode| {
+                            engine.module_activation(package, name, decode)
+                        })
+                    }
+                }
                 return Ok(());
             }
             #[cfg(feature = "surfaces")]
@@ -1104,6 +1196,7 @@ impl Display {
                 return self.field(engine, t, FieldAction::Intersect { inside, ratio });
             }
             Action::Resize(t) => return self.field(engine, t, FieldAction::Resize),
+            Action::Truncation(t) => return self.field(engine, t, FieldAction::Truncation),
             #[cfg(feature = "context-menus")]
             Action::Dismiss(_, _, depth) => {
                 self.menus.dismiss(depth);

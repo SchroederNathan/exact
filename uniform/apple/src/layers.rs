@@ -29,6 +29,8 @@ const IDLE: usize = 3;
 /// How long the window system can read a texture after the last layer showed it. It says for up to
 /// two seconds more that it uses one, as it keeps those that it has read.
 const READS: Duration = Duration::from_millis(250);
+/// How long a picture of a part of the page waits for the GPU.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// The GPU, with what every part of a view draws with and into.
 pub struct Gpu {
@@ -175,6 +177,32 @@ impl Gpu {
         self.submit(commands);
     }
 
+    /// Draws once into memory of its own, and waits until that has the pixels. None when the GPU has not
+    /// drawn them in time, as in the background.
+    pub fn still(
+        &mut self,
+        size: Size,
+        draw: impl FnOnce(Handle<TextureView>) -> Frame,
+    ) -> Option<LayerMemory> {
+        let memory = LayerMemory::new([size.width, size.height]).ok()?;
+        let at = self.textures.next;
+        self.textures.next += 1;
+        self.device.draw_into(Handle::new(at, 1), &memory);
+        self.submit(target(at, size).into());
+        self.flush();
+        let frame = draw(Handle::new(at, 1));
+        self.submissions.submit(&mut self.device, &frame);
+        self.submit(display::end(at).into());
+        let (last, begun) = (self.device.completion_serial().0, Instant::now());
+        while self.poll() < last {
+            if begun.elapsed() > PATIENCE {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Some(memory)
+    }
+
     /// Ends the textures of a page that is gone.
     pub fn end(&mut self, views: &[Handle<TextureView>]) {
         let commands = views.iter().flat_map(|view| {
@@ -278,6 +306,21 @@ impl Textures {
     }
 }
 
+/// What makes the texture and the view of memory that is drawn into.
+fn target(at: u32, size: Size) -> [Command; 2] {
+    let desc = TextureDesc {
+        size,
+        format: Format::Bgra8Unorm,
+        usage: TextureUsage::RENDER_ATTACHMENT,
+        samples: SampleCount::One,
+        layers: 0,
+    };
+    [
+        Command::CreateTexture(Handle::new(at, 1), desc),
+        Command::CreateTextureView(Handle::new(at, 1), Handle::new(at, 1)),
+    ]
+}
+
 /// The textures during a plan, and what makes the new ones.
 struct Planning<'a> {
     textures: &'a mut Textures,
@@ -318,20 +361,8 @@ impl Memory for Planning<'_> {
             lent: false,
         };
         textures.held.insert(at, held);
-        let desc = TextureDesc {
-            size: Size {
-                width: size[0],
-                height: size[1],
-            },
-            format: Format::Bgra8Unorm,
-            usage: TextureUsage::RENDER_ATTACHMENT,
-            samples: SampleCount::One,
-            layers: 0,
-        };
-        self.made.extend([
-            Command::CreateTexture(Handle::new(at, 1), desc),
-            Command::CreateTextureView(Handle::new(at, 1), Handle::new(at, 1)),
-        ]);
+        let [width, height] = size;
+        self.made.extend(target(at, Size { width, height }));
         Handle::new(at, 1)
     }
 
@@ -356,17 +387,52 @@ struct Panel {
     /// What the layers were last told.
     z: Option<f64>,
     masks: Option<bool>,
-    at: Option<([i32; 2], [i32; 4], Option<Shape>)>,
+    at: Option<([i32; 2], [i32; 4], Option<Shape>, [f64; 2])>,
     tiles: HashMap<[i32; 2], (Retained<CALayer>, Tile)>,
 }
+
+type Carrier = (Retained<CALayer>, Retained<CALayer>, [f64; 2]);
 
 /// A layer of a view of the host's, by which the page's own are placed.
 #[derive(Clone, PartialEq)]
 enum Beside {
     /// Below all that a scroller's view holds, and moved with it.
     In(Retained<CALayer>),
-    /// Over a view that is in the same one as the root, or over a layer that is.
+    /// Over a view, or over a layer that is over one.
     Over(Retained<CALayer>),
+}
+
+/// The layers from this one out to one that is in `around`, if it is somewhere in that.
+fn path(mut layer: Retained<CALayer>, around: &CALayer) -> Option<Vec<Retained<CALayer>>> {
+    let mut path = vec![];
+    loop {
+        let parent = layer.superlayer()?;
+        path.push(layer);
+        if &*parent == around {
+            return Some(path);
+        }
+        layer = parent;
+    }
+}
+
+/// What to be above in `around` to be over `view` and under the views after it: the view, or the outermost
+/// layer around it that would cut off or fade what is in it. But never one that holds the first of `nexts`
+/// in `around`, which would then be under it too.
+fn above(
+    view: &Retained<CALayer>,
+    mut nexts: impl Iterator<Item = Retained<CALayer>>,
+    around: &CALayer,
+) -> Option<Retained<CALayer>> {
+    let mut out = path(view.clone(), around)?;
+    if let Some(next) = nexts.find_map(|next| path(next, around)) {
+        let shared = out.iter().position(|layer| next.contains(layer));
+        out.truncate(shared.unwrap_or(out.len()).max(1));
+    }
+    let cuts = |layer: &Retained<CALayer>| {
+        layer.masksToBounds() || layer.opacity() < 1. || layer.mask().is_some()
+    };
+    let at = out.iter().rposition(cuts).unwrap_or(0);
+    Some(out.swap_remove(at))
 }
 
 /// Whether a layer is after another in the layer that holds both.
@@ -423,7 +489,11 @@ fn smooth(tile: &CALayer) {
 impl Layers {
     /// Shows a page in `root`, whose sublayers nothing else changes. Its y axis runs down.
     pub fn new(root: Retained<CALayer>) -> Self {
+        // In a layer that is on a screen, this would fade in all that it holds.
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         root.setMasksToBounds(true);
+        CATransaction::commit();
         Self {
             moves: false,
             root,
@@ -463,10 +533,6 @@ impl Layers {
         }
     }
 
-    pub fn root(&self) -> Retained<CALayer> {
-        self.root.clone()
-    }
-
     /// Whether the GPU has not done all that it was given for this page.
     pub fn is_drawing(&self) -> bool {
         !self.flying.is_empty()
@@ -490,15 +556,15 @@ impl Layers {
 
     /// Plans a refresh over `ground` and shows what is drawn. [`Gpu::flush`] draws what it asks for.
     /// Gives the plan, whose layers are those shown. `carrier` gives the layer that a scroller's view
-    /// moves and clips its content with, if any, and where that content begins in the root, in points.
-    /// `parts` has the root of each of [`Page::apart`](exact_uniform::Page) that is shown.
+    /// moves and clips its content with, if any, that of the whole view, and where that content begins in
+    /// the root, in points. `parts` has the layer of the view of each of [`Page::apart`](exact_uniform::Page) that is shown.
     pub fn refresh(
         &mut self,
         gpu: &mut Gpu,
         tiles: &mut Tiles,
         ground: Option<[u8; 3]>,
         scrolled: impl Fn(u32) -> [i32; 2],
-        carrier: impl Fn(u32) -> Option<(Retained<CALayer>, [f64; 2])>,
+        carrier: impl Fn(u32) -> Option<Carrier>,
         parts: &[Option<Retained<CALayer>>],
     ) -> Plan {
         self.hear(tiles, gpu.poll());
@@ -564,18 +630,6 @@ impl Layers {
         }
     }
 
-    /// The view beside the root that a layer of the host's is in.
-    fn sibling(&self, mut layer: Retained<CALayer>) -> Option<Retained<CALayer>> {
-        let around = self.root.superlayer()?;
-        loop {
-            let parent = layer.superlayer()?;
-            if parent == around {
-                return Some(layer);
-            }
-            layer = parent;
-        }
-    }
-
     fn put(&self, panel: &mut Panel, beside: Option<Beside>) {
         // The host reorders its views, which can bring one over a layer that was above it.
         let stays = match &beside {
@@ -602,7 +656,7 @@ impl Layers {
         gpu: &Gpu,
         layers: &[Layer],
         ground: Option<[u8; 3]>,
-        carrier: impl Fn(u32) -> Option<(Retained<CALayer>, [f64; 2])>,
+        carrier_of: impl Fn(u32) -> Option<Carrier>,
         parts: &[Option<Retained<CALayer>>],
     ) {
         CATransaction::begin();
@@ -614,8 +668,8 @@ impl Layers {
             }
             stays
         });
-        // The view that the next layer is over, and how many parts were before the layer before it.
-        let mut last: Option<Retained<CALayer>> = None;
+        // The last view that a layer is over, the layer that is over it, and how many parts were before that.
+        let (mut view, mut top) = (None, None::<Retained<CALayer>>);
         let mut over = 0;
         for (order, page) in layers.iter().enumerate() {
             let mut panel = self.panels.remove(&page.key).unwrap_or_else(|| {
@@ -633,22 +687,41 @@ impl Layers {
                     tiles: HashMap::new(),
                 }
             });
-            if page.over != over {
-                over = page.over;
-                // A page that UIKit has not begun to push is in no window yet.
-                let mut views = parts[..over].iter().rev().flatten();
-                last = views.find_map(|root| self.sibling(root.clone())).or(last);
+            let carrier = carrier_of(page.key.node);
+            let within = carrier.as_ref().map(|(layer, ..)| layer.clone());
+            let around = within.clone().or_else(|| self.root.superlayer());
+            // A page that UIKit has not begun to push is in no window yet.
+            let is_in = |part: &&Retained<CALayer>| {
+                let around = around.as_deref();
+                around.is_some_and(|around| path((*part).clone(), around).is_some())
+            };
+            let mut new = parts[over..page.over].iter().rev().flatten();
+            if let Some(part) = new.find(is_in) {
+                (view, top) = (Some(part.clone()), None);
             }
-            let carrier = carrier(page.key.node);
-            let (beside, z) = match (&carrier, &last) {
-                (Some((layer, _)), _) => (Some(Beside::In(layer.clone())), BELOW + order as f64),
-                (None, Some(view)) => (Some(Beside::Over(view.clone())), view.zPosition()),
+            over = page.over;
+            let nexts = (order + 1..=layers.len()).flat_map(|at| {
+                let next = layers.get(at);
+                let until = next.map_or(parts.len(), |next| next.over);
+                let views = parts[layers[at - 1].over..until].iter().flatten();
+                let scroller = next.and_then(|next| carrier_of(next.key.node));
+                views.cloned().chain(scroller.map(|(_, whole, _)| whole))
+            });
+            let under = view.as_ref().zip(around.as_deref());
+            let under = under.and_then(|(view, around)| above(view, nexts, around));
+            let mut to = CGPoint::ZERO;
+            let (beside, z) = match (&within, under) {
+                (_, Some(layer)) => {
+                    let from = within.as_deref().unwrap_or(&self.root);
+                    to = from.convertPoint_toLayer(to, layer.superlayer().as_deref());
+                    let z = layer.zPosition();
+                    let under = top.replace(panel.clip.clone()).unwrap_or(layer);
+                    (Some(Beside::Over(under)), z)
+                }
+                (Some(layer), None) => (Some(Beside::In(layer.clone())), BELOW + order as f64),
                 (None, None) => (None, order as f64),
             };
             self.put(&mut panel, beside);
-            if carrier.is_none() && last.is_some() {
-                last = Some(panel.clip.clone());
-            }
             if panel.z != Some(z) {
                 panel.clip.setZPosition(z);
                 panel.z = Some(z);
@@ -659,8 +732,8 @@ impl Layers {
                 .map(Shows::Colour);
             let shown = |tile: &&Tile| Some(tile.shows) != same;
             let (offset, clip, round) = match carrier {
-                Some((layer, begins)) => {
-                    last = self.sibling(layer).or(last);
+                Some((_, whole, begins)) => {
+                    (view, top) = (Some(whole), None);
                     let [x, y] = begins.map(|edge| -(edge * self.scale).round() as i32);
                     ([0, 0], [x, y, x, y], None)
                 }
@@ -671,10 +744,12 @@ impl Layers {
                 panel.clip.setMasksToBounds(masks);
                 panel.masks = Some(masks);
             }
-            let at = Some((offset, clip, round));
+            let at = Some((offset, clip, round, [to.x, to.y]));
             if panel.at != at {
                 let edges = round.map_or(clip, |it| it.edges.map(|edge| edge as i32));
                 self.place(&panel.clip, clip);
+                let CGPoint { x, y } = panel.clip.position();
+                panel.clip.setPosition(CGPoint::new(x + to.x, y + to.y));
                 self.place(
                     &panel.round,
                     std::array::from_fn(|i| edges[i] - clip[i % 2]),

@@ -14,18 +14,33 @@ export async function requestCamera() {
 }
 
 class CameraPreview {
+  onScreen = false;
+  // Whether a person can see the view.
+  shown = false;
+
   constructor({element, events, props}) {
     this.element = element;
     this.document = element.ownerDocument;
     this.events = events;
-    this.document.addEventListener('visibilitychange', this.visibility);
+    this.document.addEventListener('visibilitychange', this.sync);
+    // The page of another tab, or one under a pushed page, stays in the document and is `inert`.
+    this.covers = new MutationObserver(this.sync);
+    this.covers.observe(this.document, {subtree: true, attributes: true, attributeFilter: ['inert', 'hidden']});
+    this.screen = new IntersectionObserver(entries => {
+      this.onScreen = entries.at(-1).isIntersecting;
+      this.sync();
+    });
+    this.screen.observe(element);
     this.setProps(props);
   }
 
-  visibility = () => {
+  sync = () => {
+    const shown = this.onScreen && !this.document.hidden && !this.element.closest('[inert],[hidden]');
+    if (shown === this.shown) return;
+    this.shown = shown;
     if (this.photo) return;
-    if (this.document.hidden) this.close();
-    else this.open();
+    if (shown) this.open();
+    else this.close();
   };
 
   setProps({front = false} = {}) {
@@ -43,7 +58,7 @@ class CameraPreview {
 
   open() {
     this.close();
-    if (this.document.hidden) return;
+    if (!this.shown) return;
     const video = this.video = this.show('video');
     video.muted = true;
     video.playsInline = true;
@@ -103,7 +118,9 @@ class CameraPreview {
   }
 
   destroy() {
-    this.document.removeEventListener('visibilitychange', this.visibility);
+    this.document.removeEventListener('visibilitychange', this.sync);
+    this.covers.disconnect();
+    this.screen.disconnect();
     this.close();
     this.photo?.remove();
   }

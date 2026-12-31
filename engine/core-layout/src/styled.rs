@@ -10,7 +10,49 @@ pub(super) fn style_candidate(old: &ComputedStyle, new: &ComputedStyle) -> bool 
     old.width == new.width && (new.position != 2 || old.insets[0] == new.insets[0])
 }
 
+/// A canvas is sized as a picture of 300 by 150.
+fn canvas_leaf() -> Rc<dyn MeasureLeaf> {
+    let size = [300, 150].map(|side| LayoutUnit::from_raw(side * 64));
+    Rc::new(LeafMetrics {
+        ratio: Some(2.),
+        ..LeafMetrics::fixed(size)
+    })
+}
+
 impl CoreLayoutDriver {
+    /// The kind the solvers size a box as. A canvas is a replaced box, as a video is, unless there
+    /// are boxes in it: the solvers have none in a leaf.
+    fn solver_kind(&self, id: SlotId, kind: LayoutKind) -> LayoutKind {
+        let holds = |key| !self.job.tree().children(key).is_empty();
+        if kind == LayoutKind::Canvas && !self.key_of(id).is_some_and(holds) {
+            return LayoutKind::Video;
+        }
+        kind
+    }
+
+    pub(super) fn set_canvas_leaf(&mut self, key: NodeKey) {
+        let is_leaf = self.job.tree().children(key).is_empty();
+        self.job.txn_set_leaf(key, is_leaf.then(canvas_leaf));
+    }
+
+    /// A box came into `id` or left it. A canvas is sized otherwise with its first box and without
+    /// its last.
+    pub(super) fn refit_canvas(&mut self, id: SlotId) -> Result<(), CoreFault> {
+        let Some(meta) = self.nodes.find(&slot_key(id)) else {
+            return Ok(());
+        };
+        let (LayoutKind::Canvas, Some(key)) = (meta.kind, meta.key) else {
+            return Ok(());
+        };
+        let info = self.job.tree().node_info(key);
+        if info.has_leaf != info.children.is_empty() {
+            self.set_canvas_leaf(key);
+            self.restyle_slot(id)?;
+            self.releafed.push(id);
+        }
+        Ok(())
+    }
+
     pub(super) fn solve_uncached(
         &mut self,
         id: SlotId,
@@ -26,6 +68,15 @@ impl CoreLayoutDriver {
                 ..Default::default()
             }));
         }
+        #[cfg(exact_view_that_fits)]
+        let Some(apart) = self.stands_apart(id, style) else {
+            return Ok(Some(BoxStyle {
+                display: Display::None,
+                ..Default::default()
+            }));
+        };
+        #[cfg(not(exact_view_that_fits))]
+        let apart = false;
         let (policy, padding, _) = style.safe_area_policy();
         let expansion = self.observe_expansion(id, policy);
         let symbol = kind == LayoutKind::Image
@@ -33,6 +84,7 @@ impl CoreLayoutDriver {
             && matches!(self.nodes.find(&slot_key(id)), Some(m) if m.text.starts_with("symbol:"));
         if !(kind.is_top_layer()
             || symbol
+            || apart
             || expansion.is_some()
             || padding.is_some()
             || style.reads_controller_margins()
@@ -65,6 +117,10 @@ impl CoreLayoutDriver {
         if exact_layout::OUT_OF_FLOW {
             self.stand_aside(id, &mut solved);
         }
+        #[cfg(exact_view_that_fits)]
+        if apart {
+            self.stand_as_version(id, &mut solved);
+        }
         solved.overflow = Overflow::computed_pair(solved.overflow);
         Ok(Some(solved))
     }
@@ -76,6 +132,7 @@ impl CoreLayoutDriver {
         let (Some(key), kind, style) = (meta.key, meta.kind, meta.style.clone()) else {
             return Ok(false);
         };
+        let kind = self.solver_kind(id, kind);
         system_spacing! { let style = self.spaced(id, style); }
         let space = meta.root_space().unwrap_or_default();
         let mut solved = self.solve_uncached(id, kind, &style, space)?;
@@ -150,6 +207,7 @@ impl CoreLayoutDriver {
         style: &ComputedStyle,
         space: Constraints,
     ) -> Result<(Rc<ComputedStyle>, Rc<BoxStyle>), CoreFault> {
+        let kind = self.solver_kind(id, kind);
         if let Some(solved) = self.solve_uncached(id, kind, style, space)? {
             return Ok((Rc::new(style.clone()), Rc::new(solved)));
         }

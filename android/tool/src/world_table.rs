@@ -24,6 +24,7 @@ pub struct WorldSpec {
     pub stem: String,
     /// Whether `app.json` names the surface in `multiTouchWorlds`.
     pub multi_touch: bool,
+    pub gles_fallback: bool,
 }
 
 /// Generated per-app Android world-table crate location and resolved world spec.
@@ -58,10 +59,15 @@ impl WorldPackage {
         shaders: &Path,
         assets: Option<&Path>,
     ) {
+        let target = if shaders.to_string_lossy().ends_with(".gles.shaders") {
+            "gles"
+        } else {
+            "vulkan"
+        };
         cmd.args(["run", "--offline", "--locked", "--manifest-path"])
             .arg(self.dir.join("Cargo.toml"))
             .args(["-p", &self.spec.package])
-            .args(["--example", "bake_shaders", "--", "--verify", "vulkan"])
+            .args(["--example", "bake_shaders", "--", "--verify", target])
             .arg(shaders);
         if let Some(path) = assets {
             cmd.arg("--assets").arg(path);
@@ -98,7 +104,15 @@ fn valid_cargo_package(name: &str) -> bool {
 /// - Any non-object value, non-`"world"` key, multiple entries, empty string,
 ///   or non-string value -> `Err(...)`.
 pub fn parse_worlds_value(value: &serde_json::Value) -> Result<Option<WorldSpec>> {
+    let gles_fallback = match value.pointer("/host/android/glesFallback") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or("Set host.android.glesFallback to true or false.")?,
+    };
     let worlds = &value["worlds"];
+    reject_if!(gles_fallback && worlds.get("world").is_none() =>
+        "host.android.glesFallback needs an embedded game. Declare worlds.world or remove glesFallback.");
     if worlds.is_null() {
         return Ok(None);
     }
@@ -137,6 +151,7 @@ pub fn parse_worlds_value(value: &serde_json::Value) -> Result<Option<WorldSpec>
         package: trimmed.to_string(),
         stem,
         multi_touch,
+        gles_fallback,
     }))
 }
 
@@ -151,7 +166,10 @@ pub fn parse_app_worlds(app_dir: &Path) -> Result<Option<WorldSpec>> {
 
 pub(crate) fn read_app_json(path: &Path) -> Result<serde_json::Value> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+    let mut json =
+        serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    contract::apply_variant(&mut json)?;
+    Ok(json)
 }
 
 fn read_toml(path: &Path) -> Result<toml::Value> {
@@ -258,6 +276,8 @@ pub(crate) fn resolve_world(
     };
     // Drift's specification lives in the standalone Android host.
     let baker = if world.is_none() && dir == workspace.join("game/fixtures/drift") {
+        reject_if!(spec.gles_fallback =>
+            "The standalone Drift baker supports only Vulkan. Remove host.android.glesFallback or choose a world with its own bake_shaders example.");
         Baker::Standalone
     } else {
         let renderer = world.and_then(|w| text(w, "renderer"));
@@ -334,6 +354,22 @@ pub fn generate_world_table(
     fs::create_dir_all(&src_dir).map_err(|e| format!("create {}: {e}", src_dir.display()))?;
 
     let dependency = |path: &str| ws_canon.join(path).display().to_string();
+    let (features, fallback) = if spec.gles_fallback {
+        (
+            r#", features = ["gles-fallback"]"#,
+            r#"
+    const GLES: Option<(Option<&'static str>, fn(&str))> = {
+        #[cfg(exact_baked_shaders)]
+        let pin = Some(env!("EXACT_GLES_BUNDLE_SHA256"));
+        #[cfg(not(exact_baked_shaders))]
+        let pin = option_env!("EXACT_GLES_BUNDLE_SHA256");
+        Some((pin, exact_game_android_surface_ffi::log_renderer))
+    };
+"#,
+        )
+    } else {
+        ("", "")
+    };
     let cargo_toml = format!(
         r#"[workspace]
 
@@ -348,8 +384,8 @@ name = "exact_surface"
 crate-type = ["cdylib"]
 
 [dependencies]
-exact-game-android = {{ path = {game_android:?} }}
-exact-game-android-surface-ffi = {{ path = {surface_ffi:?} }}
+exact-game-android = {{ path = {game_android:?}{features} }}
+exact-game-android-surface-ffi = {{ path = {surface_ffi:?}{features} }}
 exact-game-host = {{ path = {game_host:?} }}
 exact-gpu-vulkan = {{ path = {gpu_vulkan:?}, features = ["frame-pacing"] }}
 {pkg} = {{ path = {pkg_dir:?} }}
@@ -397,7 +433,7 @@ const BUNDLE_SHA256: Option<&'static str> = option_env!("EXACT_VULKAN_BUNDLE_SHA
 
 pub struct AppWorld;
 
-impl Library for AppWorld {{
+impl Library for AppWorld {{{fallback}
     const GAMES: &'static [Registered] = &[Registered {{
         name: {stem_lit},
         hosted: {crate_ident}::hosted_world,

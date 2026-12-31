@@ -12,6 +12,8 @@ use exact_layout_unit::*;
 mod order;
 mod overflow;
 mod resolve;
+mod root_size;
+pub(crate) use root_size::RootSize;
 mod row_users;
 mod slots;
 mod state;
@@ -481,12 +483,20 @@ pub struct SizeContainment {
     pub block: Option<LayoutUnit>,
 }
 
-/// Columns, breaks and size containment share one optional allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Containment {
+    Size(SizeContainment),
+    /// `contain: inline-size` with this `contain-intrinsic-inline-size`. The height still
+    /// follows the content.
+    Width(LayoutUnit),
+}
+
+/// Columns, breaks and containment share one optional allocation.
 /// Any of them disqualifies a box from the simple layout paths.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockStyle {
     pub columns: ColumnStyle,
-    pub size_containment: Option<SizeContainment>,
+    pub containment: Option<Containment>,
 }
 
 /// What a box is to the parent that lays it out by rules of its own.
@@ -681,13 +691,31 @@ impl BoxStyle {
         self.block.get_or_insert_with(Default::default)
     }
     pub fn size_containment(&self) -> Option<&SizeContainment> {
-        self.block.as_deref()?.size_containment.as_ref()
+        match self.block.as_deref()?.containment.as_ref()? {
+            Containment::Size(size) => Some(size),
+            Containment::Width(_) => None,
+        }
     }
     /// Enable size containment, initially with both overrides absent.
     pub fn size_containment_mut(&mut self) -> &mut SizeContainment {
-        self.block_style_mut()
-            .size_containment
-            .get_or_insert_default()
+        let containment = &mut self.block_style_mut().containment;
+        if !matches!(containment, Some(Containment::Size(_))) {
+            *containment = Some(Containment::Size(SizeContainment::default()));
+        }
+        match containment {
+            Some(Containment::Size(size)) => size,
+            _ => unreachable!(),
+        }
+    }
+    /// The inner width that the box asks for in place of its content's.
+    pub fn contained_width(&self) -> Option<LayoutUnit> {
+        match self.block.as_deref()?.containment? {
+            Containment::Width(width) => Some(width),
+            Containment::Size(_) => None,
+        }
+    }
+    pub fn contain_width(&mut self, width: LayoutUnit) {
+        self.block_style_mut().containment = Some(Containment::Width(width));
     }
     /// The box's column and break properties, initial where it declares none.
     pub fn column_style(&self) -> &ColumnStyle {
@@ -727,10 +755,11 @@ impl BoxStyle {
     }
 
     pub fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
-        self.scan_dependencies(calc).0
+        self.scan_dependencies(calc, self.zero_side_flags()).0
     }
 
-    fn scan_dependencies(&self, calc: &CalcTable) -> (SubtreeDeps, bool) {
+    /// `zero`: the `zero_side_flags`.
+    fn scan_dependencies(&self, calc: &CalcTable, zero: u32) -> (SubtreeDeps, bool) {
         #[cfg(test)]
         calc.box_scans.set(calc.box_scans.get() + 1);
         let mut deps = self.resolved_deps;
@@ -740,7 +769,7 @@ impl BoxStyle {
             calculated |= matches!(length, LengthValue::Calc(_));
             read_maybe_dep(&mut deps, calc, axis, length);
         };
-        self.visit_lengths(&mut read);
+        self.visit_lengths(zero, &mut read);
         if self.establishes_columns() {
             read(0, self.column_style().gap);
         }
@@ -762,13 +791,16 @@ impl BoxStyle {
     pub fn only_height_reads_block_basis(&self, calc: &CalcTable) -> bool {
         let resolved = &self.resolved_deps;
         let mut reads = resolved.percentage[1] + resolved.calc[1];
-        self.visit_lengths(|axis, l| reads += u32::from(axis == 1 && l.reads_basis(calc)));
+        let zero = self.zero_side_flags();
+        self.visit_lengths(zero, |axis, l| {
+            reads += u32::from(axis == 1 && l.reads_basis(calc))
+        });
         reads == u32::from(self.size[1].is_percentage())
     }
 
     /// Each length a parent's size can resolve, with the axis of that size.
     #[inline(always)]
-    fn visit_lengths(&self, mut read: impl FnMut(usize, LengthValue)) {
+    fn visit_lengths(&self, zero: u32, mut read: impl FnMut(usize, LengthValue)) {
         for axis in 0..2 {
             for pair in [self.size, self.min_size, self.max_size, self.gap] {
                 read(axis, pair[axis]);
@@ -784,8 +816,14 @@ impl BoxStyle {
             };
             read(usize::from(block), inset);
         }
-        for side in self.margin.into_iter().chain(self.padding) {
-            read(0, side);
+        // Most boxes have none of these, and `0px` depends on nothing.
+        for (sides, none) in [
+            (&self.margin, SubtreeHints::NODE_NO_MARGIN),
+            (&self.padding, SubtreeHints::NODE_NO_EDGES),
+        ] {
+            if zero & none == 0 {
+                sides.iter().for_each(|&side| read(0, side));
+            }
         }
         read(
             usize::from(self.flex_direction.is_column()),
@@ -827,7 +865,7 @@ impl BoxStyle {
                 read(id);
             }
         };
-        self.visit_lengths(|_, l| visit(l));
+        self.visit_lengths(self.zero_side_flags(), |_, l| visit(l));
         visit(self.column_style().gap);
     }
 }
@@ -1000,6 +1038,25 @@ impl NodeInfo<'_> {
     #[inline(always)]
     pub fn is_plain_item(&self) -> bool {
         self.keeps_plain_item() || self.style.is_plain_item()
+    }
+
+    /// Whether each side of the padding is `0px`, and no side has a border. Only a yes is sure.
+    #[inline(always)]
+    pub fn has_no_edges(&self) -> bool {
+        let kept = self.hints.node_flags & SubtreeHints::NODE_NO_EDGES != 0;
+        debug_assert!(!kept || self.style.has_no_edges(), "a stale style flag");
+        kept
+    }
+
+    /// Whether each side of the margin is `0px`.
+    #[inline(always)]
+    pub fn has_no_margin(&self) -> bool {
+        let kept = self.hints.node_flags & SubtreeHints::NODE_NO_MARGIN != 0;
+        debug_assert!(
+            !kept || all_zero_edges(&self.style.margin),
+            "a stale style flag"
+        );
+        kept || all_zero_edges(&self.style.margin)
     }
 
     /// `BoxStyle::needs_general_sizing`, which no plain item does.
@@ -1202,7 +1259,9 @@ fn blank_text(text: &[u8], newline: bool) -> bool {
 
 struct TreeNode {
     parent: Option<NodeKey>,
-    children: Vec<NodeKey>,
+    // Only the live suffix can be visited. Keys before it may have been recycled.
+    child_keys: Vec<NodeKey>,
+    first_child: u32,
     ordinal: order::Ordinal,
     /// Shared by every node handed the same style: the rows of a list hold one.
     style: alloc::rc::Rc<BoxStyle>,
@@ -1229,6 +1288,10 @@ struct TreeNode {
     unread: core::cell::Cell<u64>,
 }
 impl TreeNode {
+    fn children(&self) -> &[NodeKey] {
+        &self.child_keys[self.first_child as usize..]
+    }
+
     fn text(&self) -> &str {
         self.text.as_deref().map_or("", |text| text.bytes.as_str())
     }
@@ -1321,7 +1384,7 @@ impl SimpleTree {
         self.detach_parent(k, None);
         let mut pending = vec![k];
         while let Some(key) = pending.pop() {
-            pending.extend(self.retire_node_slot(key).children);
+            pending.extend_from_slice(self.retire_node_slot(key).children());
         }
         self.bump_natural_gen();
     }

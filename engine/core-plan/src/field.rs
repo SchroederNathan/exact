@@ -132,7 +132,11 @@ impl RefusedStyle {
         source: impl FnOnce() -> Option<(BindingsId, u32)>,
         result: Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
-        if result.is_ok() || !unread(field, result) || shows(paint, turn, node, field) {
+        if result.is_ok() || !unread(field, result) {
+            return result;
+        }
+        // A value that was read but that the layout refused ends the turn: keep its binding for the message.
+        if turn.refused() || shows(paint, turn, node, field) {
             return result;
         }
         self.set(None);

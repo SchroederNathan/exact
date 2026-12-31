@@ -13,7 +13,7 @@ use alloc::{
     rc::Rc,
 };
 use core::cell::{Cell, RefCell};
-use exact_core::layout_seam::driver::{ViewRegions, ViewReport};
+use exact_core::layout_seam::driver::{PlacedRuns, ViewRegions, ViewReport};
 use exact_core::{
     layout_seam::{
         font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutFlush,
@@ -50,10 +50,12 @@ mod text_edit;
 mod text_root;
 mod undo;
 mod unmount;
+#[cfg(exact_view_that_fits)]
+mod versions;
 pub use drivers::*;
 pub use inline::{
     attach_shaper, attach_shaper_with_label_breaks, driver_all_with_inline,
-    driver_block_with_inline,
+    driver_block_with_inline, Divide, LabelBreaks, DIVIDES_WORDS,
 };
 use job::DriverJob;
 #[cfg(test)]
@@ -522,8 +524,10 @@ impl CoreLayoutDriver {
         let host = if modal { viewport } else { parent.or(viewport) };
         let key = self.job.txn_insert_shared(host, box_style.clone());
         if self.uses_measured_leaf(kind, style) {
-            let leaf = self.make_leaf(id, kind, style, text, markdown);
-            self.job.txn_set_leaf(key, Some(leaf));
+            let leaf = self.leaf_of(id, kind, style, text, markdown);
+            self.job.txn_set_leaf(key, leaf);
+        } else if kind == LayoutKind::Canvas {
+            self.set_canvas_leaf(key);
         } else {
             self.sync_inline_text(key, kind, style, text);
         }
@@ -639,6 +643,7 @@ impl LayoutDriver for CoreLayoutDriver {
                         ))
                     || p.is_caption
             });
+        let in_canvas = parent_meta.is_some_and(|p| p.kind == LayoutKind::Canvas);
         let grid = !is_caption && self.keeps_line_lengths(kind, style);
         let core::task::Poll::Ready(text) =
             TextEdit::poll(&mut self.text_edit, "mount", id, text, None, grid)?
@@ -737,6 +742,9 @@ impl LayoutDriver for CoreLayoutDriver {
                 self.mark_button_dirty(id);
             }
             self.table_on_mount(id, parent, kind);
+            if let Some(canvas) = parent.filter(|_| in_canvas) {
+                self.refit_canvas(canvas)?;
+            }
             system_spacing! { self.mark_spacing(id); }
         }
         Ok(true)
@@ -871,6 +879,9 @@ impl LayoutDriver for CoreLayoutDriver {
         let was_baseline = meta.style.align == exact_core::style_ir::Align::Baseline;
         let turned = meta.style.scrolls_left() != style.scrolls_left();
         let switched = self.is_tier2_text(kind, &meta.style) != self.is_tier2_text(kind, style);
+        let recased = meta.style.text_transform() != style.text_transform()
+            || self.dividing(&meta.style).map(|(_, language)| language)
+                != self.dividing(style).map(|(_, language)| language);
         let remeasure = self.uses_measured_leaf(kind, style)
             && (meta.leaf_stale
                 || exact_core::style_ir::ANDROID_IMAGE_SIZES
@@ -927,6 +938,10 @@ impl LayoutDriver for CoreLayoutDriver {
             self.switch_paragraph(id, key, kind, style)?;
         } else if remeasure {
             self.refresh_leaf(id, key);
+        } else if recased {
+            // The solver of lines holds the text in its shown case, with the places where words
+            // may be divided.
+            self.sync_slot_inline_text(id)?;
         } else {
             self.sync_inline_style(id, key, kind, style);
         }
@@ -1043,8 +1058,10 @@ impl LayoutDriver for CoreLayoutDriver {
         self.set_solver_style(key, box_style);
         self.clear_inline_on_kind(id, key, kind, &style);
         if self.uses_measured_leaf(kind, &style) {
-            let leaf = self.make_leaf(id, kind, &style, &text, markdown);
-            self.job.txn_set_leaf(key, Some(leaf));
+            let leaf = self.leaf_of(id, kind, &style, &text, markdown);
+            self.job.txn_set_leaf(key, leaf);
+        } else if kind == LayoutKind::Canvas {
+            self.set_canvas_leaf(key);
         } else {
             self.job.txn_set_leaf(key, None);
             self.sync_slot_inline_text(id)?;
@@ -1258,6 +1275,14 @@ impl LayoutDriver for CoreLayoutDriver {
 
     fn glyph_lines_styled(&self, id: SlotId, default_decorations: u8) -> Option<String> {
         (self.inline.as_ref()?.glyph_lines)(self, id, default_decorations)
+    }
+
+    fn run_fragments(
+        &self,
+        paragraph: SlotId,
+        runs: &[(SlotId, core::ops::Range<usize>)],
+    ) -> Option<PlacedRuns> {
+        (self.inline.as_ref()?.run_fragments)(self, paragraph, runs)
     }
 
     #[cfg(any(not(exact_core_product), exact_geometry_observers))]

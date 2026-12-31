@@ -4,6 +4,9 @@ use super::*;
 
 const BUNDLED_PLAN: &str = include_str!("../../../swift/BundledPlan.swift");
 
+/// The frameworks of the inline text.
+pub(super) const TEXT: [&str; 2] = ["CoreText", "CoreFoundation"];
+
 #[path = "watch_state.rs"]
 mod watch_state;
 #[path = "widgets/values.rs"]
@@ -202,7 +205,9 @@ impl Selected {
                 return Self::of(&BuildAction::ModuleHost(dir, true))
             }
             BuildAction::ModuleHost(..) | BuildAction::PhoneHost => (Some(Own::DynamicCore), false),
-            BuildAction::LinkPath { core: true, .. }
+            BuildAction::LinkInteractive(_)
+            | BuildAction::LinkPath { core: true, .. }
+            | BuildAction::LinkPathWithDsym { .. }
             | BuildAction::SignPath { .. }
             | BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
             BuildAction::LinkOwn(own) => (Some(*own), false),
@@ -242,9 +247,10 @@ impl Selected {
         self.own == Some(Own::Core) && !self.module_host
     }
 
-    /// Whether the product selects the Tier-2 inline text stack (`LLP 1186.003` D4).
+    /// Whether the product selects the Tier-2 inline text stack (`LLP 1186.003` D4). The uniform
+    /// renderer draws its lines, in a development host too.
     pub(super) fn is_tier2(&self) -> bool {
-        self.own == Some(Own::Tier2)
+        self.own == Some(Own::Tier2) || self.config.uniform
     }
 
     fn uses_local_provider(&self, plan: &exact_plan::Plan) -> bool {
@@ -339,8 +345,11 @@ impl Selected {
             self.config.reader_links = !reader::listeners(plan, EventKind::Navigate).is_empty();
             self.config.reader_place = !reader::listeners(plan, EventKind::Scroll).is_empty()
                 || reader::opens_at_a_place(plan);
-            self.config.document_commands = exact_core_plan::document_commands_required(plan);
         }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_editor_find(plan) {
+            reject_if!(!per_app => message.into());
+        }
+        self.config.document_commands = reader::document_commands(plan);
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_field_decorations(plan) {
             reject_if!(!per_app => message.into());
             self.config.field_decorations = true;
@@ -382,6 +391,7 @@ impl Selected {
             && !self.background_tasks
             && !self.config.sounds
             && !self.config.reader
+            && !self.config.document_commands
             && !(per_app && self.config.timer_delays)
             && !(per_app && self.config.confirm_leave)
             && !self.config.uikit.button_metrics
@@ -456,7 +466,7 @@ impl Selected {
             resident || self.is_dynamic_core() || exact_core_plan::image_fade(plan);
         self.config.background_layers =
             resident || self.is_dynamic_core() || selection::background_layers(plan);
-        let uikit = !has_canvas && !origin && standalone_drawing(manifest, self.config.worlds);
+        let uikit = !has_canvas && !origin && standalone_drawing(manifest);
         let confirms_leave = exact_core_plan::confirms_leave(plan);
         if !uikit && confirms_leave {
             let (reason, remedy) = crate::admit::CONFIRM_LEAVE_REFUSAL;
@@ -465,6 +475,13 @@ impl Selected {
         self.config.confirm_leave = uikit && (self.links_every_reader(resident) || confirms_leave);
         let choice = exact_apple_stamp::classify::unlinked_pane_choice(plan);
         self.config.pane_choice = resident || self.is_dynamic_core() || choice.is_some();
+        if !uikit {
+            if let Some((_, message)) = exact_apple_stamp::classify::unlinked_visible_visits(plan) {
+                return Err(message.into());
+            }
+        }
+        self.config.visible_visits = self.links_every_reader(resident)
+            || exact_core_plan::host_facts::reads_visible_visits(plan);
         self.config.uikit.positions = !has_canvas && !resident && keyed_translation(plan);
         self.config.glass_availability =
             self.links_every_reader(resident) || selection::glass_availability(plan);
@@ -494,10 +511,14 @@ impl Selected {
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_list_selection(plan) {
             reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
             self.config.list_selection = true;
+            self.config.list_primary = plan.has_list_primary();
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_geometry(plan) {
             reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
             self.config.geometry_observers = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_inspector_width(plan) {
+            reject_if!(!standalone || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
         }
         if let Some((_, message)) =
             choice.or_else(|| exact_apple_stamp::classify::unlinked_sidebar(plan))
@@ -597,7 +618,7 @@ impl Selected {
     /// (`CoreText` for Tier-2 text; `_exact_snapshot_admits_canvas` for Canvas/World).
     pub(super) fn link_frameworks(&self, canvas: bool, has_engine: bool, args: &mut Vec<String>) {
         if self.is_tier2() {
-            args.extend(swift_args("-framework", ["CoreText", "CoreFoundation"]));
+            args.extend(swift_args("-framework", TEXT));
         }
         if has_engine && (canvas || self.config.worlds) {
             args.extend(swift_args(
@@ -753,17 +774,13 @@ impl Selected {
         self.config.uikit.section_reorder = exact_core_plan::lists::uses_section_reorder(plan);
         self.config.uikit.section_rows = exact_core_plan::lists::windows_sections(plan);
         if !self.text_root && !self.is_core() && !self.is_dynamic_core() {
+            header.push_str(&self.text_header());
             return Ok(());
         }
         self.config.images = images;
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
-        if self.embedded {
-            // The host supplies its own session. Its images live in the primary scene.
-            *registry += image_shims;
-            return Ok(());
-        }
         // The shared text session holds the links of a fixed text.
-        if matches!(self.own, Some(Own::Core | Own::Tier2)) && !self.text_root {
+        if self.embedded || (matches!(self.own, Some(Own::Core | Own::Tier2)) && !self.text_root) {
             self.config.markdown_runs = crate::selection::markdown_labels(plan);
             self.config.control_label = crate::selection::control_label(plan);
             self.config.select_control = exact_core_link::plan_uses_select(plan);
@@ -784,7 +801,14 @@ impl Selected {
             self.config.root_settings = plan.root_settings_required();
             self.config.shared_settings =
                 self.config.root_settings && publication::supports_multiple_scenes(plan);
+            // Use the large-table validation threshold as a proxy for launch work (LLP 1277 D8).
+            self.config.uikit.large_binding_table = plan.bindings.len() >= 65_536;
             self.config.uikit.later_rows = exact_core_plan::lists::opens_long_pages(plan);
+            if self.embedded {
+                // The host supplies its own session. Its images live in the primary scene.
+                *registry += image_shims;
+                return Ok(());
+            }
             let mut gaps = exact_core_link::ProductGaps::default();
             self.config.development = self.development;
             let links = self.config.emit_links(
@@ -804,16 +828,7 @@ impl Selected {
                 self.delivery = Some(delivery::LinkedValues::collect(plan, images, any)?);
             }
         }
-        header.clear();
-        if self.is_tier2() {
-            header.push_str(swift_hooks::TIER2_TEXT_C_HEADER);
-            if self.config.uniform {
-                header.push_str("#include \"Uniform.h\"\n");
-            }
-            if self.has_tier2_stress_lab() {
-                header.push_str(swift_hooks::TIER2_STRESS_LAB_C_HEADER);
-            }
-        }
+        *header = self.text_header();
         let entries = if router {
             ""
         } else {
@@ -836,6 +851,17 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
         Ok(())
     }
 
+    /// The C of the inline text and of the renderer that draws it.
+    fn text_header(&self) -> String {
+        let (lab, uniform) = (self.has_tier2_stress_lab(), self.config.uniform);
+        selected([
+            (self.is_tier2(), swift_hooks::TIER2_TEXT_C_HEADER),
+            (uniform, "#include \"Uniform.h\"\n"),
+            (lab, swift_hooks::TIER2_STRESS_LAB_C_HEADER),
+        ])
+        .collect()
+    }
+
     pub(super) fn emit_wall_clock(
         &self,
         (archive, canvas): (Option<SessionArchive>, Option<canvas::Configuration>),
@@ -853,12 +879,7 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
                 || self.is_dynamic_core()
                 || archive.is_some_and(|a| a.localized)
                 || canvas.is_some_and(|c| c.localized);
-            *registry += "@MainActor private var wallClockNotifications: [Notification.Name] { [UIApplication.significantTimeChangeNotification, .NSSystemTimeZoneDidChange";
-            if localized {
-                *registry += ", NSLocale.currentLocaleDidChangeNotification";
-            }
-            *registry += "] }\n";
-            *registry += include_str!("../../../swift/WallClock.swift");
+            wall_clock::ios(registry, localized);
         }
     }
 
@@ -909,14 +930,22 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
         out: &Path,
         options: Options,
         (catalogue, target, piece): (&str, Option<&str>, &str),
+        resident: Option<&prebuilt::Recipe>,
         minimum_os: &str,
     ) -> Result<Option<PathBuf>> {
         let Some(target) = target.filter(|_| self.config.uniform) else {
             return Ok(None);
         };
-        let plan = self.ios_plan(options.development, (catalogue, target, piece), false);
+        let recipe = if let Some(resident) = resident {
+            // Its Swift reads the archive's copy of the scene that has pictures.
+            let pictures = "'exact_canvas_images'".to_owned();
+            vec![resident.rust_flags(options.development, None), pictures]
+        } else {
+            let plan = self.ios_plan(options.development, (catalogue, target, piece), false);
+            core_archive_recipe("out", &plan, Some("links.rs"))?
+        };
         let release = !options.development;
-        super::uniform_archive(&plan, minimum_os, release, out).map(Some)
+        super::uniform_archive(target, &recipe, minimum_os, release, out).map(Some)
     }
 
     /// The archive the product links: its own session archive, built in its directory, or
@@ -985,7 +1014,9 @@ pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, or
     };
     let entry = format!("exact_{owner}_refresh_wall_clock");
     *header += &format!("bool {entry}(void *);\n");
-    *swift += &format!("let refreshSessionWallClock = {entry}\n");
+    *swift += &format!(
+        "func refreshSessionWallClock(_ session: UnsafeMutableRawPointer, _: Bool) -> Int32 {{ {entry}(session) ? 1 : -1 }}\n"
+    );
 }
 
 #[cfg(test)]

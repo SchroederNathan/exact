@@ -159,7 +159,11 @@ impl Window {
     }
 
     fn saved(&mut self) -> String {
-        let node = self.node("saved");
+        self.text("saved")
+    }
+
+    fn text(&mut self, test_id: &str) -> String {
+        let node = self.node(test_id);
         match self.engine.sync(Question::Text { node }) {
             Ok(Answered::Texts(texts)) => texts.concat(),
             other => panic!("no text: {other:?}"),
@@ -632,4 +636,72 @@ component App:
     // It hears of each `reset` once.
     assert!(!second.draws());
     assert!(second.engine.take_work().is_empty());
+}
+
+/// Ann's answers are on the screen, and Bo's are on their way.
+#[test]
+fn a_reset_clears_every_kind_of_answer_in_its_own_window() {
+    let source = r#"routes nav:
+  tab home "/"GUARD
+  tab login "/login"
+source list(token: string, part: string) -> string:
+  url "https://rows.example/{part}"
+  header "Authorization" "Bearer {token}"
+source person() -> string:
+  url "https://rows.example/person"
+component App:
+  state token = "ann"
+  resource who = person()
+  resource own = list(token, "own")
+  resource cookie = list("", "cookie")
+  resource each = list("", part) for part in ["a", "b"] key=part
+  resource paged = list("", cursor ?? "paged")
+    pages cursor: string
+    next p => none
+    limit 2
+  action enter:
+    token = "bo"
+    nav = reset(nav, "/login")
+  action go:
+    nav = go(nav, "/login")
+  action search:
+    token = "ann, page 2"
+  view:
+    column:
+      button "Bo" press=enter testId="bo"
+      button "Go" press=go testId="go"
+      button "Search" press=search testId="search"
+      text `${who}|${own}|${cookie}|${each.join(",")}|${paged.join(",")}` testId="saved"
+      text `${current(own)} ${pending(own)} ${current(cookie)} ${pending(cookie)} ${pending(each)} ${pending(paged)}` testId="flags"
+"#;
+    for guard in ["", "\n    when who != \"\" else redirect login"] {
+        let app = ExactApp::new(contract::compile(&source.replace("GUARD", guard)).unwrap());
+        let mut window = Window::open(&app, &Arc::new(Store::default()), 1);
+        answer(&mut window, r#""Oak""#);
+        let oak = "Oak|Oak|Oak|Oak,Oak|Oak";
+        assert_eq!(window.saved(), oak);
+        // Inside one account the last answer stays until the next one.
+        window.press("go");
+        assert!(window.engine.take_work().is_empty());
+        window.press("search");
+        assert_eq!(window.saved(), oak);
+        assert_eq!(window.engine.take_work().len(), 1);
+
+        window.press("bo");
+        assert_eq!(window.saved(), "|||,|", "{guard}");
+        assert_eq!(window.text("flags"), "false true false true true true");
+        let asked = window.engine.take_work();
+        assert_eq!(asked.len(), 6, "{guard}");
+        for ask in asked {
+            let reply = Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: r#""Fir""#.into(),
+            };
+            window.engine.deliver(&ask.capability, reply);
+        }
+        assert_eq!(window.saved(), "Fir|Fir|Fir|Fir,Fir|Fir", "{guard}");
+        assert_eq!(window.text("flags"), "true false true false false false");
+        assert!(window.engine.take_work().is_empty());
+    }
 }

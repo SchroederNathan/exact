@@ -102,11 +102,13 @@ fn a_text_is_shaped_with_the_features_that_its_style_asks_for() {
     label(&mut session, root, "0123", [spacing(1.), tabular]);
     seen("0123", both);
 
-    // A run has its own spacing and digits, whatever the paragraph around it has.
+    // A run has its own spacing, digits and capitals, whatever the paragraph around it has.
     for (word, letter_spacing, numeric, set) in [
         ("plain", 0., 0, FeatureSetId(0)),
         ("wide", 3., 0, FeatureSetId::SPACED),
         ("4567", 0., 1, FeatureSetId::TABULAR),
+        ("small", 0., 2, FeatureSetId::SMALL_CAPS),
+        ("ALL", 0., 4, FeatureSetId::ALL_SMALL_CAPS),
     ] {
         let run = OwnedTextRun {
             text: word.into(),

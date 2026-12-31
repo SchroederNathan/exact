@@ -488,18 +488,23 @@ fn sparse_pins_limit_is_atomic() {
 #[test]
 fn sparse_pins_admission_names_the_unsupported_policy() {
     let app = plan(PINNED);
-    for host in [
-        Host::AppKit,
-        Host::UIKit,
-        Host::Gtk,
-        Host::AndroidCanvas,
-        Host::Portable,
+    let display = crate::Links {
+        native: Some(
+            &const { crate::native_tables::NativeTables::DYNAMIC.with_windows_display(false) },
+        ),
+        ..crate::tests::DYNAMIC
+    };
+    for (links, host, keeps) in [
+        (crate::tests::DYNAMIC, Host::AppKit, true),
+        (crate::tests::DYNAMIC, Host::UIKit, true),
+        (crate::tests::DYNAMIC, Host::Gtk, true),
+        (display, Host::Portable, true),
+        (crate::tests::DYNAMIC, Host::Portable, false),
+        (crate::tests::DYNAMIC, Host::AndroidCanvas, false),
+        (crate::tests::DYNAMIC, Host::AndroidHybrid, true),
     ] {
-        let gaps = crate::tests::DYNAMIC
-            .admit_on(host, &app, |_, _| {})
-            .unwrap()
-            .missing;
-        if matches!(host, Host::AppKit | Host::UIKit) {
+        let gaps = links.admit_on(host, &app, |_, _| {}).unwrap().missing;
+        if keeps {
             assert!(gaps.is_empty(), "{gaps:?}");
         } else {
             assert_eq!(gaps.get("list.keep-mounted"), Some(&1), "{gaps:?}");

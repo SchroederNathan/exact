@@ -82,6 +82,15 @@ impl JobState {
         declined.left[at] = (1 << streak.saturating_sub(3)) - 1;
     }
 
+    /// Whether a pass notes the runs that measured a box, so that later ones join them, and those of
+    /// the boxes it hands over. The two go together: a run that is recorded already would else count
+    /// as one that waits. After a resize of a page without an edit, the next one records most of this
+    /// again.
+    #[inline]
+    pub(crate) fn notes_measures(&self) -> bool {
+        !self.deferred.resizes || self.any_patched_descendant
+    }
+
     /// Whether an answer may hold a layout that a boundary has replaced.
     #[inline]
     pub(crate) fn any_patched(&self) -> bool {

@@ -250,7 +250,7 @@ component App:
     column:
       button "Stop" press=stop
       column opacity=0.5 translate="4px 0px" animation=(on ? "enter 300ms ease-out both" : "none") width=80 height=40
-      column animation="enter 1s" width=80 height=40
+      column animation="enter 1s" -exact-animation-start-time=1000 width=80 height=40
 "#,
     )
     .unwrap()
@@ -263,6 +263,7 @@ component App:
     let insets = SafeAreaInsets::default();
     let mut session =
         crate::Session::boot(&plan, 1, viewport, insets, crate::FixedMeasure).unwrap();
+    let start = session.deadline.clock.origin_ms().wrapping_add(1000) as i32;
     let rows = |bytes: &[u8]| {
         let mut at = bytes.windows(4).position(|w| w == b"MOTN").unwrap() + 4;
         let mut take = |n: usize| {
@@ -281,8 +282,14 @@ component App:
             assert_eq!(flags & !128, 16 | 32 | 256);
             let wire = (flags & 128 != 0).then(|| {
                 let len = word(take(4)) as usize;
-                let motion =
-                    wire::decode_base64_wire(std::str::from_utf8(take(len)).unwrap()).unwrap();
+                let row = std::str::from_utf8(take(len)).unwrap();
+                let list = if tx == 0. {
+                    assert_eq!(rested().tracks(BOX + 1, 0., Some(row)), "@enter\n");
+                    row.strip_prefix(&format!("@{start}:")).expect(row)
+                } else {
+                    row
+                };
+                let motion = wire::decode_base64_wire(list).unwrap();
                 (motion.enter[0].duration_ms, motion.enter[0].stops.len())
             });
             (tx, wire)
@@ -707,4 +714,52 @@ component App:
             .unwrap();
         assert!(result.success());
     }
+}
+
+#[test]
+fn a_note_keeps_the_take_time() {
+    let mut session = rested();
+    let mut note = enter();
+    note.duration_ms = 1000.;
+    note.delay_ms = 0.;
+    let mut sample = |now: f64, elapsed: i32, paused: bool, fill: u8, start: u32| {
+        note.paused = paused;
+        note.fill_mode = fill;
+        let wire = encode_base64_wire(&[note.clone()], &[]).unwrap();
+        let wire = format!("@{start}:{elapsed}:{wire}");
+        assert_eq!(session.play_keyframes(BOX, &wire, now, false), Some(false));
+        shown(&mut session, now)
+    };
+    assert_eq!(sample(0., 300, false, 0, 1000).0[0], 30.);
+    let held = sample(0.1, 400, true, 0, 1000);
+    assert_eq!((held.0[0], held.1), (40., false));
+    assert_eq!(sample(0.2, 650, true, 0, 1000), held);
+    assert_eq!(sample(0.3, 750, false, 0, 1000).0[0], 75.);
+    assert_eq!(sample(0.4, -150, false, 0, 2000), (REST, true));
+    assert_eq!(sample(0.4, -150, false, 3, 2000).0[0], 0.);
+    assert_eq!(shown(&mut session, 0.85).0[0], 30.);
+}
+
+#[test]
+fn a_second_paused_note_joins_the_take_at_its_own_mount() {
+    let mut session = rested();
+    let mut note = enter();
+    note.duration_ms = 1000.;
+    note.delay_ms = 0.;
+    note.paused = true;
+    let mut fade = note.clone();
+    fade.name = "fade".into();
+    for stop in &mut fade.stops {
+        stop.translate = None;
+    }
+    for (age, list) in [(300, vec![note.clone()]), (600, vec![note, fade])] {
+        let wire = encode_base64_wire(&list, &[]).unwrap();
+        let row = format!("@1000:{age}:{wire}");
+        assert_eq!(
+            session.play_keyframes(BOX, &row, f64::from(age) / 1000., false),
+            Some(false)
+        );
+    }
+    let (pose, active) = shown(&mut session, 1.);
+    assert_eq!((pose[0], pose[5], active), (30., 0.6, false));
 }

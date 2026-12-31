@@ -293,6 +293,38 @@ final class ImageFadeTest {
         expect("the fade starts on the screen", test.after(100), "20 255", "80 0");
     }
 
+    /** Whether the host draws the image for the uniform renderer, which knows the picture of [url]. */
+    private boolean hostDraws(String url) {
+        var drawn = new ArrayList<SceneNode>();
+        ImageFadeKt.forEachStandIn(scene, 400, 400, 0, url::equals, node -> {
+            drawn.add(node);
+            return Unit.INSTANCE;
+        });
+        check(drawn.isEmpty() || drawn.equals(List.of(image)), "one image");
+        return !drawn.isEmpty();
+    }
+
+    /** The uniform renderer has no stand-in and no fade, so the host draws the image until the fade ends. */
+    private static void leavesOnlyTheFadedPictureToTheUniformRenderer() {
+        var test = new ImageFadeTest(SMALL, 200);
+        check(!test.hostDraws(PHOTO), "a picture that the renderer knows shows at once");
+        check(test.hostDraws(""), "the renderer does not know the picture");
+        test.images.missing.add(PHOTO);
+        test.after(0);
+        check(test.hostDraws("") && ImageFadeKt.fades(test.scene, PHOTO), "the image waits");
+        test.images.missing.clear();
+        test.after(500);
+        test.after(100);
+        check(test.hostDraws(PHOTO) && ImageFadeKt.fades(test.scene, PHOTO), "half of the fade");
+        test.image.setY(5000);
+        check(!test.hostDraws(PHOTO), "out of sight");
+        test.image.setY(0);
+        test.after(100);
+        check(!test.hostDraws(PHOTO) && !ImageFadeKt.fades(test.scene, PHOTO), "after the fade");
+        test.image.setImageUrl("");
+        check(!test.hostDraws(PHOTO), "an image without a source");
+    }
+
     public static void main(String[] args) {
         fadesOnce();
         showsAtOnce();
@@ -304,6 +336,7 @@ final class ImageFadeTest {
         fadesWhenThePictureArrives();
         asksForOneSizeWhileTheKeyboardMoves();
         fadesAfterAMountInPlace();
+        leavesOnlyTheFadedPictureToTheUniformRenderer();
         System.out.println("ImageFadeTest passed");
     }
 }

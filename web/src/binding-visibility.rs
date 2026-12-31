@@ -31,6 +31,12 @@ pub(super) fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Opt
     ])
     .then_some(())?;
     let item = scope.item(plan, depth)?;
+    // A presenter stays inert when its tab goes away, but its dialog must close.
+    if split::stacked_sheets(plan) {
+        return Some(format!(
+            "({item}[0]===routeTop()[0]?2:+routeSheetBelow({item}[0]))"
+        ));
+    }
     Some(format!("({item}[0]===routeTop()[0])"))
 }
 
@@ -224,15 +230,22 @@ pub(crate) fn hidden(
     };
     Ok(if scope.flat {
         let version = match version {
-            Some(version) => census
-                .view_functions
-                .read_with(plan, scope, flags, &version),
+            Some(version) => {
+                census
+                    .view_functions
+                    .read_body(plan, scope, flags, &format!("return {version}"))
+            }
             None => census.view_functions.read(plan, scope, &full),
         };
         let compute = census.view_functions.callback(plan, scope, &body);
         let members = members.map_or_else(
             || "null".into(),
-            |body| census.view_functions.read(plan, scope, &body),
+            |body| {
+                let locals = crate::expr::range_locals(&membership.reads);
+                census
+                    .view_functions
+                    .read_body(plan, scope, "", &format!("{locals}return {body}"))
+            },
         );
         let env = crate::shapes::capture(plan, scope);
         format!("{region}({id},k,{shown},{version},{compute},{members}{env})")

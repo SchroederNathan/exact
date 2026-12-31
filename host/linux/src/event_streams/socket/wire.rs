@@ -2,7 +2,7 @@
 use rustls::{ClientConfig, ClientConnection};
 use rustls_platform_verifier::BuilderVerifierExt;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,21 +24,17 @@ fn left(deadline: Instant) -> io::Result<Duration> {
     some.ok_or_else(|| ErrorKind::TimedOut.into())
 }
 
-fn host(uri: &Uri) -> String {
+pub(super) fn host(uri: &Uri) -> String {
     let host = uri.host().unwrap_or_default();
     host.trim_matches(['[', ']']).into()
 }
 
-/// Try each address of the host, and leave the later ones a share of the time.
+/// Try each address, and leave the later ones a share of the time.
 pub(super) fn connect(
-    uri: &Uri,
+    addresses: &[SocketAddr],
     deadline: Instant,
     stopped: impl Fn() -> bool,
 ) -> io::Result<TcpStream> {
-    let secure = uri.scheme_str() == Some("wss");
-    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let host = host(uri);
-    let addresses: Vec<_> = (host.as_str(), port).to_socket_addrs()?.collect();
     let mut failure = io::Error::other("The host has no address");
     for (at, address) in addresses.iter().enumerate() {
         if stopped() {
@@ -185,9 +181,12 @@ impl Wire {
         let mut sealed = Vec::new();
         let ended = self.receive_plain(&mut sealed, deadline)? == 0;
         let result = Self::decrypt(&mut tls.lock().unwrap(), &sealed, into);
-        let flushed = self.flush(tls, deadline);
+        if self.flush(tls, deadline).is_err() {
+            // What the server sent can still arrive. A record may have left in part, so none can
+            // follow it.
+            self.shutdown(Shutdown::Write);
+        }
         let closed = result?;
-        flushed?;
         Ok(ended || closed)
     }
 

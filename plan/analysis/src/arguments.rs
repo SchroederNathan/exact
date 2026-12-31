@@ -116,7 +116,7 @@ pub fn plan_shares_files(plan: &Plan, host: &str, can_share_files: bool) -> bool
 
 /// Only an explicit fourth argument to a reachable share needs file support.
 pub fn shares_files(plan: &Plan, ops: &[Instruction], host: &str) -> bool {
-    let files = matches!(host, "web" | "ios" | "macos");
+    let files = matches!(host, "web" | "ios" | "macos" | "android");
     shares_files_with_capability(plan, ops, host, files)
 }
 
@@ -128,9 +128,35 @@ pub fn shares_files_with_capability(
     files: bool,
 ) -> bool {
     let apple = matches!(host, "ios" | "macos");
-    share_argument(plan, ops.iter().copied().map(Some), 3, apple, |op| {
-        let at = ops.partition_point(|other| other.pc < op.pc);
-        !crate::page::skips_with_file_sharing(plan, ops, at, host, files)
+    reaches_files(plan, ops, host, files, apple)
+}
+
+fn reaches_files(
+    plan: &Plan,
+    ops: &[Instruction],
+    host: &str,
+    files: bool,
+    skip_pictures: bool,
+) -> bool {
+    share_argument(
+        plan,
+        ops.iter().copied().map(Some),
+        3,
+        skip_pictures,
+        |op| {
+            let at = ops.partition_point(|other| other.pc < op.pc);
+            !crate::page::skips_with_file_sharing(plan, ops, at, host, files)
+        },
+    )
+}
+
+/// Whether a share that `host` can reach names something other than an element.
+pub fn plan_shares_app_files(plan: &Plan, host: &str) -> bool {
+    plan.actions.iter().any(|row| {
+        let ops: Vec<_> = exact_plan::bytecode::instructions_of(plan.code_at(row.body))
+            .flatten()
+            .collect();
+        reaches_files(plan, &ops, host, true, true)
     })
 }
 

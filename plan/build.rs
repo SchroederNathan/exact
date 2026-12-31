@@ -1199,7 +1199,7 @@ fn main() {
             );
         }
     }
-    let _ = writeln!(w, " }}");
+    w.push_str(" self.each_general_function(f); }\n");
     let _ = writeln!(w, "    /// Visit interned strings referenced directly by table fields. Walk code operands separately.");
     let _ = write!(
         w,

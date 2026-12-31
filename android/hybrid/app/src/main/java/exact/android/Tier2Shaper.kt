@@ -215,6 +215,7 @@ class Tier2Shaper(
             gIds[i] = context[u].code
             gUtf16[i] = u
         }
+        if (UNIFORM) lettersOf(context, safeStart, weight, langTag, isRtl, advances, gIds, gUtf16)
         return packRun(total, faces, gIds, gFaces, advances, gXOff, gYOff, gUtf16)
     }
 

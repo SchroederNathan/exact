@@ -89,13 +89,8 @@ pub(super) fn draw<const HARDWARE: bool>(
     });
     let (wide, tall) = (inner + 2 * MARGIN, head + h + 2 * MARGIN);
     let rect = Rect::new(middle(across, wide), middle(down, tall), wide, tall);
-    let (grid, clip) = (native.grid(), Clip::to(out.frame.bounds()));
-    let (face, radii) = (grid.rect(rect), grid.radii([(8, 8); 4]));
-    let surface = palette.tone(Tone::Ground, [0xffffffff, 0x2b2b2bff]);
-    out.frame.fill(face, radii, clip, surface);
-    let edge = palette.tone(Tone::Edge, [0xc7c7c7ff, 0x454545ff]);
-    let line = grid.widths(rect, [1; 4]);
-    out.frame.border(face, radii, line, [edge; 4], clip);
+    let grid = native.grid();
+    surface(&mut out.frame, grid, rect, palette);
     let (x, y) = (rect.x + MARGIN, rect.y + MARGIN);
     if let Some(text) = title {
         let label = Label {
@@ -118,4 +113,14 @@ pub(super) fn draw<const HARDWARE: bool>(
     show(view, out, id, rect);
     let place = |(id, at): (u32, Rect)| (id, ((x + at.x) as f32, (y + head + at.y) as f32));
     parts.into_iter().map(place).collect()
+}
+
+pub(super) fn surface(frame: &mut Frame, grid: crate::frame::Grid, rect: Rect, palette: Palette) {
+    let clip = Clip::to(frame.bounds());
+    let (face, radii) = (grid.rect(rect), grid.radii([(8, 8); 4]));
+    let surface = palette.tone(Tone::Ground, [0xffffffff, 0x2b2b2bff]);
+    frame.fill(face, radii, clip, surface);
+    let edge = palette.tone(Tone::Edge, [0xc7c7c7ff, 0x454545ff]);
+    let line = grid.widths(rect, [1; 4]);
+    frame.border(face, radii, line, [edge; 4], clip);
 }

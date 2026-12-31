@@ -25,9 +25,10 @@ fn push_completion_tracks_its_send_while_queued_and_in_flight() {
         }
         .then_some((start, end))
     };
-    assert!(wake(br#"{"data":1}"#).is_none());
-    let first = wake(br#"{"data":"1"}"#).unwrap();
-    let second = wake(br#"{"data":"2"}"#).unwrap();
+    assert!(wake(br#"{"action":"","data":1}"#).is_none());
+    assert!(wake(br#"{"data":"1"}"#).is_none());
+    let first = wake(br#"{"action":"","data":"1"}"#).unwrap();
+    let second = wake(br#"{"action":"approve","data":"2"}"#).unwrap();
     let pending =
         |session: &mut _, (start, end)| unsafe { exact_push_pending(raw(session), start, end) };
     assert!(pending(&mut session, first));

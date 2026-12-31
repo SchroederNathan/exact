@@ -63,9 +63,8 @@ pub fn start(plan: exact_plan::Plan) -> Harness {
     start_with(plan, |_| ())
 }
 
-/// `before` sees the engine before it opens the first page.
-pub fn start_with(plan: exact_plan::Plan, before: impl FnOnce(&mut CoreEngine)) -> Harness {
-    let host = HostInputs {
+fn host() -> HostInputs {
+    HostInputs {
         viewport: Viewport {
             width: 390.,
             height: 844.,
@@ -73,9 +72,22 @@ pub fn start_with(plan: exact_plan::Plan, before: impl FnOnce(&mut CoreEngine)) 
         },
         platform: Box::new(Mono),
         column: exact_core_plan::StyleColumn::Web,
-    };
-    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    }
+}
+
+/// `before` sees the engine before it opens the first page.
+pub fn start_with(plan: exact_plan::Plan, before: impl FnOnce(&mut CoreEngine)) -> Harness {
+    let mut engine = CoreEngine::new(plan, 1, host()).unwrap();
     before(&mut engine);
+    open(engine)
+}
+
+/// The page of a host that is linked in this way.
+pub fn start_linked(plan: exact_plan::Plan, links: exact_core_plan::Links) -> Harness {
+    open(CoreEngine::selected(plan, 1, host(), links).unwrap())
+}
+
+fn open(mut engine: CoreEngine) -> Harness {
     engine.open("/").unwrap();
     let mut h = Harness {
         engine,

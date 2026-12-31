@@ -8,6 +8,7 @@ publish = false
 
 # The library of an app's own surfaces (LLP 1009).
 [features]
+gles-fallback = ["exact-game-android/gles-fallback"]
 surfaces = ["exact-game-android/surfaces"]
 
 [target.'cfg(target_os = "android")'.dependencies]

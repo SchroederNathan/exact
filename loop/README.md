@@ -12,8 +12,8 @@ scripts/gate selections             # all declared prefixes, units and processor
 scripts/gate selections --margin-ms 24000
 scripts/gate measure loop-blocking-table-checks --check
 scripts/gate check --range main..HEAD --summary
-scripts/queue check lane/loop --message-file target/submission-message.txt
-scripts/queue submit lane/loop --message-file target/submission-message.txt
+scripts/queue check lane/loop --message-file target/submission-message.txt --admission
+scripts/queue land lane/loop --message-file target/submission-message.txt
 scripts/hourly                     # the hourly tier; --tier daily or --tier all
 cargo test -p exact-loop --no-fail-fast
 ```
@@ -185,8 +185,11 @@ also run hourly. The existing per-package debug checks retain their declared tie
 
 ## Selection
 
-Changed files are the working tree against `--base` (default `main`): edits,
-deletions and untracked unignored files. A unit is selected when a changed
+Changed files are the working tree against `--base`: edits, deletions and
+untracked unignored files. The default base is the commit where the branch left
+the last fetched `main` of `origin`, and for a clean checkout of that `main` the
+commit before it; when that history is missing, the gate asks for `--base`.
+Without an `origin` it is the local `main`. A unit is selected when a changed
 path is under one of its paths or in its package. Selection and receipt keys
 use the same reading in `Units::reads`:
 
@@ -481,17 +484,37 @@ snapshot. The list is empty. Ownership coverage is checked for every file when
 ## Queue
 
 Changes reach `main` as pull requests ([landing rules](../AGENTS.md#how-a-change-lands)).
-`queue check` still previews ownership, message and privacy findings. `queue submit`
-moves only the local `main` of its checkout.
+[LLP 1176.000](../llp/1176.000-landing-on-a-moving-main.rfc.md) gives the reasons for this design.
+
+```sh
+scripts/queue land "$branch" --owner "$owner" --message-file "$message"
+```
+
+`queue land` runs the checks of `queue check --admission`, pushes the checked tree
+as one commit to the branch's name on `origin`, and squash-merges it through a
+pull request with the GitHub CLI, which must be signed in. It uses the branch's
+open pull request when there is one. The branch itself stays as it is. The
+verdict adds `main`, `submitted`, `candidate`, `pull_request`, `attempts` and
+`landed`. When `main` moves into the way, the command starts again from the
+fetch, at most three times in all.
+
+`queue check` and `queue land` fetch the `main` of `origin`, and that commit
+judges the branch. `main.stale` in the verdict says why a check used an older
+one; a landing refuses instead. `scripts/queue` runs these two verbs with the
+checker of `main`, and builds it under the cache's `checker/` when the branch's
+sources differ. So a change to the checker is judged by the rules before it.
+`EXACT3_QUEUE_CHECKER` carries the revision and paths of those sources, and the
+loop refuses a `main` where they changed. The wrapper waits at most 60 seconds
+for its fetch; `EXACT3_FETCH_TENTHS` sets another limit in tenths of a second.
+
+`queue submit` moves only the local `main` of its checkout, and takes part in no landing.
 
 `queue::submit(&SubmitOptions) -> QueueVerdict` takes a branch, an owner and a
 squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute lease in
 Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.
 A checked-out `main` refuses.
-On the landing machine, invoke the queue from a detached checkout of current
-`main` so the compiled gate uses its landing policy.
 
-`queue check` previews the refusals the invoking checkout's queue can decide
+`queue check` previews the refusals that can be decided
 at the main and branch tips it observes. Give it the squash message to preview
 that message, or omit it to use the branch tip's message. It reports independent
 ownership, merge, message and revision findings in one verdict. A refusal during
@@ -506,7 +529,10 @@ inputs. Submission alone takes the queue lease and can publish a landing
 qualification record and advance main.
 
 `queue check --admission` runs admission and the gate's static revision checks
-on the integrated tree. It reports `"admission only"` in `gate.not_run`. The
+on the integrated tree. It refuses only findings that the change adds. One
+that `main` also has, for the same reason and on a line of the same text in the
+same file, is in `gate.checks.left_to_main`. Admission checks share the worktree
+`admission/` in the cache, and one that finds it in use creates its own. It reports `"admission only"` in `gate.not_run`. The
 exit status and `passed` reflect those checks. Unit and generator commands
 wait for qualification, and the preview writes no unit receipts. When there is
 a qualification for the same base and tree, the preview displays its recorded
@@ -516,14 +542,6 @@ and submissions with commands to run print a line on stderr for each declared
 unit whose processor reading exceeds three times its declared figure, with
 the command to measure that unit again. A landing that reuses every receipt
 keeps those readings in its verdict and prints the landing line alone.
-Run each step from the branch's warm checkout with current
-`main` merged in.
-
-```sh
-scripts/queue check "$branch" --owner "$owner" --message-file "$message" --admission &&
-scripts/gate --base main --budget-ms 3600000 &&
-scripts/queue submit "$branch" --owner "$owner" --message-file "$message"
-```
 
 Completed unit receipts and revision check entries survive cancellation.
 Cancellation during the gate follows the preview's worktree cleanup path or
@@ -560,8 +578,7 @@ operator's Git identity. A conflict bounces with its paths.
 `checks_not_run` lists the checks that await a resolved tree. The integration
 worktree persists under the cache,
 one per repository, so its build state stays warm; each submission checks out
-the merged candidate once. The queue and gate built by the invoking checkout
-judge the integrated tree. Both verbs scan the squash message and, when they
+the merged candidate once. All verbs scan the squash message and, when they
 reach the source scan, the integrated sources. Each uses one absolute
 deny-list path resolved from the invoking process. Submission can stop at the
 message before it reaches the source scan. Submission lands by compare-and-swap only when the
@@ -620,6 +637,20 @@ traversal and the existing work of discovering inputs and looking up receipts.
 ## Hourly
 
 ### Mac desktop checks
+
+With a user logged in at the console, `macos-window-checks` runs six
+AppKit tests serially, even when the screen is locked. The four document
+builds stay in `macos-host-appkit`. To repeat a test from the checkout
+root, use its full name. This example checks a hidden window in light
+appearance. The dialog must appear at the coordinates the control socket
+reports.
+
+```sh
+EXACT_MAIL_VISIBLE=0 EXACT_MAIL_OUT="$PWD/target/macos-mail" cargo test --locked -p exact-macos --test appkit_hardware control::a_picture_of_a_hidden_window_shows_its_open_dialog -- --ignored --exact --nocapture --test-threads=1
+```
+
+Unlock the screen for `macos-window-snapshot`. It captures an onscreen
+window and reads the uniform renderer's text through accessibility.
 
 Set `EXACT_UNATTENDED_MAC=1` only on a dedicated, unlocked Mac with
 permission to post keyboard events. The daily `cli-studio-native` check
@@ -1090,12 +1121,10 @@ text. These paths trigger the timing audit and ceiling replay:
   The queue compares the files across revisions using the path each revision contains.
 
 Location checks also run on unrelated edits. Those edits skip the timing audit and replay.
-Each missing row carries an apportioned JSON
-line in the gate failure's `append.line` and its destination in `append.file`.
-Read the line as raw text, for example with `jq -r '.failures[].append.line // empty'`.
-Its seconds use `hourly_seconds` when declared, the blocking measurement
-when available, and zero otherwise. Separate jobs that share an identity are refused.
-The timing file keeps every base line in order. Append a line to add an identity or to
+A command without a line takes `hourly_seconds` when declared, the blocking measurement
+when available, and zero otherwise, as an apportioned reading; nobody appends that line.
+Separate jobs that share an identity are refused.
+The timing file keeps every base line in order. Append a line to record a measurement or to
 read one again: of an identity's readings of one evidence kind, the last line wins. A
 measurement outranks an apportioned reading in either line order, unless it read no run
 seconds, which is a run that did not execute its check. A change that appends two
@@ -1106,7 +1135,9 @@ Each phase accepts finite durations from zero through 86,400 seconds (one day).
 The audit names the first invalid line. It caps the sum of recorded phases at
 2⁵² seconds (2³¹ on 32-bit hosts) to keep rounded replay growth representable.
 
-The gate uses the greater of the warm and cold readings for each time ceiling.
+The gate uses the greater of the warm and cold readings for each time ceiling. The
+ceilings bound every unit together, so `queue check --admission` and `queue land` leave
+them to the gate that runs on `main`, and the daily change settles them.
 The full time ceiling covers all readings, and the measured time ceiling covers
 measured readings alone. The gate also counts real jobs with exclusive ownership
 of the shared build directory, excluding synthetic compilation. A refusal prints

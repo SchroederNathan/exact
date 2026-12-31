@@ -224,12 +224,18 @@ export function validate({draft}: {draft: string}) {
     )
     .unwrap();
     let report = plan("--release --profile direct");
+    let keys =
+        &report["result"]["bundle_requirements"]["com.exact.notebookauth.share"]["info_plist"];
     assert_eq!(
-        report["result"]["bundle_requirements"]["com.exact.notebookauth.share"]["info_plist"]
-            ["ExactShareSession"][0],
-        "auth.access_token",
+        keys["ExactShareSession"][0], "auth.access_token",
         "{report}"
     );
+    let endpoint = shared["auth"]["tokenEndpoint"].as_str().unwrap();
+    assert!(keys["ExactShareAccount"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .any(|line| line == endpoint));
     fs::write(dir.join("app.contract"), original).unwrap();
     fs::copy(notes.join("app.json"), dir.join("app.json")).unwrap();
 
@@ -930,8 +936,19 @@ fn a_build_from_a_checkout_links_an_app_that_no_prebuilt_host_holds() {
             .contains("--sdk iphonesimulator"),
         "{sim}"
     );
+    let drop = run(&["--profile", "app-drop", "--unsigned"]);
+    assert!(
+        drop["message"].as_str().unwrap().contains("--sdk iphoneos"),
+        "app-drop: {drop}"
+    );
     for args in [
-        &["--profile", "app-drop", "--unsigned"][..],
+        &[
+            "--profile",
+            "app-drop",
+            "--unsigned",
+            "--host-pack",
+            "missing",
+        ][..],
         &["--sdk", "simulator", "--host-pack", "missing"],
     ] {
         let finding = run(args);
@@ -1296,11 +1313,11 @@ fn compiled_extensions_require_a_standalone_build_and_the_selected_product() {
         ("build ios --unsigned --plan", "For a standalone build use"),
         (
             "check ios --release --profile app-store",
-            "host.ios.extensions needs a standalone iOS build with the direct profile",
+            "ios/Keyboard.appex",
         ),
         (
             "build ios --release --profile app-store --plan",
-            "host.ios.extensions needs a standalone iOS build with the direct profile",
+            "ios/Keyboard.appex",
         ),
         (
             "build ios --sdk device --unsigned --plan",
@@ -1352,7 +1369,10 @@ fn compiled_extensions_require_a_standalone_build_and_the_selected_product() {
     }
     for args in [
         "check ios --sdk device --release",
+        "check ios --release --profile app-store",
         "build ios --sdk device --unsigned --release --plan",
+        "build ios --release --profile app-store --plan",
+        "build ios --profile app-drop --plan",
     ] {
         let result = mobile(dir, args, false);
         assert_eq!(result["exit_code"], 0, "{args}: {result}");

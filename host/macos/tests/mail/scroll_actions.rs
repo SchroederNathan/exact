@@ -180,3 +180,14 @@ fn timelines_follow_the_clip_without_a_session_turn() {
     let readings = fs::read_to_string(home.path().join("report.json")).unwrap();
     eprintln!("{readings}");
 }
+
+#[test]
+#[ignore = "scrolls a sheet with a pinned column in a background AppKit window"]
+fn a_column_that_a_timeline_pins_takes_clicks_where_it_shows() {
+    super::exercise_list_fixture(
+        false,
+        "PinnedColumn",
+        include_str!("pinned-column.contract"),
+        include_str!("PinnedColumnWindow.swift"),
+    );
+}

@@ -15,6 +15,7 @@ paths = [
   "apps/form-check/modules",
   "apps/reading-room/app.json",
   "apps/reading-room/modules",
+  "modules/packages/age-range",
   "modules/packages/app-icon/module.contract",
   "modules/packages/app-icon/src",
   "modules/packages/background/src/identity.rs",
@@ -48,6 +49,7 @@ paths = [
   "modules/packages/webview/browser.contract",
   "modules/packages/webview/src/schema.rs",
   "modules/registry/declarations/background.json",
+  "modules/registry/declarations/age-range.json",
   "modules/registry/declarations/app-icon.json",
   "modules/registry/declarations/barcode-scanner.json",
   "modules/registry/declarations/calls.json",
@@ -75,6 +77,7 @@ paths = [
   "modules/registry/declarations/vision.json",
   "modules/registry/declarations/webview.json",
   "modules/rust-runtime",
+  "modules/examples/face-tracking",
   "modules/schema",
 ]
 

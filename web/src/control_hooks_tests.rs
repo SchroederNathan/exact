@@ -1059,6 +1059,10 @@ fn keeps_focus_in(fragment: Option<&str>, source: &str, development: bool) -> bo
             "stay(cursor?.nextElementSibling)",
         );
     let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    let html = html.replace(
+        "placeRow(parent,node,cursor)",
+        "parent.insertBefore(node,cursor)",
+    );
     html.contains(&placement) || html.contains(&holds)
 }
 
@@ -1268,4 +1272,37 @@ fn a_media_event_leaves_a_checkbox_open_in_a_dialog_that_escapes_an_inert_part()
         log(Inert::Modal(None)),
         "(n.matches(':disabled')||n.closest('[inert],dialog:modal')?.matches('[inert]'))"
     );
+}
+
+#[test]
+fn covering_a_pane_seeks_only_pending_edits_in_document_order() {
+    let hooks = Hooks {
+        selected: true,
+        change: true,
+        routed: true,
+        ..Hooks::default()
+    };
+    crate::tests::run_js(&format!(
+        r#"{}
+const assert = require("node:assert/strict");
+const controlOffers = new Set(), ended = [];
+const a = {{id:1}}, b = {{id:2}};
+let scans = 0;
+const pane = {{querySelectorAll() {{scans++; return [a, {{}}, b]}}}};
+const end = n => {{ended.push(n); controlOffers.delete(n)}};
+controlInside(pane, end);
+assert.equal(scans, 0);
+pane._offer = true;
+controlOffers.add(pane);
+controlInside(pane, end);
+assert.equal(scans, 0);
+pane._offer = false;
+a._offer = b._offer = true;
+controlOffers.add(b).add(a);
+controlInside(pane, end);
+assert.equal(scans, 1);
+assert.deepEqual(ended, [pane, a, b]);
+"#,
+        hooks.rows("").listeners
+    ));
 }

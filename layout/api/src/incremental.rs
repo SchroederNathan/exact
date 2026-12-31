@@ -82,6 +82,7 @@ pub(crate) enum TxnUndo {
         key: NodeKey,
         snapshot: Box<crate::style::NodeFieldsSnapshot>,
     },
+    RootSize(crate::style::RootSize),
     TextField {
         key: NodeKey,
         field: crate::style::TextFieldUndo,
@@ -107,6 +108,11 @@ pub(crate) enum TxnUndo {
         key: NodeKey,
         parent_epoch: Epoch,
         parent_run: u64,
+    },
+    /// The mark of a box whose record the turn had not saved when it changed the mark.
+    Held {
+        key: NodeKey,
+        old: observe::Held,
     },
     AcceptedRoot {
         key: NodeKey,
@@ -235,6 +241,8 @@ pub(crate) struct TxnState {
     pub(crate) flushed_since_turn: bool,
     pub(crate) dirty: Chunked<NodeKey>,
     other_dirty: bool,
+    /// Whether a text with lines of its own changed, which has no source.
+    new_lines: bool,
     pub(crate) dirty_set: NodeMarks,
     pub(crate) undo: Chunked<TxnUndo>,
     pub(crate) observed_saved: NodeMarks,
@@ -285,6 +293,9 @@ pub(crate) struct TxnState {
     /// The fragments of the last turn, if a rollback undid it.
     #[cfg(debug_assertions)]
     pub(crate) undone: Option<core::ops::Range<FragmentId>>,
+    /// The lengths of `forgotten` and `edited` before the turn.
+    #[cfg(debug_assertions)]
+    notes: [usize; 2],
     /// Frames of this turn recorded what they asked while the fast run around them waits.
     pub(crate) framed: bool,
     /// The boxes handed over in the turn, each with a layout it got and the run that made that,
@@ -369,6 +380,11 @@ impl TxnState {
     fn saves_observed(&mut self, key: NodeKey) -> bool {
         self.active && !self.inserted(key) && self.observed_saved.insert(key)
     }
+    /// Whether a rollback needs one field of the record of `key` that changes alone. A record saved
+    /// later in the turn has the new value, and is put back before the old one.
+    fn saves_observed_field(&self, key: NodeKey) -> bool {
+        self.active && !self.inserted(key) && !self.observed_saved.contains(&key)
+    }
     fn inserted(&self, key: NodeKey) -> bool {
         key.index as usize >= self.initial_slots || self.recycled.contains(&key)
     }
@@ -423,6 +439,7 @@ impl TxnState {
         self.undo.settle();
         self.dirty.settle();
         self.other_dirty = false;
+        self.new_lines = false;
         self.removed_on_commit.clear();
         release_empty(&mut self.removed_on_commit);
         release_empty(&mut self.retired);
@@ -700,7 +717,10 @@ impl LayoutJob {
         self.cancel();
         self.settle();
         #[cfg(debug_assertions)]
-        self.assert_no_undone_layout();
+        {
+            self.assert_no_undone_layout();
+            self.state.txn.notes = [self.state.forgotten.len(), self.state.edited.len()];
+        }
         self.state.refused = None;
         self.state.txn.run_before = self.state.pass_serial;
         self.state.txn.active = true;
@@ -866,6 +886,31 @@ impl LayoutJob {
         self.txn_set_shared_style(key, alloc::rc::Rc::new(style));
     }
 
+    /// As [`Self::txn_set_style`] for a root of which only the size changes, in pixels before and
+    /// after. The rest of its style is neither compared nor copied. `false` changes nothing: the
+    /// caller then sets a whole style. The resizes that wait are recorded when the next one is laid
+    /// out, as where only the root's space changes.
+    #[must_use]
+    pub fn txn_resize_root(&mut self, key: NodeKey, size: [f32; 2]) -> bool {
+        in_turn!(self, "txn_resize_root");
+        let size = size.map(crate::style::LengthValue::Px);
+        if !self.tree.resizes_in_place(key, size) {
+            return false;
+        }
+        if self.tree.style(key).size == size {
+            return true;
+        }
+        self.ensure_txn_turn();
+        // What resumes from a bookmark does not ask for which size of the box it was made.
+        self.state.bookmarks.remove(&self.state.arena, &key);
+        let before = self.tree.resize_root(key, size);
+        if self.state.txn.saves_fields(key) {
+            self.state.txn.undo.push(TxnUndo::RootSize(before));
+        }
+        self.state.txn.mark_dirty(key);
+        true
+    }
+
     /// As [`Self::txn_set_style`], the box sharing a style other boxes may hold.
     pub fn txn_set_shared_style(&mut self, key: NodeKey, style: alloc::rc::Rc<BoxStyle>) {
         if *self.tree.style(key) == *style {
@@ -922,6 +967,14 @@ impl LayoutJob {
         self.lay_out_read_anew();
         if change != crate::style::StyleChangeKind::SelfOnly {
             self.child_changed(key);
+        }
+        // Nothing asks a span again, but its parent or its old containing block can go on under the
+        // number of the run in its record.
+        if self.tree.parent(key).is_some_and(|parent| {
+            let solver = self.tree.style(parent).display.child_solver();
+            observe::has_no_record(solver, self.tree.style(key))
+        }) {
+            self.forget_parent_run(key, placed_by);
         }
         if change != crate::style::StyleChangeKind::PlacementOnly {
             self.state.txn.mark_dirty(key);
@@ -1065,10 +1118,24 @@ impl LayoutJob {
                 old_epoch: self.tree.epoch(key),
             });
         }
+        // Words in place of others, in a box of nothing else, are what another source is for a
+        // text that a host measures. Beside other boxes they can become an item or stop being one.
+        let words = |text: &str| !text.trim().is_empty();
+        let replaced = self.state.txn.active
+            && !self.state.txn.inserted(key)
+            && self.tree.children(key).is_empty()
+            && self.tree.style(key).display.child_solver() == Solver::Block
+            && words(&text)
+            && words(self.tree.text(key));
         let txn = &mut self.state.txn;
         self.tree
             .set_text_inner(key, text, Some(&mut |anc| txn.mark_dirty(anc)));
-        self.state.txn.mark_dirty(key);
+        if replaced {
+            txn.new_lines = true;
+            txn.queue(key);
+        } else {
+            txn.mark_dirty(key);
+        }
     }
 
     pub fn txn_reparent(&mut self, key: NodeKey, parent: NodeKey, index: usize) {
@@ -1092,7 +1159,7 @@ impl LayoutJob {
             self.state.txn.moved = true;
             // Another root may record its layouts, and it would reuse these answers.
             if !self.state.deferred.roots.is_empty() {
-                self.drop_answers_below(key);
+                self.drop_answers_below(key, true);
             }
             self.forget_parent_run(key, old_parent);
             self.leaves_containing_blocks(key);

@@ -11,7 +11,17 @@ use std::process::{Command, Stdio};
 const HANDOFF: &str = include_str!("../../../toolchain/expo_handoff.py");
 const PUBLISHER: &str = include_str!("../../../toolchain/mobile_release.py");
 
+/// Why a store package cannot be made for the chosen variant.
+pub(super) fn refused_variant(request: &Request) -> Option<Outcome> {
+    let approved = request.string("store-input").is_some()
+        || request.verb == "release" && request.string("from-export").is_some();
+    (approved && contract::variant().is_some()).then(|| usage("A store package has the identity of its approved input. Leave out --variant and unset EXACT_VARIANT."))
+}
+
 pub fn publish(request: &Request) -> Outcome {
+    if let Some(refusal) = refused_variant(request) {
+        return refusal;
+    }
     match request.host {
         Some("ios") => export(request, ReleasePlatform::Ios, DistributionProfile::AppStore),
         Some("android") => export(request, ReleasePlatform::Android, DistributionProfile::Play),

@@ -131,3 +131,19 @@ fn grouped_footer_records_its_named_font_reader() {
     .unwrap();
     assert!(named);
 }
+
+#[test]
+fn appkit_update_literal_includes_grouped_ink() {
+    use exact_plan::{builder::PlanBuilder, BindingKind, Code};
+    let plan = PlanBuilder::new(0, 0).finish().unwrap();
+    let row = BindingsRow {
+        kind: BindingKind::Style,
+        id: StyleId::TextColor as u16,
+        expr: Code { offset: 0, len: 0 },
+        written: false,
+    };
+    let value = exact_plan::Value::str("-exact-grouped-symbol-tint");
+    let ink = crate::style::appkit_metric(&plan, &row, &value, StyleColumn::Web).unwrap();
+    assert!(exact_core_plan::update_lengths::parse(&plan, &row, &value).is_none());
+    assert!(update_literal(AdmissionHost::AppKit)(&plan, &row, &value) == Some(ink));
+}

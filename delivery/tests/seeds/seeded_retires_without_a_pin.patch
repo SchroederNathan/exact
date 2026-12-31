@@ -1,6 +1,6 @@
 --- a/delivery/src/collection.rs
 +++ b/delivery/src/collection.rs
-@@ -63,7 +63,10 @@
+@@ -66,7 +66,10 @@
                      return Err(Error::StaleRelease);
                  }
                  let directory = releases.child(&name)?.ok_or(Error::StaleRelease)?;

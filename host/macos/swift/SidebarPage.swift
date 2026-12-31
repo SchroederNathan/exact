@@ -39,10 +39,14 @@ import AppKit
   }
 
   /// AppKit counts the toolbar as content once the sidebar reaches the title bar.
+  fileprivate func titleBarInset(_ window: NSWindow) -> CGFloat {
+    guard below.isActive, window.styleMask.contains(.fullSizeContentView) else { return 0 }
+    return window.frame.height - window.contentLayoutRect.height
+  }
+
   private func updateMinimum(_ window: NSWindow) {
     guard tall else { return }
-    let inset = below.isActive ? window.frame.height - window.contentLayoutRect.height : 0
-    let height = minimumHeight + inset
+    let height = minimumHeight + titleBarInset(window)
     guard window.contentMinSize.height != height else { return }
     window.contentMinSize.height = height
     if window.frame.height < window.minSize.height {
@@ -122,6 +126,10 @@ import AppKit
 
 @MainActor func pageBesideSidebar(_ window: NSWindow) -> SessionView? {
   sidebarPage(window)?.host
+}
+
+@MainActor func macSidebarTitleBarInset(_ window: NSWindow) -> CGFloat {
+  sidebarPage(window)?.titleBarInset(window) ?? 0
 }
 
 /// Whether a window with a sidebar keeps its full-size content when the page leaves the title bar.

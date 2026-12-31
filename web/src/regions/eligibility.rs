@@ -252,23 +252,18 @@ pub(crate) fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
         .iter()
         .enumerate()
         .all(|(id, ty)| id == entry || ty.fields.len as usize <= fragment);
-    let ops = active::walk(plan, codes);
-    std::iter::once(None)
-        .chain(ops.iter().map(Some))
-        .zip(&ops)
-        .any(|(from, op)| {
-            op.op == Opcode::Call && op.args[0] == Stdlib::Fragment as u64
-                || op.op == Opcode::Field
-                    && op.args[0] as usize == fragment
-                    && (unique
-                        || from.is_some_and(|from| {
-                            from.pc < op.pc
-                                && (from.op == Opcode::Call && from.args[0] == Stdlib::Top as u64
-                                    || from.op == Opcode::LoadDerive
-                                        && plan.derives[from.args[0] as usize].ty.0 as usize
-                                            == entry)
-                        }))
-        })
+    let mut entry_pc = None;
+    plan.any_instruction(codes, |op| {
+        let previous = entry_pc;
+        entry_pc = (op.op == Opcode::Call && op.args[0] == Stdlib::Top as u64
+            || op.op == Opcode::LoadDerive
+                && plan.derives[op.args[0] as usize].ty.0 as usize == entry)
+            .then_some(op.pc);
+        op.op == Opcode::Call && op.args[0] == Stdlib::Fragment as u64
+            || op.op == Opcode::Field
+                && op.args[0] as usize == fragment
+                && (unique || previous.is_some_and(|pc| pc < op.pc))
+    })
 }
 
 /// Whether a guard can refuse the page. Its document asks the guard and draws the page

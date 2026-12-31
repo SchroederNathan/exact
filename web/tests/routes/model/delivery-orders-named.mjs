@@ -44,8 +44,9 @@ export const namedOrders = [
   named('corrective push bypasses authored navigate', [...abc, back, ...history('x'), arrive()], 'order-presentation'),
   named('focus capture after a refused Back avoids its source entry', [...abc, ['focus-control', 'edit1'], back,
     refusal('committed'), ['focus-control', 'edit2'], ...history('x')], 'order-presentation'),
-  named('receipt before the next frame carries the heading landing', [...ab, back, ...history('x'), arrive(),
-    ['frames']], 'order-presentation'),
+  // The browser clicks Back and pushes /x in one task, before Back can focus the old heading.
+  {...named('receipt before the next frame carries the heading landing', [...ab, back, ...history('x'), arrive(),
+    ['frames']], 'order-presentation'), sameTask: true},
   named('Back returns to a kept edit on a discarded entry', [...ab, scalarBack, ...history('x'), edit,
     ...history('y'), arrive(), action('go-x'), ['kept-value', 7]], 'order-scalar'),
   named('Firefox push stalls original delivery', [['carrier', 'firefox'], ...abc, back, ...xy, arrive(), toolbar(-1)]),

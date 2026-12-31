@@ -1,9 +1,9 @@
 //! The bundled Notes Assistant service has one private connection per window.
 use super::frames::{read_frame, write_frame};
+use crate::{desktop::regions::Registry, Http, HttpAnswer};
 use exact_core_engine::{Capability, HttpOwner};
 use exact_core_plan::remote::Site;
 use exact_engine_api::{Reply, Ticket, Work};
-use exact_linux::{desktop::regions::Registry, Http, HttpAnswer};
 use exact_sdui_server::assistant;
 use std::{
     collections::VecDeque,

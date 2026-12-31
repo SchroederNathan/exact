@@ -76,6 +76,7 @@ internal class Finder(
     private var active = false
     private var asking = false
     private var denied = false
+    /*rate*/ private var frameRate: String? = null
     private var facing = "environment"
     var live: Preview? = null
         private set
@@ -116,6 +117,7 @@ internal class Finder(
             photo = null
         }
         if (expired) active = false
+        /*rate*/ frameRate = props["frameRate"]
         sync(previous != facing)
         if (expired) refuse("expired")
     }
@@ -124,7 +126,11 @@ internal class Finder(
 
     private fun sync(switched: Boolean = false) {
         val wanted = active && shown && !stopped && still.parent == null
-        if (wanted && live?.facing == facing) return
+        val current = live
+        if (wanted && current?.facing == facing) {
+            /*rate*/ current.setRate(frameRate)
+            return
+        }
         stop()
         if (!wanted) return release()
         if (shutter.active != null && shutter.active !== this) {
@@ -152,6 +158,7 @@ internal class Finder(
             }
         }
         preview.report = { if (live === preview) events.event("settingschange", it) }
+        /*rate*/ preview.setRate(frameRate)
         live = preview
         view.addView(preview)
     }
@@ -246,6 +253,17 @@ internal open class Preview(
     protected var ready = false
     open val available get() = ready
     protected var streaming = false
+    /*rate*/ protected open val controlsPreview get() = streaming
+
+    /*rate*/ open fun setRate(value: String?) {}
+    /*rate*/ protected open fun prepare(info: CameraCharacteristics, buffer: Size) {}
+
+    protected open fun startPreview(session: CameraCaptureSession, request: CaptureRequest.Builder) {
+        val repeating = request.build()
+        session.setRepeatingRequest(repeating, null, null)
+        streaming = true
+        onRequest?.invoke(repeating)
+    }
 
     init {
         isOpaque = false
@@ -306,6 +324,7 @@ internal open class Preview(
                     if (surface !== target) return camera.close()
                     device = camera
                     try {
+                        /*rate*/ prepare(info, buffer)
                         onRequest = watchSettings(info, buffer)
                         configure(camera, surface)
                     } catch (_: Exception) { fail("failed") }
@@ -336,10 +355,7 @@ internal open class Preview(
                     try {
                         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                         request.addTarget(surface)
-                        val repeating = request.build()
-                        session.setRepeatingRequest(repeating, null, null)
-                        streaming = true
-                        onRequest?.invoke(repeating)
+                        startPreview(session, request)
                     } catch (_: Exception) { fail("failed") }
                 }
                 override fun onConfigureFailed(session: CameraCaptureSession) {

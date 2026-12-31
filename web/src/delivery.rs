@@ -4,7 +4,6 @@
 #![forbid(unsafe_code)]
 
 use crate::diagnostic::{refusal, IO};
-use exact_delivery::DeliveryBootstrap;
 use exact_diag::Diagnostic;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -35,7 +34,7 @@ pub(crate) fn prepare_for_build(
 /// (including `exact_trust::verify_root_self_signature`), returning canonical JSON bytes
 /// if and only if the app opted in.
 pub(crate) fn prepare(app_dir: &Path) -> Result<Option<Vec<u8>>, Box<Diagnostic>> {
-    let config_path = app_dir.join("delivery.json");
+    let config_path = contract::delivery_file(app_dir);
     if !config_path.is_file() {
         return Ok(None);
     }
@@ -46,7 +45,7 @@ pub(crate) fn prepare(app_dir: &Path) -> Result<Option<Vec<u8>>, Box<Diagnostic>
             "Provide a readable UTF-8 delivery.json or remove it to disable web delivery",
         ))
     })?;
-    let (cfg, _) = DeliveryBootstrap::parse_and_validate(&raw).map_err(|e| {
+    let cfg = contract::delivery_bootstrap(app_dir, &raw).map_err(|e| {
         Box::new(refusal(
             IO,
             format!("Invalid delivery.json: {e}"),

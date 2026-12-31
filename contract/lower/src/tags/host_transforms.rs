@@ -1,14 +1,21 @@
 //! The boxes that a host moves when it presents a context menu.
 use super::*;
+use contract_syntax::Node;
+
+pub(crate) fn has_context_target(nodes: &[Node]) -> bool {
+    Node::walk(nodes).any(|n| {
+        matches!(n, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "contextTarget"))
+    })
+}
 
 /// Host transforms can address a box by its place in the expanded view, not
 /// just its attributes (LLP 1074 D1). Regions have no box. Geometry decides
 /// which siblings move at runtime, so every possible recipient contains at rest.
 pub(crate) fn host_transform_recipients(
     lower: &crate::Lowerer<'_>,
-    nodes: &[contract_syntax::Node],
+    nodes: &[Node],
 ) -> std::collections::BTreeSet<(contract_syntax::Span, u32)> {
-    use contract_syntax::{Attr, Expr, Node, Span};
+    use contract_syntax::{Attr, Expr, Span};
     struct BoxSite {
         key: (Span, u32),
         parent: Option<usize>,
@@ -77,6 +84,10 @@ pub(crate) fn host_transform_recipients(
                 }
             }
         }
+    }
+    // A context target is an element prop. A class cannot supply it.
+    if !has_context_target(nodes) {
+        return std::collections::BTreeSet::new();
     }
     let mut boxes = Vec::new();
     collect(lower, nodes, None, false, &mut boxes);

@@ -125,7 +125,7 @@ component App:
     let plain = fonts::width("Square");
     assert_eq!(
         present_providers(embedded(&bundle, &release, root.path())).unwrap_err(),
-        "Linux module presenter lacks the required HTTP transport"
+        "This Linux presenter lacks the required HTTP transport"
     );
     assert_eq!(fonts::width("Square"), plain);
 }
@@ -158,7 +158,7 @@ component App:
         ),
         ..Default::default()
     };
-    let plan = linked.envelope().unwrap().unwrap().into_plan();
+    let plan = linked.envelope_for(false).unwrap().unwrap().into_plan();
     let (bundle, release) = describe(root.path(), &plan, linked);
     let release = serde_json::to_vec(&release).unwrap();
     let plain = fonts::width("Square");

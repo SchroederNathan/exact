@@ -1,0 +1,3 @@
+test "runs main_thread closure with host-typed platform handles and returns its value":
+  tap "probe"
+  expect text "output" == "platform:hostless:42"

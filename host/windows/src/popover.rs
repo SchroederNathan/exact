@@ -27,6 +27,13 @@ pub struct Shown {
     pub sideways: bool,
 }
 
+impl Shown {
+    /// Publishing a move can race with Escape. Resume only if the host ended tracking.
+    pub fn resumes(&self, shown: &Self, ended_by_host: bool) -> bool {
+        ended_by_host && self.menu.serial == shown.menu.serial
+    }
+}
+
 impl<C: Sources> Display<C> {
     /// The menu to show at its button, or at the box that it names while that shows. None when it
     /// has only lines, or when neither shows, as with a button that is scrolled away.

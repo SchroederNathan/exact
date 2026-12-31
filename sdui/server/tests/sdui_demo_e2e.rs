@@ -811,6 +811,27 @@ try {
   await page.click('[data-testid="artifact-open-btn"]');
   await page.waitForSelector('iframe[sandbox="allow-scripts"]');
   const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+  const svgRequests = [];
+  page.on("request", request => {
+    if (request.url().startsWith("https://127.0.0.1:")) svgRequests.push(request.url());
+  });
+  const widths = await frame.locator("body").evaluate(async () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7">
+      <style>@import url(https://127.0.0.1:${location.port}/style);</style>
+      <image href="https://127.0.0.1:${location.port}/image" width="7" height="7"/>
+      <script href="https://127.0.0.1:${location.port}/script"/>
+    </svg>`;
+    return Promise.all([
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "data:image/svg+xml," + encodeURIComponent(svg),
+    ].map(async src => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      return image.naturalWidth;
+    }));
+  });
+  if (widths.join() !== "1,7") throw new Error("Picture widths " + widths);
   await frame.locator("#btn-event").click();
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="artifact-log"]').textContent.includes("artifact_checkpoint")
@@ -819,6 +840,7 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="artifact-log"]').textContent.includes("storageBlocked\":true")
   );
+  if (svgRequests.length) throw new Error("SVG requested " + svgRequests);
   await page.click('[data-testid="artifact-close-btn"]');
   if (await page.locator("iframe").count() !== 0) {
     throw new Error("Expected 0 iframes after dismiss");

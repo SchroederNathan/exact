@@ -21,7 +21,8 @@ extension SessionView {
   func applyRange(_ words: ArraySlice<(UInt32, UInt32)>, _ unsettled: Set<UInt32>) -> String {
     let i = words.startIndex
     let id = words[i].1
-    guard words[i + 6].1 == 0, !unsettled.contains(id),
+    let mode = words[i + 6].1
+    guard mode == 0 || mode == 3 || mode == 4, !unsettled.contains(id),
       snapshot?.header.revision == (UInt64(words[i + 2].1) | UInt64(words[i + 3].1) << 32),
       snapshot?.node(id)?.generation == words[i + 1].1,
       let field = views[id] as? any TextInputView, field.isFirstResponder
@@ -38,7 +39,48 @@ extension SessionView {
     guard let a = point(min(words[i + 4].1, end)), let b = point(end),
       let range = field.textRange(from: a, to: b)
     else { return "unavailable" }
-    field.selectedTextRange = range
+    if mode == 0 {
+      field.selectedTextRange = range
+    } else {
+      guard words[i + 4].1 == end, let area = field as? UITextView,
+        let layout = area.textLayoutManager,
+        let position = layout.location(
+          layout.documentRange.location,
+          offsetBy: area.offset(from: area.beginningOfDocument, to: a))
+      else { return "unavailable" }
+      // UITextView does not implement the optional UITextInput affinity setter.
+      // Hit-test the line TextKit chose to obtain a position with that affinity.
+      let selection = NSTextSelection(position, affinity: mode == 3 ? .upstream : .downstream)
+      var caret = range
+      layout.enumerateTextSegments(
+        in: selection.textRanges[0], type: .selection,
+        options: mode == 3 ? [.upstreamAffinity] : []
+      ) { _, rect, _, _ in
+        let point = CGPoint(
+          x: rect.midX + area.textContainerInset.left, y: rect.midY + area.textContainerInset.top)
+        if let hit = area.closestPosition(to: point), area.offset(from: a, to: hit) == 0,
+          let placed = area.textRange(from: hit, to: hit)
+        {
+          caret = placed
+        }
+        return false
+      }
+      let offset = area.offset(from: area.beginningOfDocument, to: a)
+      let stays = area.selectedRange == NSRange(location: offset, length: 0)
+      let typing = area.typingAttributes
+      if stays {
+        // UIKit ignores a new affinity when the endpoints match the old selection, so clear that.
+        // The delegate would follow the cleared caret to the start of the text.
+        let delegate = area.delegate
+        area.delegate = nil
+        area.selectedTextRange = nil
+        area.delegate = delegate
+      }
+      area.selectedTextRange = caret
+      if stays { area.typingAttributes = typing }
+      // A change of line alone need not call the selection delegate.
+      textAreaSelections.observe(field)
+    }
     return "selected"
   }
 }

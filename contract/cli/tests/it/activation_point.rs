@@ -11,10 +11,14 @@ const RECORDING: &str = r#"component App:
 
 #[test]
 fn only_ios_places_the_touch_of_a_screen_reader() {
+    check_ios_only(RECORDING, "-exact-accessibility-activation-point");
+}
+
+fn check_ios_only(source: &str, name: &str) {
     let path = std::path::Path::new("app.contract");
-    let (plan, map) = contract::compile_path_source_mapped(path, RECORDING).unwrap();
+    let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
     let mut session = contract::CompileSession::new();
-    session.set_contract_overlay(path, RECORDING);
+    session.set_contract_overlay(path, source);
     for &host in contract::MODULE_TARGETS {
         let built = contract::check_plan_target(&plan, host, Some(&map), path);
         let saved = contract::check_plan_target(&plan, host, None, path);
@@ -27,6 +31,7 @@ fn only_ios_places_the_touch_of_a_screen_reader() {
         }
         let refusal = &checked.err().unwrap()[0];
         assert_eq!(refusal.span.line, 6);
+        assert!(refusal.message.contains(name));
         assert!(refusal.message.ends_with("or use it in an iOS entry."));
         assert_eq!(saved.unwrap_err()[0].message, refusal.message);
         assert_eq!(built.unwrap_err()[0].message, refusal.message);
@@ -67,5 +72,31 @@ fn the_point_has_the_form_of_a_transform_origin() {
             .unwrap_err()
             .to_string();
         assert!(error.contains(named), "{to}: {error}");
+    }
+}
+
+#[test]
+fn voiceover_locations_are_named_and_ios_only() {
+    for (kind, native) in [
+        ("drag", "accessibilityDragSourceDescriptors"),
+        ("drop", "accessibilityDropPointDescriptors"),
+    ] {
+        let name = format!("-exact-accessibility-{kind}-points");
+        let source = RECORDING
+            .replace("-exact-accessibility-activation-point", &name)
+            .replace(
+                "`${progress}% 50%`",
+                "\"5%: Insert before; right center: Insert after\"",
+            );
+        check_ios_only(&source, &name);
+        let error = contract::compile(&source.replace(&name, native)).unwrap_err();
+        assert!(error.to_string().contains(&name), "{error}");
+        for bad in ["left", "left: ", "80 50: End", "top: A; nowhere: B"] {
+            let error = contract::compile(
+                &source.replace("5%: Insert before; right center: Insert after", bad),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("named point"));
+        }
     }
 }

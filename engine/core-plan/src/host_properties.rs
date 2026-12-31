@@ -5,11 +5,24 @@ pub fn access_actions(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityActions)
 }
 
+/// Whether one of those elements has a press or a link of its own.
+pub fn pressed_access_actions(plan: &Plan) -> bool {
+    use crate::vocab::{NodeType, PropId};
+    let pressed = [NodeType::Pressable as u8, NodeType::Control as u8];
+    plan.nodes.iter().any(|node| {
+        let binds = |prop| node_bindings(plan, &node).any(|b| b.is_prop(prop));
+        binds(PropId::AccessibilityActions)
+            && (pressed.contains(&node.node_type)
+                || handles(plan, &node, exact_plan::EventKind::Press)
+                || binds(PropId::Href))
+    })
+}
+
 /// Whether an app has a table, builds its own list box, tree or grid, or describes the place of an
 /// element in one. A role that the plan does not close can be one of them.
 pub fn access_sets(plan: &Plan) -> bool {
     use crate::vocab::PropId;
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         let Some(prop) = PropId::from_wire(b.id).filter(|_| b.kind == BindingKind::Prop) else {
             return false;
         };
@@ -33,7 +46,7 @@ pub fn access_sets(plan: &Plan) -> bool {
 /// Whether an element is on or off: a checkbox, a switch, or an element that has or can get a role of one.
 pub fn two_states(plan: &Plan) -> bool {
     needs_toggle(plan)
-        || plan.bindings.iter().any(|b| {
+        || plan.bindings.unique_iter().any(|b| {
             let mut found = false;
             b.is_prop(crate::vocab::PropId::AccessibilityRole)
                 && (!closed_words(plan, &b, |words| {
@@ -47,14 +60,14 @@ pub fn two_states(plan: &Plan) -> bool {
         })
 }
 
-/// Whether an element can be a toolbar or a grid, whose keys a desktop host supplies.
+/// Whether an element can be a group whose keys a desktop host supplies.
 pub fn key_groups(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         let mut found = false;
         b.is_prop(crate::vocab::PropId::AccessibilityRole)
             && (!closed_words(plan, &b, |words| {
                 found |= words.split_ascii_whitespace().any(|word| {
-                    ["toolbar", "grid"]
+                    ["toolbar", "grid", "radiogroup"]
                         .iter()
                         .any(|role| word.eq_ignore_ascii_case(role))
                 });
@@ -155,7 +168,11 @@ pub fn declares_text_language(plan: &Plan) -> bool {
 
 /// Whether an element has a setting that a screen reader takes beside its name and description.
 pub fn access_options(plan: &Plan) -> bool {
-    input_labels(plan) || activation_point(plan) || button_value(plan)
+    input_labels(plan)
+        || drop_points(plan)
+        || drag_points(plan)
+        || activation_point(plan)
+        || button_value(plan)
 }
 
 /// Whether a keyed list offers a named subset to VoiceOver.
@@ -169,7 +186,7 @@ pub fn window_rotor(binding: &exact_plan::BindingsRow) -> bool {
 }
 
 pub fn window_rotors(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| window_rotor(&b))
+    plan.bindings.unique_iter().any(|b| window_rotor(&b))
 }
 
 /// Whether a button has other names for Voice Control.
@@ -182,9 +199,30 @@ pub fn button_value(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityValue)
 }
 
+/// Whether an element names drag sources for VoiceOver.
+pub fn drag_points(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::AccessibilityDragPoints)
+}
+
+/// Whether an element names drag destinations for VoiceOver.
+pub fn drop_points(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::AccessibilityDropPoints)
+}
+
 /// Whether an element says where VoiceOver's touch starts.
 pub fn activation_point(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityActivationPoint)
+}
+
+/// On a scroll port the inset sets margins. On a sibling it names the
+/// port, even when the chosen ID depends on a component argument.
+pub fn has_bottom_bar(plan: &Plan) -> bool {
+    use crate::vocab::{NodeType, PropId};
+    plan.nodes.iter().any(|node| {
+        node.node_type != NodeType::ScrollView as u8
+            && node.node_type != NodeType::List as u8
+            && node_bindings(plan, &node).any(|b| b.is_prop(PropId::ScrollContentInset))
+    })
 }
 
 pub fn scroller_style(plan: &Plan) -> bool {

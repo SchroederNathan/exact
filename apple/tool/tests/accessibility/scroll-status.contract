@@ -1,0 +1,12 @@
+component App:
+  view:
+    column:
+      scroll width=240 height=90 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory":
+        row height=90:
+          text "January" width=240 flex-shrink=0 scroll-snap-align="start"
+          text "February" width=240 flex-shrink=0 scroll-snap-align="start" role="status" aria-live="off"
+          text "March" width=240 flex-shrink=0 scroll-snap-align="start" role="status" aria-live="off" aria-label="March 2027"
+          text "April" width=240 flex-shrink=0 scroll-snap-align="start" role="status" aria-live="off" aria-hidden=true
+      list width=240 height=90 virtualized=false listStyle="none" scroll-snap-type="y mandatory":
+        for month in ["May", "June", "July"] key=month:
+          text month height=90 flex-shrink=0 scroll-snap-align="start" role="status" aria-live="off"

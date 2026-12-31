@@ -331,6 +331,7 @@ pub const HOST_COMMANDS: &[&str] = &[
     // calls once its own "Save changes?" is answered. An action prop named `close` may be
     // bound, but calling it is refused as ambiguous (LLP 1089 D1, `syntax-call-ambiguous`).
     "close",
+    "cancelClose",
     // LLP 1258.001. Only macOS can run these commands on the issuing window.
     // Other targets accept calls guarded by `if page.platform == "macos"`.
     "setWindowOpacity",

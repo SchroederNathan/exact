@@ -123,6 +123,73 @@
         "name": "DetectedText"
       },
       "slice": "text"
+    },
+    {
+      "answers": "ResizedImage",
+      "grants": [],
+      "name": "resizeImage",
+      "options": {
+        "crop": {
+          "optional": false,
+          "type": "option<VisionBox>",
+          "wire": {
+            "inner": {
+              "kind": "named",
+              "name": "VisionBox"
+            },
+            "kind": "option"
+          }
+        },
+        "image": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": null
+          }
+        },
+        "maxBytes": {
+          "optional": false,
+          "type": "option<number>",
+          "wire": {
+            "inner": {
+              "kind": "int",
+              "max": null,
+              "min": null
+            },
+            "kind": "option"
+          }
+        },
+        "maxSide": {
+          "optional": false,
+          "type": "option<number>",
+          "wire": {
+            "inner": {
+              "kind": "int",
+              "max": null,
+              "min": null
+            },
+            "kind": "option"
+          }
+        },
+        "quality": {
+          "optional": false,
+          "type": "option<number>",
+          "wire": {
+            "inner": {
+              "kind": "float",
+              "max": null,
+              "min": null
+            },
+            "kind": "option"
+          }
+        }
+      },
+      "result": {
+        "kind": "named",
+        "name": "ResizedImage"
+      },
+      "slice": "resize"
     }
   ],
   "publishedValues": {},
@@ -380,6 +447,43 @@
         }
       }
     },
+    "ResizedImage": {
+      "height": {
+        "optional": false,
+        "type": "number",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": null
+        }
+      },
+      "path": {
+        "optional": false,
+        "type": "string",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
+      "size": {
+        "optional": false,
+        "type": "number",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": null
+        }
+      },
+      "width": {
+        "optional": false,
+        "type": "number",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": null
+        }
+      }
+    },
     "TextLine": {
       "boundingBox": {
         "optional": false,
@@ -472,23 +576,27 @@
       "grants": [],
       "linkUnit": "exact_pkg_vision_barcodes",
       "targetRefusals": {
-        "android": "Android supports detectFaces and cropImage. Use detectBarcodes and detectText on iOS or macOS.",
-        "web": "The web supports cropImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android."
+        "android": "Android supports detectFaces, cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS.",
+        "web": "The web supports cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android."
       }
     },
     "crop": {
       "adapterSources": {
         "android": [
           "android/Picture.kt",
-          "android/Crop.kt"
+          "android/Crop.kt",
+          "android/Copies.kt",
+          "android/Region.kt"
         ],
         "ios": [
           "swift/Picture.swift",
-          "swift/Crop.swift"
+          "swift/Crop.swift",
+          "swift/Copies.swift"
         ],
         "macos": [
           "swift/Picture.swift",
-          "swift/Crop.swift"
+          "swift/Crop.swift",
+          "swift/Copies.swift"
         ],
         "web": [
           "web/vision.mjs"
@@ -501,7 +609,8 @@
       "adapterSources": {
         "android": [
           "android/Picture.kt",
-          "android/Faces.kt"
+          "android/Faces.kt",
+          "android/Decode.kt"
         ],
         "ios": [
           "swift/Picture.swift",
@@ -515,8 +624,34 @@
       "grants": [],
       "linkUnit": "exact_pkg_vision_faces",
       "targetRefusals": {
-        "web": "The web supports cropImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android."
+        "web": "The web supports cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android."
       }
+    },
+    "resize": {
+      "adapterSources": {
+        "android": [
+          "android/Picture.kt",
+          "android/Resize.kt",
+          "android/Copies.kt",
+          "android/Region.kt",
+          "android/Decode.kt"
+        ],
+        "ios": [
+          "swift/Picture.swift",
+          "swift/Resize.swift",
+          "swift/Copies.swift"
+        ],
+        "macos": [
+          "swift/Picture.swift",
+          "swift/Resize.swift",
+          "swift/Copies.swift"
+        ],
+        "web": [
+          "web/vision.mjs"
+        ]
+      },
+      "grants": [],
+      "linkUnit": "exact_pkg_vision_resize"
     },
     "text": {
       "adapterSources": {
@@ -532,16 +667,16 @@
       "grants": [],
       "linkUnit": "exact_pkg_vision_text",
       "targetRefusals": {
-        "android": "Android supports detectFaces and cropImage. Use detectBarcodes and detectText on iOS or macOS.",
-        "web": "The web supports cropImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android."
+        "android": "Android supports detectFaces, cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS.",
+        "web": "The web supports cropImage and resizeImage. Use detectBarcodes and detectText on iOS or macOS, and detectFaces on iOS, macOS or Android."
       }
     }
   },
   "streams": {},
   "targetRefusals": {
-    "linux": "Use @exact/vision on iOS or macOS, detectFaces or cropImage on Android or cropImage on the web.",
-    "tvos": "Use @exact/vision on iOS or macOS, detectFaces or cropImage on Android or cropImage on the web.",
-    "windows": "Use @exact/vision on iOS or macOS, detectFaces or cropImage on Android or cropImage on the web."
+    "linux": "Use @exact/vision on iOS or macOS, detectFaces, cropImage or resizeImage on Android, or cropImage or resizeImage on the web.",
+    "tvos": "Use @exact/vision on iOS or macOS, detectFaces, cropImage or resizeImage on Android, or cropImage or resizeImage on the web.",
+    "windows": "Use @exact/vision on iOS or macOS, detectFaces, cropImage or resizeImage on Android, or cropImage or resizeImage on the web."
   },
   "version": "0.1.0",
   "views": {}

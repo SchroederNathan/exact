@@ -67,10 +67,12 @@ fn plain_scroll_interrupts_end_reveals_without_listeners() {
 }
 
 #[test]
-fn a_cancelled_scroll_drag_releases_once_without_momentum() {
+fn scroll_drags_report_cancellation_and_indirect_travel() {
     check_simulator_sources(
         &[
-            "import UIKit\ntypealias DragScrollBase = UIScrollView\ntypealias ReportingScrollBase = DragScroll",
+            "import UIKit\ntypealias EndRevealScrollBase = UIScrollView\ntypealias DragInputScrollBase = RowRevealScroll\ntypealias DragScrollBase = DragInputScroll\ntypealias ReportingScrollBase = DragScroll",
+            include_str!("../../../reveal/EndReveal.swift"),
+            include_str!("../../../reveal/RowReveal.swift"),
             include_str!("../../../scroll/DragStart.swift"),
             include_str!("../../../scroll/DragScroll.swift"),
             include_str!("../../../swift/Reports.swift"),

@@ -97,7 +97,7 @@ fn opposite_baked_guards_resolve_in_cold_route_evaluation() {
     for route in ["/", "/detail"] {
         let runner = crate::projection::boot(compiled.clone(), route).unwrap();
         for (&id, &arm) in gates {
-            let actual = crate::regions::evaluate(&plan, &runner, plan.region(id).subject);
+            let actual = runner.eval_root(plan.region(id).subject);
             assert_eq!(actual, Ok(Value::Bool(arm == 0)), "{route}, region {id:?}");
         }
     }
@@ -483,7 +483,11 @@ component App:
 fn type_only_imports_reach_the_checker_without_becoming_browser_modules() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let (plan, sources) = contract::compile_path_source_mapped(
+        &root.join("app.contract"),
+        "component App:\n  view:\n    text \"Hello\"\n",
+    )
+    .unwrap();
     std::fs::write(root.join("types.ts"), "export type {Name} from './name'").unwrap();
     std::fs::write(root.join("name.ts"), "export type Name = string").unwrap();
     for import in [
@@ -500,6 +504,7 @@ fn type_only_imports_reach_the_checker_without_becoming_browser_modules() {
             &["greet".into()],
             None,
             &plan,
+            &sources,
             &mut |p| p.canonicalize(),
             None,
             None,
@@ -526,7 +531,11 @@ fn an_import_without_ts_resolves_a_file_or_a_directory_index_inside_the_app() {
     fs::write(app.join("one.v2.ts"), "export const v = 2").unwrap();
     fs::write(root.join("outside.ts"), "export const v = 3").unwrap();
     fs::write(app.join("data.json"), "{}").unwrap();
-    let plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let (plan, sources) = contract::compile_path_source_mapped(
+        &root.join("app.contract"),
+        "component App:\n  view:\n    text \"Hello\"\n",
+    )
+    .unwrap();
     let prepare = |name: &str| {
         let source = format!("import {{v}} from '{name}';\nexport function greet() {{ return v }}");
         esm::prepare_with_direct(
@@ -536,6 +545,7 @@ fn an_import_without_ts_resolves_a_file_or_a_directory_index_inside_the_app() {
             &["greet".into()],
             None,
             &plan,
+            &sources,
             &mut |p| p.canonicalize(),
             None,
             None,

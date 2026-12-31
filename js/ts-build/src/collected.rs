@@ -1,5 +1,5 @@
 //! Check the exact bytes selected by the static web linker, without a native bundle.
-use crate::{check, snapshot::CheckerWork, BuildError, BuildMode, BuildRequest, Tools};
+use crate::{check, snapshot::CheckerWork, BuildError, BuildMode, BuildRequest};
 use std::path::{Component, Path};
 use std::{collections::BTreeMap, fs};
 
@@ -35,7 +35,7 @@ pub(crate) fn write_contract_dts(
 /// Use the Contract compiler's source harness for a previously resolved app graph, also declaring
 /// `exact:app` and `exact:table` when `direct` is present.
 pub fn check_collected_with_direct(
-    tools: &Tools,
+    checker: &Path,
     modules: &BTreeMap<String, Vec<u8>>,
     contract_dts: &str,
     expected_sources: &[String],
@@ -72,7 +72,7 @@ pub fn check_collected_with_direct(
         mode: BuildMode::Release,
     };
     check::types(
-        &tools.checker,
+        checker,
         &stage,
         &req,
         &source,

@@ -88,7 +88,7 @@ Linux and Windows refuse `window` on a link, and `target` on a link into the app
 
 ### Finish work before a window closes
 
-On Linux, an action on `beforeunload` runs when a person closes the window or chooses Quit from a status item. Call `preventDefault()` to keep the window open. Call `close()` when the work is done, which does not ask again:
+On macOS and Linux, an action on `beforeunload` runs when a person closes the window. On macOS it also runs when the app receives a quit request. On Linux it runs when a person chooses Quit from a status item. Call `preventDefault()` to keep the window open. Call `close()` when the work is done, which does not ask again:
 
 ```contract
 component App:
@@ -104,8 +104,12 @@ component App:
         button "Close without saving" press=discard
 ```
 
+On macOS, put the listener in a standalone app with one window. The close button and ⌘W ask before hiding a window kept by `keepRunning` or a status item. Calling `hideWindow()` directly skips the question. ⌘Q and Quit from the Dock ask even when the window is hidden. A veto brings the window back.
+
+To answer after a save on macOS, include both `close()` and `cancelClose()` in the app. Call `close()` on success to finish the original close or quit. Call `cancelClose()` when the person stays or the save fails. Every vetoed quit needs an answer, since macOS can be waiting to log out or restart. Without a call to `cancelClose()` in the app, a veto cancels Quit immediately and a later `close()` closes only the window.
+
 - Put the one listener on a root view outside any `if` or `for`. `exact check linux` refuses it elsewhere, and in an app with a collection, an account, reminders, live activities, live updates (`updates` with `mode` set to `live`), server regions or a game.
-- Hiding the window to a status item does not ask. If the app keeps a hidden window, the window comes back.
+- On Linux, hiding the window to a status item does not ask. If the app keeps a hidden window, the window comes back.
 - A sign-out that closes other windows does not ask them.
 - On the web, the browser [asks the person itself](../../@main/web/INTERACTIONS.md).
 
@@ -126,6 +130,8 @@ On the Mac, `exactPage().name` is the window's name: `main` for the first window
 ### Share an account between windows
 
 The windows of a Mac or iPad app with an [account collection](sign-in.md#keep-records-per-account) share one sign-in and the account's records. A record that one window saves appears in the others.
+
+In a development build with `dataActor`, each window keeps its own TypeScript module state. To [follow a chat reply](typescript.md#read-a-reply-as-it-arrives), put the `answer(question)` resource on the conversation page. Two windows can ask different questions at once. Closing one stops just its reply.
 
 - Two windows can show the same record. Change it with [`set`](data.md#change-records), which changes only the fields that you name. `put` replaces the whole record, so it can undo what another window saved.
 - When a person signs out in one window, every window drops the account's records and returns to `/`. The same happens when another account signs in, or when the server ends the login. Text that a window has not saved is lost, and so is a write that has not finished.
@@ -224,7 +230,7 @@ component App:
 - **Web:** call `requestFullscreen()` directly from a press or a key. A browser refuses it a few seconds after the last press, so do not wait for a timer or a reply. While one [element](migrate.md#keep-custom-video-controls-in-full-screen-on-the-web) has the screen, `fullscreen` is `true` as well. It stays `false` when the person puts the browser itself in full screen. Safari on iPhone refuses the request for a page.
 - **macOS:** the window moves to its own Space. A hidden or minimized window and Settings stay as they are.
 - **Windows:** the window covers its display without its frame and its menu bar. The app does not hear the Escape that leaves full screen. A window that closes in full screen opens at its earlier size and place. A hidden or minimized window stays as it is, and so does one that [covers every display](platforms/windows.md#cover-every-display).
-- **Linux:** the window covers its display without its title bar and its menu bar, whose shortcuts still work. The app does not hear the Escape that leaves full screen. `fullscreen` is also `true` when the person or the desktop made the window full screen, and Escape then goes to the app. An app with a collection or an account can use both commands and read `exactViewport()`. An app with native modules or [`copyText()`](../../@main/modules/BUILTINS.md#copy-text) can too, if it has no `app.ts`, local reminders or `openWindow()`. An app with `app.ts` or local reminders and no collection can use both commands, but cannot read `exactViewport()`. Give each command its own button there. A game, an app with live activities and an app with live signed updates have neither command.
+- **Linux:** the window covers its display without its title bar and its menu bar, whose shortcuts still work. The app does not hear the Escape that leaves full screen. `fullscreen` is also `true` when the person or the desktop made the window full screen, and Escape then goes to the app. An app with a collection or an account can use both commands and read `exactViewport()`. An app with native modules, local reminders or [`copyText()`](../../@main/modules/BUILTINS.md#copy-text) can too, if it has no `app.ts` or `openWindow()`. An app with `app.ts` and no collection can use both commands, but cannot read `exactViewport()`. Give each command its own button there. A game, an app with live activities and an app with live signed updates have neither command.
 - **iOS and Android:** `exact check` refuses both commands. The app already fills the screen.
 
 ## Move a small window by its empty space
@@ -276,6 +282,10 @@ component Reader:
 
 Set the first Mac window's size with [`host.macos.window`](platforms/macos.md#window-and-system-version) in `app.json`. Its default content size is 900 by 640 points and its default minimum is 320 by 240. A new window normally starts at the size of the window that opened it.
 
+For **Window → Zoom**, set [`idealWidth` and `idealHeight`](../../@main/contract/reference/APP-JSON.md#macos-window-size) together. Zoom fits that content size on the current display. Choose Zoom again to return to the previous size and position. You can still resize the window beyond its ideal size.
+
+Named windows inherit the main window’s ideal size unless you override it in `named`. Unnamed windows use the system default. Settings disables Zoom, so omit both ideal dimensions from `named.settings`.
+
 To give Settings its own content size, add this object under `host.macos.window` and open it with `link href="/settings" target="settings"`.
 
 ```json
@@ -286,7 +296,7 @@ To give Settings its own content size, add this object under `host.macos.window`
 }
 ```
 
-Set the main window's dimensions directly on `host.macos.window`. Each entry in `named` inherits any dimensions you omit. Exact refuses `named.main`. The minimum must fit the opening size after inheritance. Opening a live window keeps its current size. A saved frame takes precedence over the opening size, subject to the minimum.
+Set the main window's dimensions directly on `host.macos.window`. Each entry in `named` inherits any opening and minimum dimensions you omit. Exact refuses `named.main`. The minimum must fit the opening size and any ideal size after inheritance. Opening a live window keeps its current size. A saved frame takes precedence over the opening size, subject to the minimum.
 
 A Mac app normally relaunches with one window. In a standalone app with [`restore` state](data.md#keep-a-value-with-its-window), macOS can [reopen the main window and any unnamed windows](platforms/macos.md#what-a-relaunch-opens) that were open when the app quit. With [Exact's sign-in](sign-in.md#keep-records-per-account), each window gets its restored values back only if the same account is still signed in. An app with a local `collection` can restore its one window.
 

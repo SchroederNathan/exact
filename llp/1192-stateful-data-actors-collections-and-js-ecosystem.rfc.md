@@ -3,7 +3,7 @@
 **Type:** RFC
 **Status:** Draft, 2026-11-25
 **Systems:** `engine/api/`, `engine/wire/`, `data/actor-api/`, `store/`, `loader/`, `data/`, `js/admit/`, `web/`, `apple/`, `explore/`
-**Governs:** `engine/wire/tables/actor_v2.toml`, `engine/wire/src/budget.rs`, `data/actor-api/`, `js/admit/`, `loader/src/lib.rs`, `apple/src/mac_calls/`, `js/ibex/src/actor.rs`
+**Governs:** `engine/wire/tables/actor_v2.toml`, `engine/wire/src/budget.rs`, `data/actor-api/`, `js/admit/`, `loader/src/lib.rs`, `apple/src/mac_calls/`, `js/ibex/src/actor.rs`, `android/hybrid/src/data_actor.rs`
 **Related:** LLP 1172 (P1, P2, P3, P5, P9, P11, P12, P13, P14, P16), LLP 1172.000, LLP 1172.003, LLP 1172.005, LLP 1172.006, LLP 1172.008, LLP 1172.009, LLP 1172.016, LLP 1172.017, LLP 1172.024, LLP 1172.026, LLP 1172.026.004, LLP 1172.026.004.000, LLP 1172.026.004.001, LLP 1177, LLP 1177.010, LLP 1177.023, LLP 1185, LLP 1185.000, LLP 1185.002, LLP 1191, LLP 1193, LLP 1194, LLP 1203, LLP 1203.000, LLP 1207
 
 ## Properties
@@ -11,6 +11,7 @@
 | Id | Statement | Check | Status |
 |---|---|---|---|
 | `1192/apple-session-actor` | The declared Apple sources share one realm between navigation resets. Other exports stay isolated. A reset or a containment failure revokes pending work (D1). | `cargo test -p exact-apple-session --features data-actor --lib seeded_data_actor` | holds |
+| `1192/linux-session-actor` | On Linux the declared sources share one realm in each window between navigation resets. A reset or the end of the window cancels their requests, closes their sockets and drops late replies (D1). | `cargo test -p exact-linux --features query-needs,web-writes,data-actor --lib -- data_actor::` | holds |
 | `1192/stateful-actor-wire-v2` | `data/actor-api/` and generated table `engine/wire/tables/actor_v2.toml` govern stateful data actors with stream sequencing, credit bounds, `DecodeBudget`, ordering keys, durable `op_id`/`Unknown` recovery, cancellation at `Engine::deliver`, and binary transferable framing (D1). | — | unmeasured |
 | `1192/collection-vertical-slice` | Retired (`store/collection-slice/` is retired per LLP 1207 D4): effective-row overlay and durable outbox moved above the collection into `sync/` (LLP 1203 D1; in-engine versions superseded), rekey on confirmation is not needed while keys are drawn on the client (LLP 1203.000), secondary orders and counted prefixes are not owed by `store/collection` (LLP 1203 D1), and the resident bound and `Overflowed` state are deferred with no beta app consumer (D2). | — | unmeasured |
 | `1192/web-storage-bakeoff-gate` | Retired (superseded by LLP 1207 D4): Exact's own byte store ships on every platform behind `store/api` (browser Format 1 on web, native Format 2 on devices), with `store/sqlite` kept only as the native measurement yardstick and power-cut rig arm (D2). | — | unmeasured |
@@ -31,10 +32,31 @@ This RFC establishes four buildable decisions (**D1–D4**), stages the Collecti
 
 ### D1. Version 2 Stateful Data-Actor Contract (`engine/wire/tables/actor_v2.toml` + `data/actor-api/`)
 
+#### Android session driver
+
+The Android Rust driver can supply the names of the retained sources and
+a wake callback at boot. One worker runs calls, timers and iterator pulls.
+The owner changes the reply queue on every navigation reset, before asking
+the engine to retry outstanding reads. A value already in the old queue
+cannot reach the next user. The worker retires the old realm before
+starting the next call. The APK launcher still refuses `dataActor` until
+it can supply the wake callback and the network transports.
+
+Run the [sign-in and live resource examples](../android/hybrid/tests/data_actor.rs)
+through the Android session and inspect the deltas sent to the view with
+`RUSTFLAGS="--cfg exact_local_calls" cargo test -p exact-android --features data-actor --test all data_actor`.
+
 #### One Apple actor per session between navigation resets
 
-The beta waiver pending owner ratification covers standalone iOS and macOS
-development apps. In `app.json`, `dataActor` has scope `session-reset` and a
+The owner waiver of 2026-12-23 covers standalone macOS builds, including
+Mac App Store releases, and standalone iOS development builds. An iOS
+release needs a run on a physical iPhone first. Both hosts refuse
+`delivery.json` because updates do not bind the source list or WebSocket
+transport linked into the binary. Mac releases refuse grants that allow
+cleartext WebSockets. Run `cargo test -p exact-cli --test all seeded_data_actor`
+to check these product boundaries.
+
+In `app.json`, `dataActor` has scope `session-reset` and a
 `sources` array naming 1 to 32 distinct Contract app sources exported by `app.ts`.
 The worker selects by source name and runs all of them in one realm, so a
 read sees what a write left in module state. Every other export keeps the
@@ -44,13 +66,23 @@ calls between realms, and no app has asked for one.
 
 The first call creates a realm on the session worker. Its key combines the
 session, navigation reset epoch, SHA-256 of the admitted bytecode and runtime
-generation. In a single-window iOS or macOS account development app, the login worker
-owns the realm and its reply queue. A login change drops both. A navigation
-reset retires only the actor. When the door queues a call, the engine’s
+generation. In a macOS account app or an iOS account development build, each window owns one worker
+with its own realm, reply queue and readers. Closing a window drops its worker.
+A login change drops every worker. A navigation reset retires only that
+window’s actor. Check with `account_readers_follow_their_window_and_login`. When the door queues a call, the engine’s
 ticket boundary identifies calls from before the last reset. Calls from the
 reset action itself belong to the new epoch. The worker checks the issuing
 epoch before dispatch and the door checks it again at delivery, even after
 waiting for the store lease. A token refresh preserves the login and realm.
+On iOS and macOS, each new actor WebSocket resolves its name off the worker
+and checks every address against the module’s `net.websocket` grants before
+opening. One refusal ends the attempt. The transport dials the preferred
+checked address and uses the original name for TLS and the HTTP upgrade.
+A close or reset during lookup cancels the opening. In an account app the
+door checks the login after lookup and keeps the address if it has to wait
+for the lease. Check with `cargo test -p exact-apple-session --features data-actor --lib actor_tests::sockets`
+and `cargo test -p exact-macos --test socket_streams an_actor_waits`.
+
 The account worker runs timers, socket events and iterator pulls as
 serial turns. When a timer and a queued event are both ready, they alternate.
 The host checks that the login still owns the socket before handing each
@@ -93,14 +125,29 @@ actor instance so that losing one caller does not strand others waiting on
 the same promise. The actor also owns its outstanding HTTP requests. A reset cancels
 their tasks and retires their promises even if a network reply is in transit.
 
+On Linux each window owns its actor, in development and release builds. The realm
+has a worker thread of its own beside the worker of the other exports. The window
+takes the actor's calls out of the turn, keeps the reset epoch of each and drops a
+reply from an earlier one. A reset or the end of the window cancels the requests
+from the window's thread, so a worker in the middle of a turn cannot delay it. The
+worker then closes its sockets with code 1000. Each new socket passes the address
+check of `exact:http` with the `net.websocket` grants, and dials only an address that
+passed. It needs `wss://`, except for a numeric loopback address under
+`exact dev linux`. `exact:secrets` keeps its values in
+the desktop keyring, in the namespace that the Rust data sources use. The actor has
+a presenter of its own, `exact-linux-script-actor`, so the other presenters link
+none of this. A collection, compiled app code, a Rust query worker, a document
+store, operations and views of packages, reminders, live activities, drags, signed updates and a
+drawing presenter have windows of other kinds, and the build refuses each by name.
+
 `exact test` runs the actor too, on the one thread of the session's
 TypeScript functions. A test step plays the network, so a held request leaves
 that thread free for other calls of the actor. `exact open` and `exact verify`
 refuse the declaration: they restore a session by replaying its journal, which
 does not record what the module kept.
 
-On the web, in standalone iOS and macOS development apps and in `exact test`,
-a resource can read successive answers from an actor's async iterator
+On the web, on Linux, in standalone iOS and macOS development apps and in
+`exact test`, a resource can read successive answers from an actor's async iterator
 (LLP 1209.001 D1). The wider wire protocol below remains unmeasured.
 LLP 1209.001 D1 specifies the supported operations and
 the effect of a failure.

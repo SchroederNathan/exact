@@ -1,7 +1,13 @@
 // A WidgetKit timeline request can run without a window or an app session (LLP 1126.001 WP16).
 import Foundation
 
-func refreshWidget(_ kind: String, at date: Date) -> String? {
+#if !EXACT_WIDGET_MIXED_REFRESH
+  func refreshWidget(_ kind: String, at date: Date) -> String? {
+    refreshScriptWidget(kind, at: date)
+  }
+#endif
+
+func refreshScriptWidget(_ kind: String, at date: Date) -> String? {
   let bundle = Bundle.main
   guard let source = bundle.url(forResource: kind, withExtension: "refresh"),
     let code = bundle.url(forResource: "widget", withExtension: "ibc"),

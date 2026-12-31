@@ -6,6 +6,24 @@ use super::{
 };
 use exact_plan::{FetchesRow, Plan};
 
+/// How a window reaches the network for its requests and pictures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Offline,
+    Reads,
+    Sends,
+}
+
+pub fn transport(app: &App, plan: &Plan) -> Transport {
+    if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
+        Transport::Sends
+    } else if app.images.remote() || !plan.fetches.is_empty() {
+        Transport::Reads
+    } else {
+        Transport::Offline
+    }
+}
+
 pub const LOOPBACK_CLIENT_HEADER: &str = "X-Exact-Loopback-Client";
 
 pub const HEADERS_REPAIR: &str = "For a page GET, omit `Accept` and `{secret:…}`. Pass the token as a source argument. On POST and PATCH the only custom header is `X-Exact-Loopback-Client`. On every method it requires http://127.0.0.1 or http://[::1] and a fixed value of 1 to 64 letters, digits, dots, hyphens or underscores.";
@@ -117,6 +135,11 @@ pub(crate) fn window_sources(
         if !names.insert(name) {
             return Err("duplicate Linux data source".into());
         }
+        // `live::check_services` has refused what its window does not supply.
+        if provider.query_window() && exact_plan::host_owned_source(name) {
+            ids.insert(id);
+            continue;
+        }
         if matches!(name, "exactPage" | "exactViewport")
             || name == "exactGeometry" && super::presenter::list_geometry(plan)
         {
@@ -147,8 +170,8 @@ pub(crate) fn network(app: &App, plan: &Plan) -> Result<(), String> {
             return Err("each Linux module operation needs its own source".into());
         }
     }
-    #[cfg(all(feature = "providers", feature = "queries"))]
-    if matches!(&app.payload, Some(super::Payload::Providers(data)) if data.has_queries()) {
+    #[cfg(feature = "queries")]
+    if super::live::receipt(app).is_some() {
         for name in exact_core_plan::app_source_names(plan) {
             sources.extend(plan.sources.iter().position(|s| plan.str(s.name) == name));
         }

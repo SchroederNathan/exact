@@ -124,7 +124,8 @@ let videoReturns: Notification.Name? = nil
     window.isHidden = false
     var updates: [Double] = []
     var ends: [Double] = []
-    VideoReports.attach(view) { [self] event, seconds, _ in
+    let record: (SceneNativeEvent, Double, String) -> Void = { [self] event, seconds, _ in
+      if event == .seeked { return }
       if event == .timeupdate {
         updates.append(seconds)
         return
@@ -132,6 +133,8 @@ let videoReturns: Notification.Name? = nil
       if event == .ended { ends.append(updates.last ?? -1) }
       if event != .durationchange && event != .playing { log.append("\(event)") }
     }
+
+    VideoReports.attach(view, record)
 
     // The system pauses a muted player in the background. On return it must keep repeating
     // the same frames without reporting an end.
@@ -349,7 +352,96 @@ let videoReturns: Notification.Name? = nil
     precondition(player.currentItem === whole, "replaced the whole file")
     wait("the queued part") { frames.last.map { (30...59).contains($0.number) } == true }
     view.resetRecycledVideo()
+    checkCuts()
     print("video part passed")
+  }
+
+  func checkCuts() {
+    var ends: [Double] = []
+    var updates: [Double] = []
+    var durations: [Double] = []
+    var starts: [Double] = []
+    let record: (SceneNativeEvent, Double, String) -> Void = { [self] event, seconds, _ in
+      switch event {
+      case .timeupdate: updates.append(seconds)
+      case .durationchange: durations.append(seconds)
+      case .playing: starts.append(seconds)
+      case .seeked:
+        precondition(player.currentItem?.status == .readyToPlay, "seeked while loading")
+        log.append("seeked")
+      case .ended:
+        ends.append(updates.last ?? -1)
+        log.append("ended")
+      default: log.append("\(event)")
+      }
+    }
+    func preview(_ list: String, paused: Bool = true, position: Float = -1) {
+      view.configure(
+        source: "assets/numbers.mp4\0" + list, flags: 8192 | 16 | 4 | (paused ? 1 : 0),
+        fit: 0, label: "", position: position)
+    }
+    func seek(_ time: Double, to source: Double, at clock: Double) {
+      log = []
+      view.seek(to: time)
+      wait("seek to \(time)") { log.contains("seeked") }
+      precondition(log == ["seeked"] && updates.last == source, "\(log) \(updates)")
+      precondition(abs(player.currentTime().seconds - clock) < 0.0001)
+    }
+
+    (frames, log) = ([], [])
+    VideoReports.attach(view, record)
+    let cuts = "0:0.5,1:1.5,3:4"
+    let leaving = SceneVideoView(frame: view.bounds)
+    leaving.configure(
+      source: "assets/numbers.mp4\0" + cuts, flags: 8192 | 16 | 4, fit: 0, label: "")
+    leaving.stop(keepingDisplay: true)
+    preview(cuts, paused: false)
+    ended(3)
+    precondition(leaving.player?.currentItem == nil, "installed a preview after dismissal")
+    precondition(ends == [0.5, 1.5, 4], "cut ends \(ends)")
+    precondition(durations == [4] && player.currentItem?.duration.seconds == 2)
+    precondition(
+      updates.allSatisfy { $0 <= 0.5 || (1...1.5).contains($0) || (3...4).contains($0) },
+      "updates \(updates)")
+    expect([[0, 14], [30, 44], [90, 119]], ["play", "ended", "ended", "ended"], "cuts")
+    seek(3.5, to: 3.5, at: 1.5)
+    wait("seek in source seconds") { frames.last?.number == 105 }
+    seek(2, to: 3, at: 1)
+    wait("gap") { frames.last?.number == 90 }
+    durations = []
+    preview("1:2,3:3.5")
+    wait("a shorter preview") { durations == [4] }
+    frames = []
+    seek(5, to: 3.5, at: 1.5)
+    wait("last frame of the preview") { (frames.last?.number ?? 0) >= 104 }
+    precondition(frames.last?.number == 104, "showed the exclusive end")
+    preview("1:2,3:3.5", paused: false)
+    wait("replay") { frames.last.map { (30...59).contains($0.number) } == true }
+
+    log = []
+    preview("0:2,1:3")
+    wait("overlapping cuts") { log.contains("mediaerror") }
+    precondition(player.currentItem == nil)
+    (log, frames, ends, starts) = ([], [], [], [])
+    preview(cuts, paused: false, position: 3.5)
+    wait("opening seek") { log.contains("seeked") && log.contains("ended") }
+    precondition(log.filter { $0 == "seeked" }.count == 1 && ends == [4])
+    precondition(starts.count == 1 && starts[0] >= 3.5, "\(starts)")
+    precondition(!frames.isEmpty && frames.allSatisfy { $0.number >= 105 }, "\(runs())")
+
+    log = []
+    preview("1:2,3:4", position: 3.98)
+    wait("last frame") { log.contains("seeked") }
+    precondition(player.currentTime().seconds == 1.98)
+    preview("1:2,3:4", paused: false, position: 3.98)
+    precondition(view.resumeAt == nil, "Play rewound the last frame")
+    wait("last cut") { log.contains("ended") }
+
+    view.stop()
+    preview("1:2,3:4")
+    precondition(view.player != nil, "the same preview after stop")
+    view.resetRecycledVideo()
+    precondition(!takeCuts(view, "", 0).1, "the recycled view kept its list")
   }
 }
 

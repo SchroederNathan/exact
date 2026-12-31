@@ -51,6 +51,23 @@ component App:
     let shape = "/new/x is an address of fresh, but number comes first and has the same shape.";
     assert!(why.starts_with(shape), "{why}");
     assert!(why.ends_with("Declare fresh first."), "{why}");
+    for pages in [r#"["search"]"#, r#"["search", "other"]"#] {
+        let listed = format!(r#"second "/studio/:slug" render=build pages={pages}"#);
+        let first = r#"first "/:id: uint/search""#;
+        let error = check(&format!("{first}\n  {listed}")).unwrap();
+        let shape =
+            "/studio/search is an address of second, but first comes first and has the same shape.";
+        assert_eq!(error.id, "route-pages-collision");
+        assert!(error.message.starts_with(shape), "{error:?}");
+        assert_eq!(check(&format!("{listed}\n  {first}")), None);
+        let mounted =
+            "fragment Steps():\n    first \"search\"\n  shelf \"/:id: uint\":\n    Steps()";
+        let why = check(&format!("{mounted}\n  {listed}")).unwrap().message;
+        assert!(
+            why.contains("shelf.first (declared at 4:5 and mounted at 6:5) comes first"),
+            "{why}"
+        );
+    }
     // `01` is no `uint`, so neither shape takes an address of the other.
     let zero = "zero \"/:id: uint/01\"\n  fresh \"/new/:n: uint\"";
     assert_eq!(check(zero), None);
@@ -172,6 +189,9 @@ component App:
     let mixed = r#""/:ws/search"
     extra "/a/%2B/:id""#;
     refuse(studio, mixed, plain);
+    let listed = r#""/:username/art"
+    docs "/café/:slug" render=build pages=["intro"]"#;
+    refuse(studio, listed, plain);
     let shared = "/studio/search";
     refuse(page, r#""/:space/studio/:key""#, "/x/studio/x");
     refuse(r#""/:ws/:id""#, r#""/studio/search""#, shared);
@@ -181,6 +201,8 @@ component App:
     let searches = r#""/:ws/search" render=build pages=["studio"]"#;
     refuse(studio, page_list, "/studio/one");
     refuse(studio, searches, shared);
+    let partial = r#""/:ws/search" render=build pages=["acme", "studio"]"#;
+    refuse(studio, partial, shared);
     let with_literal = r#""/studio/:id"
     create "/items/new"
     item "/items/:id""#;
@@ -189,7 +211,7 @@ component App:
             r#"{search}
     guide "/guide/:slug" render=build pages={pages}"#
         );
-        check(with_literal, &mixed, false, Some(shared));
+        check(with_literal, &mixed, false, None);
     }
     let src = r#"routes nav:
   root "/"

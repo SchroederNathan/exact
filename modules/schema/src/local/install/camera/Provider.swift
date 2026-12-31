@@ -23,6 +23,20 @@ final class CameraModule: ExactModule {
   }
 }
 
+/// UIKit takes the view of a hidden tab or a covered page out of its window. AppKit hides it.
+/// The feed hides the surface inside this view, so that these calls come only from the host.
+private final class Stage: ExactNativeView {
+  var moved: () -> Void = {}
+  #if os(macOS)
+    var shown: Bool { !isHiddenOrHasHiddenAncestor && window?.isMiniaturized != true }
+    override func viewDidHide() { moved() }
+    override func viewDidUnhide() { moved() }
+  #else
+    var shown: Bool { window != nil && UIApplication.shared.applicationState != .background }
+    override func didMoveToWindow() { moved() }
+  #endif
+}
+
 private final class Surface: ExactNativeView {
   let preview = AVCaptureVideoPreviewLayer()
   #if os(macOS)
@@ -76,51 +90,52 @@ private final class Surface: ExactNativeView {
 
 private final class Feed: LocalCamera_CameraPreview {
   private let queue = DispatchQueue(label: "camera.preview")
+  private let stage = Stage()
   private let surface = Surface()
   private let preview = CameraPreview<Capture>()
   private var observers: [NSObjectProtocol] = []
-  override var view: ExactNativeView { surface }
+  override var view: ExactNativeView { stage }
 
   override init(events: ExactNativeEvents) {
     super.init(events: events)
+    stage.addSubview(surface)
+    stage.moved = { [weak self] in self?.sync() }
     #if os(macOS)
+      let changes = [
+        NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+      ]
+      surface.autoresizingMask = [.width, .height]
       surface.wantsLayer = true
       surface.layer?.addSublayer(surface.preview)
       surface.layer?.addSublayer(surface.photo)
     #else
+      let changes = [
+        UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification,
+      ]
+      surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       surface.layer.addSublayer(surface.preview)
       surface.addSubview(surface.photo)
     #endif
     surface.preview.videoGravity = .resizeAspectFill
-    #if os(iOS)
-      preview.background = UIApplication.shared.applicationState == .background
-      let center = NotificationCenter.default
-      center.addObserver(
-        self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification,
-        object: nil)
-      center.addObserver(
-        self, selector: #selector(foreground), name: UIApplication.willEnterForegroundNotification,
-        object: nil)
-    #endif
+    for name in changes {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(sync), name: name, object: nil)
+    }
   }
 
-  @objc private func background() {
-    preview.background = true
-    pause()
-  }
-
-  @objc private func foreground() {
-    preview.background = false
-    resume()
+  /// The camera runs only while a person can see the view.
+  @objc private func sync() {
+    preview.hidden = !stage.shown
+    if preview.hidden { pause() } else { resume() }
   }
 
   override func update(_ props: Props) {
     guard preview.select(props.front) else { return }
     pause()
-    DispatchQueue.main.async { [weak self] in self?.resume() }
+    DispatchQueue.main.async { [weak self] in self?.sync() }
   }
 
-  @objc private func pause() {
+  private func pause() {
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
     observers.removeAll()
     surface.isHidden = true
@@ -130,7 +145,7 @@ private final class Feed: LocalCamera_CameraPreview {
   }
 
   private func resume() {
-    guard !preview.background else { return }
+    guard !preview.hidden else { return }
     surface.isHidden = false
     guard let camera = preview.open({ Capture(front: $0, queue: queue) }) else { return }
     guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {

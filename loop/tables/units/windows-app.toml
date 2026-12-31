@@ -1,4 +1,4 @@
-check = "cargo test -p exact-windows-api -p exact-windows-app -p exact-windows-raster --features exact-windows-app/web,exact-windows-app/modules -- --skip seeded_every_accepted_app_also_passes_the_runner"
+check = "cargo test -p exact-windows-api -p exact-windows-app -p exact-windows-raster --features exact-windows-app/web,exact-windows-app/modules,exact-windows-app/reminders -- --skip seeded_every_accepted_app_also_passes_the_runner"
 measured_ms = 3460
 budget_ms = 7000
 readings_ms = [3460, 3390, 3390, 3430, 3400]
@@ -6,6 +6,8 @@ readings_ms = [3460, 3390, 3390, 3430, 3400]
 gate = true
 package = "exact-windows-app"
 paths = [
+    "cli/src/ops/windows/display_fixture.rs",
+    "markdown/tests/commands/cases.rs",
     "host/windows",
     "host/linux/src",
     "host/linux/Cargo.toml",
@@ -16,6 +18,7 @@ paths = [
     "apps/apple-list/visible.contract",
     "apps/apple-text",
     "modules/door",
+    "modules/packages/notifications",
     "modules/rust-runtime",
     "modules/schema",
     "vector/tests/dashes",

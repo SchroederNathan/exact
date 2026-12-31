@@ -222,17 +222,21 @@ pub(crate) fn literal_range(plan: &Plan, code: Code) -> Option<f64> {
 
 pub(crate) fn literal_list_count(plan: &Plan, code: Code) -> Option<usize> {
     let ops: Vec<_> = crate::plan::decode(plan, code).ok()?;
-    if ops.len() < 2 || ops.last()?.op != Opcode::Return {
+    let [body @ .., list, ret] = ops.as_slice() else {
+        return None;
+    };
+    if list.op != Opcode::List || ret.op != Opcode::Return {
         return None;
     }
-    if ops
-        .iter()
-        .any(|op| matches!(op.op, Opcode::Jump | Opcode::JumpIfFalse))
-    {
-        return None;
-    }
-    let list_op = &ops[ops.len() - 2];
-    (list_op.op == Opcode::List).then_some(list_op.args[0] as usize)
+    // A branch inside an element is fine if every path builds the list.
+    let bypass = body.iter().any(|op| match op.op {
+        Opcode::Return => true,
+        Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter => {
+            op.args[0] as usize > list.pc
+        }
+        _ => false,
+    });
+    (!bypass).then_some(list.args[0] as usize)
 }
 
 /// Whether no scroller is around the row in one of its mounts. The scroller can be in the body of a

@@ -210,7 +210,7 @@ impl Parser<'_> {
             } else if matches!(self.peek_kind(), TokenKind::Ident(_))
                 && matches!(self.peek2(), TokenKind::Punct("=" | ":"))
             {
-                let (name, span) = self.field_name()?;
+                let (name, span) = self.record_field()?;
                 if self.at_punct(":") {
                     return self.err(
                         "syntax-named-argument",

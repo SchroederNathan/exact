@@ -69,6 +69,29 @@ const preview = `      box position="relative" width=320 height=320:
           camera-view active=on facingMode=(front ? "user" : "environment") width="100%" height="100%" testId="finder"
         box position="absolute" inset="20% 10%" background-color="#ff00ff"`;
 const sources = {
+  reports: recorder('Viewfinder as camera-view, CameraReport, ',
+    preview.replace('active=on', 'active=on settingschange=describe') + '\n      text `Reported ${fps}`',
+    `  state fps = 0
+  action describe(info: CameraReport):
+    fps = info.settings.frameRate ?? 0`)
+    .replace('width=1280, height=720', 'width=1920, height=1080, frameRate=5'),
+  rated: recorder('Viewfinder as camera-view, ', preview.replace('active=on', 'active=on frameRate=rate zoom=zoom') +
+    `
+      button "Slower" press=slower
+      button "Reset" press=reset
+      button "Invalid" press=invalid
+      button "Zoom" press=closer
+      text \`Rate \${rate}\``,
+    `  state rate = 10
+  state zoom = 1
+  action closer:
+    zoom = 2
+  action slower:
+    rate = 5
+  action reset:
+    rate = 10
+  action invalid:
+    rate = 0.5`),
   coach: recorder('Viewfinder as camera-view, ', preview),
   plain: recorder('', ''),
   booth: recorder('startAudioRecording, stopAudioRecording, ', '      button "Voice" press=voice\n      button "Quiet" press=quiet\n      text (failure(note)?.code ?? "") testId="note"\n      match sound:\n        case some(take):\n          audio take.path ?? "" testId="sound"\n        case none:\n          text "No sound yet"',
@@ -244,6 +267,99 @@ test.each(Object.keys(engines))('%s: a clip of the live view has its picture and
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }, 60000);
+
+test('a rate outside the preview range leaves the camera unconstrained', async () => {
+  const {page, press, preview} = await open('rated');
+  try {
+    await press('Invalid');
+    await press('Toggle');
+    await preview(1920);
+    expect(await page.evaluate(() => media.asks[0].video.frameRate)).toBeUndefined();
+  } finally { await page.close(); }
+}, 30000);
+
+test('a slow preview change cannot overtake the latest preference', async () => {
+  const {page, press, preview} = await open('rated');
+  try {
+    await press('Toggle');
+    await preview(1920);
+    await page.evaluate(() => {
+      const track = media.tracks[0], apply = track.applyConstraints.bind(track);
+      media.rates = [];
+      track.applyConstraints = async wish => {
+        media.rates.push(wish.frameRate);
+        if (wish.frameRate === 5) await new Promise(done => { media.release = done; });
+        await apply(wish);
+      };
+    });
+    await press('Slower');
+    await page.waitForFunction(() => media.release);
+    await press('Reset');
+    await page.getByText('Rate 10').waitFor();
+    expect(await page.evaluate(() => media.rates)).toEqual([5]);
+    await page.evaluate(() => media.release());
+    await page.waitForFunction(() => media.rates.length === 2 && media.tracks[0].getSettings().frameRate === 10);
+  } finally { await page.close(); }
+}, 30000);
+
+test('a refused rate can be retried on the next preview update', async () => {
+  const {page, press, preview} = await open('rated');
+  try {
+    await press('Toggle');
+    await preview(1920);
+    await page.evaluate(() => {
+      const track = media.tracks[0];
+      track.applyConstraints = async () => {
+        delete track.applyConstraints;
+        media.refused = true;
+        throw new DOMException('Busy', 'NotReadableError');
+      };
+    });
+    await press('Slower');
+    await page.waitForFunction(() => media.refused);
+    await press('Zoom');
+    await page.waitForFunction(() => media.tracks[0].getSettings().frameRate === 5);
+  } finally { await page.close(); }
+}, 30000);
+
+test('a recorder changing only the rate updates a report without a preview preference', async () => {
+  const {page, press, preview, record, stop} = await open('reports');
+  try {
+    await press('Toggle');
+    await preview(1920);
+    const initial = await page.evaluate(() => media.tracks[0].getSettings().frameRate);
+    await page.getByText(`Reported ${initial}`).waitFor();
+    await record();
+    expect(await page.evaluate(() => media.tracks[0].getSettings().frameRate)).toBe(5);
+    await page.getByText('Reported 5').waitFor();
+    await page.locator('[data-testid=finder] video').evaluate(async video => {
+      for (let i = 0; i < 3; i++) await new Promise(done => video.requestVideoFrameCallback(() => done()));
+    });
+    await stop();
+    await page.getByText(`Reported ${initial}`).waitFor();
+  } finally { await page.close(); }
+}, 30000);
+
+test('a live rate change waits for the recorder to release the camera', async () => {
+  const {page, press, preview, record, stop} = await open('rated');
+  try {
+    await press('Toggle');
+    await preview(1920);
+    const rate = () => page.evaluate(() => media.tracks[0].getSettings().frameRate);
+    expect(await rate()).toBe(10);
+    await record();
+    const recording = await rate();
+    expect(recording).toBeGreaterThan(5);
+    await press('Slower');
+    await page.getByText('Rate 5').waitFor();
+    await page.locator('[data-testid=finder] video').evaluate(video =>
+      new Promise(done => video.requestVideoFrameCallback(() => done())));
+    expect(await rate()).toBe(recording);
+    await stop();
+    await preview(1920);
+    expect(await rate()).toBe(5);
+  } finally { await page.close(); }
+}, 30000);
 
 test('a recording ends by itself after maxDuration and waits to be collected', async () => {
   const {page, press, says, live, preview, record, stop, play} = await open('coach');

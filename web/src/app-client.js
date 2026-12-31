@@ -2,29 +2,17 @@
 // navigation is reset (LLP 1192 D1). It has the host of js/ts-build/src/exact-actor.mjs, so it can
 // do nothing after its end.
 const $clientSources=/*sources*/,$clientSockets=/*sockets*/;
-let $client=null/*reset{*/,$clientReset=false,$clientNext=0/*}else{*//*}reset*/;
+let $client=null;
 // The actor can end between a call and the first read of its result.
 class $clientReader{
   constructor(iterator,signal){
     this.iterator=iterator;
     this.signal=signal;
   }
-  getReader(i,seq){
-    const family=resources[i].family;
+  getReader(i){
     this.abort=()=>{
       $readers.delete(i);
       this.cancel().catch(()=>{});
-      // Let the reset finish. A changed or disabled resource already has a new sequence.
-      queueMicrotask(()=>{
-        const again=resources[i]?.seq===seq,list=resources[family],clear=list&&list.cleared!==this.signal;
-        if(!hidden&&(again||clear))turn(()=>{
-          if(again)forced.add(family??i);
-          if(!clear)return;
-          // The values can belong to the person who signed out, also those with new arguments.
-          list.cleared=this.signal;
-          for(const j of list.members)resources[j].value=list.initial();
-        });
-      });
     };
     this.signal.addEventListener('abort',this.abort);
     return this;
@@ -133,14 +121,39 @@ function $clientOpen(){
   ready.catch(()=>{if($client===client)$clientEnd();});
   return client;
 }
-function $clientEnd(){$client?.end();$client=null;}
-/*reset{*/// Before the committed turn sends, so that its own calls reach the next client. A field can take
-// back the reset of the turn around it, and then a visit from before it is still there.
-function $clientTurn(){
-  if($clientReset&&!(nav.tabs?.flatMap(([,stack])=>stack)??nav.stack).some(([id])=>id<$clientNext))$clientEnd();
-  $clientReset=false;
-  $clientNext=nav.next;
+function $clientEnd(){$client?.end();$client=null;/*trusted{*/$page=null;/*}else{*//*}trusted*/$appModP?.then(m=>m['exact:close']?.(),()=>{});}
+/*restart{*/// Invalidate the whole family if one member still depends on the client.
+function $clientRestart(readers=$readers){
+  for(const [i,row]of resources.entries()){
+    if(row.family!=null||!$clientSources.includes(row.source)||row.pageLimit)continue;
+    const rows=row.members??[i],open=rows.some(j=>readers.has(j));
+    if(!open&&!rows.some(j=>resources[j].pending))continue;
+    for(const j of rows){
+      const read=resources[j];
+      read.lastKey=read.signature=read.previousArgs=null;
+      // The gate of another resource can read `current` before this one asks again.
+      read.pending=read.enabled;
+      // The values can belong to the person who signed out.
+      if(open){
+        read.value=read.initial();
+        row.answered=null;
+      }
+    }
+  }
 }
+/*}else{*//*}restart*//*guards{*/// The other tab has signed out even if this one cannot change its history entry.
+function $clientFence(move){
+  /*restart{*/if(!$client)return turn(move);
+  const readers=new Set($readers.keys());
+  $clientEnd();
+  const leave=refused=>turn(()=>{$clientRestart(readers);move(refused);});
+  if(leave(false)==='CommitRefused')leave(true);
+  /*}else{*/$clientEnd();
+  turn(move);
+  /*}restart*/
+}
+/*}else{*//*}guards*//*reset{*/// Before the committed turn sends, so that its own calls reach the next client.
+function $clientTurn(){if($client&&$ended())$clientEnd();}
 /*}else{*//*}reset*/addEventListener('pagehide',({persisted})=>{if(!persisted)$clientEnd();});
 r.addEventListener('exact-retire',$clientEnd);
 const $clientCode=()=>$appModP??=/*load*/.catch(e=>{$appModP=null;throw e;});

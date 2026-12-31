@@ -9,6 +9,7 @@ struct MacosCodeState {
 }
 
 struct PreviewKey {
+    now: Option<f64>,
     plan: String,
     setup: Option<String>,
 }
@@ -161,6 +162,7 @@ impl MacosRunner {
         .inspect_err(|_| Self::prune_generation_bundle(&self.cache_dir, &product.bundle))?;
         let key = preview.as_ref().map(|p| {
             Box::new(PreviewKey {
+                now: p.launch.now,
                 plan: product.plan_digest.clone(),
                 setup: p.launch.setup().map(str::to_owned),
             })
@@ -234,6 +236,9 @@ impl MacosRunner {
             key.setup.as_deref(),
             &mut paths,
         )?;
+        if edit.launch.now != key.now {
+            return None;
+        }
         // Keep native dependencies observed by the last full build.
         inputs.observe(SourceTarget::Macos, paths, false);
         Some(update_preview(dir.path(), &edit))

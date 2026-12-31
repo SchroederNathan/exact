@@ -39,6 +39,10 @@ fn compare_pages(name: &str, value: &str) {
     };
     let bound = format!(r#" {name}=(shown ? "{value}" : "none")"#);
     let [plain, live] = ["", &bound].map(|declaration| publish(&row(declaration)));
+    if name == EXIT {
+        let unused = "keyframes unused:\n  to -exact-tint-color=\"#0000ff\"";
+        assert!(live == publish(&format!("{unused}\n{}", row(&bound))));
+    }
     let (helper, mark) = if name == LAYOUT {
         ("ResizeObserver", "data-exact-move")
     } else {

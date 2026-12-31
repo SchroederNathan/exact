@@ -930,3 +930,64 @@ fn uncaught_java_exceptions_never_cross_jni_and_fail_only_the_turn() {
     assert_eq!(value(&held2), Ok(Value::Number(3.0)));
     session2.carrier.close();
 }
+
+#[test]
+fn kotlin_platform_main_thread_borrows_android_handles_on_main_thread() {
+    use exact_library_carrier::{ServiceOp, ServiceReply};
+    use exact_library_kotlin_fixture::{kotlin_test_get_java_vm, kotlin_test_make_counting_loader};
+    ensure_jvm();
+    struct MainServices {
+        replies: Replies,
+    }
+    impl Services for MainServices {
+        fn send(&mut self, token: Token, _: Request) {
+            self.replies.give(token, ok(200, ""));
+        }
+        fn stop(&mut self, _: Token) {}
+        fn close_opening(&mut self, _: u64) {}
+        fn clock(&mut self) -> Option<exact_library_carrier::ClockSample> {
+            None
+        }
+        fn service(&mut self, op: ServiceOp) {
+            if let ServiceOp::PlatformMain { token, closure } = op {
+                let replies = self.replies.clone();
+                std::thread::spawn(move || {
+                    let vm = unsafe { kotlin_test_get_java_vm() };
+                    let loader = unsafe { kotlin_test_make_counting_loader() };
+                    let mut handles = abi::PlatformHandles::empty(abi::platform_kind::ANDROID);
+                    handles.java_vm = vm;
+                    handles.class_loader = loader;
+                    closure.run_with(&handles);
+                    replies.give_service(token, ServiceReply::PlatformMain(Ok(())));
+                });
+            }
+        }
+    }
+    let library = unsafe {
+        Library::new(exact_library_careless_kotlin(
+            &exact_library_abi::Platform::NONE,
+        ))
+    }
+    .unwrap();
+    let carrier = Carrier::start(library, |replies| MainServices { replies });
+    let (tx, rx) = channel();
+    carrier.ask(
+        "platform main",
+        Value::list(vec![]).to_bytes(),
+        vec![],
+        move |ans| {
+            let _ = tx.send(ans);
+        },
+    );
+    let bytes = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert_eq!(
+        Value::from_bytes(bytes.bytes()).unwrap(),
+        Value::record(vec![
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(false),
+        ])
+    );
+    close_bounded(carrier);
+}

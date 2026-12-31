@@ -49,8 +49,11 @@ pub(super) fn serve(mut begun: Begun, mut local: Option<Live>, demand: Option<&D
         result,
     };
     loop {
+        let waits = !waiting.is_empty() || !held.is_empty();
+        let quiet_at = (local.as_ref().filter(|_| waits)).and_then(|s| s.next_quiet());
         let soonest = (waiting.iter().map(|w| w.next))
             .chain(held.iter().map(|h| h.by))
+            .chain(quiet_at)
             .chain(handles.deadline())
             .min();
         let before = (turns(&local), hosts.sent);

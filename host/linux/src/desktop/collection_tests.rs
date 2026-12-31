@@ -75,7 +75,7 @@ fn seeded_collection_files_preview_and_retire_with_the_account() {
         r#"button "Add note" press=add"#,
         r#"input type="file" multiple accept="image/*" input=preview change=remember aria-label="Choose"
           for item in selected key=item.path:
-            image item.path width=48 height=48
+            image item.path alt=item.name width=48 height=48
           button "Add note" press=add"#,
     );
     signed_in(&source, |input, pages, list, _, store| {

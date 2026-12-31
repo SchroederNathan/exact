@@ -416,6 +416,9 @@ component App
                   text "A"
                 button role="tab" press=pick("b") padding=8
                   text "B"
+              button "Pick" appearance="none" disabled=(tab == "a")
+                :disabled
+                  opacity=0.5
               text (tab == "a" ? it.title : it.body)
           case none
             text "Missing"
@@ -424,40 +427,35 @@ component App
 "##
     );
     let (_temp, mut request) = super::regressions_tests::fixture(&source);
-    request.development = false;
+    for development in [false, true] {
+        request.development = development;
 
-    let build = |threads| {
-        let mut census = census::Census::default();
-        std::rc::Rc::get_mut(&mut census.publication_work)
-            .unwrap()
-            .available_threads = Some(8);
-        census.jobs.limit = std::num::NonZeroUsize::new(threads);
-        let publication = prepare_recorded(&request, &mut census).unwrap();
-        assert!(census.route_cases.len() >= 25);
-        assert_eq!(census.publication_work.native_route_invariants.get(), 1);
-        if threads > 1 {
-            assert!(!census
-                .publication_work
-                .projection_threads
-                .borrow()
-                .contains(&std::thread::current().id()));
-        }
-        assert_eq!(
-            census.publication_work.projection_threads.borrow().len(),
-            if threads == 1 { 0 } else { threads }
-        );
-        publication
-    };
-    let par = build(4);
-    let seq = build(1);
-    assert_eq!(
-        par.files, seq.files,
-        "parallel and sequential files must be byte-identical"
-    );
-    assert_eq!(par.statuses, seq.statuses);
-    assert_eq!(par.closure, seq.closure);
-    assert_eq!(par.static_route_reasons, seq.static_route_reasons);
-    assert_eq!(par.long_list_hints, seq.long_list_hints);
+        let build = |threads| {
+            let mut census = census::Census::default();
+            std::rc::Rc::get_mut(&mut census.publication_work)
+                .unwrap()
+                .available_threads = Some(8);
+            census.jobs.limit = std::num::NonZeroUsize::new(threads);
+            let publication = prepare_recorded(&request, &mut census).unwrap();
+            assert!(census.route_cases.len() >= 25);
+            let work = &census.publication_work;
+            assert_eq!(
+                work.native_route_invariants.get(),
+                usize::from(!development)
+            );
+            let workers = work.projection_threads.borrow();
+            assert!(!workers.contains(&std::thread::current().id()));
+            assert_eq!(workers.len(), if threads == 1 { 0 } else { threads });
+            publication
+        };
+        let par = build(4);
+        let seq = build(1);
+        assert_eq!(par.files, seq.files, "development: {development}");
+        assert_eq!(par.statuses, seq.statuses);
+        assert_eq!(par.closure, seq.closure);
+        assert_eq!(par.static_route_reasons, seq.static_route_reasons);
+        assert_eq!(par.long_list_hints, seq.long_list_hints);
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -761,15 +759,15 @@ fn static_documents_carry_only_their_rendered_control_paint() {
     assert!(!page("index.html").contains(":hover{"));
     let links = page("links/index.html");
     let markers: Vec<_> = links
-        .split(" data-exact-control=\"")
+        .split(" data-exact-control-")
         .skip(1)
-        .map(|tail| tail.split_once('"').unwrap().0)
+        .map(|tail| tail.split_once([' ', '>']).unwrap().0)
         .collect();
     assert_eq!(markers.len(), 3);
     assert_eq!(markers[0], markers[1]);
     assert_ne!(markers[0], markers[2]);
     for marker in markers {
-        assert!(links.contains(&format!(r#"[data-exact-control="{marker}"]"#)));
+        assert!(links.contains(&format!("[data-exact-control-{marker}]")));
     }
     let rules: Vec<_> = links
         .split(":hover{")
@@ -800,7 +798,7 @@ fn scripted_documents_carry_the_paint_of_controls_shown_later() {
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
     assert_eq!(html.matches(":hover{").count(), 2, "{html}");
     // The hidden card and both linked cards use one selector. The notice has its own.
-    assert_eq!(html.matches("[data-exact-control=").count(), 2, "{html}");
+    assert_eq!(html.matches("[data-exact-control-").count(), 2, "{html}");
 }
 
 /// Buttons that the script creates later print the numbers that the page's rules name. Two that look
@@ -828,7 +826,7 @@ fn scripted_controls_share_a_number_unless_a_child_names_them() {
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
     let buttons: Vec<_> = html
         .split("type:\"button\",")
-        .filter_map(|rest| rest.split_once("'data-exact-control':'").map(|(_, id)| id))
+        .filter_map(|rest| rest.split_once("'data-exact-control-").map(|(_, id)| id))
         .map(|rest| rest.split_once('\'').unwrap().0)
         .collect();
     let [first, second, plain, same, red, also_red, yellow] = buttons[..] else {
@@ -840,7 +838,7 @@ fn scripted_controls_share_a_number_unless_a_child_names_them() {
     assert_ne!(red, yellow);
     assert_eq!(html.matches("[data-exact-press-").count(), 4);
     for number in buttons {
-        assert!(html.contains(&format!(r#"[data-exact-control="{number}"]"#)));
+        assert!(html.contains(&format!("[data-exact-control-{number}]")));
     }
 }
 
@@ -904,4 +902,32 @@ routes nav:
     let one = page(1);
     assert_eq!(one.matches("more than ten").count(), 1, "{one}");
     assert_eq!(page(4), one);
+}
+
+#[test]
+fn a_lone_retained_row_gets_its_arm_frame_without_an_extra_call() {
+    // Eight routes let a page load its views in modules, where every branch has a function.
+    let routes: String = (1..8)
+        .map(|i| format!("  tab other{i} \"/other/{i}\"\n"))
+        .collect();
+    let source = format!("routes nav:\n  tab home \"/\"\n{routes}")
+        + r#"component App:
+  state visible = true
+  action flip:
+    visible = !visible
+  view:
+    main:
+      button "Toggle" press=flip
+      for name, i in ["A", "B"] key=name:
+        if visible:
+          text `${name} ${i}`
+"#;
+    let (_temp, mut request) = regressions_tests::fixture(&source);
+    request.development = false;
+    let site = prepare(&request).unwrap();
+    assert!(site.files.iter().any(|(name, bytes)| {
+        name.starts_with("regions/")
+            && std::str::from_utf8(bytes)
+                .is_ok_and(|script| script.contains("(s0?[kept('n3',k,[items],j"))
+    }));
 }

@@ -234,8 +234,30 @@ final class HoverLookTest {
             return Unit.INSTANCE;
         });
         check(!t.first.getHasTextColor() && t.first.getBorderColorLeft() == BLACK, "the look stayed on the text");
+        int[] text = t.told(2), box = t.told(4);
+        check(text[0] == 32 + 16 + 2 && text[2] == RED && text[5] == RED && text[6] == RED, "the uniform renderer's text");
+        check(box[0] == 1 && box[1] == WHITE, "the uniform renderer's box");
+        check(t.canvas.getHover$main().colours(id -> id == 4).length == 16, "a box that the host moves");
         t.hover(150);
+        check(t.canvas.getHover$main().colours(id -> false).length == 0, "the uniform renderer has a look of an element without the pointer");
         check(t.paint(20).equals(RESTING), "a named child after the pointer left");
+    }
+
+    /** What the uniform renderer takes of an element: the bits of its colours, and those. */
+    private int[] told(int node) {
+        var told = new int[7];
+        canvas.withLooks$main(() -> {
+            var all = canvas.getHover$main().colours(id -> false);
+            for (int at = 0; at < all.length; at += 8) if (all[at] == node) System.arraycopy(all, at + 1, told, 0, 7);
+            return Unit.INSTANCE;
+        });
+        return told;
+    }
+
+    private boolean moves() {
+        var moves = new boolean[1];
+        canvas.getHover$main().forEachMoved(id -> { moves[0] |= id == 2; return Unit.INSTANCE; });
+        return moves[0];
     }
 
     private static CanvasMotion fades(float seconds, float delay, int curve, float... p) {
@@ -251,12 +273,14 @@ final class HoverLookTest {
         t.expect(RESTING, RESTING, "a transition begins at rest");
         t.after(100);
         t.expect("191 ff808080", RESTING, "halfway in");
+        check(t.moves(), "the uniform renderer has no tiles for an element that fades");
         t.hover(150);
         t.after(50);
         t.expect("223 ff808080", RESTING, "a way back takes the time that it needs");
         t.after(50);
         t.expect(RESTING, RESTING, "back at rest");
         check(t.canvas.frameForTest == null, "a finished transition asked for frames");
+        check(!t.moves(), "an element at rest has tiles of its own");
         t.first.setMotion$main(fades(0.1f, 0.1f, 0));
         t.hover(5);
         t.after(100);

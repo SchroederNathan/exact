@@ -197,6 +197,35 @@ component App:
         if !attr.is_empty() {
             assert_eq!(plan.route_inspectors[0].route.0, 2);
         }
+        assert!(crate::selection::inspector_widths(&plan).is_empty());
+        if !attr.is_empty() {
+            let sized = contract::compile(
+                &source.replace("detents=", "width=320 minPane=260 maxPane=420 detents="),
+            )
+            .unwrap();
+            assert_eq!(
+                crate::selection::inspector_widths(&sized)
+                    .contains("case 3: return (320, 260, 420)"),
+                selected
+            );
+            for window_host in [false, true] {
+                let hooks = SwiftHooks {
+                    inspector_widths: crate::selection::inspector_widths(&sized),
+                    window_host,
+                    ..Default::default()
+                };
+                let mut out = String::new();
+                hooks.emit(&mut out);
+                assert_eq!(
+                    out.contains("func inspectorWidth("),
+                    selected && window_host
+                );
+            }
+            assert_eq!(
+                exact_apple_stamp::classify::unlinked_inspector_width(&sized).is_some(),
+                selected
+            );
+        }
         let invalid = source.replace(r#"detents="large""#, r#"detents="bogus""#);
         assert_eq!(contract::compile(&invalid).unwrap_err().id, "route-detents");
         let implicit = source.replace(r#" detents="large""#, "");
@@ -251,4 +280,56 @@ component App:
         let controls = crate::selection::headers::controls(&plan);
         assert_eq!(controls.select, linked, "{choice}");
     }
+}
+
+#[test]
+fn bottom_action_links_prominence_without_a_header() {
+    let (hooks, linked) = bottom_action_hooks(PROMINENT, r#"image "symbol:sf/archivebox""#);
+    let mut links = String::new();
+    hooks.emit(&mut links);
+    assert!(links.contains("ButtonFaceOverride.borderedProminent"));
+    assert!(linked);
+}
+
+const PROMINENT: &str = r#" buttonStyle="bordered-prominent""#;
+
+#[test]
+fn bottom_action_links_skip_raster_images() {
+    assert!(!bottom_action_hooks("", r#"image "assets/card.png" aria-hidden=true"#).1);
+}
+
+#[test]
+fn bottom_action_links_skip_spinners() {
+    assert!(!bottom_action_hooks(PROMINENT, r#"progress aria-label="Saving""#).1);
+}
+
+fn bottom_action_hooks(style: &str, source: &str) -> (SwiftHooks, bool) {
+    use crate::selection;
+    let plan = contract::compile(&format!(
+        r#"routes nav:
+  home "/"
+component App:
+  state saved = false
+  action archive:
+    saved = true
+  view:
+    main navigationBack="back":
+      row role="toolbar" toolbarPlacement="bottom":
+        button press=archive{style}:
+          {source}
+          text "Archive"
+"#
+    ))
+    .unwrap();
+    let mut hooks = SwiftHooks {
+        button: selection::native(&plan, "Button"),
+        native_hints: true,
+        ..Default::default()
+    };
+    let mut sources = Vec::new();
+    hooks.select_chrome_extras(true, &plan, false, &mut sources);
+    (
+        hooks,
+        sources.iter().any(|p| p.ends_with("BottomAction.swift")),
+    )
 }

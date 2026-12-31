@@ -2,7 +2,7 @@
 //! A call of app.ts can wait for a package while the thread runs other calls.
 use super::{arrays::Typed, stream::NO_VALUE, Gate, Line};
 use crate::{
-    answer::{Mail, Mailbox},
+    answer::{Mail, Mailbox, Read},
     worker::QUEUE_CAPACITY,
     Answer,
 };
@@ -30,6 +30,8 @@ enum Message {
     Call(String, Vec<u8>, Answer),
     /// A package has answered.
     Replied,
+    /// The page has shown the last value of this call.
+    Next(u64),
     Cancelled(u64),
     Closed,
 }
@@ -156,7 +158,7 @@ struct Running {
     streams: BTreeMap<u64, Subscription>,
     /// The streams whose reader has asked for a value since the last turn.
     asked: Vec<u64>,
-    /// Comes back to `asked` after the messages that already wait.
+    /// Comes back to `asked`, or to a value of a function, after the messages that already wait.
     again: mpsc::Sender<Message>,
 }
 
@@ -212,6 +214,12 @@ impl Running {
                     self.advance(answer, call, activated);
                 }
                 Message::Replied => self.resume(),
+                Message::Next(key) => {
+                    if let Some((answer, mut call)) = self.calls.remove(&key) {
+                        call.pull();
+                        self.advance(answer, call, false);
+                    }
+                }
                 Message::Cancelled(key) => {
                     if let Some((answer, _)) = self.calls.remove(&key) {
                         answer.discard();
@@ -324,6 +332,18 @@ impl Running {
             return self.finish(answer, reply);
         }
         let key = answer.key();
+        if let Some((sequence, value)) = call.take_value() {
+            let again = self.again.clone();
+            let next = Box::new(move || drop(again.send(Message::Next(key))));
+            let read = Read {
+                sequence,
+                value,
+                next,
+            };
+            answer.mailbox().put(Mail::Read(key, read));
+        }
+        #[cfg(feature = "reminders")]
+        let mut reminders = Vec::new();
         for request in call.take_requests() {
             if matches!(&*request.operation, NEXT | CLOSE) {
                 self.read(key, &request);
@@ -392,9 +412,24 @@ impl Running {
             asked.push(package);
             let admitted = self.gate.admit(export, &args, given, reply);
             drop(live);
-            if let Some((package, job)) = admitted {
+            #[cfg_attr(not(feature = "reminder-clicks"), allow(unused_mut))]
+            if let Some((package, mut job)) = admitted {
+                #[cfg(feature = "reminders")]
+                if package == super::NOTIFICATIONS {
+                    // Answers go to the script. A later click goes to the window that called it.
+                    #[cfg(feature = "reminder-clicks")]
+                    {
+                        job.context.opener = Some(super::Opener(Arc::downgrade(answer.mailbox())));
+                    }
+                    super::reminders::queue(&mut reminders, job);
+                    continue;
+                }
                 self.gate.dispatch(package, job);
             }
+        }
+        #[cfg(feature = "reminders")]
+        for job in reminders {
+            self.gate.dispatch(super::NOTIFICATIONS, job);
         }
         self.calls.insert(key, (answer, call));
     }

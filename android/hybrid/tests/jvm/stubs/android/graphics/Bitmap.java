@@ -55,6 +55,11 @@ public class Bitmap {
         return false;
     }
 
+    /** Java's decoder gives bitmaps that do not change. */
+    public boolean isMutable() {
+        return false;
+    }
+
     public Bitmap copy(Config config, boolean mutable) {
         var to = new Bitmap(width, height);
         to.copyPixelsFromBuffer(ByteBuffer.wrap(bytes()));

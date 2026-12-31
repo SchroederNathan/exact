@@ -11,6 +11,7 @@ description = "Opt-in Apple account-origin link unit: the account door over the 
 doctest = false
 
 [features]
+account-modules = ["exact-auth-door/account-modules", "exact-apple-session/app-modules", "dep:exact-js-value"]
 account-streams = ["exact-auth-door/stream-retirement", "exact-apple-session/event-streams"]
 account-sockets = ["account-actor", "exact-apple-session/actor-sockets"]
 account-actor = ["app-sources", "dep:exact-js-api", "dep:exact-service-http", "dep:libc", "dep:socket2", "exact-auth-door/account-actor"]
@@ -20,9 +21,10 @@ account-files = ["app-sources", "dep:base64"]
 windows = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_host_appkit)", "cfg(exact_ios_development)", "cfg(exact_app_secrets)", "cfg(exact_range_frames)", "cfg(exact_no_system_spacing)", "cfg(exact_wall_clock)", "cfg(exact_page)", "cfg(exact_account_display)", "cfg(exact_frame_counts)", "cfg(exact_bundle_version)", "cfg(exact_root_settings)", "cfg(exact_restoration_state)", "cfg(exact_canvas_images)", "cfg(exact_native)", "cfg(exact_apple_canvas)", "cfg(exact_core_product)", "cfg(exact_core_dynamic)", "cfg(exact_core_no_std)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_host_appkit)", "cfg(exact_ios_development)", "cfg(exact_app_secrets)", "cfg(exact_range_frames)", "cfg(exact_no_system_spacing)", "cfg(exact_wall_clock)", "cfg(exact_page)", "cfg(exact_account_display)", "cfg(exact_frame_counts)", "cfg(exact_bundle_version)", "cfg(exact_root_settings)", "cfg(exact_restoration_state)", "cfg(exact_canvas_images)", "cfg(exact_native)", "cfg(exact_apple_canvas)", "cfg(exact_core_product)", "cfg(exact_core_dynamic)", "cfg(exact_core_no_std)", "cfg(exact_app_library)", "cfg(exact_app_http)", "cfg(exact_app_direct)"] }
 
 [dependencies]
+exact-js-value = { path = "../../js/value", optional = true }
 serde_json = "1"
 base64 = { version = "0.23", optional = true }
 libc = { version = "0.2", optional = true }
@@ -30,6 +32,7 @@ socket2 = { version = "0.6", optional = true }
 exact-service-http = { path = "../../services/http", optional = true }
 exact-js-api = { path = "../../js/api", optional = true }
 exact-js-ibex = { path = "../../js/ibex", optional = true }
+exact-service-secrets = { path = "../../services/secrets" }
 exact-apple-auth = { path = "../auth" }
 # A call that the account's view does not answer has to fail at the link: the entries of the
 # core session read another kind of view.
@@ -46,6 +49,12 @@ exact-store-api = { path = "../../store/api" }
 exact-store-file-host = { path = "../../store/file-host" }
 getrandom = "0.4"
 url = "2"
+
+[target.'cfg(all(exact_app_library, not(exact_app_http)))'.dependencies]
+exact-library-session = { path = "../../app-library/session" }
+
+[target.'cfg(all(exact_app_library, exact_app_http))'.dependencies]
+exact-library-session = { path = "../../app-library/session", features = ["http"] }
 
 [dev-dependencies]
 exact-js-ts-build = { path = "../../js/ts-build" }

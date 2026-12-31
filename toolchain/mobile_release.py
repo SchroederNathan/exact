@@ -19,11 +19,13 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 BUNDLETOOL = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 LIB = "lib/arm64-v8a/libexact_android.so"
+APP_CODE = "lib/arm64-v8a/libexact_app_code.so"
 UPDATES = "lib/arm64-v8a/libexact_delivery.so"
 SURFACE = "lib/arm64-v8a/libexact_surface.so"
 WIDGET = "lib/arm64-v8a/libexact_widget.so"
+ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a")
 SERVICES = "root/META-INF/services/"
-MODULE = r"lib/arm64-v8a/(libexact_module_[a-z0-9_]+)\.so"
+MODULE = r"lib/(arm64-v8a|armeabi-v7a)/(libexact_module_[a-z0-9_]+)\.so"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 DOMAINS = "com.apple.developer.associated-domains"
 APP_GROUPS = "com.apple.security.application-groups"
@@ -35,6 +37,7 @@ MEMORY = {
                              "Increased Memory Limit"),
 }
 MAIL_CLIENT = "com.apple.developer.mail-client"
+AGE_RANGE = "com.apple.developer.declared-age-range"
 PRIVATE_CLOUD = "com.apple.developer.private-cloud-compute"
 HEALTH = "com.apple.developer.healthkit"
 HEALTH_BACKGROUND = HEALTH + ".background-delivery"
@@ -108,10 +111,25 @@ def inventory(root, source=False):
     return result
 
 
-def source_id(app):
+def source_files(app):
     files = inventory(app, source=True)
     check("app.contract" in files and "app.json" in files, "missing app.contract or app.json")
-    return digest(encode(files))
+    return files
+
+
+def source_id(app):
+    return digest(encode(source_files(app)))
+
+
+def check_unchanged(app, before):
+    # Approval compares the whole folder, and app code can read any file in it.
+    after = source_files(app)
+    names = [f"{'changed' if name in before and name in after else 'added' if name in after else 'removed'} {name}"
+             for name in sorted({*before, *after}) if before.get(name) != after.get(name)]
+    if len(names) > 10:
+        names[10:] = [f"{len(names) - 10} more"]
+    check(not names, f"app changed during build: {', '.join(names)}. "
+          "Every file in the app folder counts. Do not write there during a build.")
 
 
 def identity(app, platform):
@@ -251,15 +269,23 @@ def publish(out):
 
 
 def elf_sections(data):
-    check(data[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<HH", data, 16) == (3, 183),
-          "expected an arm64 ELF shared library")
-    ph, sh = struct.unpack_from("<QQ", data, 32)
-    phsize, phnum, shsize, shnum, names = struct.unpack_from("<5H", data, 54)
-    alignments = [struct.unpack_from("<Q", data, pos + 48)[0]
-                  for pos in range(ph, ph + phnum * phsize, phsize)
-                  if struct.unpack_from("<I", data, pos)[0] == 1]
+    if data[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<HH", data, 16) == (3, 183):
+        ph, sh = struct.unpack_from("<QQ", data, 32)
+        phsize, phnum, shsize, shnum, names = struct.unpack_from("<5H", data, 54)
+        alignments = [struct.unpack_from("<Q", data, pos + 48)[0]
+                      for pos in range(ph, ph + phnum * phsize, phsize)
+                      if struct.unpack_from("<I", data, pos)[0] == 1]
+        sections = [struct.unpack_from("<II16xQQ", data, sh + i * shsize) for i in range(shnum)]
+    elif data[:6] == b"\x7fELF\x01\x01" and struct.unpack_from("<HH", data, 16) == (3, 40):
+        ph, sh = struct.unpack_from("<II", data, 28)
+        phsize, phnum, shsize, shnum, names = struct.unpack_from("<5H", data, 42)
+        alignments = [struct.unpack_from("<I", data, pos + 28)[0]
+                      for pos in range(ph, ph + phnum * phsize, phsize)
+                      if struct.unpack_from("<I", data, pos)[0] == 1]
+        sections = [struct.unpack_from("<II8xII", data, sh + i * shsize) for i in range(shnum)]
+    else:
+        raise ValueError("expected an arm64 or armeabi-v7a ELF shared library")
     check(alignments and min(alignments) >= 16384, "ELF load alignment below 16 KiB")
-    sections = [struct.unpack_from("<II16xQQ", data, sh + i * shsize) for i in range(shnum)]
     _, _, offset, length = sections[names]
     table = data[offset:offset + length]
     content = {table[name:].split(b"\0", 1)[0]: data[pos:pos + size]
@@ -284,6 +310,7 @@ def check_debug_metadata(source, metadata):
     # its build ID and actual DWARF payload with the debug-only image.
     source_id, original = elf_sections(source)
     debug_id, extracted = elf_sections(metadata)
+    is_elf32 = len(source) > 4 and source[4] == 1
 
     def dwarf(sections):
         return {name: data for name, data in sections.items()
@@ -292,7 +319,15 @@ def check_debug_metadata(source, metadata):
     def functions(sections):
         strings = sections[b".strtab"]
         result = []
-        for name, info, other, _index, value, size in struct.iter_unpack("<IBBHQQ", sections[b".symtab"]):
+        if is_elf32:
+            entries = ((name, info, other, value, size)
+                       for name, value, size, info, other, _index
+                       in struct.iter_unpack("<IIIBBH", sections[b".symtab"]))
+        else:
+            entries = ((name, info, other, value, size)
+                       for name, info, other, _index, value, size
+                       in struct.iter_unpack("<IBBHQQ", sections[b".symtab"]))
+        for name, info, other, value, size in entries:
             if (info & 15) not in (2, 10):
                 continue
             end = strings.find(b"\0", name)
@@ -306,17 +341,51 @@ def check_debug_metadata(source, metadata):
           and functions(original) == functions(extracted), "native debug metadata mismatch")
 
 
+def abi_key(abi, key):
+    return key if abi == "arm64-v8a" else f"{abi}:{key}"
+
+
 def android_libraries(drawn, updates, widgets, names=()):
-    """Each module in Rust has a library of its own, which `names` can hold."""
-    optional = [("surface", SURFACE, drawn), ("updates", UPDATES, updates), ("widgets", WIDGET, widgets)]
-    modules = [re.fullmatch(MODULE, name) for name in sorted(names)]
-    return ({"native": LIB} | {key: lib for key, lib, used in optional if used}
-            | {module[1]: module[0] for module in modules if module})
+    """Each ABI ships the core host plus optional compiled app code, surface, update, widget, and module libraries."""
+    name_set = set(names)
+    found_abis = [abi for abi in ANDROID_ABIS
+                  if any(n.startswith(f"lib/{abi}/") and n.endswith(".so") for n in name_set)]
+    abis = found_abis or ["arm64-v8a"]
+    result = {}
+    for abi in abis:
+        result[abi_key(abi, "native")] = f"lib/{abi}/libexact_android.so"
+        app_code_lib = f"lib/{abi}/libexact_app_code.so"
+        if app_code_lib in name_set:
+            result[abi_key(abi, "app_code")] = app_code_lib
+        for key, filename, used in (
+            ("surface", "libexact_surface.so", drawn),
+            ("updates", "libexact_delivery.so", updates),
+            ("widgets", "libexact_widget.so", widgets),
+        ):
+            if used:
+                result[abi_key(abi, key)] = f"lib/{abi}/{filename}"
+        for name in sorted(name_set):
+            m = re.fullmatch(MODULE, name)
+            if m and m[1] == abi:
+                result[abi_key(abi, m[2])] = m[0]
+    return result
 
 
 def product_libraries(meta):
-    names = [f"lib/arm64-v8a/{key}.so" for key in meta]
-    return android_libraries(draws(meta), "updates" in meta, "widgets" in meta, names)
+    abis = [abi for abi in ANDROID_ABIS if abi_key(abi, "native") in meta] or ["arm64-v8a"]
+    names = []
+    for abi in abis:
+        names.append(f"lib/{abi}/libexact_android.so")
+        if abi_key(abi, "app_code") in meta:
+            names.append(f"lib/{abi}/libexact_app_code.so")
+        prefix = "" if abi == "arm64-v8a" else f"{abi}:"
+        for key in meta:
+            if key.startswith(prefix + "libexact_module_"):
+                mod = key.removeprefix(prefix)
+                names.append(f"lib/{abi}/{mod}.so")
+    updates = any(abi_key(abi, "updates") in meta for abi in abis)
+    widgets = any(abi_key(abi, "widgets") in meta for abi in abis)
+    return android_libraries(draws(meta), updates, widgets, names)
 
 
 def symbol_path(lib):
@@ -713,6 +782,7 @@ def profile_grants(profile, meta):
               f'provisioning profile with {APPLE_SIGN_IN} = ["Default"] and build again.')
         grants[APPLE_SIGN_IN] = ["Default"]
     for field, key, name in (("private_cloud_compute", PRIVATE_CLOUD, "Private Cloud Compute"),
+                             ("declared_age_range", AGE_RANGE, "Declared Age Range"),
                              ("healthkit", HEALTH, "HealthKit"),
                              ("healthkit_background", HEALTH_BACKGROUND, "HealthKit Background Delivery")):
         if meta.get(field):
@@ -822,7 +892,7 @@ def distribution(app, meta):
         check(ent.get(KEYCHAIN, []) == signed_groups(meta, team),
               f"Rebuild with the approved {KEYCHAIN} entitlement.")
     if allowed is not None:
-        for key in (HEALTH, HEALTH_BACKGROUND, PRIVATE_CLOUD):
+        for key in (HEALTH, HEALTH_BACKGROUND, PRIVATE_CLOUD, AGE_RANGE):
             check(ent.get(key) is allowed.get(key), f"Rebuild with the approved {key} entitlement.")
         for key in ("aps-environment", APPLE_SIGN_IN, *ICLOUD):
             check(ent.get(key) == allowed.get(key), f"Rebuild with the approved {key} entitlement.")
@@ -1062,17 +1132,36 @@ def approve(app, root, approval, platform, version, build):
         fields.add(KEYCHAIN)
         check(KEYCHAIN in meta, f"Missing {KEYCHAIN}. Rebuild the iOS store input and approve it again.")
     if platform == "android":
+        android_cfg = config.get("host", {}).get("android", {})
+        declared_abis = android_cfg.get("abis", ["arm64-v8a"])
+        check(isinstance(declared_abis, list) and declared_abis
+              and all(abi in ANDROID_ABIS for abi in declared_abis)
+              and len(set(declared_abis)) == len(declared_abis),
+              "List arm64-v8a or armeabi-v7a once each in host.android.abis.")
+        fields.discard("native")
+        for abi in declared_abis:
+            fields.add(abi_key(abi, "native"))
         world = android_world(app)
         check(world == meta.get("world"), "worker world differs from app.json")
         check(android_surfaces(app) == bool(meta.get("surfaces")), "worker surfaces differ from app.json")
         if draws(meta):
-            fields.update({"world" if world else "surfaces", "surface"})
+            fields.add("world" if world else "surfaces")
+            for abi in declared_abis:
+                fields.add(abi_key(abi, "surface"))
         if takes_updates(app):
-            fields.add("updates")
+            for abi in declared_abis:
+                fields.add(abi_key(abi, "updates"))
         if android_widgets(app):
-            fields.add("widgets")
+            for abi in declared_abis:
+                fields.add(abi_key(abi, "widgets"))
+        has_app_code_file = any((app / f).is_file()
+                                for f in ("app.rs", "app.c", "app.cpp", "app.zig", "app.lsr", "app.kt"))
+        if has_app_code_file and any(abi_key(abi, "app_code") in meta for abi in declared_abis):
+            for abi in declared_abis:
+                fields.add(abi_key(abi, "app_code"))
         # The app itself says whether it has the other libraries.
-        fields.update(key for key in product_libraries(meta) if key.startswith("libexact_module_"))
+        fields.update(key for key in product_libraries(meta)
+                      if key.startswith("libexact_module_") or ":libexact_module_" in key)
     check(set(meta) == fields and re.fullmatch(r"[0-9a-f]{40}", meta["compiler"])
           and re.fullmatch(r"[0-9a-f]{64}", meta["plan"]), "invalid worker metadata")
     check(meta["rehearsal"] or not meta["id"].startswith("com.example."),
@@ -1150,6 +1239,7 @@ def approve(app, root, approval, platform, version, build):
                 meta["push"] = True
             for name, flag in (("signin.apple", "apple_sign_in"),
                                ("device.private-cloud-compute", "private_cloud_compute"),
+                               ("device.age-range", "declared_age_range"),
                                ("device.health-read", "healthkit"),
                                ("device.health-write", "healthkit"),
                                ("device.health-background", "healthkit_background")):

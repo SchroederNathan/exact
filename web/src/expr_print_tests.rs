@@ -13,14 +13,19 @@ fn short_circuit_chains_print_each_operand_once() {
     assert_eq!(js.matches("start").count(), 1);
     assert_eq!(js.matches("||").count(), 6);
     assert_eq!(js.matches("&&").count(), 6);
+    assert_eq!(conditional("check()", &js, &js), format!("(check(),{js})"));
 }
 
 #[test]
-fn mutation_pages_compare_lengths_directly_and_lists_by_value() {
+fn mutation_pages_compare_scalars_directly_and_lists_by_value() {
     let source = include_str!("../../apps/web-fixture/requests/scalar.contract").replace(
         "  action save:",
-        r#"  derive unchanged = answers == [Answer(title="First")]
+        r#"  state query = ""
+  derive unchanged = answers == [Answer(title="First")]
   derive ready = answers.length != 0
+  derive trimmed = query.trim()
+  derive hits = answers.filter(a => a.title == query).length
+  derive rest = answers.filter(a => a.title != trimmed).length
   action save:"#,
     );
     let compiled = contract::compile(&source).unwrap();
@@ -28,6 +33,9 @@ fn mutation_pages_compare_lengths_directly_and_lists_by_value() {
     let read = |i: usize| crate::expr::expr(&plan, plan.derives[i].body).unwrap();
     assert!(read(0).contains("equal("));
     assert!(read(1).contains("!=="));
+    plan.facts.derive_cache.set(true);
+    assert!(read(3).contains("==="));
+    assert!(read(4).contains("!=="));
 }
 
 #[test]
@@ -251,12 +259,17 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
   state name = "item"
   state first = true
   state names: string[] = []
+  action tag:
+    names = first ? names.map(w => w + "!") : names.map(w => w + "?")
   action choose:
     name = (names.at(0) ?? (name + "!")).trim()
   action pick:
-    name = first ? name + "!" : (name + "?").trim()
+    name = first ? name + "!" + "é" : (name + "?").trim()
+  action repeat:
+    name = first ? (name + name) + "!" : (name + name) + "?"
   view:
     column:
+      button "Repeat" press=repeat
       button "Choose" press=choose
       button press=pick:
         text name
@@ -266,21 +279,43 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     let plan = Plan::new(&compiled);
     let mut scope = Scope::default();
     scope.turns = true;
-    let [choose, pick] =
-        [0, 1].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    let [tag, choose, pick, repeat] =
+        [0, 1, 2, 3].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    assert!(tag.contains("?s2.map("), "{tag}");
     assert!(choose.contains("??$concat("), "{choose}");
     assert_eq!(pick.matches("var ").count(), 1, "{pick}");
+    assert_eq!(repeat.matches("$concat(").count(), 3, "{repeat}");
     crate::tests::run_js(&format!(
-        r#"for (const s1 of [true, false]) {{
+        r#"for (const first of [true, false]) {{
+    let s1 = first;
     const s0 = " item", trace = [];
-    const $concat = (a,b) => {{ trace.push(b); return a+b; }};
+    let $concat = (a,b) => {{ trace.push(b); return a+b; }};
     const write = (id, value) => trace.push(value);
-    const s2 = s1 ? [""] : [];
+    let s2 = s1 ? [""] : [];
     {choose}
     if (JSON.stringify(trace) !== JSON.stringify(s1 ? [""] : ["!", "item!"])) throw Error(trace);
     trace.length = 0;
     {pick}
-    if (trace.join() !== (s1 ? "!, item!" : "?,item?")) throw Error(trace);
+    if (trace.join() !== (s1 ? "!,é, item!é" : "?,item?")) throw Error(trace);
+    if (first) {{
+        const join = $concat;
+        for (const stop of ["!", "é"]) {{
+            trace.length = 0;
+            $concat = (a,b) => {{ if (b === stop) throw Error(b); return a+b; }};
+            let refusal;
+            try {{ {pick} }} catch (error) {{ refusal = error.message; }}
+            if (refusal !== stop || trace.length) throw Error("wrote before both checks");
+        }}
+        $concat = join;
+    }}
+    trace.length = 0;
+    s2 = ["a", "b"];
+    {tag}
+    if (trace.join() !== (s1 ? "!,!,a!,b!" : "?,?,a?,b?")) throw Error(trace);
+    trace.length = 0;
+    $concat = (a,b) => {{ s1 = !s1; trace.push(b); return a+b; }};
+    {{ {repeat} }}
+    if (trace.join() !== (first ? " item,!, item item!" : " item,?, item item?")) throw Error(trace);
 }}"#
     ));
 }
@@ -296,7 +331,7 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
   state label = ""
   action adjust:
     let old = price
-    price = first ? (second ? old / 3 : old / 6) : old / 2
+    price = first ? (second ? old / 3 + 1 : old / 6 + 1) : old / 2
     total = second ? old / 4 : (first ? old / 3 : old / 6)
     label = label + "!"
   view:
@@ -309,10 +344,12 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
     let mut scope = Scope::default();
     scope.turns = true;
     let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
-    // Each choice declares its result in both arms. The label takes one more name.
-    assert_eq!(body.matches("var ").count(), 5, "{body}");
+    assert!(!body.contains("$stores"), "{body}");
+    // One declaration per outer choice, plus one for the label.
+    assert_eq!(body.matches("var ").count(), 3, "{body}");
     crate::tests::run_js(&format!(
-        r#"const s0 = 12, s4 = "", finite = x => x;
+        r#""use strict";
+const s0 = 12, s4 = "", finite = x => x;
 for (const s2 of [true, false]) for (const s3 of [true, false]) {{
     const writes = [], write = (slot, value) => writes.push([slot, value]);
     const run = $concat => {{ {body} }};
@@ -323,7 +360,7 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
         if (e.message !== "stop" || writes.length) throw e;
     }}
     run((a,b) => a+b);
-    const expected = [[0, s2 ? (s3 ? 4 : 2) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)], [4, "!"]];
+    const expected = [[0, s2 ? (s3 ? 5 : 3) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)], [4, "!"]];
     if (JSON.stringify(writes) !== JSON.stringify(expected)) throw Error(writes);
 }}"#
     ));
@@ -373,4 +410,105 @@ const s0=[42],s1=Object.freeze(Array.from({{length:25}},(_,i)=>i)),result={js};
 if(result.length!==24 || result.some((v,i)=>v!==(i===0?{first}:i===2?{third}:i))) throw Error(result);"
         ));
     }
+}
+
+#[test]
+fn a_fixed_boolean_outcome_still_evaluates_its_guard() {
+    let compiled = contract::compile(
+        r#"component App:
+  state ready = false
+  derive first = (ready && false) ? "hidden" : "closed"
+  derive second = (ready || true) ? "open" : "hidden"
+  derive nested = (ready ? (ready && false) : false) ? "hidden" : "closed"
+  derive live = ready ? "open" : "closed"
+  view:
+    text (first + second + nested + live)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |i: usize| crate::expr::expr(&plan, plan.derives[i].body).unwrap();
+    for (i, label, reads) in [(0, "closed", 1), (1, "open", 1), (2, "closed", 2)] {
+        let js = read(i);
+        assert!(js.contains(label) && !js.contains("hidden"), "{js}");
+        assert_eq!(js.matches("s0").count(), reads, "{js}");
+    }
+    let js = read(3);
+    assert!(js.contains("open") && js.contains("closed"), "{js}");
+}
+
+thread_local! {
+    pub(super) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn inline_reads_share_printing_and_keep_every_use() {
+    let compiled = contract::compile(
+        r#"component App:
+  state n = 1
+  derive base = n > 3
+  derive left = base ? 1 : 0
+  derive right = base ? 4 : 3
+  derive total = left < right
+  derive visible = !total
+  view:
+    text (visible ? "Current" : "Past")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let code = plan.derives[4].body;
+    PRINTS.set(0);
+    let js = crate::expr::expr(&plan, code).unwrap();
+    assert_eq!(PRINTS.get(), 4);
+    assert_eq!(js.matches("s0").count(), 2, "{js}");
+    PRINTS.set(0);
+    let (expanded, errors) = crate::expr::collect(&plan, code, &Scope::default());
+    assert_eq!(PRINTS.get(), 5);
+    assert!(errors.is_empty());
+    assert_eq!(expanded, js);
+}
+
+#[test]
+fn menu_target_lookup_leaves_unrelated_row_conditions_shared() {
+    let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_mounted_references":true}"#;
+    // Each step reads the previous step twice. The prefix rules out a
+    // reserved ID but leaves "sort" possible until the condition is checked.
+    let depth = 8;
+    let mut source = String::from(
+        "component App:
+  state active = true
+  state reverse = false
+  derive g0 = active && !reverse
+",
+    );
+    for i in 1..=depth {
+        source += &format!(
+            "  derive g{i} = reverse ? (g{0} && active) : (g{0} || !active)\n",
+            i - 1
+        );
+    }
+    source += &format!(
+        r#"  action handle(key: string):
+    reverse = key == "x"
+  action flip:
+    active = !active
+  view:
+    column:
+      button "Sort" popovertarget="sort" keyup=handle
+      column id="sort" role="menu" popover="auto":
+        button "Name" role="menuitem" press=flip
+        button "Date" role="menuitem" press=flip
+      for item in ["a", "b"] key=item:
+        text "Choice" id=("s" + (g{depth} ? "ale-" : "tock-") + item)
+"#
+    );
+    PRINTS.set(0);
+    let (dir, result) = crate::tests::build_app(manifest, &source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    assert!(html.contains(r#" data-exact-keyup="""#));
+    let prints = PRINTS.get();
+    eprintln!("{prints} inline expansions");
+    assert!(prints <= 2 * (depth + 1), "{prints} inline expansions");
 }

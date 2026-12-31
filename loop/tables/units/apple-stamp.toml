@@ -10,6 +10,7 @@ package = "exact-apple-stamp"
 paths = [
     "contract/corpus/show-file.contract",
     "apple",
+    "modules/packages/age-range/tests/search",
     "host/linux/tests/split.contract",
     "scene/tables/scene.json",
     "tools/browser/app.schema.json",

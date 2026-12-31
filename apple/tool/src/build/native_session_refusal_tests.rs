@@ -194,3 +194,42 @@ fn seeded_a_presenter_without_its_companion_is_refused_by_name() {
         assert_eq!(named.collect::<Vec<_>>(), companions);
     }
 }
+
+#[test]
+fn embedded_open_find_needs_a_linked_editor() {
+    for (view, remedy) in [
+        (
+            r#"textarea id="body" -exact-find=true aria-label="Body""#,
+            "textarea()",
+        ),
+        (
+            r#"iframe "/chapter.html" id="body" sandbox="""#,
+            "standalone",
+        ),
+        (r#"text "Empty""#, "-exact-find"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state target = "body"
+  action search:
+    openFind(target)
+  view:
+    column:
+      button "Find" press=search
+      {view}
+"#
+        ))
+        .unwrap();
+        let host = if remedy == "textarea()" {
+            Host::default()
+                .field()
+                .button()
+                .command_drain()
+                .native_hints()
+        } else {
+            host_without("")
+        };
+        let error = host.emit(&plan).err().expect(remedy).to_string();
+        assert!(error.contains(remedy), "{error}");
+    }
+}

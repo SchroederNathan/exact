@@ -116,7 +116,7 @@ extension SceneLinkTextView {
 
   override func accessibilityFrame() -> NSRect {
     guard let window, let (view, rect) = inlineBox else { return super.accessibilityFrame() }
-    return window.convertToScreen(view.convert(rect, to: nil))
+    return view.projectedFrame(rect) ?? window.convertToScreen(view.convert(rect, to: nil))
   }
 }
 

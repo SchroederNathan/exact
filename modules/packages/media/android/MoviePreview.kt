@@ -50,6 +50,7 @@ internal class Shutter : CameraShutter() {
         private var restoring: ((Boolean) -> Unit)? = null
         private var retired: SurfaceTexture? = null
         override val available get() = super.available && end == null
+        /*rate*/ override val controlsPreview get() = super.controlsPreview && end == null
 
         override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
             if (retiring) {

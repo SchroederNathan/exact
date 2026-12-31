@@ -217,8 +217,9 @@ if(matchMedia('(any-hover:hover)').matches){
   handle.onpointerup=e=>{
     if(e.pointerId!==drag?.id)return;
     const gap=drag.gap;
-    if(gap!=null&&valid()&&inside(e.clientX,e.clientY))move(gap);
+    const drop=gap!=null&&inside(e.clientX,e.clientY);
     cancel();
+    if(drop)move(gap);
   };
   function move(gap){
     if(!valid())return;
@@ -231,7 +232,11 @@ if(matchMedia('(any-hover:hover)').matches){
     n.focus({preventScroll:true});
     if(field!==n||source!==value||!valid()||document.activeElement!==n||n.selectionStart!==a||n.selectionEnd!==b)return;
     replaceEditor(n,...edit);
-    if(n.value===edit[0])status.textContent=(down?'Moved below ':'Moved above ')+neighbor;
+    if(n.value===edit[0]){
+      // The observer would remove the old handle before the field reports its new selection.
+      if(document.activeElement===n)show(n);
+      status.textContent=(down?'Moved below ':'Moved above ')+neighbor;
+    }
   }
   function blockLabel(i){
     return field.createValueRange(...blocks[i]).toString().trim().split('\n')[0].slice(0,80);

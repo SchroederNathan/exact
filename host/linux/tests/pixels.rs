@@ -984,6 +984,9 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
         separated: false,
     }))
     .unwrap();
+    let aside = host.companion().custom_sidebar().unwrap();
+    assert_eq!(host.sidebar_beside_page(), Some((aside, 160)));
+    assert_eq!(host.apart(), [aside]);
     let frame = host.frame().unwrap().clone();
     assert_eq!(
         frame.pixel(10, 10),
@@ -1049,6 +1052,7 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
     host.press(host.find("toggle").unwrap()).unwrap();
     let frame = host.frame().unwrap().clone();
     assert!(!host.has_custom_sidebar());
+    assert_eq!((host.sidebar_beside_page(), host.apart()), (None, vec![]));
     assert_eq!(
         frame.pixel(10, 150),
         Some(0xff11_2233),

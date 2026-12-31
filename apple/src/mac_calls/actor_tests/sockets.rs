@@ -16,7 +16,7 @@ const run = (id, data, kind) => {
 };
 export function count(input) {
   if (input === "fill") retained = new ArrayBuffer(62 * 1024 * 1024);
-  if (input === "open") ask("open", "wss://a.example.test/NAME", "v2,v1", run);
+  if (input === "open") ask("open", "wss://127.0.0.1/NAME", "v2,v1", run);
   if (input === "close") ask("close", 1, 3001, "bye");
   return events;
 }
@@ -95,7 +95,7 @@ struct Window {
 
 impl Window {
     fn new(name: &'static str, linked: bool) -> Self {
-        let grants = ["net.websocket wss://a.example.test".to_owned()];
+        let grants = ["net.websocket wss://127.0.0.1".to_owned()];
         let code = compile_module("app.ts", &APP.replace("NAME", name)).unwrap();
         let (wake, woken) = signal();
         let mut worker = Worker::start(
@@ -141,7 +141,7 @@ impl Window {
 
 /// The connection that the app opened to the path `name`.
 fn opened(name: &str) -> Connection {
-    let head = format!("wss://a.example.test/{name}\nv2\nv1");
+    let head = format!("wss://127.0.0.1/{name}\n127.0.0.1:443\nv2\nv1");
     let connections = CONNECTIONS.0.lock().unwrap();
     let mine = |all: &Vec<Connection>| all.iter().position(|one| one.head == head);
     let (mut connections, _) = CONNECTIONS
@@ -252,7 +252,7 @@ async function count(input) {
   if (input === "signOut") { await remove("session.refresh"); token = null; }
   if (input === "leak") throw Error("refused " + token);
   if (token === null) return 0;
-  ask("open", "wss://a.example.test/signed", "v2,v1", run);
+  ask("open", "wss://127.0.0.1/signed", "v2,v1", run);
   return 1;
 }
 function __exactLocalPump() { return false; }
@@ -262,7 +262,7 @@ export { count, plain, __exactLocalPump };"#;
 #[derive(Default)]
 struct Kept(Mutex<BTreeMap<String, String>>);
 
-impl exact_js_ibex::capsec_secrets::SecretStore for Kept {
+impl exact_service_secrets::SecretStore for Kept {
     fn read(&self, name: &str) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().get(name).cloned())
     }
@@ -290,16 +290,16 @@ fn signed(store: &Arc<Kept>) -> (Host, mpsc::Receiver<Request>) {
     let input = BundleInput::admit(SIGNED, range.clone(), &names).unwrap();
     let code = compile_bundle("app.bundle.mjs", &input.with_secrets(), Some(range))
         .unwrap()
-        .with_fetch_grants(&["net.websocket wss://a.example.test".into()])
+        .with_fetch_grants(&["net.websocket wss://127.0.0.1".into()])
         .with_secret_grants(&["secret.keep session.refresh".into()])
         .confined_actor();
     let mut host = host(1, SOURCE);
+    let (requests, events) = mpsc::channel();
+    let sources = actor::Sources("count");
+    let mut actor = actor::Actor::new(sources, host.scope.clone(), &code.bytes, requests).unwrap();
     host.runtime.ibex =
         exact_js_ibex::IbexAppCarrier::from_bytes(&plan(), code.bytes, Default::default())
             .and_then(|app| app.with_secret_store(store.clone()));
-    let (requests, events) = mpsc::channel();
-    let sources = actor::Sources("count");
-    let mut actor = actor::Actor::new(sources, host.scope.clone(), &[], requests).unwrap();
     actor.sockets.transport = Some(super::super::sockets::Transport { open, control });
     host.jobs.actor = actor;
     (host, events)
@@ -310,6 +310,10 @@ fn a_kept_token_connects_the_next_session_until_the_sign_out() {
     let store = Arc::new(Kept::default());
     let asks = |(host, _): &mut (Host, _), input: &str| host.invoke(0, input).remove(0).1;
     let connects = |(host, events): &mut (Host, mpsc::Receiver<Request>)| {
+        let Ok(Request::Resolved(id, destination)) = events.recv_timeout(LIMIT) else {
+            panic!("no address")
+        };
+        host.jobs.actor.resolved(id, destination);
         let server = opened("signed");
         server.hear(0, 0, "v1");
         let Ok(Request::Socket(id, event)) = events.recv_timeout(LIMIT) else {
@@ -341,4 +345,147 @@ fn a_kept_token_connects_the_next_session_until_the_sign_out() {
 
     assert_eq!(asks(&mut signed(&store), "resume"), value(0.));
     assert!(store.0.lock().unwrap().is_empty());
+}
+
+mod addresses {
+    use super::*;
+    use crate::actor_sockets::Transport;
+    use exact_js_ibex::actor::sockets::SocketEvent;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const URL: &str = "wss://prices.test:8443/feed?q=1";
+    const LOCAL: &str =
+        "the address is on the local network. Add `net.websocket local-network` to `grants`";
+    const PRIVATE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+
+    // Return just what reached the platform, in place of a negotiated protocol.
+    unsafe extern "C" fn handshake(
+        head: *const u8,
+        len: usize,
+        out: *const c_void,
+        event: Event,
+    ) -> *mut c_void {
+        event(out, 0, 0, head, len);
+        event(out, 6, 0, std::ptr::null(), 0);
+        std::ptr::null_mut()
+    }
+
+    unsafe extern "C" fn release(_: *mut c_void, _: u8, _: u16, _: *const u8, _: usize) {}
+
+    fn client(local: bool) -> impl FnMut(Vec<IpAddr>) -> Result<String, String> {
+        let mut grants = vec!["net.websocket wss://prices.test:8443".to_owned()];
+        if local {
+            grants.push("net.websocket local-network".into());
+        }
+        let app = APP.replace("wss://127.0.0.1/NAME", URL);
+        let code = compile_module("app.ts", &app)
+            .unwrap()
+            .with_fetch_grants(&grants);
+        let mut host = host(1, SOURCE);
+        let (requests, events) = mpsc::channel();
+        let (answers, ips) = mpsc::channel();
+        let ips = Mutex::new(ips);
+        let route = crate::actor_sockets::Route::with_resolver(&code.bytes, move |host| {
+            assert_eq!(host, "prices.test");
+            Ok(ips.lock().unwrap().try_recv().expect("one lookup per open"))
+        })
+        .unwrap();
+        let mut actor = actor::Actor::new(
+            actor::Sources("count"),
+            host.scope.clone(),
+            &code.bytes,
+            requests,
+        )
+        .unwrap();
+        actor.sockets.transport = Some(Transport {
+            open: handshake,
+            control: release,
+        });
+        actor.sockets.route = Some(route);
+        host.jobs.actor = actor;
+        host.runtime.ibex =
+            exact_js_ibex::IbexAppCarrier::from_bytes(&plan(), code.bytes, Default::default());
+        move |answer| {
+            answers.send(answer).unwrap();
+            host.invoke(0, "open");
+            let Request::Resolved(id, result) = events.recv_timeout(LIMIT).unwrap() else {
+                panic!("expected a lookup")
+            };
+            let actor = &mut host.jobs.actor;
+            actor.resolved(id, result);
+            let Request::Socket(socket, event) = events.recv_timeout(LIMIT).unwrap() else {
+                panic!("expected a handshake or a refusal")
+            };
+            assert_eq!(id, socket);
+            let (outcome, end) = match event {
+                SocketEvent::Open(head) => (
+                    Ok(head),
+                    SocketEvent::Closed {
+                        code: 1000,
+                        reason: String::new(),
+                    },
+                ),
+                SocketEvent::Failed(why) => (Err(why.clone()), SocketEvent::Failed(why)),
+                _ => panic!("expected a handshake or a refusal"),
+            };
+            actor.socket(id, end, &host.jobs.dispatch);
+            outcome
+        }
+    }
+
+    #[test]
+    fn a_reset_retires_a_lookup_before_its_answer_arrives() {
+        let (mut host, events) = signed(&Arc::new(Kept::default()));
+        host.jobs.actor.sockets.transport = Some(Transport {
+            open: handshake,
+            control: release,
+        });
+        host.invoke(0, "signIn");
+        let Request::Resolved(id, result) = events.recv_timeout(LIMIT).unwrap() else {
+            panic!("expected a lookup")
+        };
+        host.scope.advance(1);
+        host.jobs.actor.resolved(id, result);
+        assert!(
+            events.try_recv().is_err(),
+            "the transport opened a retired socket"
+        );
+    }
+
+    #[test]
+    fn a_private_address_needs_a_grant() {
+        assert_eq!(client(false)(vec![PRIVATE]), Err(LOCAL.into()));
+    }
+
+    #[test]
+    fn one_private_answer_refuses_the_whole_list() {
+        assert_eq!(
+            client(false)(vec!["1.1.1.1".parse().unwrap(), PRIVATE]),
+            Err(LOCAL.into())
+        );
+    }
+
+    #[test]
+    fn a_socket_keeps_the_ipv6_address_and_the_name() {
+        let ip = "2606:4700::1".parse().unwrap();
+        assert_eq!(
+            client(false)(vec![ip]).unwrap(),
+            format!("{URL}\n[{ip}]:8443\nv2\nv1")
+        );
+    }
+
+    #[test]
+    fn a_local_grant_admits_the_private_address() {
+        assert_eq!(
+            client(true)(vec![PRIVATE]).unwrap(),
+            format!("{URL}\n{PRIVATE}:8443\nv2\nv1")
+        );
+    }
+
+    #[test]
+    fn a_reconnect_checks_the_new_answer() {
+        let mut open = client(false);
+        assert!(open(vec!["1.1.1.1".parse().unwrap()]).is_ok());
+        assert_eq!(open(vec![PRIVATE]), Err(LOCAL.into()));
+    }
 }

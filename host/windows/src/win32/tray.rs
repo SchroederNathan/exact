@@ -84,7 +84,7 @@ impl Painter {
 
 /// A picture in the middle of a square icon, as a program file holds one: a
 /// bitmap header, the rows from the bottom up and an empty mask.
-fn resource(picture: &Picture, side: u32) -> Vec<u8> {
+pub(super) fn resource(picture: &Picture, side: u32) -> Vec<u8> {
     let mut out = Vec::new();
     // The height counts the mask too. One plane of 32 bits follows.
     for word in [40, side, side * 2, 32 << 16 | 1, 0, 0, 0, 0, 0, 0] {
@@ -291,6 +291,10 @@ unsafe fn look() -> u32 {
         dpi => dpi,
     };
     let side = GetSystemMetricsForDpi(SM_CXSMICON, dpi).clamp(16, 256) as u32;
+    side | if light() { LIGHT } else { 0 }
+}
+
+pub(super) unsafe fn light() -> bool {
     let mut light = 0u32;
     if high_contrast() {
         // `COLORREF` keeps green in the middle.
@@ -306,7 +310,7 @@ unsafe fn look() -> u32 {
             &mut 4,
         );
     }
-    side | if light != 0 { LIGHT } else { 0 }
+    light != 0
 }
 
 /// The word that ends an app. Windows has one in the person's language, which is

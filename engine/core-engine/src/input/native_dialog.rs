@@ -12,7 +12,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let Some(id) = self.live_native_slot(target, event == EventKind::Press) else {
+        // The shown root identifies the window. Its permanent listener can be on a sibling root.
+        let slot = if cfg!(exact_mac_before_unload) && event == EventKind::Beforeunload {
+            self.view.sites.roots.iter().copied().find(|&root| {
+                self.session
+                    .as_ref()
+                    .is_some_and(|s| s.handler(root, event).is_some())
+            })
+        } else {
+            self.live_native_slot(target, event == EventKind::Press)
+        };
+        let Some(id) = slot else {
             return Verdict::Dropped;
         };
         // A swipe can close during layout without a scroll completion.
@@ -121,7 +131,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let record = Value::record(vec![Value::str(a), Value::str(b)]);
                 (Some(record), None, 0)
             }
-            EventKind::Cancel => {
+            EventKind::Cancel | EventKind::Beforeunload => {
                 let prior = session.drain_commands();
                 #[cfg(not(exact_core_no_std))]
                 let before = self.pending_dialog_command_count();
@@ -158,7 +168,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let allowed = prior_commands.is_some_and(|mut prior| {
             #[cfg(not(exact_core_no_std))]
-            let mut allowed = self.pending_dialog_command_count() == dialog_cmds_before;
+            let mut allowed = event == EventKind::Beforeunload
+                || self.pending_dialog_command_count() == dialog_cmds_before;
             #[cfg(exact_core_no_std)]
             let mut allowed = true;
             let session = self.session.as_mut().expect("displayed document");

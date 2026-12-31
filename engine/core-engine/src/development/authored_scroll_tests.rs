@@ -1092,6 +1092,91 @@ fn a_horizontal_list_scrolls_reveals_and_reports_along_its_row() {
 }
 
 #[test]
+fn a_strip_from_the_right_mirrors_one_from_the_left() {
+    let places = |direction: &str| {
+        let row = r#"column width="100%" direction=(leftward ? "rtl" : "ltr")"#;
+        // The end edge keeps 20 points clear, and an item 5 more.
+        let end = if direction == "rtl" { "left" } else { "right" };
+        let source = STRIP
+            .replace(r#"column width="100%""#, row)
+            .replace(
+                "  view:",
+                &format!(
+                    "  state leftward = {}\n  action turn:\n    leftward = !leftward\n  action both:\n    leftward = !leftward\n    scrollIntoView(\"strip\", 700, inline=\"start\")\n  action last:\n    scrollIntoView(\"strip\", 1500, inline=\"end\")\n  action mark:\n    scrollIntoView(\"mark-1499\", inline=\"start\")\n  action close:\n    scrollIntoView(\"mark-1500\", inline=\"end\")\n  view:",
+                    direction == "rtl"
+                ),
+            )
+            .replace(
+                " scroll=moved",
+                &format!(" scroll-padding-{end}=20 scroll=moved"),
+            )
+            .replace(
+                "view width=96",
+                &format!("view id=`mark-${{i}}` scroll-margin-{end}=5 width=96"),
+            )
+            + "      button \"Turn\" press=turn testId=\"turn\"\n      button \"Both\" press=both testId=\"both\"\n      button \"Last\" press=last testId=\"last\"\n      button \"Mark\" press=mark testId=\"mark\"\n      button \"Close\" press=close testId=\"close\"\n";
+        let (_dir, mut engine) = open(&source, true);
+        let sign = if direction == "rtl" { -1. } else { 1. };
+        let mut seen = Vec::new();
+        let see_from = |engine: &mut CoreEngine, item: u32, direction: &str| {
+            let item = node(engine, &format!("item-{item}"));
+            let mut scene = exact_scene::Producer::new(1, 1).unwrap();
+            scene.walked(engine.walk().unwrap().unwrap()).unwrap();
+            let (x, _, width, _) = scene.snapshot().window_frame(item).unwrap();
+            let left = f64::from(x) - travelled(engine, "strip")[0];
+            let right = f64::from(DEFAULT_VIEWPORT.width) - left - f64::from(width);
+            if direction == "rtl" {
+                right
+            } else {
+                left
+            }
+        };
+        let see = |engine: &mut CoreEngine, item| see_from(engine, item, direction);
+        seen.push(see(&mut engine, 0));
+        seen.push(see(&mut engine, 1));
+        press(&mut engine, "jump");
+        seen.push(see(&mut engine, 1500));
+        for by in [250., -90.] {
+            scroll(&mut engine, "strip", ScrollMotion::By(by * sign));
+            seen.push(see(&mut engine, 1502));
+        }
+        let heard = engine.state(&["left".into()]).unwrap()[0].parse::<f64>();
+        seen.push(heard.unwrap() * sign);
+        press(&mut engine, "last");
+        seen.push(f64::from(DEFAULT_VIEWPORT.width) - see(&mut engine, 1500));
+        // The same items by their element's id.
+        press(&mut engine, "mark");
+        seen.push(see(&mut engine, 1499));
+        press(&mut engine, "close");
+        seen.push(f64::from(DEFAULT_VIEWPORT.width) - see(&mut engine, 1500));
+        let end = scroll(&mut engine, "strip", ScrollMotion::End);
+        seen.push(see(&mut engine, 1999));
+        let at = if direction == "rtl" {
+            end - 1050.
+        } else {
+            1050.
+        };
+        scroll(&mut engine, "strip", ScrollMotion::Offset(at));
+        seen.push(see(&mut engine, 10));
+        // A change of direction keeps the first visible item where it is from the start edge.
+        let turned = if direction == "rtl" { "ltr" } else { "rtl" };
+        for direction in [turned, direction] {
+            press(&mut engine, "turn");
+            seen.push(see_from(&mut engine, 10, direction));
+        }
+        press(&mut engine, "both");
+        seen.push(see_from(&mut engine, 700, turned));
+        seen
+    };
+    let left = places("ltr");
+    assert_eq!(left[..5], [0., 104., 0., -42., 48.]);
+    assert_eq!(left[6], 96. + 20.);
+    assert_eq!(left[7..9], [0., 96. + 20. + 5.]);
+    assert_eq!(left[10..], [-10., -10., -10., 0.]);
+    assert_eq!(places("rtl"), left);
+}
+
+#[test]
 fn interactive_save_repaints_conditional_text_without_changing_the_program() {
     let source = r#"component Reviews:
   state tab = "details"
@@ -1229,4 +1314,184 @@ fn report_axis_keeps_authored_offsets_on_resize() {
     assert_eq!(travelled(&mut engine, "strip"), [40., 0.]);
     press(&mut engine, "resize");
     assert_eq!(travelled(&mut engine, "strip"), [40., 0.]);
+}
+
+#[test]
+fn bottom_content_insets_extend_travel_and_keep_the_reader_at_the_end() {
+    let source = r##"component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column:
+      button "Change" testId="next" press=next
+      column height=300 position="relative":
+        scroll id="books" testId="books" height=300 scrollTop=0 -exact-scroll-content-inset="0 0 80px" -exact-scroll-vertical-indicator-insets="0 0 90px":
+          column height=500 flex-shrink=0
+        if step < 2:
+          column position="absolute" bottom=0 height=(step == 0 ? 40 : 60) -exact-scroll-content-inset="bottom #books 8px"
+"##;
+    let (_dir, mut engine) = open(source, true);
+    assert_eq!(scroll(&mut engine, "books", ScrollMotion::By(600.)), 328.);
+    assert_eq!(travelled(&mut engine, "books"), [0., 328.]);
+    press(&mut engine, "next");
+    assert_eq!(travelled(&mut engine, "books"), [0., 348.]);
+    press(&mut engine, "next");
+    assert_eq!(travelled(&mut engine, "books"), [0., 280.]);
+}
+
+#[test]
+fn indicator_insets_leave_the_document_end_alone() {
+    let source = r#"component App:
+  view:
+    column height=300:
+      scroll testId="books" height=300 -exact-scroll-vertical-indicator-insets="0 0 80px":
+        column height=500 flex-shrink=0
+"#;
+    let (_dir, mut engine) = open(source, true);
+    assert_eq!(scroll(&mut engine, "books", ScrollMotion::End), 200.);
+}
+
+#[test]
+fn a_changed_bottom_margin_preserves_an_interior_offset_and_clamps_a_request() {
+    let source = r#"component App:
+  state inset = false
+  action toggle:
+    inset = !inset
+  view:
+    column:
+      button "Change" testId="toggle" press=toggle
+      scroll testId="books" height=300 scrollTop=500 -exact-scroll-content-inset=(inset ? "0 0 -20px" : "0 0 80px"):
+        column height=500 flex-shrink=0
+"#;
+    let (_dir, mut engine) = open(source, true);
+    assert_eq!(travelled(&mut engine, "books"), [0., 280.]);
+    scroll(&mut engine, "books", ScrollMotion::Offset(120.));
+    press(&mut engine, "toggle");
+    assert_eq!(travelled(&mut engine, "books"), [0., 120.]);
+    assert_eq!(scroll(&mut engine, "books", ScrollMotion::End), 180.);
+}
+
+#[test]
+fn bottom_inset_uses_free_space_before_adding_travel() {
+    let (_dir, mut engine) = open(
+        r#"component App:
+  view:
+    column:
+      scroll testId="fits" height=300 scrollTop=500 -exact-scroll-content-inset="0 0 80px":
+        column height=220 flex-shrink=0
+      scroll testId="over" height=300 -exact-scroll-content-inset="0 0 100px":
+        column height=220 flex-shrink=0
+"#,
+        true,
+    );
+    assert_eq!(travelled(&mut engine, "fits"), [0., 0.]);
+    assert_eq!(scroll(&mut engine, "over", ScrollMotion::End), 20.);
+}
+
+#[test]
+fn bottom_inset_cannot_enable_a_clipped_axis() {
+    for overflow in ["hidden", "clip"] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      scroll testId="books" height=300 overflow="{overflow}" scrollTop=500 -exact-scroll-content-inset="0 0 80px":
+        column height=300 flex-shrink=0
+"#
+        );
+        let (_dir, mut engine) = open(&source, true);
+        assert_eq!(travelled(&mut engine, "books"), [0., 0.]);
+    }
+}
+
+#[test]
+fn bottom_inset_metrics_match_the_settled_offset() {
+    let source = r#"component App:
+  state seen = ""
+  action read:
+    seen = (match scrollMetrics("books") { case some(m) => `${m.scrollTop} ${m.clientHeight} ${m.scrollHeight}`, case none => "none" })
+  view:
+    column:
+      button "Read" testId="read" press=read
+      text seen testId="log"
+      scroll id="books" testId="books" height=300 -exact-scroll-content-inset="0 0 80px":
+        column height=500 flex-shrink=0"#;
+    let check = |app: &str, expected: &str| {
+        let (_dir, mut engine) = open(app, true);
+        scroll(&mut engine, "books", ScrollMotion::End);
+        press(&mut engine, "read");
+        assert_eq!(log(&mut engine), expected);
+    };
+    check(source, "280 220 500");
+    let negative = source.replace("80px", "-20px");
+    check(&negative, "180 320 500");
+    check(&negative.replace("500", "220"), "0 320 320");
+    let bar = format!(
+        "{source}\n      column height=40 -exact-scroll-content-inset=\"bottom #books 8px\"\n"
+    );
+    check(&bar, "328 172 500");
+    let list = source
+        .replace(
+            "scroll id",
+            "list virtualized=true estimated-item-height=50 listStyle=\"none\" id",
+        )
+        .replace(
+            "column height=500 flex-shrink=0",
+            "for i in range(10) key=i:\n          view height=50",
+        );
+    check(&list, "200 300 500");
+}
+
+#[test]
+fn bottom_inset_can_supply_the_second_axis() {
+    let (_dir, mut engine) = open(
+        r#"component App:
+  state step = 0
+  action resize:
+    step = step + 1
+  view:
+    column:
+      button "Resize" testId="resize" press=resize
+      scroll testId="books" width=200 height=300 overflow="auto" scrollLeft=60 scrollTop=500 -exact-scroll-content-inset=(step == 0 ? "0 0 80px" : step == 2 ? "0px" : "0 0 100px"):
+        column width=400 height=300 flex-shrink=0
+"#,
+        true,
+    );
+    assert_eq!(travelled(&mut engine, "books"), [60., 80.]);
+    press(&mut engine, "resize");
+    assert_eq!(travelled(&mut engine, "books"), [60., 100.]);
+    for _ in 0..2 {
+        press(&mut engine, "resize");
+        assert_eq!(travelled(&mut engine, "books"), [60., 0.]);
+    }
+    let books = node(&mut engine, "books");
+    assert_eq!(engine.test_scroll_horizontal(books), Some(true));
+    run(
+        &mut engine,
+        Event::Pan {
+            node: books,
+            by: [-30., -80.],
+        },
+    );
+    assert_eq!(travelled(&mut engine, "books"), [90., 80.]);
+}
+
+#[test]
+fn bottom_inset_does_not_follow_an_append() {
+    let source = r#"component App:
+  state grew = false
+  action next:
+    grew = true
+  view:
+    column:
+      button "Change" testId="next" press=next
+      scroll testId="books" height=300 -exact-scroll-content-inset="0 0 100px":
+        column height=(grew ? 250 : 220) flex-shrink=0
+"#;
+    let (_dir, mut engine) = open(source, true);
+    assert_eq!(scroll(&mut engine, "books", ScrollMotion::End), 20.);
+    press(&mut engine, "next");
+    assert_eq!(travelled(&mut engine, "books"), [0., 20.]);
+    assert_eq!(scroll(&mut engine, "books", ScrollMotion::End), 50.);
 }

@@ -40,7 +40,7 @@ private final class MacMaterialView: NSView {
     let next = make()
     next.autoresizingMask = [.width, .height]
     next.setAccessibilityElement(false)
-    addSubview(next)
+    addSubview(next, positioned: .below, relativeTo: nil)
     effect = next
     return next
   }

@@ -348,6 +348,9 @@ final class AccountOriginHost {
     start()
   }
 
+  /// A reported push ends prewarming even if UIKit has no active scene.
+  func beginForCall() { start() }
+
   private func start() {
     guard origin == nil else { return }
     let context = Unmanaged.passRetained(carrier).toOpaque()

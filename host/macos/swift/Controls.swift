@@ -21,6 +21,7 @@ extension NSControl {
 @MainActor private func forgetKeyboardLook<T>(_: T) {}
 @MainActor private func resetHoverPaint<T>(_: T) {}
 @MainActor private func moveHoverFill<T>(_: T, _: CALayer?, _: CALayer?) {}
+private func clearMacSidebarLink<T>(_: T) {}
 private func clearMacMeter<T>(_: T) {}
 private func applyBoxEdges(_: some NSView, _: UInt32) {}
 private func boxEdgeFace(_ view: some NSView) -> NSView { view }
@@ -181,6 +182,7 @@ class SceneBoxView: SceneLayerNode {
   func resetForRecycle(newId: UInt32) {
     forgetKeyboardLook(self)
     resetHoverPaint(self)
+    clearMacSidebarLink(self)
     clearMacCollection()
     applyBoxEdges(self, 0)
     // The old view's resize rule must not move or stretch the next row.
@@ -509,6 +511,18 @@ class SceneBoxView: SceneLayerNode {
       || axRole == .checkBox
       || axRole == .radioButton || isMacHeading(axRole)
       || !axLabel.isEmpty
+  }
+
+  /// A name has said a button's texts (WAI-ARIA, "Presentational Children") and a heading's plain ones. A
+  /// link or a button in a heading stays a stop of its own.
+  override func accessibilityChildren() -> [Any]? {
+    let children = super.accessibilityChildren()
+    let isButton = isPressable && [.button, .checkBox, .radioButton].contains(axRole)
+    guard isButton || isMacHeading(axRole) else { return children }
+    return children?.filter {
+      let role = ($0 as? any NSAccessibilityProtocol)?.accessibilityRole()
+      return role != .staticText && (isButton || role != .textArea)
+    }
   }
 
   override func accessibilityPerformPress() -> Bool {
@@ -953,6 +967,7 @@ final class SceneProgressView: SceneBoxView {
   private let fillLayerBar = CALayer()
   private var progressFraction: Double?
   private var fillsFromRight = false
+  private var ink: ExactSceneTextColour?
 
   override init(nodeId: UInt32, frame: NSRect = .zero) {
     super.init(nodeId: nodeId, frame: frame)
@@ -968,8 +983,9 @@ final class SceneProgressView: SceneBoxView {
   override func accessibilityMinValue() -> Any? { progressFraction == nil ? nil : 0.0 }
   override func accessibilityMaxValue() -> Any? { progressFraction == nil ? nil : 1.0 }
 
-  func configureProgress(_ fraction: Double?, rtl: Bool) {
+  func configureProgress(_ fraction: Double?, rtl: Bool, ink: ExactSceneTextColour?) {
     fillsFromRight = rtl
+    self.ink = ink
     let next = fraction.map { max(0, min(1, $0)) }
     if progressFraction != next {
       progressFraction = next
@@ -1004,6 +1020,14 @@ final class SceneProgressView: SceneBoxView {
     }
   }
 
+  /// AppKit has a dark spinner and a light one, and takes no other colour.
+  private func inkAppearance() -> NSAppearance? {
+    guard let ink else { return nil }
+    let colour = macViewIsDark(self) ? ink.dark : ink.light
+    let light = [24, 16, 8].reduce(0) { $0 + colour >> $1 & 255 } > 3 * 127
+    return NSAppearance(named: light ? .darkAqua : .aqua)
+  }
+
   override func updateLayer() {
     super.updateLayer()
     guard let layer else { return }
@@ -1012,6 +1036,7 @@ final class SceneProgressView: SceneBoxView {
     defer { CATransaction.commit() }
     guard progressFraction != nil else {
       trackLayer.removeFromSuperlayer()
+      indicator.appearance = inkAppearance()
       return
     }
     if trackLayer.superlayer !== layer { layer.addSublayer(trackLayer) }

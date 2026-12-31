@@ -16,7 +16,7 @@ fn main() -> signing::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     match args.as_slice() {
-        [op, dir, config] if op == "keys" => keys(Path::new(dir), Path::new(config), now),
+        [op, dir, config] if op == "keys" => keys(Path::new(dir), Path::new(config), now, false),
         [op, dir, bootstrap, manifest, digest, seq, commit] if op == "sign" => {
             sign(Path::new(dir), Path::new(bootstrap), Path::new(manifest), digest, seq.parse()?, commit, now)
         }

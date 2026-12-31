@@ -1,6 +1,7 @@
 check = "cargo test -p exact-apple-tool --test app_badge -- --ignored --nocapture"
 
-exclusive = ["simulator"]
+builds = "Compile the generated core links of each release app in its product directory."
+exclusive = ["simulator", "build:apple-session"]
 
 prebuilt = ["cache:apple-simulator"]
 

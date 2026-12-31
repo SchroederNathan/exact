@@ -4,7 +4,10 @@ import Security
 
 struct ShareLogin {
   let token: String
-  /// Whether the app still has this login and its token has not expired.
+  let revision: UInt64
+  let turn: UInt64
+  let expires: Double
+  var expired: Bool { Date().timeIntervalSince1970 >= expires }
   let isCurrent: () -> Bool
 }
 
@@ -20,9 +23,17 @@ struct SealedRequest {
   func send(_ reply: Data, milliseconds: UInt64, limit: Int) async -> (status: UInt16, body: Data)?
   {
     guard let request = request(reply) else { return nil }
+    return await Self.send(request, milliseconds: milliseconds, limit: limit)
+  }
+
+  static func send(_ request: URLRequest, milliseconds: UInt64, limit: Int) async -> (
+    status: UInt16, body: Data
+  )? {
+    guard !Task.isCancelled, milliseconds > 0 else { return nil }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.urlCache = nil
+    configuration.urlCredentialStorage = nil
     configuration.timeoutIntervalForResource = Double(milliseconds) / 1000
     let session = URLSession(
       configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
@@ -43,6 +54,11 @@ struct SealedRequest {
 
   /// Reads the URL and the header pairs, one per line, then an empty line and the body.
   private func request(_ reply: Data) -> URLRequest? {
+    guard let (request, login) = prepare(reply), login?.expired != true else { return nil }
+    return request
+  }
+
+  func prepare(_ reply: Data) -> (URLRequest, ShareLogin?)? {
     guard let end = reply.range(of: Data("\n\n".utf8)) else { return nil }
     let lines = String(decoding: reply[..<end.lowerBound], as: UTF8.self).components(
       separatedBy: "\n")
@@ -62,7 +78,7 @@ struct SealedRequest {
     }
     // The app can end, replace or refresh the login while this process reads its token.
     guard login?.isCurrent() != false else { return nil }
-    return request
+    return (request, login)
   }
 
   private func admits(_ url: URL) -> Bool {
@@ -100,14 +116,14 @@ struct SealedRequest {
   }
 
   /// The login of the app's own sign-in, with its token for `url`. The login's record names the
-  /// slot that holds the token (auth/oauth/src/session.rs). Only the app refreshes a token, so an
-  /// expired one leaves the share to the app.
+  /// slot that holds the token (auth/oauth/src/session.rs).
   private func login(_ url: URL) -> ShareLogin? {
     guard let session, session.count == 2 else { return nil }
     let service = self.service + "/credentials"
     guard let record = kept("auth.session", service),
       let login = try? JSONSerialization.jsonObject(with: Data(record.utf8)) as? [String: Any],
       login["v"] as? Int == 1, login["access_secret"] as? String == session[0],
+      let revision = login["rev"] as? UInt64, let turn = (login["turn"] ?? UInt64(0)) as? UInt64,
       let slot = login["slot"] as? Int, 0...1 ~= slot, let end = end(login["expires_at"]),
       // The first line ties the token to this record.
       let lines = kept("\(session[1])\(slot)", service)?.split(separator: "\n", maxSplits: 1),
@@ -126,8 +142,8 @@ struct SealedRequest {
       else { return nil }
       token = tokens[at]
     }
-    return ShareLogin(token: String(token)) {
-      kept("auth.session", service) == record && Date().timeIntervalSince1970 < end
+    return ShareLogin(token: String(token), revision: revision, turn: turn, expires: end) {
+      kept("auth.session", service) == record
     }
   }
 

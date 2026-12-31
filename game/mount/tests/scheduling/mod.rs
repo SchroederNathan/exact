@@ -171,6 +171,16 @@ fn a_draw_request_on_a_silent_display_asks_for_updates_once() {
 }
 
 #[test]
+fn a_worker_can_retry_a_draw_after_a_silent_display() {
+    let (mut h, wake) = at_rest();
+    wake.request_draw();
+    h.mount
+        .turn_with_draw_cancellation(BOUND, || wake.request_draw())
+        .unwrap();
+    assert_eq!(drawn(&mut h, 3), 1);
+}
+
+#[test]
 fn no_update_inside_the_bound_rests_and_a_size_wakes_it() {
     let (mut h, wake) = at_rest();
     let waits = h.trace.borrow().waits;

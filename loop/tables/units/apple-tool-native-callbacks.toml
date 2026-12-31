@@ -1,7 +1,8 @@
 check = "cargo test -p exact-apple-tool --test native_callbacks -- --ignored --nocapture --test-threads=1"
 hourly_seconds = 572.41
 
-exclusive = ["simulator"]
+builds = "Compile the catalogue and the core links of each app in its product directory."
+exclusive = ["simulator", "build:apple-session"]
 
 prebuilt = ["cache:apple-simulator"]
 

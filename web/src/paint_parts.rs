@@ -37,7 +37,7 @@ pub(crate) fn surface_paint(
     };
     let rule = census.control_paint.entry(site).or_default();
     use std::fmt::Write;
-    let owner = format!(r#"[data-exact-control="{site}"]"#);
+    let owner = format!("[data-exact-control-{site}]");
     if let Some(property) = property.strip_prefix("::backdrop ") {
         write!(rule, "dialog{owner}::backdrop{{{property}:{value}}}").unwrap();
     } else if let Some(property) = property.strip_prefix("::selection ") {
@@ -61,6 +61,25 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
     else {
         return Ok(());
     };
+    if property == "font-size" {
+        let size =
+            contract_lower::dataset::hint_size(value).ok_or_else(|| format!("invalid {part}"))?;
+        let size = crate::projection::styles::comparison_css(
+            plan,
+            exact_kernel_style::StyleId::FontSize,
+            size,
+        )?;
+        let mut rules = plan.facts.part_rules.borrow_mut();
+        let field = format!("[{name}=\"{value}\"]");
+        // WebKit refreshes a fixed-size field's hint on a root resize only if an
+        // inherited length changes on the field. Table spacing has no effect on a
+        // text control and works in shadow roots, where @property is ignored.
+        if size.contains("rem") {
+            rules.insert(format!("{field}{{border-spacing:1rem}}"));
+        }
+        rules.insert(format!("{field}::placeholder{{font-size:{size}}}"));
+        return Ok(());
+    }
     if !contract_lower::dataset::part_value(property, value) {
         return Err(format!("invalid {part}"));
     }
@@ -261,7 +280,7 @@ pub(super) fn live_material(
             crate::control_emission::choose(blur, "data-exact-blur", "data-exact-material");
         super::script_attribute(attribute, &name)
     } else {
-        "...{}".into()
+        String::new()
     })
 }
 

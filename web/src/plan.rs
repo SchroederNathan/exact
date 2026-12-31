@@ -10,7 +10,7 @@ use exact_location::url::web_path_key;
 use exact_plan::{
     bytecode::Instruction, ActionsId, ArmsId, BindingKind, BindingsRow, Code, ComponentDefsId,
     ComponentUsesId, HandlersId, HandlersRow, NodesId, NodesRow, Opcode, Plan as RawPlan,
-    RegionKind, RegionsId, StrId, TimersRow, TypeKind, TypesId, Value,
+    RegionKind, RegionsId, StrId, TypeKind, TypesId, Value,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,8 +22,10 @@ use std::{
 };
 
 mod routing;
+mod timers;
 mod tree;
 pub(crate) use routing::{RouteArms, RouterCache};
+pub(crate) use timers::Timers;
 pub(crate) use tree::Place;
 
 /// Hash a declared type independently of its plan table indices.
@@ -200,42 +202,6 @@ pub(crate) struct Plan<'p> {
     pub(crate) facts: Facts,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Timers<'p> {
-    rows: &'p [TimersRow],
-    selected: Option<&'p [usize]>,
-}
-
-impl<'p> Timers<'p> {
-    fn original(&self, index: usize) -> usize {
-        self.selected.map_or(index, |ids| ids[index])
-    }
-
-    pub(crate) fn indices(&self) -> std::ops::Range<usize> {
-        0..self.selected.map_or(self.rows.len(), <[usize]>::len)
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &'p TimersRow> + '_ {
-        self.indices().map(|i| &self.rows[self.original(i)])
-    }
-
-    pub(crate) fn is_whole(&self) -> bool {
-        self.selected.is_none()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.indices().is_empty()
-    }
-}
-
-impl std::ops::Index<usize> for Timers<'_> {
-    type Output = TimersRow;
-
-    fn index(&self, index: usize) -> &TimersRow {
-        &self.rows[self.original(index)]
-    }
-}
-
 type Children = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>);
 type ChildrenIndex = BTreeMap<(Option<exact_plan::NodesId>, Option<ArmsId>), Children>;
 
@@ -308,6 +274,7 @@ pub(crate) struct Facts {
     pub(crate) command_key: Cell<bool>,
     pub(crate) modules: crate::modules::Modules,
     pub(crate) app_module: crate::app_data::esm::AppModule,
+    pub(crate) app_mutations: OnceCell<BTreeSet<usize>>,
     pub(crate) motion: crate::motion::Motion,
     pub(crate) media: crate::media::Media,
     pub(crate) web_tools: OnceCell<Result<crate::webmcp::Offered, String>>,
@@ -342,15 +309,19 @@ pub(crate) struct Facts {
     pub(crate) inline_finite_conditions_seed: Cell<bool>,
     pub(crate) shapes: OnceCell<crate::shapes::Shapes>,
     pub(crate) live_rows: RefCell<crate::projection::nodes::LiveRows>,
+    pub(crate) shares_list_budget: OnceCell<bool>,
     pub(crate) expr_helpers: Cell<crate::expr::Helpers>,
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) list_maximum: Cell<bool>,
     pub(crate) scalar_decoder: Cell<bool>,
     pub(crate) array_decoder: Cell<bool>,
     pub(crate) flat_view: Cell<bool>,
+    /// A list of unknown length holds state in its rows.
+    pub(crate) open_row_edits: Cell<bool>,
     /// Lists whose lowered keys or rows read a position.
     pub(crate) index_reads: RefCell<BTreeSet<RegionsId>>,
     pub(crate) parent_keys: RefCell<BTreeSet<RegionsId>>,
+    pub(crate) kept_site: Cell<bool>,
     /// Fields read from each enclosing row. A whole-row read records None.
     pub(crate) outer_item_reads: RefCell<BTreeMap<(RegionsId, RegionsId), BTreeSet<Option<u64>>>>,
     pub(crate) route_inputs: BTreeSet<usize>,
@@ -378,6 +349,7 @@ pub(crate) struct Facts {
     pub(crate) cache_journal: Cell<bool>,
     pub(crate) binding_only: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
+    pub(crate) local_rows: RefCell<BTreeMap<usize, usize>>,
     pub(crate) member_version: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,
     pub(crate) binding_instances: OnceCell<bool>,
@@ -392,7 +364,7 @@ pub(crate) struct Facts {
     pub(crate) passive_lists: OnceCell<bool>,
     pub(crate) hatch_bindings: OnceCell<Vec<usize>>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, crate::derive::DeriveEntry>>,
-    pub(crate) shared_derives: RefCell<HashMap<(Code, TypesId, bool), u32>>,
+    pub(crate) shared_derives: RefCell<HashMap<crate::derive::Reader, u32>>,
     /// The place among the page's functions of each `fn` body it prints once and calls.
     pub(crate) shared_fns: OnceCell<Vec<Option<usize>>>,
     /// The constant lists that a page prints once and names, each at its place.
@@ -436,6 +408,7 @@ pub(crate) struct Facts {
     pub(crate) color_literals: RefCell<BTreeMap<u32, crate::option_color::Literals>>,
     pub(crate) fixed_values: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
     pub(crate) bodies: Cell<crate::active::Bodies>,
+    pub(crate) scalar_derives: [Cell<crate::lowering::Memo>; 2],
     pub(crate) slot_reads: RefCell<BTreeMap<(u32, u32), BTreeSet<u32>>>,
     pub(crate) derive_checks: OnceCell<Vec<crate::derive::BodyChecks>>,
     pub(crate) validation_writes: OnceCell<BTreeSet<u32>>,
@@ -710,7 +683,7 @@ view_worker_delta! {
         visit_resource_inputs, route_href, fragment_href, route_encode, dynamic_setter,
         transition_css, container_units, emitted_press_haptic, scoped_dialog, unscoped_dialog,
         range_selection, fixed_text_range, range_prior, filtered_text, filtered_rows, route_blur,
-        cache_journal, command_key, scalar_decoder, array_decoder;
+        cache_journal, command_key, scalar_decoder, array_decoder, kept_site;
     maps:
         compared_rows: BTreeMap<usize, Vec<usize>>,
         display_rows: BTreeSet<usize>,
@@ -744,7 +717,7 @@ impl<'p> Plan<'p> {
     pub(crate) fn scroll_sites(&self) -> &ScrollSites {
         self.facts.view.scroll_sites.get_or_init(|| {
             let mut sites = ScrollSites::default();
-            for (site, node) in self.nodes.iter().enumerate() {
+            for (site, node) in self.view_nodes() {
                 if crate::route_scroll::is_scroller(self, site, &node) {
                     match crate::projection::props::direct(self, site, PropId::ScrollRestoration) {
                         Some("manual") => sites.manual.push(site),
@@ -780,6 +753,28 @@ impl<'p> Plan<'p> {
     pub(crate) fn field_type(&self, ty: TypesId, position: usize) -> Option<TypesId> {
         let row = self.types.get(ty.0 as usize)?;
         row.fields.iter().nth(position).map(|id| self.field(id).ty)
+    }
+
+    /// The type of a loop's items, if its subject starts with a typed list and passes the items on.
+    pub(crate) fn item_type(&self, id: RegionsId) -> Option<TypesId> {
+        let region = self.region(id);
+        let mut ops = decode(self, region.subject).ok()?.into_iter().peekable();
+        let load = ops.next()?;
+        let at = load.args[0] as usize;
+        let mut ty = match load.op {
+            Opcode::LoadDerive => self.derives[at].ty,
+            Opcode::LoadSlot => self.slots[at].ty,
+            Opcode::LoadResource => self.resources[at].ty,
+            Opcode::LoadItem => self.item_type(self.arm_path(region.arm).nth(at)?.1)?,
+            _ => return None,
+        };
+        while let Some(field) = ops.next_if(|op| op.op == Opcode::Field) {
+            ty = self.field_type(ty, field.args[0] as usize)?;
+        }
+        if ops.any(|op| op.op == Opcode::Map) {
+            return None;
+        }
+        self.type_(ty).elem
     }
 
     pub(crate) fn stack_effect(
@@ -907,6 +902,7 @@ impl<'p> Plan<'p> {
         let dead_length_arms = OnceCell::clone(&page.dead_length_arms);
         let ink_boundaries = page.ink_boundaries.clone();
         let (flat_view, each_prefix) = (page.flat_view.clone(), page.each_prefix.clone());
+        let open_row_edits = page.open_row_edits.clone();
         let (binding_graph, derive_cache) = (page.binding_graph.clone(), page.derive_cache.clone());
         let embed_non_doc = page.embed_non_doc.clone();
         let (local_actions, mounted_turn) = (page.local_actions, page.mounted_turn);
@@ -933,6 +929,7 @@ impl<'p> Plan<'p> {
                 dead_length_arms: Rc::new(dead_length_arms),
                 ink_boundaries,
                 flat_view,
+                open_row_edits,
                 each_prefix,
                 binding_graph,
                 derive_cache,

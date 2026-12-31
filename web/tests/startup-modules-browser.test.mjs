@@ -3,6 +3,7 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
+import {withStaticHandler} from './route-loading/publication-host.mjs';
 import {webPublisher} from './support/browser.mjs';
 
 const source = (gate, write, parts) => `${parts ? 'use getInfo, DeviceInfo from "local/hardware"\n' : ''}routes nav:
@@ -148,3 +149,44 @@ test('a module is not requested when the gate is closed by a stored state', () =
     await page.getByText('Home', {exact: true}).waitFor();
     expect(modules()).toEqual(before);
   }, '', text => text.replace('state opened = false', 'state opened = false persist')), 30000);
+
+for (const [kind, config] of [
+  ['documents', {}],
+  ['client shell', kinds.shell[0]],
+  ['app-sources and a site import map', {...kinds.shell[0], modules: ['app-sources'], host: {web: {head: [own]}}}],
+]) {
+  test(`a split app reuses its scripts after editing app.ts (${kind})`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'exact-split-edit-')), site = join(root, 'site');
+    const browser = await suiteBrowser();
+    try {
+      const app = {id: 'dev.exact.labels', name: 'Labels'};
+      writeFileSync(join(root, 'app.json'), JSON.stringify({app, ...config}));
+      const rows = Array.from({length: 20}, (_, i) => `        text "About line ${i}"`).join('\n');
+      writeFileSync(join(root, 'app.contract'), source('', true).replace('        text "About"', rows));
+      const publish = label => {
+        writeFileSync(join(root, 'app.ts'), `export function load() { return "${label}"; } export async function save() { return load(); }`);
+        const run = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', root, '--out', site, '--json']);
+        expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0);
+        writeFileSync(site + '.json', run.stdout);
+        const {regions} = JSON.parse(run.stdout).result;
+        expect(regions.data).toBe(true);
+        expect(!!regions.client_shell).toBe(!!config.web_routes?.client_shell);
+        return [regions.continuation, regions.templates];
+      };
+      const before = publish('First');
+      await withStaticHandler(site, async url => {
+        const page = await browser.newPage();
+        const open = async label => {
+          await page.goto(url);
+          await page.getByTestId('label').filter({hasText: label}).waitFor({timeout: 5000});
+        };
+        await open('First');
+        expect(publish('Second')).toEqual(before);
+        await open('Second');
+      });
+    } finally {
+      await browser.close();
+      rmSync(root, {recursive: true, force: true});
+    }
+  }, 30000);
+}

@@ -12,6 +12,23 @@ mod allocations;
 use allocations::measure;
 
 #[test]
+fn multibyte_text_needs_no_extra_allocation_to_shrink_its_cells() {
+    for white_space in [WhiteSpace::Normal, WhiteSpace::Pre] {
+        let styles = [TextStyle {
+            white_space,
+            ..Default::default()
+        }];
+        let cost = |letter: &str| {
+            let items = Items::plain(&(letter.to_owned() + "  ").repeat(200));
+            let (flow, allocations, _, _) =
+                measure(|| exact_text::whitespace::phase_one(&items, &styles));
+            (flow.cells.len(), allocations)
+        };
+        assert_eq!(cost("א"), cost("a"));
+    }
+}
+
+#[test]
 fn adjacent_text_runs_cost_what_one_run_costs() {
     let styles = [TextStyle::default()];
     let cost = |items: &Items| {

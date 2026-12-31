@@ -15,26 +15,52 @@ pub struct SymbolIndex<'a> {
 
 impl<'a> SymbolIndex<'a> {
     pub fn parse(symbols: &'a str) -> crate::Result<Self> {
+        Self::parse_modules(symbols, None)
+    }
+
+    /// Audit Swift declarations and C entry points. A bare `@objc` alias or
+    /// selector carries no Swift module, so it cannot serve as a host root.
+    pub(crate) fn parse_host(symbols: &'a str, host: &str) -> crate::Result<Self> {
+        Self::parse_modules(symbols, Some(host))
+    }
+
+    fn parse_modules(symbols: &'a str, host: Option<&str>) -> crate::Result<Self> {
         let mut index = Self::default();
         let mut swift_syms = Vec::new();
+        let include = |module: &str| host.is_none_or(|h| module == h);
+        let swift_class = |rest: &'a str| {
+            let (module, tail) = take_len_ident(rest)?;
+            let (name, _) = take_len_ident(tail)?;
+            include(module).then_some(name)
+        };
         for sym in symbols.lines().filter_map(nm_symbol) {
             if let Some(cls) = sym
                 .strip_prefix("_OBJC_CLASS_$_")
                 .or_else(|| sym.strip_prefix("_OBJC_METACLASS_$_"))
             {
-                index.objc_classes.insert(cls);
-                if let Some(decl) = cls.strip_prefix("_TtC").and_then(swift_ttc_decl) {
+                // An @objc name alone cannot identify the Swift module that owns it.
+                if host.is_none() {
+                    index.objc_classes.insert(cls);
+                }
+                if let Some(decl) = cls.strip_prefix("_TtC").and_then(swift_class) {
                     index.swift_decls.insert(decl.to_owned());
                 }
             } else if let Some(rest) = sym
                 .strip_prefix("__DATA__TtC")
                 .or_else(|| sym.strip_prefix("__METACLASS_DATA__TtC"))
             {
-                if let Some(decl) = swift_ttc_decl(rest) {
+                if let Some(decl) = swift_class(rest) {
                     index.swift_decls.insert(decl.to_owned());
                 }
-            } else if sym.starts_with("-[") || sym.starts_with("+[") {
-                if let Some((_, sel)) = sym.split_once(' ') {
+            } else if let Some(method) = sym.strip_prefix("-[").or_else(|| sym.strip_prefix("+[")) {
+                if let Some((class, sel)) = method.split_once(' ') {
+                    let module = class
+                        .strip_prefix("_TtC")
+                        .and_then(take_len_ident)
+                        .map(|(name, _)| name);
+                    if host.is_some() && !module.is_some_and(include) {
+                        continue;
+                    }
                     index.objc_selectors.extend(
                         sel.trim_end_matches(']')
                             .split(':')
@@ -51,7 +77,7 @@ impl<'a> SymbolIndex<'a> {
             let mut cmd = crate::tool_command("xcrun");
             cmd.args(["swift-demangle", "--expand"]);
             let expanded = run_demangler(&mut cmd, &swift_syms)?;
-            parse_demangled_identifiers(&expanded, &mut index.swift_decls);
+            parse_demangled_identifiers(&expanded, &mut index.swift_decls, host);
         }
         Ok(index)
     }
@@ -108,10 +134,6 @@ fn take_len_ident(s: &str) -> Option<(&str, &str)> {
     let len: usize = s[..digits].parse().ok().filter(|&n| n > 0)?;
     let rest = &s[digits..];
     Some((rest.get(..len)?, &rest[len..]))
-}
-
-fn swift_ttc_decl(rest: &str) -> Option<&str> {
-    Some(take_len_ident(take_len_ident(rest)?.1)?.0)
 }
 
 fn swift_mangled_name(sym: &str) -> Option<String> {
@@ -181,25 +203,94 @@ pub(crate) fn run_demangler(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub(crate) fn parse_demangled_identifiers(expanded: &str, out: &mut HashSet<String>) {
-    let mut skip_indent: Option<usize> = None;
+fn parse_demangled_identifiers(expanded: &str, out: &mut HashSet<String>, host: Option<&str>) {
+    let mut scopes: Vec<(usize, &str, Option<&str>)> = Vec::new();
     for line in expanded.lines() {
         let indent = line.bytes().take_while(|&b| b == b' ').count();
         let trimmed = &line[indent..];
-        if let Some(level) = skip_indent {
-            if indent > level {
-                continue;
+        while scopes.last().is_some_and(|&(level, ..)| level >= indent) {
+            scopes.pop();
+        }
+        let text = |prefix| trimmed.strip_prefix(prefix)?.strip_suffix('"');
+        if let Some(module) = text("kind=Module, text=\"") {
+            // A type or extension supplies its member's module. An argument
+            // cannot supply the module of the next argument or the result.
+            for (_, kind, owner) in scopes.iter_mut().rev() {
+                if owner.is_some() {
+                    break;
+                }
+                *owner = Some(module);
+                if !matches!(
+                    *kind,
+                    "kind=Class"
+                        | "kind=Structure"
+                        | "kind=Enum"
+                        | "kind=Protocol"
+                        | "kind=Extension"
+                ) {
+                    break;
+                }
             }
-            skip_indent = None;
-        }
-        if trimmed == "kind=LabelList" {
-            skip_indent = Some(indent);
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("kind=Identifier, text=\"") {
-            if let Some(ident) = rest.strip_suffix('"') {
+        } else if let Some(ident) = text("kind=Identifier, text=\"") {
+            let Some(&(_, kind, owner)) = scopes.last() else {
+                continue;
+            };
+            // Bridge records come from C. The runtime and clipboard provider each build ExactAppFiles.
+            let selected = host.is_none_or(|h| {
+                owner == Some(h)
+                    || owner == Some("__C")
+                    || ident == "ExactAppFiles"
+                        && matches!(owner, Some("ExactAppModules" | "ExactClipboard"))
+            });
+            if kind != "kind=LabelList" && selected {
                 out.insert(ident.to_owned());
             }
+        } else if !matches!(trimmed, "kind=PrivateDeclName" | "kind=LocalDeclName") {
+            scopes.push((indent, trimmed, None));
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_uikit_argument_does_not_own_the_generic_result() {
+    // LocalNotes.Panel.show<T: P>(UIView.Type, T) -> T.FilePreview
+    let method = "T _$s10LocalNotes5PanelC4showy11FilePreviewQzSo6UIViewCm_xtAA1PRzlF";
+    let descriptor = "S _$s11FilePreview10LocalNotes1PPTl";
+    for symbol in [method, descriptor] {
+        assert!(SymbolIndex::parse(symbol).unwrap().has_root("FilePreview"));
+        let index = SymbolIndex::parse_host(symbol, "ExactHost").unwrap();
+        assert!(!index.has_root("FilePreview"), "{symbol}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn host_roots_follow_the_declaring_module() {
+    let nm = "\
+T _$s12ExactHostApp11SessionViewC4mainyy10LocalNotes11FilePreviewCF
+T _$s12ExactHostApp11SessionViewC9ExactHostE9quietPushyyF
+T _$s9ExactHost11SessionViewC12ExactHostAppE12revisionWorkyyF
+T _$s12ExactHostApp11SessionViewC5applyyySo19ExactSceneFieldSpanVF
+T _$s15ExactAppModules0A8AppFilesVN
+T _$s10LocalNotes14FrameHealthTapCN
+T _$s12ExactHostApp14FrameHealthTap33_0123456789ABCDEF0123456789ABCDEFLLCN
+S _OBJC_CLASS_$__TtC10LocalNotes9ShownFile
+s __METACLASS_DATA__TtC12ExactHostApp11ShareCopies
+t -[_TtC10LocalNotes11FilePreview openWindowless:]
+T _exact_push_wake
+";
+    let index = SymbolIndex::parse_host(nm, "ExactHostApp").unwrap();
+    let foreign = ["FilePreview", "quietPush", "ShownFile", "openWindowless"];
+    assert_eq!(SymbolIndex::parse(nm).unwrap().matching(&foreign), foreign);
+    assert!(index.matching(&foreign).is_empty());
+    let host = [
+        "revisionWork",
+        "FrameHealthTap",
+        "ShareCopies",
+        "ExactSceneFieldSpan",
+        "ExactAppFiles",
+        "exact_push_wake",
+    ];
+    assert_eq!(index.matching(&host), host);
 }

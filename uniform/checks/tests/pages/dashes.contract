@@ -1,0 +1,20 @@
+component Dashes:
+  view:
+    column width=200 padding=10 gap=8 background-color="#ffffff":
+      row gap=8:
+        box width=54 height=30 box-sizing="border-box" border-style="dashed" border-width=1 border-color="#1c1b19"
+        box width=54 height=30 box-sizing="border-box" border-style="dotted" border-width=1 border-color="#1c1b19"
+        box width=54 height=30 box-sizing="border-box" border-style="dotted" border-width=2 border-color="#0a62d6"
+      row gap=8:
+        box width=54 height=36 box-sizing="border-box" border-style="dashed" border-width=4 border-color="#0a62d680"
+        box width=54 height=36 box-sizing="border-box" border-style="dotted" border-width=6 border-color="#0a62d680"
+        box width=54 height=36 box-sizing="border-box" border-style="dashed" border-width="3px 8px 8px 2px" border-color="#1c3d5a"
+      row gap=8:
+        box width=54 height=36 box-sizing="border-box" border-style="dashed" border-width=4 border-radius=14 border-color="#d62a0a" background-color="#ffd6f3"
+        box width=54 height=36 box-sizing="border-box" border-style="dotted" border-width=6 border-radius=14 border-color="#d62a0a"
+        box width=36 height=36 box-sizing="border-box" border-style="dashed" border-width=2 border-radius=18 border-color="#0a8a4a"
+      row gap=8:
+        box width=54 height=36 box-sizing="border-box" border-style="dashed solid solid solid" border-width="4px 6px 6px 6px" border-color="#0a62d6 #ffb000 #ffb000 #ffb000"
+        box width=54 height=36 box-sizing="border-box" border-style="dashed" border-width=5 border-color="#d62a0a #0a62d6 #0a8a4a #ffb000"
+        box width=54 height=36 box-sizing="border-box" border-style="dotted dashed" border-width="2px 5px" border-radius=12 border-color="#d62a0a #0a62d6"
+      box width=180 height=0 border-top-style="dashed" border-top-width=1 border-top-color="#8899aa"

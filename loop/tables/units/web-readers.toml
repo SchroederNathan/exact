@@ -1,0 +1,12 @@
+check = "cargo test -p exact-web-readers --test readers"
+measured_ms = 1585
+budget_ms = 3200
+readings_ms = [1585, 1539, 1540, 1482, 1562]
+
+gate = true
+
+package = "exact-web-readers"
+
+paths = ["markdown/src", "web/src/live_reader.rs", "web/src/markup_tree.rs", "web/src/read_atoms.rs", "web/Cargo.toml", "toolchain/Cargo.toml"]
+
+reason = "Each of the 14 Markdown readers has the parts that its page calls, and the publisher with the packed toolchain uses the same build of them (LLP 1172.011)."

@@ -10,20 +10,54 @@ final class SpeechModule: ExactModule {
   private var input: AudioInput?
   private var stops: [CheckedContinuation<String, Error>] = []
   private var starting = false
-  private var transcript = ""
+  private var transcript = "" {
+    didSet {
+      #if os(macOS)
+        for observer in observers.values {
+          observer.yield(MicrophoneTranscript(source: "microphone", text: transcript))
+        }
+      #endif
+    }
+  }
+  #if os(macOS)
+    private var observers = [UUID: AsyncStream<MicrophoneTranscript>.Continuation]()
+
+    func microphoneTranscript(context: CallContext) -> AsyncStream<MicrophoneTranscript> {
+      let key = UUID()
+      return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { observer in
+        observers[key] = observer
+        observer.yield(MicrophoneTranscript(source: "microphone", text: transcript))
+        observer.onTermination = { [weak self] _ in
+          Task { @MainActor in self?.observers[key] = nil }
+        }
+      }
+    }
+  #endif
   private var failure: Error?
   private var generation = 0
   #if os(iOS)
     private var restoreAudio: (() -> Void)?
   #endif
 
+  func speechAvailability(
+    context: CallContext, args: LocalSpeech_SpeechAvailabilityArgs
+  ) async throws -> String {
+    deviceRecognizer(for: args.locale) == nil ? "unavailable" : "available"
+  }
+
+  /// This provider recognizes only on the device, whatever `processLocally` says.
+  private func deviceRecognizer(for locale: String) -> SFSpeechRecognizer? {
+    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
+      recognizer.isAvailable, recognizer.supportsOnDeviceRecognition
+    else { return nil }
+    return recognizer
+  }
+
   func startListening(
     context call: CallContext, args: LocalSpeech_StartListeningArgs
   ) async throws -> Bool {
     guard !starting, recognition == nil else { throw ModuleCallError.busy(resource: "microphone") }
-    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: args.locale)),
-      recognizer.isAvailable, recognizer.supportsOnDeviceRecognition
-    else {
+    guard let recognizer = deviceRecognizer(for: args.locale) else {
       throw ModuleCallError.declaredRefusal(
         reason: "On-device speech is unavailable for this locale.")
     }
@@ -152,6 +186,10 @@ final class SpeechModule: ExactModule {
 
   override func destroy() {
     discard()
+    #if os(macOS)
+      for observer in observers.values { observer.finish() }
+      observers.removeAll()
+    #endif
   }
 }
 

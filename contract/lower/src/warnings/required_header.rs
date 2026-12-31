@@ -7,7 +7,7 @@
 use super::{after_metadata, computed, has, header_bar, literal, nested_header, routeless_header};
 use crate::{grouped::REQUIRES, menus::BUTTON_ROLE, routes::NavPlace, LowerError};
 use contract_syntax::inline::routes::ROUTE_ENTRY_VAR;
-use contract_syntax::{Attr, File, Node, Span, StyleDecl};
+use contract_syntax::{Attr, Expr, File, Node, Span, StyleDecl};
 use std::collections::BTreeSet;
 
 type Route<'a> = (&'a [Attr], &'a [Node]);
@@ -32,6 +32,7 @@ pub(super) fn refusals(view: &[Node], file: &File) -> Vec<LowerError> {
         Spot::Root,
         Err("no route holds it"),
         Items::None,
+        None,
     );
     // A component used twice is inlined twice: one refusal for its source.
     let mut seen = BTreeSet::new();
@@ -122,16 +123,42 @@ impl Spot {
 fn bar_preference(a: &Attr) -> bool {
     matches!(a.name.as_str(), AXIS | PRIORITY)
         || a.name == "toolbarPlacement"
-            && matches!(&a.value, contract_syntax::Expr::Str(word, _) if matches!(word.as_str(), "pinned-trailing" | "overflow" | "menu" | "title"))
+            && matches!(&a.value, Expr::Str(word, _) if matches!(word.as_str(), "pinned-trailing" | "overflow" | "editor" | "browser" | "center" | "menu" | "title" | "title-menu" | "customizable"))
 }
 
 const PRIORITY: &str = "-exact-visibility-priority";
 const AXIS: &str = "-exact-bar-axis";
 
+// The bar has one heading in each arm. Each must leave UIKit's inline title in place.
+fn menu_title(children: &[Node], styles: &[StyleDecl], forced_inline: bool) -> bool {
+    children.iter().any(|node| match node {
+        Node::Let { body, .. } | Node::WithStyle { body, .. } | Node::Section { body, .. } => {
+            menu_title(body, styles, forced_inline)
+        }
+        Node::When { .. } | Node::Match { .. } | Node::MatchArms { .. } => node
+            .child_lists()
+            .all(|arm| menu_title(arm, styles, forced_inline)),
+        Node::Element { tag, attrs, .. } if super::bar_heading(tag, attrs) => {
+            let styled = super::styled_attrs(tag, attrs, styles);
+            let attrs = styled.as_deref().unwrap_or(attrs);
+            let level = attrs.iter().rev().find(|a| a.name == "aria-level");
+            let inline = !super::title::large(node)
+                && level.is_none_or(|a| matches!(a.value, Expr::Number(..) | Expr::Str(..)))
+                && !computed(attrs, "text-align")
+                && !matches!(literal(attrs, "text-align"), Some("start" | "left"));
+            (forced_inline || inline)
+                && literal(attrs, "display") != Some("none")
+                && !has(attrs, "popover")
+                && !has(attrs, "press")
+        }
+        _ => false,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Items {
     None,
-    Header,
+    Header { center: bool },
     Bottom,
 }
 
@@ -150,6 +177,7 @@ impl Check<'_> {
         node: &Node,
         route: Result<Route<'_>, &'static str>,
         parent: Items,
+        back: Option<&Attr>,
     ) -> Items {
         let Node::Element {
             tag,
@@ -160,13 +188,69 @@ impl Check<'_> {
         else {
             return Items::None;
         };
+        let header = self.routed
+            && tag == "header"
+            && bar(node, attrs, children, route, self.styles).is_ok();
+        let center = matches!(
+            literal(attrs, "toolbarPlacement"),
+            Some("editor" | "browser")
+        );
+        let in_header = matches!(parent, Items::Header { .. });
         for attr in attrs.iter().filter(|a| bar_preference(a)) {
             let name = &attr.name;
             let placement = name == "toolbarPlacement";
+            if placement && literal(attrs, name) == Some("title-menu") {
+                if !in_header || !header_bar::action(node, self.styles) {
+                    self.out.push(LowerError {
+                        id: "lower-route-bar",
+                        message: r#"Use toolbarPlacement="title-menu" on a button with press in the route's first native header. Elsewhere use a button that opens a menu."#.into(),
+                        span: attr.span,
+                    });
+                }
+                continue;
+            }
+            if placement && literal(attrs, name) == Some("customizable") {
+                let fix = if !header {
+                    "needs the route's first native header. Move it there or remove the placement."
+                } else if literal(attrs, "id").is_none_or(|s| s.trim().is_empty()) {
+                    "needs a stable literal id on the header. Use the same id across documents."
+                } else if !header_bar::customizable(children, self.styles, back) {
+                    "needs direct action buttons with distinct, nonempty literal ids. Include at least one button other than navigationBack, pinned and overflow actions."
+                } else {
+                    continue;
+                };
+                self.out.push(LowerError {
+                    id: "lower-route-bar",
+                    message: format!(r#"toolbarPlacement="customizable" {fix}"#),
+                    span: attr.span,
+                });
+                continue;
+            }
+            if placement && center {
+                if !header {
+                    self.out.push(LowerError {
+                        id: "lower-route-bar",
+                        message: r#"Use toolbarPlacement="editor" or toolbarPlacement="browser" on the route's first native header. Remove it elsewhere."#.into(),
+                        span: attr.span,
+                    });
+                }
+                continue;
+            }
+            if placement
+                && literal(attrs, name) == Some("center")
+                && parent != (Items::Header { center: true })
+            {
+                self.out.push(LowerError {
+                    id: "lower-route-bar",
+                    message: r#"Put the button directly in the route's first native header with toolbarPlacement="editor" or toolbarPlacement="browser", or remove toolbarPlacement="center"."#.into(),
+                    span: attr.span,
+                });
+                continue;
+            }
             if placement && literal(attrs, "toolbarPlacement") == Some("menu") {
                 let styled = super::styled_attrs(tag, attrs, self.styles);
                 let attrs = styled.as_deref().unwrap_or(attrs);
-                if parent != Items::Header || tag != "row"
+                if !in_header || tag != "row"
                     || literal(attrs, "role") != Some("group")
                     || !literal(attrs, "aria-label").is_some_and(|s| !s.trim().is_empty())
                     || ["display","flex-direction"].iter().any(|name| computed(attrs,name))
@@ -186,7 +270,7 @@ impl Check<'_> {
                 continue;
             }
             if placement && literal(attrs, name) == Some("title") {
-                if parent != Items::Header {
+                if !in_header {
                     self.out.push(LowerError {
                         id: "lower-route-bar",
                         message: r#"Use toolbarPlacement="title" as the only heading in the route's first native header, or put the input in the page without toolbarPlacement."#.into(),
@@ -196,20 +280,19 @@ impl Check<'_> {
                 continue;
             }
             if parent == Items::None
-                || placement && parent != Items::Header
+                || placement && !in_header
                 || !header_bar::action(node, self.styles)
             {
                 self.out.push(LowerError {
                     id: "lower-route-bar",
                     message: if placement {
-                        "Use `toolbarPlacement` for pinned or overflow actions only in the route's first native header. Elsewhere use a button that opens a menu.".into()
+                        "Use `toolbarPlacement` for centered, pinned or overflow actions only in the route's first native header. Elsewhere use a button that opens a menu.".into()
                     } else { format!("Use `{name}` on an action in the route's first native header or directly in its last `role=\"toolbar\"` row with `toolbarPlacement=\"bottom\"`. Remove it elsewhere.") },
                     span: attr.span,
                 });
             }
         }
-        if self.routed && tag == "header" && bar(node, attrs, children, route, self.styles).is_ok()
-        {
+        if header {
             if header_bar::title_conflict(node, self.styles) {
                 self.out.push(LowerError {
                     id: "lower-route-bar",
@@ -217,7 +300,22 @@ impl Check<'_> {
                     span: node.span(),
                 });
             }
-            return Items::Header;
+            if any(children, &|node| {
+                matches!(node, Node::Element { attrs, .. }
+                if literal(attrs, "toolbarPlacement") == Some("title-menu"))
+            }) && (!menu_title(children, self.styles, center)
+                || any(children, &|node| {
+                    matches!(node, Node::Element { attrs, .. }
+                    if literal(attrs, "role") == Some("tablist"))
+                }))
+            {
+                self.out.push(LowerError {
+                    id: "lower-route-bar",
+                    message: r#"For toolbarPlacement="title-menu", use a centered h2 or a title input in every branch and move any tab list below the header. An expanded h1 has no menu. Headers with toolbarPlacement="editor" or "browser" keep the title inline alongside center actions."#.into(),
+                    span: node.span(),
+                });
+            }
+            return Items::Header { center };
         }
         if self.routed
             && literal(attrs, "role") == Some("toolbar")
@@ -228,8 +326,8 @@ impl Check<'_> {
         {
             return Items::Bottom;
         }
-        if parent == Items::Header && header_bar::group(node, self.styles) {
-            return Items::Header;
+        if in_header && header_bar::group(node, self.styles) {
+            return Items::Header { center: false };
         }
         Items::None
     }
@@ -242,6 +340,7 @@ impl Check<'_> {
         spot: Spot,
         route: Result<Route<'n>, &'static str>,
         items: Items,
+        back: Option<&'n Attr>,
     ) {
         for (index, node) in nodes.iter().enumerate() {
             let first_root = spot == Spot::Root && index == 0;
@@ -258,7 +357,7 @@ impl Check<'_> {
                     Err(why) => (Spot::Deeper, Err(why)),
                 };
                 for list in node.child_lists() {
-                    self.walk(list, place, spot, route, items);
+                    self.walk(list, place, spot, route, items, back);
                 }
                 continue;
             };
@@ -292,13 +391,18 @@ impl Check<'_> {
             } else {
                 route
             };
+            let back = attrs
+                .iter()
+                .rev()
+                .find(|a| a.name == "navigationBack")
+                .or(back);
             let spot = spot.element(first_root, attrs);
             let items = if self.preferences {
-                self.items(node, route, items)
+                self.items(node, route, items, back)
             } else {
                 Items::None
             };
-            self.walk(children, &next, spot, inside, items);
+            self.walk(children, &next, spot, inside, items, back);
         }
     }
 }

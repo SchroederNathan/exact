@@ -60,6 +60,12 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
   static func refresh(_: MotionHost, on _: SessionView, animated _: Bool) {}
 }
 "#];
+        hooks.motion && !hooks.animation_start => [r#"struct AnimationClock {
+  func attach(_: SessionView) {}
+  func detach() {}
+  func start(_: UInt32, at now: CFTimeInterval) -> CFTimeInterval { now }
+}
+"#];
         hooks.motion && !hooks.scroll_timelines => [r#"struct ScrollTimelines {
   func update(_: UInt32, _: MotionTimeline?, _: [MotionAnimSpec]) -> Bool { false }
   func drives(_: UInt32) -> Bool { false }
@@ -105,12 +111,13 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
 /// The sources and symbols by which running motion answers a gesture or a transaction.
 pub(super) fn link(
     hooks: &SwiftHooks,
-    config: &super::core_archive::CoreArchivePlan,
+    own: &super::core_product::Selected,
     companion: bool,
     header: &mut String,
     registry: &mut String,
     sources: &mut impl SwiftFiles,
 ) {
+    let config = &own.config;
     if config.motion_results && hooks.gestures {
         *header += "bool exact_gesture_style_active(void *, uint64_t, uint32_t);\n";
         sources.swift(true, "motion/GestureResults");
@@ -124,8 +131,10 @@ pub(super) fn link(
         }
         sources.swift(true, "transform/MotionTransaction");
         if hooks.vector_motion {
+            if !own.embedded {
+                *registry += "\nimport ExactVectors";
+            }
             *registry += r#"
-import ExactVectors
 @MainActor func updateVectorAnimation(_ host: SessionView, _ vector: VectorView) {
   vector.animation = skipsTransitions(host) ? nil : ExactSceneTransitionTiming.animation
 }

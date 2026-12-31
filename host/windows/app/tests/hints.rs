@@ -150,7 +150,11 @@ fn seeded_escape_closes_the_hint_before_the_dialog() {
     let mut page = Page::open();
     click(&mut page.0, "ask");
     page.rest("inside");
-    page.key("Escape");
+    let num = Held {
+        locks: exact_core_plan::NUM_LOCK,
+        ..Held::NONE
+    };
+    page.send(Input::Stroke("Escape", num, false));
     assert_eq!(page.after(5000), None);
     middle(&page.0, "inside");
     page.key("Escape");

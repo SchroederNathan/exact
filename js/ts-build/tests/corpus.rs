@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod bundlers;
 mod refusals;
 mod sources;
 mod stateless;
@@ -39,6 +40,11 @@ fn compile_contract_seam(contract_path: &Path) -> (String, Vec<String>) {
         .map(String::from)
         .collect();
     (dts, sources)
+}
+
+/// Whether `EXACT_TS_BUNDLER` runs these tests with Bun, whose text differs in places.
+fn bundles_with_bun() -> bool {
+    std::env::var("EXACT_TS_BUNDLER").is_ok_and(|bundler| bundler == "bun")
 }
 
 fn resolve_tools_or_skip(test_name: &str) -> Option<Tools> {
@@ -138,7 +144,12 @@ fn corpus_web_fixture_and_repo_fixture_build_identically() {
     )
     .expect("web-fixture must build");
 
-    assert_eq!(built.manifest.ecmascript_edition, TARGET_ECMASCRIPT_EDITION);
+    let edition = if built.manifest.tools.bundler.name == "bun" {
+        "esnext"
+    } else {
+        TARGET_ECMASCRIPT_EDITION
+    };
+    assert_eq!(built.manifest.ecmascript_edition, edition);
     assert_eq!(built.manifest.exports, vec!["countLetters"]);
     assert!(!built.manifest.uses_intl);
     assert_eq!(built.manifest.modules.len(), 1);
@@ -244,8 +255,11 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
     .expect("library bundle must build");
 
     assert_eq!(built.manifest.exports, vec!["parseItem"]);
-    for lookup in ["all[name]", "fn[__getOwnPropNames(fn)[0]]"] {
-        assert!(built.bundle_mjs.contains(lookup), "missing {lookup}");
+    // Each bundler has its own helpers with a computed key, and admission takes them.
+    if !bundles_with_bun() {
+        for lookup in ["all[name]", "fn[__getOwnPropNames(fn)[0]]"] {
+            assert!(built.bundle_mjs.contains(lookup), "missing {lookup}");
+        }
     }
     let ibc = exact_js_ts_build::compile_to_ibc(&built).unwrap();
     assert!(ibc.starts_with(b"IBC0"));
@@ -633,10 +647,12 @@ fn data_actor_requires_a_fetch_grant() {
     assert!(!bytes.windows(14).any(|part| part == b"net.fetch self"));
     let types = r#"import type {fetch} from "exact:fetch"
 import {type Body} from "exact:fetch"
-import {} from "exact:fetch"
 type Result = Awaited<ReturnType<typeof fetch>>
 export async function session() { return 1 }"#;
-    compile(types, &[]).unwrap();
+    // Bun keeps an import of no names, and refuses this one because it cannot resolve it.
+    let empty = "import {} from \"exact:fetch\"\n";
+    let empty = if bundles_with_bun() { "" } else { empty };
+    compile(&format!("{empty}{types}"), &[]).unwrap();
     let stream = r#"import {fetch} from "exact:fetch"
 export const grants = "net.fetch https://api.example.test"
 export async function session() {
@@ -648,7 +664,9 @@ export async function session() {
 }"#;
     let error = compile(stream, &[]).unwrap_err();
     assert!(
-        error.contains("exact:fetch") && error.contains("dataActor"),
+        ["exact:fetch", "dataActor", "Linux", "Apple"]
+            .iter()
+            .all(|part| error.contains(part)),
         "{error}"
     );
     let bytes = compile(stream, &actor).unwrap();
@@ -866,6 +884,27 @@ export async function load(): Promise<number> {
     std::fs::write(&entry, actor).unwrap();
     let error = exact_js_ts_build::native_product(&req, &Default::default(), true).unwrap_err();
     assert!(error.message.contains("host cannot load `exact:secrets`"));
+    for dev in [false, true] {
+        let built = |reserved: serde_json::Value| {
+            driver_output(serde_json::json!({
+                "app_dir": req.app_dir, "contract_dts": req.contract_dts,
+                "sources": req.expected_sources, "dev": dev, "skip_typecheck": false,
+                "actor": true, "actor_native": true, "reserved": reserved
+            }))
+        };
+        let refused = built(serde_json::Value::Null).unwrap_err().to_string();
+        assert!(
+            refused.contains("host cannot load `exact:secrets`"),
+            "{refused}"
+        );
+        let names = serde_json::json!({ "auth": "signin", "headers": ["session"] });
+        let [.., bytes] = built(names).unwrap();
+        let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let bytes = bytes.unwrap();
+        assert!(bytes.starts_with(&hex("XAC1")));
+        assert!(bytes.contains(&hex("secret.keep totp.entries user-presence")));
+        assert!(!bytes.contains(&hex("secret.keep signin")));
+    }
     let plain = "export async function load() { return 1 }";
     let compile = |source: &str| {
         std::fs::write(&entry, source).unwrap();
@@ -914,4 +953,51 @@ fn a_reserved_secret_name_is_refused_at_its_source_line() {
     let location = error.location.expect("a refusal names its source line");
     assert!(location.file.ends_with("keys.ts"), "{location:?}");
     assert_eq!((location.line, location.col), (5, 28), "{location:?}");
+}
+
+#[test]
+fn corpus_bun_checks_and_bundles_without_installed_tools() {
+    let Ok(version) = Command::new("bun").arg("--version").output() else {
+        eprintln!("SKIP: no Bun on PATH");
+        return;
+    };
+    let version = String::from_utf8(version.stdout).unwrap();
+    let dir = corpus_dir("two-file");
+    let (dts, sources) = compile_contract_seam(&dir.join("app.contract"));
+    let empty = tempfile::tempdir().unwrap();
+    let request = serde_json::json!({
+        "app_dir": dir, "contract_dts": dts, "sources": sources,
+        "dev": false, "skip_typecheck": false, "source_map": true
+    });
+    // A bundler that walks above the snapshot will read this unrelated config.
+    std::fs::write(empty.path().join("tsconfig.json"), "broken {").unwrap();
+    let mut driver = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
+        .env("TMPDIR", empty.path())
+        .env("TMP", empty.path())
+        .env(TOOLS_DIR_ENV, empty.path())
+        .env("EXACT_TS_CHECKER", "bun")
+        .env("EXACT_TS_BUNDLER", "bun")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(driver.stdin.take().unwrap(), &request).unwrap();
+    let response = driver.wait_with_output().unwrap();
+    assert!(response.status.success());
+    let result: Result<[String; 4], serde_json::Value> =
+        serde_json::from_slice(&response.stdout).unwrap();
+    let [_, manifest, ibc, map] = result.unwrap();
+    assert!(!ibc.is_empty());
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(manifest["ecmascript_edition"], "esnext");
+    assert!(!map.contains("sourcesContent"));
+    let tools = &manifest["tools"];
+    assert_eq!(tools["bundler"]["name"], "bun");
+    assert_eq!(tools["bundler"]["version"], version.trim());
+    assert_eq!(tools["bundler"]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(tools["bundler"], tools["checker"]);
+    assert_eq!(manifest["source_map_sha256"], hex(&Sha256::digest(&map)));
+    let map: exact_js_ts_build::SourceMap = serde_json::from_str(&map).unwrap();
+    assert!(map.sources.iter().any(|s| s == "helper.ts"));
+    assert!(!map.mappings.is_empty());
 }

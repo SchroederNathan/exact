@@ -48,18 +48,24 @@ mod grids_in_rows;
 mod growing_columns;
 #[path = "edited_and_fresh/growing_items.rs"]
 mod growing_items;
+#[path = "edited_and_fresh/handed_over.rs"]
+mod handed_over;
 #[path = "edited_and_fresh/handed_up.rs"]
 mod handed_up;
 #[path = "edited_and_fresh/heights_in_grids.rs"]
 mod heights_in_grids;
 #[path = "edited_and_fresh/heights_in_rows.rs"]
 mod heights_in_rows;
+#[path = "edited_and_fresh/held_below.rs"]
+mod held_below;
 #[path = "edited_and_fresh/held_items.rs"]
 mod held_items;
 #[path = "edited_and_fresh/held_widths.rs"]
 mod held_widths;
 #[path = "edited_and_fresh/images.rs"]
 mod images;
+#[path = "edited_and_fresh/kept_rows.rs"]
+mod kept_rows;
 #[path = "edited_and_fresh/least_sizes.rs"]
 mod least_sizes;
 #[path = "edited_and_fresh/left_waiting.rs"]
@@ -84,10 +90,14 @@ mod percent_of_vertical_text;
 mod positioned_rows;
 #[path = "edited_and_fresh/random.rs"]
 mod random;
+#[path = "edited_and_fresh/ratio_frames.rs"]
+mod ratio_frames;
 #[path = "edited_and_fresh/records.rs"]
 mod records;
 #[path = "edited_and_fresh/repeated_edits.rs"]
 mod repeated_edits;
+#[path = "edited_and_fresh/root_sizes.rs"]
+mod root_sizes;
 #[path = "edited_and_fresh/scene.rs"]
 mod scene;
 #[path = "edited_and_fresh/shown_again.rs"]
@@ -215,6 +225,8 @@ fn insert(tree: &mut SimpleTree, parent: Option<NodeKey>, node: &Node, all: &mut
 enum Edit {
     Style(usize, BoxStyle),
     Text(usize, i32),
+    /// The window gets this width.
+    Window(i32),
     /// Puts the box into the box at the second index, at a place among its children.
     Move(usize, usize, usize),
     /// Adds a box, whose index is the next one, at the end of the box at this index.
@@ -254,6 +266,9 @@ enum Lay {
     /// After the first layout and each edit.
     Edited,
     EditedInSteps,
+    /// As `Edited`, by a job whose fast paths hand boxes to the general solvers in edits too, as a
+    /// page does that breaks its own lines.
+    HandedOver,
     /// Once, with every edit made.
     Fresh,
     FreshInSteps,
@@ -272,7 +287,12 @@ fn job_after(
     how: Lay,
 ) -> (LayoutSession, Vec<NodeKey>, Vec<Boxes>, Vec<u32>) {
     let fresh = matches!(how, Lay::Fresh | Lay::FreshInSteps);
-    let mut registry = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    let lines = asked_widths::has_a_line(root);
+    let mut registry = SolverRegistry::new(if lines {
+        exact_layout_block::block_factory
+    } else {
+        exact_layout_block::block_factory_with_measured_leaves
+    });
     let in_steps = matches!(how, Lay::EditedInSteps | Lay::FreshInSteps);
     registry.flex = if in_steps {
         exact_layout_flex::general_flex_factory
@@ -280,11 +300,17 @@ fn job_after(
         exact_layout_flex::flex_factory
     };
     exact_layout_grid::register_grid(&mut registry);
+    exact_layout_columns::register_columns(&mut registry);
     registry.table = registry.grid;
     registry.register_measured_leaves();
+    let handed_over = how == Lay::HandedOver;
+    if handed_over {
+        registry = registry.with_factory_beside_fast_paths(|_| None);
+    }
     let (mut tree, mut all) = (SimpleTree::default(), vec![]);
     insert(&mut tree, None, root, &mut all);
     let words = images::source;
+    let mut space = space.clone();
     if fresh {
         let one_by_one = edits.iter().flat_map(|edit| match edit {
             Edit::Together(edits) | Edit::AtOnce(edits) => &edits[..],
@@ -300,11 +326,15 @@ fn job_after(
                 Edit::Move(i, parent, at) => tree.reparent(all[*i], all[*parent], *at),
                 Edit::Add(parent, s) => all.push(tree.insert(Some(all[*parent]), s.clone())),
                 Edit::Remove(i) => tree.remove(all[*i]),
+                Edit::Window(width) => space = in_width(*width),
                 Edit::Undone(_) | Edit::Together(_) | Edit::AtOnce(_) => {}
             }
         }
     }
     let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+    if lines {
+        job.set_shaper(Some(Box::new(DeterministicShaper::default())));
+    }
     let (mut out, mut work) = (vec![], vec![]);
     let mut scene = scene::Scene::default();
     let after = if fresh { &[] } else { edits };
@@ -325,8 +355,9 @@ fn job_after(
         {
             match edit {
                 None => {}
-                Some(Edit::Style(i, s)) => job.txn_set_style(all[*i], s.clone()),
+                Some(Edit::Style(i, s)) => root_sizes::restyle(&mut job, all[*i], s, in_steps),
                 Some(Edit::Text(i, n)) => job.txn_set_leaf(all[*i], words(*n)),
+                Some(Edit::Window(width)) => space = in_width(*width),
                 Some(Edit::Move(i, parent, at)) => {
                     job.txn_reparent(all[*i], all[*parent], *at);
                 }
@@ -368,7 +399,7 @@ fn job_after(
                     .unwrap();
                 charges += u32::MAX - budget.remaining;
                 #[cfg(debug_assertions)]
-                if !fresh {
+                if !fresh && !handed_over {
                     let items = budget.layout_work.content_width_items;
                     WIDTH_ITEMS.with_borrow_mut(|all| all.push([items, MEASURED.get() - measured]));
                 }
@@ -376,11 +407,13 @@ fn job_after(
             };
             drop(task);
             #[cfg(debug_assertions)]
-            if !fresh && !in_steps {
+            if matches!(how, Lay::Edited) {
                 let asked = job.widths_asked_alone() - asked;
                 QUESTIONS.with_borrow_mut(|all| all.push(result.child_questions + asked));
             }
-            SPENT.with_borrow_mut(|all| all.push(result.spent));
+            if !handed_over {
+                SPENT.with_borrow_mut(|all| all.push(result.spent));
+            }
             scene.receive(&result);
         }
         work.push(charges);
@@ -401,7 +434,9 @@ fn job_after(
             &mut placed,
         );
         let proof = |&(_, id): &(NodeKey, FragmentId)| job.arena().with(id, |f| f.proof);
-        PROOFS.with_borrow_mut(|all| all.push(placed.iter().map(proof).collect()));
+        if !handed_over {
+            PROOFS.with_borrow_mut(|all| all.push(placed.iter().map(proof).collect()));
+        }
         // The deepest boxes first, so that those above are looked for.
         for (node, id) in placed.into_iter().rev() {
             assert_eq!(job.accepted_fragment(node), Some(id), "{node:?}");
@@ -440,10 +475,20 @@ std::thread_local! {
 /// take out no box.
 #[track_caller]
 fn assert_kept(root: &Node, edits: &[Edit]) {
-    let space = in_width(320);
+    assert_kept_by(Lay::Edited, root, edits);
+    assert_kept_by(Lay::HandedOver, root, edits);
+}
+
+#[track_caller]
+fn assert_kept_by(how: Lay, root: &Node, edits: &[Edit]) {
+    assert_kept_in(&in_width(320), how, root, edits);
+}
+
+#[track_caller]
+fn assert_kept_in(space: &ConstraintSpace, how: Lay, root: &Node, edits: &[Edit]) {
     for n in 1..=edits.len() {
         let [(job, all, ..), (mut fresh, same, ..)] =
-            [Lay::Edited, Lay::Fresh].map(|how| job_after(&space, root, &edits[..n], how));
+            [how, Lay::Fresh].map(|how| job_after(space, root, &edits[..n], how));
         for (node, same) in all.into_iter().zip(same) {
             if let Err(kept) = job.compare_observations(node, &mut fresh, same) {
                 panic!("edit {n}: {node:?} {kept}");
@@ -475,7 +520,7 @@ fn assert_fresh_in(space: ConstraintSpace, root: Node, edits: &[Edit]) -> [Vec<u
                 .map(|how| turns(&space, &root, &edits[..n], how).0.remove(0))
         })
         .collect();
-    [Lay::Edited, Lay::EditedInSteps].map(|how| {
+    let [_, work, in_steps] = [Lay::HandedOver, Lay::Edited, Lay::EditedInSteps].map(|how| {
         let (edited, work) = turns(&space, &root, edits, how);
         for (n, fresh) in fresh.iter().enumerate() {
             for fresh in fresh {
@@ -483,7 +528,8 @@ fn assert_fresh_in(space: ConstraintSpace, root: Node, edits: &[Edit]) -> [Vec<u
             }
         }
         work
-    })
+    });
+    [work, in_steps]
 }
 
 fn padded(n: f32) -> BoxStyle {

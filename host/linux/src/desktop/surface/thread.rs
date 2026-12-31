@@ -51,6 +51,8 @@ pub enum Input {
     Key(Key),
     /// The text that an input method has yet to commit.
     Draft(String),
+    /// The input method selected one clause, in UTF-16 units.
+    Marked(String, [u32; 2]),
     /// Ends the draft and inserts this text.
     Commit(String),
     Point(Point),
@@ -356,6 +358,13 @@ fn draw(
                 Input::Message(text) => session.pass(at, Text::Message, text.as_bytes()),
                 Input::Key(key) => session.key(at, key),
                 Input::Draft(text) => session.pass(at, Text::Draft, text.as_bytes()),
+                Input::Marked(text, [start, end]) => {
+                    let mut bytes = Vec::with_capacity(8 + text.len());
+                    bytes.extend(start.to_le_bytes());
+                    bytes.extend(end.to_le_bytes());
+                    bytes.extend(text.as_bytes());
+                    session.pass(at, Text::Marked, &bytes);
+                }
                 Input::Commit(text) => session.pass(at, Text::Commit, text.as_bytes()),
                 Input::Point(point) => session.point(at, point),
                 Input::Focus(focused) => session.focus(at, focused),

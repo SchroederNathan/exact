@@ -492,8 +492,12 @@ impl Flow {
 
     /// Single-pass constructor for plain single-style text requiring no
     /// white-space collapsing, avoiding temporary `RawCell` storage.
-    pub(crate) async fn from_plain_text_steps(s: &str, work: &mut crate::work::Work) -> Self {
-        let mut flow = Self::with_capacity(s.len(), s.len());
+    pub(crate) async fn from_plain_text_steps(
+        s: &str,
+        cells: usize,
+        work: &mut crate::work::Work,
+    ) -> Self {
+        let mut flow = Self::with_capacity(s.len(), cells);
         let mut start = 0;
         while start < s.len() {
             let end = s.floor_char_boundary(start + 256);
@@ -525,10 +529,11 @@ impl Flow {
     pub(crate) async fn from_collapsed_spaces_steps(
         s: &str,
         collapsed_bytes: usize,
+        cells: usize,
         work: &mut crate::work::Work,
     ) -> Self {
-        let mut flow = Self::with_capacity(collapsed_bytes, collapsed_bytes);
-        flow.sources.reserve(collapsed_bytes);
+        let mut flow = Self::with_capacity(collapsed_bytes, cells);
+        flow.sources.reserve(cells);
         u32::try_from(s.len()).expect("source exceeds u32 byte range");
         let mut start = 0;
         while start < s.len() {

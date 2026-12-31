@@ -117,8 +117,8 @@ impl Refusal {
     }
 }
 
-/// The store writes a quarantine entry for each release it rolls back. An entry that is newer
-/// than this record is the last refusal.
+/// A quarantine entry newer than this record is the last refusal, even if
+/// the app stopped before it could save the reason separately.
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 struct Refused {
     last: Option<Refusal>,
@@ -126,8 +126,7 @@ struct Refused {
 }
 
 impl Delivery {
-    /// Before a rollback in the store of an earlier build, which kept no record. `quarantine`
-    /// counts the releases that build rolled back.
+    /// Ignore quarantines from earlier builds that kept no refusal record.
     pub(crate) fn begin_refusals(&self, quarantine: u64) {
         if matches!(self.refused_record(), Ok(None)) {
             let record = Refused {
@@ -148,8 +147,8 @@ impl Delivery {
         if count == record.quarantine {
             return Ok(record.last);
         }
-        let sequence = self.read_quarantine(count)?.release.sequence;
-        Ok(Some(Refusal::new(&Error::Quarantined, sequence)))
+        let held = self.read_quarantine(count)?;
+        Ok(Some(Refusal::new(&held.error(), held.release.sequence)))
     }
 
     /// Keeps `last` through a restart. A host passes `None` once it has selected an update.

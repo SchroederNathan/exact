@@ -198,6 +198,32 @@ fn a_theme_is_checked_where_it_is_declared() {
 }
 
 #[test]
+fn a_token_named_like_a_colour_is_refused_once_where_it_is_declared() {
+    let src = "theme:
+  linen = \"light-dark(#f8f7ef, #13211d)\"
+component App:
+  state wide = false
+  view:
+    column background-color=\"linen\":
+      box border=(wide ? \"2px solid linen\" : \"1px solid linen\"):
+        text \"Sample\"
+";
+    let report = contract::check_path_source(std::path::Path::new("app.contract"), src);
+    let found: Vec<_> = (report.diagnostics.iter())
+        .map(|d| {
+            (
+                d.error.id.as_str(),
+                d.error.span.line,
+                d.error.message.as_str(),
+            )
+        })
+        .collect();
+    let message = "`linen` is a CSS word, and a style that names it gets the CSS value; name the token otherwise, such as `app-linen`";
+    assert_eq!(found, [("forma-name-reserved", 2, message)]);
+    contract::compile(&src.replace("linen", "app-linen")).unwrap();
+}
+
+#[test]
 fn a_reserved_token_name_hides_no_other_fault() {
     let src = "theme
   red = \"#c8102e\"

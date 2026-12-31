@@ -1444,6 +1444,7 @@ impl FieldEvents {
             }
             Action::Submit(t, _) if current(t) => engine.terminal_submit(t.node)?,
             Action::Resize(t) if current(t) => engine.terminal_resize(t.node)?,
+            Action::Truncation(t) if current(t) => engine.terminal_truncation(t.node)?,
             _ => {}
         }
         Ok(())

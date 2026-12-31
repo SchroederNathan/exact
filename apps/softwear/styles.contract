@@ -1,0 +1,39 @@
+// The app covers the whole screen (`viewport-fit="cover"`), so bands, photos and scrolling content reach every edge;
+// text and controls stay in the safe area, clear of the panel's rounded corners, and 20 points in where that is less.
+style Wrap:
+  width="100%" box-sizing="border-box" max-width="75rem" margin-left="auto" margin-right="auto"
+  padding-left="max(20px, env(-exact-safe-area-corners-inset-left))" padding-right="max(20px, env(-exact-safe-area-corners-inset-right))"
+
+style Eyebrow:
+  font-size="0.75rem" letter-spacing="0.14em" text-transform="uppercase" font-weight=600 color="muted"
+
+style Title:
+  font-size="1.75rem" font-weight=700 letter-spacing="-0.01em" overflow-wrap="break-word" min-width=0 max-width="100%"
+
+style Pill:
+  box-sizing="border-box" min-height=44 padding="12px 22px" border-radius=999 background-color="brand" color="onbrand" font-weight=600 text-align="center" text-decoration="none"
+
+style Ghost:
+  box-sizing="border-box" min-height=44 padding="12px 22px" border-radius=999 border="1px solid var(--line)" font-weight=600 text-align="center" text-decoration="none" color="ink"
+
+style Chip:
+  padding="7px 14px" border-radius=999 border="1px solid var(--line)" font-size="0.875rem" white-space="nowrap" text-decoration="none"
+
+style IconLink:
+  padding=10 border-radius=999 color="ink" text-decoration="none" display="flex" align-items="center" gap=4
+
+style Field:
+  min-height=44 box-sizing="border-box" padding="10px 12px" border="1px solid var(--line)" border-radius=10 background-color="page" color="ink"
+
+style Filter:
+  min-height=40 box-sizing="border-box" padding="8px 10px" font-size="0.875rem"
+  border="1px solid var(--line)" border-radius=10 background-color="page" color="ink"
+
+style Rail:
+  display="flex" gap=16 overflow-x="auto" scroll-snap-type="x mandatory" scrollbar-width="none"
+  margin-left="calc(0px - max(20px, env(-exact-safe-area-corners-inset-left)))" margin-right="calc(0px - max(20px, env(-exact-safe-area-corners-inset-right)))"
+  padding-left="max(20px, env(-exact-safe-area-corners-inset-left))" padding-right="calc(max(20px, env(-exact-safe-area-corners-inset-right)) + 40px)" padding-bottom=8
+
+// A photo's frame: white, with a hairline, so a studio shot sits on it whole (`Photo`).
+style Frame:
+  background-color="photo" border="1px solid var(--line)" overflow="hidden"

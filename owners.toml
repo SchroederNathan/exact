@@ -626,3 +626,19 @@ owner = "runner"
 [[owner]]
 path = "services/http"
 owner = "runner"
+
+[[owner]]
+path = "services/timers"
+owner = "runner"
+
+[[owner]]
+path = "services/secrets"
+owner = "runner"
+
+[[owner]]
+path = "services/files"
+owner = "runner"
+
+[[owner]]
+path = "services/sockets"
+owner = "runner"

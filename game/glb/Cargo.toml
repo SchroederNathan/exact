@@ -14,3 +14,4 @@ zune-jpeg = { version = "0.5.15", default-features = false }
 [dev-dependencies]
 exact-game-asset-bake.workspace = true
 exact-game-clips-indexed.workspace = true
+exact-game-glb-web = { path = "web" }

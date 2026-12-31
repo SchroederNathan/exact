@@ -39,7 +39,7 @@ pub(crate) fn inputs(
     product: Product,
     app_dir: &Path,
 ) -> Result<Option<Delivery>> {
-    let path = app_dir.join("delivery.json");
+    let path = contract::delivery_file(app_dir);
     if matches!(product, Product::Reference) || !path.is_file() {
         return Ok(None);
     }
@@ -59,12 +59,13 @@ pub(crate) fn read(path: &Path) -> Result<DeliveryBootstrap> {
             path.display()
         )
     })?;
-    let (bootstrap, _) = DeliveryBootstrap::parse_and_validate(&raw).map_err(|error| {
-        format!(
-            "invalid {}: {error}; fix the signed root or delivery.json fields",
-            path.display()
-        )
-    })?;
+    let bootstrap = contract::delivery_bootstrap(path.parent().unwrap_or(Path::new(".")), &raw)
+        .map_err(|error| {
+            format!(
+                "invalid {}: {error}; fix the signed root or delivery.json fields",
+                path.display()
+            )
+        })?;
     Ok(bootstrap)
 }
 
@@ -126,10 +127,13 @@ pub fn stage_assets(app: &Path, stage: &Path) -> Result<()> {
 /// `stage` holds the APK's `assets`, `lib` and `dex`. `facts` has the build's `name=value`
 /// answers, one per line, and `modules` the sources it generated for the app's modules.
 pub fn stage_delivery(app: &Path, stage: &Path, facts: &Path, modules: &Path) -> Result<()> {
-    let source = app.join("delivery.json");
+    let source = contract::delivery_file(app);
     let assets = &stage.join("assets");
     let facts = io(fs::read_to_string(facts), "read the build's facts")?;
     let mut facts: BTreeMap<&str, &str> = facts.lines().filter_map(|l| l.split_once('=')).collect();
+    let has_app_code = facts
+        .remove("app-code")
+        .is_some_and(|value| !matches!(value, "" | "0"));
     let mut fact = |name: &str| {
         facts
             .remove(name)
@@ -203,6 +207,15 @@ pub fn stage_delivery(app: &Path, stage: &Path, facts: &Path, modules: &Path) ->
     linked.insert(ANDROID_HOST.into());
     if embedded.contains_key(ANDROID_COLLECTION.asset) {
         linked.insert(ANDROID_COLLECTION.feature.into());
+    }
+    if has_app_code {
+        let plan_bytes = io(fs::read(assets.join("app.plan")), "read app.plan")?;
+        let plan = exact_plan::Plan::decode(&plan_bytes)
+            .map_err(|e| format!("decode app.plan for delivery digest: {e:?}"))?;
+        let config = crate::hybrid_verify::app_config(app)?;
+        let digest = exact_library_build::delivery_digest(app, &plan, &config)?
+            .ok_or("Android delivery marked app-code=1 without compiled app code")?;
+        linked.insert(format!("{}{digest}", exact_delivery::ANDROID_APP_CODE));
     }
     linked.extend(feature_host().plan_files(&embedded));
     // The engine reads the plans of a compiler with its own schema and no others.
@@ -310,4 +323,133 @@ pub(crate) fn files(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../delivery/tests/common/mod.rs"]
+mod signed;
+
+#[cfg(test)]
+mod tests {
+    use super::signed;
+    use super::*;
+
+    #[test]
+    fn android_delivery_keeps_compiled_app_code_digest_on_ui_ts_edits_and_refuses_code_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        fs::write(
+            app.join("app.json"),
+            r#"{"app":{"id":"dev.exact.and.upd","name":"Upd"}}"#,
+        )
+        .unwrap();
+        let mut boot_fixture = signed::Fixture::new();
+        boot_fixture.root.expires_at = u64::from(u32::MAX);
+        let root_text = String::from_utf8(boot_fixture.bootstrap().root_bytes).unwrap();
+        fs::write(
+            app.join("delivery.json"),
+            serde_json::json!({
+                "domain": boot_fixture.root.domain,
+                "channel": boot_fixture.root.channel,
+                "origin": "https://updates.example.com",
+                "root_version": 1,
+                "root_text": root_text,
+                "target": "android-arm64",
+                "runtime_abi": RUNTIME_ABI,
+                "plan_format": exact_plan::FORMAT_VERSION,
+                "schema_version": 1
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let stage_case = |label: &str, rs_body: &str, ts_body: &str| {
+            fs::write(
+                app.join("app.contract"),
+                format!(
+                    "component App:\n  resource r = fromRs() as shape string\n  resource t = fromTs() as shape string\n  view:\n    column:\n      text \"{label}\"\n      text r\n      text t\n"
+                ),
+            )
+            .unwrap();
+            fs::write(app.join("app.rs"), rs_body).unwrap();
+            fs::write(app.join("app.ts"), ts_body).unwrap();
+            let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+            let st = tempfile::tempdir().unwrap();
+            let assets = st.path().join("assets");
+            let modules = st.path().join("modules");
+            fs::create_dir_all(&assets).unwrap();
+            fs::create_dir_all(&modules).unwrap();
+            fs::write(assets.join("app.plan"), plan.encode()).unwrap();
+            let facts = st.path().join("facts.txt");
+            fs::write(
+                &facts,
+                "cleartext=0\nopen-url=0\nlive-updates=0\ndrawn=0\napp-code=1\n",
+            )
+            .unwrap();
+            stage_delivery(app, st.path(), &facts, &modules).unwrap();
+            let raw = fs::read(assets.join("delivery.json")).unwrap();
+            serde_json::from_slice::<DeliveryBootstrap>(&raw)
+                .unwrap()
+                .linked_capabilities
+        };
+
+        let check = |installed: &BTreeSet<String>, listed: BTreeSet<String>| -> String {
+            let mut fixture = signed::Fixture::new();
+            fixture.envelope.linked_capabilities = installed.clone();
+            let mut update = fixture.manifest(&[("app.plan", b"plan")]);
+            update.linked_capabilities = listed;
+            let s = fixture.signed(1, &update);
+            fixture
+                .open()
+                .stage_update(s.input(), signed::SCHEMA)
+                .map_or_else(|e| e.to_string(), |_| "staged".into())
+        };
+
+        let rs_v1 = r#"use exact_app::Error;
+#[derive(Default)]
+struct App;
+exact_app::export!(App: fromRs);
+impl App {
+    async fn from_rs(&self) -> Result<String, Error> { Ok("v1".into()) }
+}
+"#;
+        let digest_of = |caps: &BTreeSet<String>| -> String {
+            caps.iter()
+                .find(|c| c.starts_with(exact_delivery::ANDROID_APP_CODE))
+                .expect("compiled app-code capability")
+                .clone()
+        };
+
+        let installed = stage_case(
+            "Hello v1",
+            rs_v1,
+            "export function fromTs() { return 'ts1'; }\n",
+        );
+        let installed_digest = digest_of(&installed);
+
+        // UI + app.ts edit keeps the same compiled app-code digest -> accepted even though
+        // the plan digest changes.
+        let v2 = stage_case(
+            "Hello v2",
+            rs_v1,
+            "export function fromTs() { return 'ts2'; }\n",
+        );
+        assert_eq!(installed_digest, digest_of(&v2));
+        assert_eq!(check(&installed, v2), "staged");
+
+        // app.rs edit changes the digest -> refused by exact-delivery (LLP 1172.014 E7).
+        let rs_v2 = rs_v1.replace("\"v1\"", "\"v2\"");
+        let v3 = stage_case(
+            "Hello v2",
+            &rs_v2,
+            "export function fromTs() { return 'ts2'; }\n",
+        );
+        assert_ne!(installed_digest, digest_of(&v3));
+        let err = check(&installed, v3);
+        assert!(
+            err.contains("compiled app code, which only a new binary can change"),
+            "{err}"
+        );
+    }
 }

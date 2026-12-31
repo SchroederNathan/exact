@@ -474,13 +474,13 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
     let app = Copy::of("../../apps/notes", "lost-clear");
     let tests = authored_tests(&app.0);
     let good = run(&app.0, &["verify"]);
-    // Six of the facts that `verify` checks for every app hold as well.
-    let verdict = format!("incomplete (hostless): {} held, 0 false, 1 unknown", tests.len() + 6);
+    let verdict =
+        format!("verified (hostless): {} held, 0 false, 0 unknown, 1 not proven", tests.len() + 6);
     assert_eq!(good["result"]["verdict"], verdict, "{good:#}");
     assert_eq!(good["result"]["execution"], "zero-defects");
-    assert_eq!(good["result"]["coverage"], "incomplete");
-    assert_eq!(good["exit_code"], 1);
-    assert_eq!(good["findings"][0]["id"], "verify.incomplete");
+    assert_eq!(good["result"]["coverage"], "complete");
+    assert_eq!(good["exit_code"], 0);
+    assert_eq!(good["findings"], serde_json::json!([]));
 
     let bounded = run(&app.0, &["verify", "--depth", "2"]);
     for test in &tests {

@@ -7,6 +7,60 @@ import vision from '../../modules/registry/declarations/vision.json' with {type:
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { publishedPage, webPublisher, withBrowserApp } from './support/browser.mjs';
 
+/** Opens a page without a sign-in on `html`, with the file store and `exact:http` as modules. */
+async function uploadPage(browser, origins, html = '') {
+  const page = await browser.newPage();
+  const source = name => readFileSync('js/ts-build/src/web-' + name + '.mjs', 'utf8').replace(/\/\*(login|temporary)\*\/[^]*?\/\*\1\*\//g, '');
+  const modules = {
+    '/__exact_storage.mjs': source('storage').replace('__EXACT_DATABASE_NAME__', '"test"'),
+    '/__exact_http.mjs': source('http').replace('__EXACT_UPLOAD_GRANTS__',
+      JSON.stringify({origins, prefixes: ['app:/data']})),
+  };
+  await page.route('https://app.test/**', route => {
+    const body = modules[new URL(route.request().url()).pathname];
+    return route.fulfill(body ? {body, contentType: 'text/javascript'} : {body: html, contentType: 'text/html'});
+  });
+  await page.goto('https://app.test/');
+  return page;
+}
+
+test('upload progress survives a stopped request and gives the total of a file for the page itself', async () => {
+  await withBrowserApp('upload-stop', async (_, browser) => {
+    const page = await uploadPage(browser, ['self', 'https://files.test']);
+    // The server never answers.
+    await page.route('https://files.test/**', () => {});
+    const sent = page.waitForRequest('https://files.test/a');
+    await page.evaluate(async () => {
+      const {fs} = (await import('/__exact_storage.mjs'))['import.meta.storage'];
+      const {fetch, uploadProgress} = await import('/__exact_http.mjs');
+      await fs.writeFile('app:/data/clip', new Blob(['abc']));
+      globalThis.outcome = fetch('https://files.test/a', {method: 'POST', exactBodyFrom: 'app:/data/clip'})
+        .then(() => 'sent', error => `${error} ${uploadProgress()}`);
+    });
+    await sent;
+    const outcome = await page.evaluate(() => {
+      window.stop();
+      return Promise.race([outcome, new Promise(done => setTimeout(done, 2000, 'still pending'))]);
+    });
+    expect(outcome).toBe('TypeError: Failed to send to https://files.test undefined');
+
+    const own = await page.evaluate(async () => {
+      const {fetch, uploadProgress} = await import('/__exact_http.mjs');
+      let answer;
+      const asked = new Promise(resolve => {
+        globalThis.fetch = () => { resolve(); return new Promise(done => { answer = done; }); };
+      });
+      const reply = fetch('/', {method: 'POST', exactBodyFrom: 'app:/data/clip'});
+      await asked;
+      const pending = uploadProgress();
+      answer({url: location.href});
+      await reply;
+      return [pending, uploadProgress() ?? 'none'];
+    });
+    expect(own).toEqual([{loaded: 0, total: 3}, 'none']);
+  });
+});
+
 test('signing out fences pending file reads and upload responses', async () => {
   await withBrowserApp('upload-login', async (_, browser) => {
     const page = await browser.newPage();
@@ -118,18 +172,7 @@ test('signing out fences pending file reads and upload responses', async () => {
 test('a private window of WebKit keeps a picked file for an upload', async () => {
   const browser = await suiteBrowser('webkit');
   try {
-    const page = await browser.newPage();
-    const source = name => readFileSync('js/ts-build/src/web-' + name + '.mjs', 'utf8').replace(/\/\*(login|temporary)\*\/[^]*?\/\*\1\*\//g, '');
-    const modules = {
-      '/__exact_storage.mjs': source('storage').replace('__EXACT_DATABASE_NAME__', '"test"'),
-      '/__exact_http.mjs': source('http').replace('__EXACT_UPLOAD_GRANTS__',
-        JSON.stringify({origins: ['self'], prefixes: ['app:/data']})),
-    };
-    await page.route('https://app.test/**', route => {
-      const body = modules[new URL(route.request().url()).pathname];
-      return route.fulfill(body ? {body, contentType: 'text/javascript'} : {body: '<input type=file>', contentType: 'text/html'});
-    });
-    await page.goto('https://app.test/');
+    const page = await uploadPage(browser, ['self'], '<input type=file>');
     await page.locator('input').setInputFiles({name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('abc')});
     const results = await page.evaluate(async () => {
       const {fs} = (await import('/__exact_storage.mjs'))['import.meta.storage'];
@@ -197,6 +240,86 @@ export async function pickFiles(files: File[]) {
   }
 }, 30000);
 
+test('a resized photo is upright, private and within its limits', async () => {
+  await withBrowserApp('resize', async (_, browser) => {
+    const page = await browser.newPage();
+    await page.route('https://app.test/**', route => {
+      const script = new URL(route.request().url()).pathname === '/vision.mjs';
+      return route.fulfill(script
+        ? {path: 'modules/packages/vision/web/vision.mjs', contentType: 'text/javascript'}
+        : {body: '', contentType: 'text/html'});
+    });
+    await page.goto('https://app.test/');
+    const results = await page.evaluate(async bytes => {
+      const blank = side => {
+        const canvas = new OffscreenCanvas(side, side);
+        canvas.getContext('2d');
+        return canvas.convertToBlob();
+      };
+      const photos = {
+        sideways: new Blob([new Uint8Array(bytes)]), clear: await blank(8), huge: await blank(8192),
+        text: new Blob(['no']),
+      };
+      const temporary = new Map();
+      const vision = (await import('/vision.mjs')).implementation({
+        photo: id => photos[id], crops: temporary, config: {folders: []},
+      });
+      const resize = async (image, options = {}) => {
+        try {
+          const copy = await vision.resizeImage({image, ...options});
+          const file = temporary.get(copy.path);
+          const bitmap = await createImageBitmap(file, {imageOrientation: 'none'});
+          const {width: w, height: h} = bitmap;
+          const page = new OffscreenCanvas(w, h).getContext('2d');
+          page.drawImage(bitmap, 0, 0);
+          // JPEG changes flat colors slightly.
+          const color = (x, y) => [...page.getImageData(x, y, 1, 1).data].slice(0, 3).map(c => c > 127 ? 1 : 0).join('');
+          const text = new TextDecoder('latin1').decode(await file.arrayBuffer());
+          return {
+            type: file.type, honest: copy.size === file.size && copy.width === w && copy.height === h,
+            size: file.size, w, h, private: !/Exif|Test camera|ns\.adobe\.com/.test(text),
+            corners: [color(3, 3), color(w - 4, 3), color(3, h - 4), color(w - 4, h - 4)],
+          };
+        } catch (e) {
+          return e.code;
+        }
+      };
+      const crop = {x: 120, y: 0, width: 120, height: 160};
+      return {
+        whole: await resize('sideways'),
+        small: await resize('sideways', {maxSide: 160, maxBytes: 2500}),
+        part: await resize('sideways', {crop}),
+        clear: await resize('clear'),
+        failures: [
+          await resize('sideways', {maxBytes: 1}), await resize('sideways', {maxSide: 4097}),
+          await resize('sideways', {quality: 1.1}), await resize('sideways', {maxBytes: 0}),
+          await resize('sideways', {crop: {...crop, x: 121}}),
+          await resize('huge'), await resize('text'), await resize('absent'),
+        ],
+        files: temporary.size,
+      };
+    }, [...readFileSync('modules/packages/vision/tests/sideways.jpg')]);
+    const {whole, small, part, clear} = results;
+    for (const copy of [whole, small, part, clear]) {
+      expect(copy).toMatchObject({type: 'image/jpeg', honest: true, private: true});
+    }
+    const corners = ['100', '010', '001', '110'];
+    expect(whole).toMatchObject({w: 240, h: 320, corners});
+    expect(small.corners).toEqual(corners);
+    expect(small.size).toBeLessThanOrEqual(2500);
+    // Lower quality alone does not fit 120 × 160 in the limit.
+    expect(small.w).toBeLessThan(120);
+    expect(Math.abs(small.w * 4 - small.h * 3)).toBeLessThanOrEqual(4);
+    expect(part).toMatchObject({w: 120, h: 160, corners: ['010', '010', '010', '010']});
+    expect(clear).toMatchObject({w: 8, h: 8, corners: ['111', '111', '111', '111']});
+    expect(results.failures).toEqual([
+      'OperationError', 'invalidArgument', 'invalidArgument', 'invalidArgument', 'invalidArgument',
+      'InvalidStateError', 'InvalidStateError', 'NotFoundError',
+    ]);
+    expect(results.files).toBe(4);
+  });
+}, 30000);
+
 test.each(['picker', 'saved'])('the visitor upload sends only the selected upright pixels from %s', async source => {
   await withBrowserApp('crop', async (app, browser) => {
     const site = join(app, 'site');
@@ -251,6 +374,8 @@ export async function sendPhoto(path: string) {
 }`);
     const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site]);
     expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
+    const scripts = [...new Bun.Glob('**/*.{js,mjs}').scanSync(site)].map(name => readFileSync(join(site, name), 'utf8')).join('');
+    expect([scripts.includes('cropImage'), scripts.includes('fits in maxBytes')]).toEqual([true, false]);
     const received = [];
     const server = Bun.serve({
       hostname: '127.0.0.1', port: 0,

@@ -104,11 +104,11 @@ export function appended(text, kind, row, file = 'the record file') {
   return grown;
 }
 
-/** A standalone page builds its checker and mixer through the linked engine's manifest. */
+/** A standalone page builds its checker, mixer and model converter through the linked engine's manifest. */
 export function placeOf(game, engineRecord, cargo = standaloneCargo) {
   const rows = file => () => JSON.parse(readFileSync(file, 'utf8')), grown = file => (kind, row) => appended(existsSync(file) ? readFileSync(file, 'utf8') : '', kind, row, file);
   const engine = 'game/Cargo.toml';
-  const tools = manifest => ({ checker: manifest, mixer: { manifest, pkg: 'exact-game-audio-web' } });
+  const tools = manifest => ({ checker: manifest, mixer: { manifest, pkg: 'exact-game-audio-web' }, converter: { manifest, pkg: 'exact-game-glb-web', env: { CARGO_PROFILE_RELEASE_OPT_LEVEL: '3' } } });
   if (!game.own) return { manifest: engine, ...tools(engine), scratch: 'game/target', target: engine => engine, record: engineRecord, records: rows(engineRecord), appended: grown(engineRecord), remap: [], command: null };
   const dir = existsSync(game.dir) ? realpathSync(game.dir) : resolve(game.dir), record = join(dir, 'page-records.json');
   for (const field of ['looks', 'assets']) {

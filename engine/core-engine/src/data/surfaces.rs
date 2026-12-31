@@ -2,8 +2,145 @@ use super::*;
 #[cfg(not(exact_core_no_std))]
 use exact_core_plan::SurfaceColour;
 
+/// A host keeps this request until the world answers or the mount closes.
+#[cfg(exact_world_models)]
+pub struct ModelSend {
+    capability: Capability,
+    name: Option<String>,
+    canvas: Option<(u32, u32)>,
+    pub place: String,
+    /// An unload has no URL.
+    pub url: Option<String>,
+}
+
+#[cfg(exact_world_models)]
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    pub(crate) fn collect_models(&mut self) {
+        use exact_plan::{LOAD_MODEL_SEND, UNLOAD_MODEL_SEND};
+        if !DATA || self.authored_test() {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let mut calls = session.take_calls_to(LOAD_MODEL_SEND);
+        calls.extend(session.take_calls_to(UNLOAD_MODEL_SEND));
+        // A single action can clear a place and then load its replacement.
+        calls.sort_unstable_by_key(|issued| issued.capability.ticket());
+        for issued in calls {
+            let capability = self.capability(issued.capability);
+            let args = Value::from_bytes(&issued.call.args);
+            let decoded = args.as_ref().ok().and_then(|args| {
+                let Value::List(fields) = args else {
+                    return None;
+                };
+                match (issued.call.source.as_str(), fields.as_slice()) {
+                    (LOAD_MODEL_SEND, [name, place, url]) => {
+                        Some((name.as_str()?, place.as_str()?, Some(url.as_str()?)))
+                    }
+                    (UNLOAD_MODEL_SEND, [name, place]) => {
+                        Some((name.as_str()?, place.as_str()?, None))
+                    }
+                    _ => None,
+                }
+            });
+            let name = decoded.map(|(name, ..)| name.to_owned());
+            let canvas = name.as_deref().and_then(|name| self.model_canvas(name));
+            self.window
+                .surface_messages
+                .push(SurfaceCommand::Model(Box::new(ModelSend {
+                    capability,
+                    name,
+                    canvas,
+                    place: decoded
+                        .map(|(_, place, _)| place.to_owned())
+                        .unwrap_or_default(),
+                    url: decoded.and_then(|(_, _, url)| url.map(str::to_owned)),
+                })));
+        }
+    }
+
+    fn model_canvas(&self, name: &str) -> Option<(u32, u32)> {
+        let session = self.session.as_ref()?;
+        let reader = session.reader();
+        for row in reader.preorder(&self.view.sites.roots) {
+            let (row, _) = row.ok()?;
+            let Some(site) = session.node_site(row.id) else {
+                continue;
+            };
+            let Some(surface) = self.plan.node(site).surface else {
+                continue;
+            };
+            if self.plan.str(self.plan.surface(surface).name) == name {
+                let node = self
+                    .view
+                    .numbers
+                    .held(row.id)
+                    .or_else(|| reader.number(row.id))?;
+                return Some((node, self.node_generation(node)?));
+            }
+        }
+        None
+    }
+
+    /// Drain in issue order. A missing target still needs an answer.
+    pub fn pop_model_send(&mut self) -> Option<Box<ModelSend>> {
+        let commands = &mut self.window.surface_messages;
+        commands
+            .extract_if(.., |c| matches!(c, SurfaceCommand::Model(_)))
+            .next()
+            .map(|command| match command {
+                SurfaceCommand::Model(send) => send,
+                _ => unreachable!(),
+            })
+    }
+
+    /// Check both the mutation owner and the original mount before dispatch.
+    pub fn model_target(&self, send: &ModelSend) -> Option<(u32, u32)> {
+        self.check_reply_admitted(&send.capability).ok()?;
+        self.model_mount(send)
+    }
+
+    fn model_mount(&self, send: &ModelSend) -> Option<(u32, u32)> {
+        let (node, generation) = send.canvas?;
+        (self.surface_name(node, generation)? == send.name.as_deref()?)
+            .then_some((node, generation))
+    }
+
+    /// A replacement with the same name cannot answer for the earlier canvas.
+    pub fn answer_model(&mut self, send: Box<ModelSend>, answer: Result<bool, String>) -> Verdict {
+        let result = match send.name.as_deref() {
+            None => Err(CallFailure::new(
+                CallFailureKind::BadArguments,
+                "Pass a canvas name, a place and, for a load, a URL.",
+            )),
+            Some(name) if send.canvas.is_none() => Err(CallFailure::new(
+                CallFailureKind::Unavailable,
+                format!("Show game canvas `{name}` before loading or clearing a model."),
+            )),
+            Some(name) if self.model_mount(&send).is_none() => {
+                let mut message =
+                    format!("Game canvas `{name}` closed before the request finished.");
+                if let Err(why) = answer {
+                    message.push(' ');
+                    message.push_str(&why);
+                }
+                Err(CallFailure::new(CallFailureKind::Unavailable, message))
+            }
+            Some(_) => answer
+                .map(|shown| Value::Bool(shown).to_bytes())
+                .map_err(|why| CallFailure::new(CallFailureKind::Unavailable, why)),
+        };
+        self.deliver(&send.capability, Reply::Called(result))
+    }
+}
+
 /// Keep the capability with its canvas until the host drains the turn.
 pub(crate) enum SurfaceCommand {
+    #[cfg(exact_world_models)]
+    Model(Box<ModelSend>),
     Post(SurfaceMessage),
     #[cfg(exact_world_motion)]
     Motion {
@@ -20,6 +157,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .surface_messages
             .extract_if(.., |c| matches!(c, SurfaceCommand::Post(_)))
             .map(|command| match command {
+                #[cfg(exact_world_models)]
+                SurfaceCommand::Model(_) => unreachable!(),
                 SurfaceCommand::Post(message) => message,
                 #[cfg(exact_world_motion)]
                 SurfaceCommand::Motion { .. } => unreachable!(),
@@ -61,7 +200,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         &self,
         node: u32,
         generation: u32,
+        read: impl FnMut(u32) -> u64,
+    ) -> Option<Vec<u8>> {
+        self.placed_surface_args_with(node, generation, read, None, |_| None)
+    }
+
+    /// As `placed_surface_args`, with a host lookup for platform colours. A missing
+    /// name or asset uses the fallback in the scheme of this canvas.
+    #[cfg(not(exact_core_no_std))]
+    pub fn placed_surface_args_with(
+        &self,
+        node: u32,
+        generation: u32,
         mut read: impl FnMut(u32) -> u64,
+        host: Option<&str>,
+        mut platform: impl FnMut(&str) -> Option<u32>,
     ) -> Option<Vec<u8>> {
         self.surface_args_with(node, generation, &mut |colour| {
             if colour.value.eq_ignore_ascii_case("AccentColor") {
@@ -70,6 +223,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
             let value = colour.own.as_ref().unwrap_or(&colour.value);
+            if let Some(rgba) = host
+                .and_then(|host| exact_core_plan::platform_name(value, host))
+                .and_then(&mut platform)
+            {
+                return Some(rgba.to_be_bytes());
+            }
             let dark = read(0) != 0;
             if let Some(rgba) = exact_core_plan::scheme_colour(value, dark) {
                 return Some(rgba.to_be_bytes());
@@ -307,6 +466,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if text.len() > exact_core_plan::host_facts::MAX_SURFACE_BYTES {
                 return Verdict::AppRefused;
             }
+        }
+        #[cfg(exact_visible_visits)]
+        if name == exact_core_plan::host_facts::NAVIGATION_SURFACE && self.plan.router.is_some() {
+            return Verdict::Accepted;
         }
         if !exact_core_plan::host_facts::plan_reads_surface(self.plan.as_ref(), name) {
             return Verdict::Accepted;

@@ -131,6 +131,7 @@ fn passing_a_fetch_clears_each_method_at_that_prefix() {
             status,
             headers: vec![],
             body: String::new(),
+            parts: None,
             span: Default::default(),
         });
     }
