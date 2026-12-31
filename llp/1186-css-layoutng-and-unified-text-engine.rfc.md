@@ -442,8 +442,9 @@ no traversal or storage for this projection.
 `AnchorSizes` from one accepted block layout. Source order determines which
 named box wins, even when an absolute box was placed by an ancestor. The
 published fragments supply physical border-box dimensions in layout units.
-Resolve independent queries together and revalidate the changed absolute
-boxes. A new layout needs a fresh index (LLP 1186.000 S8.2).
+Reject a partial tree or fragments whose revisions no longer match their
+nodes. Resolve independent queries together and revalidate the changed
+absolute boxes. A new layout needs a fresh scope (LLP 1186.000 S8.2).
 
 **Sticky positioning.** Layout places a sticky box in flow. A host that
 needs sticky positioning calls `LayoutJob::sticky_constraints` with the

@@ -15,33 +15,32 @@ pub enum AnchorAxis {
 
 struct Block {
     order: usize,
+    /// The parent for a box in flow, or the absolute containing block.
     container: Option<NodeKey>,
     absolute: bool,
-    vertical: bool,
     size: Option<LayoutSize>,
 }
 
 /// The scope of one layout. Resolve independent queries together, then lay out
 /// the changed absolute boxes. Rebuild the scope after a change to an anchor.
-pub struct AnchorSizes {
+pub struct AnchorSizes<'a> {
+    tree: &'a dyn LayoutTree,
     blocks: BTreeMap<NodeKey, Block>,
 }
 
-impl AnchorSizes {
-    pub fn from_layout<T: LayoutTree>(
-        job: &LayoutJob<T>,
-        root: FragmentId,
-    ) -> Result<Self, &'static str> {
+impl<'a> AnchorSizes<'a> {
+    pub fn from_layout<T: LayoutTree>(job: &'a LayoutJob<T>) -> Result<Self, &'static str> {
+        let root = job.accepted_root().ok_or("anchor layout root")?;
         let tree = job.tree();
         let mut blocks = BTreeMap::new();
         // Hoisted absolute children can be placed in a different order from
         // the source. Only the source tree determines which name wins.
-        let root_node = job.arena().get(root).node;
-        if tree.parent(root_node).is_some() {
+        let root_node = job.arena().borrow(root).node;
+        if !tree.contains(root_node) || tree.parent(root_node).is_some() {
             return Err("anchor layout root");
         }
         let mut pending = vec![(root_node, None)];
-        while let Some((node, positioned)) = pending.pop() {
+        while let Some((node, absolute_container)) = pending.pop() {
             let style = tree.style(node);
             if style.display == Display::None {
                 continue;
@@ -58,7 +57,7 @@ impl AnchorSizes {
             }
             let absolute = style.position == Position::Absolute;
             let container = if absolute {
-                positioned
+                absolute_container
             } else {
                 tree.parent(node)
             };
@@ -68,24 +67,26 @@ impl AnchorSizes {
                     order: blocks.len(),
                     container,
                     absolute,
-                    vertical: style.writing.mode.is_vertical(),
                     size: None,
                 },
             );
-            let next = if style.position == Position::Static {
-                positioned
-            } else {
+            let next = if style.contains_positioned(Position::Absolute) {
                 Some(node)
+            } else {
+                absolute_container
             };
             pending.extend(tree.children(node).iter().rev().map(|&child| (child, next)));
         }
 
         let mut fragments = vec![root];
         while let Some(id) = fragments.pop() {
-            let fragment = job.arena().get(id);
+            let fragment = job.arena().borrow(id);
             let block = blocks
                 .get_mut(&fragment.node)
                 .ok_or("anchor block fragment")?;
+            if fragment.key.1 != tree.epoch(fragment.node) {
+                return Err("stale anchor fragment");
+            }
             if fragment.index != 0
                 || fragment.break_token.is_some()
                 || block.size.replace(fragment.size).is_some()
@@ -99,11 +100,13 @@ impl AnchorSizes {
                     .map(|c| job.published_child(c.fragment)),
             );
         }
-        Ok(Self { blocks })
+        Ok(Self { tree, blocks })
     }
 
-    /// Supply all boxes with the queried name. A missing anchor leaves the
-    /// declaration to its fallback or the invalid-at-computed-value rule.
+    /// Supply all boxes with the queried name. Chromium 156 takes the last
+    /// eligible box in tree order even when the draft prefers an ancestor
+    /// (LLP 1186.000 S8.2). A missing anchor leaves the declaration to its
+    /// fallback or the invalid-at-computed-value rule.
     pub fn resolve(
         &self,
         target: NodeKey,
@@ -136,13 +139,14 @@ impl AnchorSizes {
             return Ok(None);
         };
         let size = anchor.size.ok_or("missing anchor fragment")?;
+        let vertical = |node| self.tree.style(node).writing.mode.is_vertical();
         let height = match axis {
             AnchorAxis::Width => false,
             AnchorAxis::Height => true,
-            AnchorAxis::Inline => self.blocks[&container].vertical,
-            AnchorAxis::Block => !self.blocks[&container].vertical,
-            AnchorAxis::SelfInline => query.vertical,
-            AnchorAxis::SelfBlock => !query.vertical,
+            AnchorAxis::Inline => vertical(container),
+            AnchorAxis::Block => !vertical(container),
+            AnchorAxis::SelfInline => vertical(target),
+            AnchorAxis::SelfBlock => !vertical(target),
         };
         Ok(Some(if height { size.height } else { size.width }))
     }

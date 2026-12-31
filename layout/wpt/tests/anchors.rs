@@ -195,7 +195,7 @@ impl Queries {
         laid: &mut LaidOut,
         nodes: &[NodeKey],
     ) -> Result<Result<(), LayoutRefusal>, String> {
-        let scope = AnchorSizes::from_layout(&laid.job, laid.root)?;
+        let scope = AnchorSizes::from_layout(&laid.job)?;
         let named: BTreeMap<_, Vec<_>> = self
             .names
             .into_iter()
