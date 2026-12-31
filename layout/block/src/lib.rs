@@ -5,6 +5,7 @@ extern crate alloc;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use exact_layout::no_std_prelude::{self, *};
+pub mod anchor;
 mod bands;
 mod button;
 mod button_scope;

@@ -4,6 +4,7 @@ mod policies;
 #[path = "common/uncached.rs"]
 mod uncached;
 
+mod anchor;
 mod block_and_ifc;
 mod cold_and_general;
 mod column_edits;
