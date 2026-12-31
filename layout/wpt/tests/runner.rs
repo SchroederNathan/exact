@@ -18,7 +18,10 @@ use std::{
 
 mod measurements;
 
-fn publish(laid: &mut LaidOut, root_node: NodeKey) -> Result<Result<(), LayoutRefusal>, String> {
+pub(crate) fn publish(
+    laid: &mut LaidOut,
+    root_node: NodeKey,
+) -> Result<Result<(), LayoutRefusal>, String> {
     let writing = laid.job.tree().style(root_node).writing;
     let vp = if writing.mode.is_vertical() {
         [crate::VIEWPORT[1], crate::VIEWPORT[0]]

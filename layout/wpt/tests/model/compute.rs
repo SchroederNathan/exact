@@ -6,6 +6,7 @@ pub(super) fn compute(
     doc_path: &str,
     files: &Files,
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+    anchors: &mut crate::anchors::Queries,
 ) -> Result<Vec<Resolved>, String> {
     let mut styles: Vec<Resolved> = vec![];
     let mut root_overflow = [Overflow::Visible; 2];
@@ -316,6 +317,13 @@ pub(super) fn compute(
             containment::resolve(&rules, display, in_flow_flex_item, intrinsic_box)?;
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
+            if name == "anchor-name" || value.starts_with("anchor-size(") {
+                if !hidden {
+                    anchors.record(index, name, value, writing)?;
+                }
+                reading_extras.push_str(&format!("{name}:{value};"));
+                continue;
+            }
             match name.as_str() {
                 "display" | "border-spacing" | "direction" | "writing-mode" | "font-family"
                 | "font-size" | "font-weight" | "line-height" | "float" | "clear"

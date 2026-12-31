@@ -117,6 +117,7 @@ struct Resolved {
 mod trim;
 
 pub struct Case {
+    pub anchors: crate::anchors::Queries,
     tree: SimpleTree,
     quirks_percentage_heights: bool,
     buttons: BTreeSet<NodeKey>,
@@ -156,7 +157,8 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
     faces: &mut FaceSizes,
 ) -> Result<Case, String> {
-    let mut styles = compute(doc, doc_path, files, overrides)?;
+    let mut anchors = crate::anchors::Queries::default();
+    let mut styles = compute(doc, doc_path, files, overrides, &mut anchors)?;
     grid_tracks::validate_placement_edits(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
@@ -272,6 +274,7 @@ pub fn convert_with_overrides(
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
+    anchors.validate(doc, generated)?;
     let intrinsic_boxes = styles.iter().any(|s| s.intrinsic_box.is_some());
     let mut independent_text = if intrinsic_boxes {
         containment::intrinsic_boxes(doc, &styles, &mut computed, &before_boxes)?
@@ -383,6 +386,7 @@ pub fn convert_with_overrides(
                 || style.writing.mode == WritingMode::VerticalRl)
     });
     Ok(Case {
+        anchors,
         tree,
         quirks_percentage_heights: doc.quirks,
         buttons,

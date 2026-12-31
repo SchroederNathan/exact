@@ -443,6 +443,12 @@ fn basis_only(word: &str) -> bool {
 }
 
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    if name == "anchor-name" || value.starts_with("anchor-size(") {
+        return Ok(vec![(
+            name.into(),
+            crate::anchors::declaration(name, value)?,
+        )]);
+    }
     // CSS Text 3 §5.5 gives both spellings one place in the cascade.
     if name == "word-wrap" {
         return expand("overflow-wrap", value);
