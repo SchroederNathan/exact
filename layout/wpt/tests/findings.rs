@@ -572,7 +572,35 @@ fn text_wrap_mode_nowrap_keeps_source_less_images_together() {
     </style>
     <div style="width: 0"><span id="t" data-expected-client-width="100"><img><img></span></div>"#;
     admit(page, READY);
-    refuse(&page.replace("<img><img>", "<img>A<img>"), READY, "font");
+    admit(
+        &page
+            .replace("nowrap", "wrap")
+            .replace("width=\"100\"", "width=\"50\""),
+        READY,
+    );
+    refuse(
+        &page.replace("nowrap;", "nowrap; white-space: normal;"),
+        READY,
+        "text-wrap-mode",
+    );
+    let mixed = page.replace("<img><img>", "<img>A<img>");
+    refuse(&mixed, READY, "text-wrap-mode");
+    refuse(&mixed.replace("text-wrap-mode: nowrap;", ""), READY, "font");
+    refuse(
+        &page
+            .replace("inline-block", "block")
+            .replace("min-content", "100px")
+            .replace("text-wrap-mode: nowrap;", ""),
+        READY,
+        "inline image context",
+    );
+    refuse(
+        &page
+            .replace("text-wrap-mode: nowrap;", "height: 100px;")
+            .replace("<img>", "<img src=''>"),
+        READY,
+        "img src",
+    );
 }
 
 #[test]

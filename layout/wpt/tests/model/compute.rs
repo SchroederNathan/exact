@@ -208,6 +208,20 @@ pub(super) fn compute(
             .or_else(|| parent.map(|style| style.text_align))
             .filter(|align| name != "table" || !align.legacy())
             .unwrap_or(TextAlign::Start);
+        if get("text-wrap-mode").is_some()
+            && (display != Display::InlineBlock
+                || get("white-space").is_some()
+                || element.children.is_empty()
+                || !element.children.iter().all(|child| match child {
+                    Child::Element(i) => {
+                        let child = &doc.elements[*i];
+                        child.name == "img" && !child.attrs.contains_key("src")
+                    }
+                    Child::Text(_) => false,
+                }))
+        {
+            return Err("text-wrap-mode".into());
+        }
         let hidden = display == Display::None || parent.is_some_and(|p| p.hidden);
         let mut css = String::new();
         let mut emit = |name: &str, value: &str| {

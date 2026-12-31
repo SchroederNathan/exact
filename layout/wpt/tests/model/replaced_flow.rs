@@ -83,21 +83,27 @@ impl Build<'_, '_, '_> {
         {
             return Ok(());
         }
-        let image_only = children
-            .iter()
-            .all(|c| matches!(c, Child::Element(i) if image(*i)));
+        let inline_block = self.styles[parent].display == Display::InlineBlock;
+        if inline_block
+            && !children
+                .iter()
+                .all(|c| matches!(c, Child::Element(i) if image(*i)))
+        {
+            return Err("inline image context".into());
+        }
         let font = self.styles[parent].font;
         let height = self.computed[parent].text.line_height;
         let plain = |i: usize| {
             let text = &self.computed[i].text;
-            (self.styles[i].font.ready(self.doc) || image_only)
+            (self.styles[i].font.ready(self.doc) || inline_block)
                 && self.styles[i].font.size == font.size
                 && text.line_height == height
                 && text.white_space == WhiteSpace::Normal
                 && text.line_break == LineBreak::Auto
                 && text.overflow_wrap == OverflowWrap::Normal
                 && text.word_break == WordBreak::Normal
-                && matches!(text.text_wrap, TextWrap::Wrap | TextWrap::Nowrap)
+                && (text.text_wrap == TextWrap::Wrap
+                    || (inline_block && text.text_wrap == TextWrap::Nowrap))
                 && text.letter_spacing == LayoutUnit::ZERO
                 && text.word_spacing == LayoutUnit::ZERO
                 && self.before_boxes[i].is_none()
@@ -108,7 +114,7 @@ impl Build<'_, '_, '_> {
             || !self.doc.actions.is_empty()
             || !plain(parent)
             || font.size > 10_000.
-            || (!image_only
+            || (!inline_block
                 && (font.size % 5. != 0. || height.is_some_and(|h| h.to_f64().fract() != 0.)))
         {
             return Err("inline image context".into());
