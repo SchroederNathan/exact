@@ -473,6 +473,7 @@ pub fn compute_for_node_with_columns(
             "white-space" => {
                 t.white_space = keyword!(v,WhiteSpace,"normal"=>Normal,"nowrap"=>Nowrap,"pre"=>Pre,"pre-wrap"=>PreWrap,"pre-line"=>PreLine,"break-spaces"=>BreakSpaces)
             }
+            "text-wrap-mode" => t.text_wrap = keyword!(v,TextWrap,"wrap"=>Wrap,"nowrap"=>Nowrap),
             "overflow-wrap" => {
                 t.overflow_wrap = keyword!(v,OverflowWrap,"normal"=>Normal,"anywhere"=>Anywhere,"break-word"=>BreakWord)
             }

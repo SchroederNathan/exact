@@ -584,7 +584,9 @@ pub(super) fn compute(
                         _ => position.to_owned(),
                     }
                 }
-                "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
+                "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" | "text-wrap-mode" => {
+                    value.clone()
+                }
                 "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
                 _ if name.starts_with("margin-") => units.translate_length(value, true)?,
                 // An absolutely positioned box has a definite percentage

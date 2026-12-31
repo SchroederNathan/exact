@@ -8,7 +8,7 @@ css/css-flexbox	235	173	0	62	0	0	de6ea7fd050a45ca1a93031db3634a2448084e1db63cdbb
 css/css-grid	574	289	0	285	0	0	f30a05c477c80bbafe7801ca7950e0ff22dadca6bcd08f517af5335a6f2f6faf
 css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
 css/css-sizing	100	73	0	27	0	0	bd1ff748abbd19dbed4ec6b168a7f41220e4083da37ab75391da8162cfd56bac
-css/css-text	7	2	0	5	0	0	81c0e9349a0bdc157718c405c49c57c93a50e60129a151b5061ea92d96e8b63b
+css/css-text	7	3	0	4	0	0	5bf372b46a5567dfffdabf48d1e25ca435db4b26541a2db6e5a898acdd510fb6
 css/css-values	10	10	0	0	0	0	b23db708af6f80c59de0914dd23f4820a591c038caf3e9546cabbf1a2af2d9b8
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -652,6 +652,7 @@ css/css-sizing/svg-intrinsic-size-011.html
 css/css-sizing/table-percentage-max-width-beside-float.html
 css/css-sizing/table-percentage-min-width-below-float.html
 css/css-sizing/table-percentage-min-width-beside-float.html
+css/css-text/line-breaking/line-breaking-atomic-nowrap-002.html
 css/css-text/overflow-wrap/overflow-wrap-anywhere-span-002.html
 css/css-text/overflow-wrap/overflow-wrap-break-word-span-002.html
 css/css-values/calc-size/calc-size-aspect-ratio-percentage-height-001.html

@@ -967,6 +967,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             value == "normal" || number(value).is_some_and(|n| n >= 0.) || dim(value, false)
         }
         "white-space" => one_of(value, "normal nowrap pre pre-wrap pre-line break-spaces"),
+        "text-wrap-mode" => one_of(value, "wrap nowrap"),
         "unicode-bidi" => one_of(
             value,
             "normal embed isolate bidi-override isolate-override plaintext",

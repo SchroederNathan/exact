@@ -565,6 +565,17 @@ fn seeded_titled_style_elements_are_refused() {
 }
 
 #[test]
+fn text_wrap_mode_nowrap_keeps_source_less_images_together() {
+    let page = r#"<style>
+        img { width: 50px; height: 100px; border: 0 }
+        span { display: inline-block; text-wrap-mode: nowrap; width: min-content }
+    </style>
+    <div style="width: 0"><span id="t" data-expected-client-width="100"><img><img></span></div>"#;
+    admit(page, READY);
+    refuse(&page.replace("<img><img>", "<img>A<img>"), READY, "font");
+}
+
+#[test]
 fn seeded_atomic_inline_spacing_only_allows_local_geometry() {
     let page = r#"<div></div><canvas width="30" height="20"></canvas>
         <div id="t" style="display:inline-grid;position:relative;grid-template:20px / 10px 40px"
