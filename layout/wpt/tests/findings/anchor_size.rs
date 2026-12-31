@@ -252,3 +252,32 @@ fn an_absolute_wrapper_can_pass_the_document_height_to_a_local_anchor() {
     let viewport = page.replacen("position:relative", "position:static", 1);
     refuse(&viewport, CHECK, "anchor containing block");
 }
+
+#[test]
+fn a_boxless_anchor_query_still_has_a_computed_margin() {
+    for (parent, child) in [("display:none", ""), ("", "display:none")] {
+        let page = format!(
+            r#"<div style="position:relative;{parent}">
+                <div id="t" style="position:absolute;{child};margin-left:anchor-size(--a,25px)"
+                    data-expected-margin-left="0"></div>
+            </div>"#
+        );
+        refuse(&page, CHECK, "anchor size");
+    }
+}
+
+#[test]
+fn a_zoomed_anchor_can_change_a_zero_width_across_boxes() {
+    let page = r#"<div style="position:relative;width:60px">
+        <div style="width:50px">
+            <div style="anchor-name:--a;width:40px"></div>
+        </div>
+        <div id="t" style="position:absolute;left:20px;right:anchor-size(--a)"
+            data-expected-width="0"></div>
+    </div>"#;
+    admit(page, CHECK);
+    for width in ["width:40px", "width:50px"] {
+        let zoomed = page.replace(width, &format!("{width};zoom:0.5"));
+        refuse(&zoomed, CHECK, "zoom geometry");
+    }
+}

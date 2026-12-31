@@ -502,7 +502,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   for sizes, limits, insets and margins. Use the last eligible border box
   in tree order (LLP 1186.000 S8.2). Keep queries in the browser reading.
   Require independent anchors, explicit containing blocks and one static
-  check. After parsing, keep absolute
+  check. Exclude zoom and boxless queries. After parsing, keep absolute
   positioning inside the body and exclude document sizes that the harness
   log can change. The pinned helper can follow the three harness scripts
   for one literal `checkLayoutForAnchorPos` call on body load. Refuse
