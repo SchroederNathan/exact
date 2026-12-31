@@ -274,7 +274,7 @@ pub fn convert_with_overrides(
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
-    anchors.validate(doc, generated)?;
+    anchors.validate(doc, &computed, generated)?;
     let intrinsic_boxes = styles.iter().any(|s| s.intrinsic_box.is_some());
     let mut independent_text = if intrinsic_boxes {
         containment::intrinsic_boxes(doc, &styles, &mut computed, &before_boxes)?

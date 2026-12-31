@@ -499,12 +499,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS Box 4 §3.3.1](https://drafts.csswg.org/css-box-4/#margin-trim-block)
 - **Named anchor sizes.** In unfragmented block flow an absolute box can use
   [`anchor-size()`](https://drafts.csswg.org/css-anchor-position-1/#anchor-size-fn)
-  for sizes, limits, insets and margins. Require a positioned containing
-  block, independent named boxes and a single static check. Keep the queries
-  in the browser reading. The block solver reads the last eligible border
-  box in tree order (LLP 1186.000 S8.2). The pinned anchor helper can follow
-  the three harness scripts for one literal `checkLayoutForAnchorPos` call
-  on body load. Refuse other scripts and IDs that can delay or mask the call.
+  for sizes, limits, insets and margins. Use the last eligible border box
+  in tree order (LLP 1186.000 S8.2). Keep queries in the browser reading.
+  Require independent anchors, explicit containing blocks and one static
+  check. After parsing, keep absolute
+  positioning inside the body and exclude document sizes that the harness
+  log can change. The pinned helper can follow the three harness scripts
+  for one literal `checkLayoutForAnchorPos` call on body load. Refuse
+  other scripts and IDs that can delay or mask the call.
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a

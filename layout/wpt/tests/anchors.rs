@@ -3,6 +3,8 @@ use crate::{
     css::space,
     document::{Document, MAX_VISITS},
     model::LaidOut,
+    mutations::ElementRef,
+    parity::Computed,
     runner, values,
 };
 use exact_layout::*;
@@ -131,6 +133,50 @@ pub struct Queries {
     targets: BTreeMap<usize, Vec<Query>>,
 }
 
+fn validate_containers(doc: &Document<'_>, computed: &[Computed]) -> Result<(), String> {
+    let body = ElementRef::Body.resolve(doc).ok_or("anchor context")?;
+    let deferred = !doc.checks_during_parse();
+    if deferred {
+        // When the harness appends div#log, its progress text can widen
+        // a shrink-to-fit body and move boxes aligned with the content.
+        for i in [0, body] {
+            let s = &computed[i].style;
+            if !matches!(s.display, Display::Block | Display::FlowRoot)
+                || !matches!(s.position, Position::Static | Position::Relative)
+                || s.float != FloatSide::None
+                || s.writing.mode.is_vertical()
+                || s.uses_intrinsic_keyword(0)
+                || s.aspect_ratio.is_some()
+                || s.align_content != AlignContent::Normal
+                || doc.elements[i]
+                    .attrs
+                    .keys()
+                    .any(|key| key.starts_with("data-"))
+            {
+                return Err("anchor harness geometry".into());
+            }
+        }
+        if exact_layout_block::requests_alignment(&computed[body].style, &computed[0].style) {
+            return Err("anchor harness geometry".into());
+        }
+    }
+    // A viewport child sees the root's padding box in the solver. After
+    // parsing, the log can also supply a name or stretch an absolute ancestor.
+    for (i, item) in computed.iter().enumerate() {
+        if item.style.position != Position::Absolute {
+            continue;
+        }
+        let container = doc
+            .ancestors(i)
+            .find(|&p| computed[p].style.contains_positioned(Position::Absolute))
+            .ok_or("anchor containing block")?;
+        if deferred && (container == 0 || container == body) {
+            return Err("anchor harness scope".into());
+        }
+    }
+    Ok(())
+}
+
 impl Queries {
     pub fn record(
         &mut self,
@@ -154,7 +200,12 @@ impl Queries {
         Ok(())
     }
 
-    pub fn validate(&self, doc: &Document<'_>, generated: bool) -> Result<(), String> {
+    pub fn validate(
+        &self,
+        doc: &Document<'_>,
+        computed: &[Computed],
+        generated: bool,
+    ) -> Result<(), String> {
         if self.targets.is_empty() && self.names.is_empty() {
             return Ok(());
         }
@@ -167,6 +218,7 @@ impl Queries {
         {
             return Err("anchor context".into());
         }
+        validate_containers(doc, computed)?;
         let mut remaining = MAX_VISITS;
         for query in self.targets.values().flatten() {
             let candidates = self.names.get(&query.name).map_or(0, Vec::len);

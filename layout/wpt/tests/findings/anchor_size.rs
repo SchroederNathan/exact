@@ -182,3 +182,73 @@ fn an_unverified_script_cannot_forward_anchor_checks() {
     );
     assert!(matches!(run.outcome, Outcome::Unsupported(reason) if reason=="external script"));
 }
+
+#[test]
+fn an_appended_harness_log_must_stay_outside_the_anchor_scope() {
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+    let target = r#"<div id="t" style="position:absolute;width:anchor-size(--a,13px)"
+        data-expected-width="13"></div>"#;
+    for parent in ["html", "body"] {
+        let style = format!(
+            "<style>{parent}{{position:relative}} #log{{anchor-name:--a;width:73px}}</style>"
+        );
+        let exposed = format!("{style}{target}");
+        admit(&exposed, CHECK);
+        refuse(&exposed, ready, "anchor harness scope");
+        let local = format!(r#"{style}<div style="position:relative">{target}</div>"#);
+        admit(&local, ready);
+    }
+}
+
+#[test]
+fn the_harness_log_cannot_contribute_to_the_anchor_width() {
+    let content = r#"<div style="position:relative;height:40px">
+        <div style="anchor-name:--a"><div style="width:24px;height:12px"></div></div>
+        <div id="t" style="position:absolute;width:anchor-size(--a)"
+            data-expected-width="24"></div>
+    </div>"#;
+    for host in [
+        "body{width:min-content}",
+        "html{width:fit-content}",
+        "body{float:left}",
+        "html{position:relative}body{position:absolute}",
+        "body{justify-self:center}",
+        "html{justify-items:center}",
+        "html{max-width:max-content}",
+    ] {
+        let page = format!("<style>{host} #log{{width:96px}}</style>");
+        admit(&format!("{page}{content}"), CHECK);
+        let load = format!(r#"{page}<body onload="checkLayout('#t')">{content}"#);
+        refuse(&load, "", "anchor harness geometry");
+    }
+}
+
+#[test]
+fn a_deferred_anchor_check_cannot_measure_the_log_parent() {
+    let page = r#"<style>#log { height:32px }</style><body data-expected-height="40">
+        <div id="t" style="position:relative;height:40px">
+            <div style="anchor-name:--a;width:30px"></div>
+            <div style="position:absolute;width:anchor-size(--a)" data-expected-width="30"></div>
+        </div>"#;
+    admit(page, CHECK);
+    let load = page.replace("<body", r#"<body onload="checkLayout('#t')""#);
+    refuse(&load, "", "anchor harness geometry");
+}
+
+#[test]
+fn an_absolute_wrapper_can_pass_the_document_height_to_a_local_anchor() {
+    let page = r#"<style>body { margin:0; position:relative } #log { height:32px }</style>
+        <body><div style="height:40px"></div>
+        <div style="position:absolute;top:0;bottom:0;width:200px">
+            <div style="position:relative;height:100%">
+                <div style="anchor-name:--a;height:100%"></div>
+                <div id="t" style="position:absolute;height:anchor-size(--a)"
+                    data-expected-height="40"></div>
+            </div>
+        </div>"#;
+    admit(page, CHECK);
+    let load = page.replace("<body>", r#"<body onload="checkLayout('#t')">"#);
+    refuse(&load, "", "anchor harness scope");
+    let viewport = page.replacen("position:relative", "position:static", 1);
+    refuse(&viewport, CHECK, "anchor containing block");
+}
