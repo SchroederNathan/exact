@@ -102,6 +102,9 @@ impl<'a> AnchorSizes<'a> {
                     .map(|c| job.published_child(c.fragment)),
             );
         }
+        if blocks.values().any(|block| block.size.is_none()) {
+            return Err("missing anchor fragment");
+        }
         Ok(Self { tree, blocks })
     }
 

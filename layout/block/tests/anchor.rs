@@ -248,3 +248,29 @@ fn the_winning_anchor_must_share_coordinates_with_the_containing_block() {
         );
     }
 }
+
+#[test]
+fn a_partial_layout_cannot_define_an_anchor_scope() {
+    struct RootOnly;
+    impl SolverFrame for RootOnly {
+        fn step(&mut self, ctx: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
+            let root = ctx.arena.insert(Fragment {
+                node: ctx.node,
+                key: ctx.key.unwrap(),
+                ..Default::default()
+            });
+            FrameStep::Finish(FrameAnswer::Layout(root))
+        }
+    }
+
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    tree.insert(Some(root), sized(24., 13.));
+    let solvers = SolverRegistry::new(|_, _| Ok(Box::new(RootOnly)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    run(&mut job, root, 100, 2);
+    assert_eq!(
+        AnchorSizes::from_layout(&job).err(),
+        Some("missing anchor fragment")
+    );
+}
