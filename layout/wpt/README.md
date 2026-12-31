@@ -15,12 +15,12 @@ git -C "$EXACT_WPT_DIR" remote add wpt https://github.com/web-platform-tests/wpt
 git -C "$EXACT_WPT_DIR" fetch --depth=1 --filter=blob:none wpt "$(head -n 1 layout/wpt/manifest.txt)"
 git -C "$EXACT_WPT_DIR" sparse-checkout set resources fonts css/support css/CSS2 \
     css/css-flexbox css/css-grid css/css-sizing css/css-position css/css-align \
-    css/css-box css/css-display css/css-values css/css-text
+    css/css-box css/css-display css/css-values css/css-text css/css-anchor-position
 git -C "$EXACT_WPT_DIR" checkout --detach FETCH_HEAD
 ```
 
-For a sparse checkout at the same revision that lacks CSS Text, run
-`git -C "$EXACT_WPT_DIR" sparse-checkout add css/css-text`.
+To extend a sparse checkout at the same revision, run
+`git -C "$EXACT_WPT_DIR" sparse-checkout add css/css-text css/css-anchor-position`.
 
 The manifest pins the Git commit and SHA-256 of every selected file. For
 each file in bytewise path order, the digest reads the UTF-8 relative path,
@@ -497,6 +497,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   generated boxes, forced breaks or a collapse that depends on layout.
   The browser reading retains the declaration and the computed margins.
   [CSS Box 4 §3.3.1](https://drafts.csswg.org/css-box-4/#margin-trim-block)
+- **Named anchor sizes.** In unfragmented block flow an absolute box can use
+  [`anchor-size()`](https://drafts.csswg.org/css-anchor-position-1/#anchor-size-fn)
+  for sizes, limits, insets and margins. Require a positioned containing
+  block, independent named boxes and a single static check. Keep the queries
+  in the browser reading. The block solver reads the last eligible border
+  box in tree order (LLP 1186.000 S8.2). The pinned anchor helper can follow
+  the three harness scripts for one literal `checkLayoutForAnchorPos` call
+  on body load. Refuse other scripts and IDs that can delay or mask the call.
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a

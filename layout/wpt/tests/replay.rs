@@ -106,6 +106,7 @@ mod seeds {
         r#"<script src="/resources/testharnessreport.js"></script>"#,
         r#"<script src="/resources/check-layout-th.js"></script>"#,
     );
+    const ANCHOR_HELPER: &str = "css/css-anchor-position/support/test-common.js";
     const WIDE: &str = "css/css-flexbox/support/40x20-green.png";
     const SQUARE: &str = "css/support/60x60-green.png";
     const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
@@ -126,6 +127,16 @@ mod seeds {
 
     fn page(root: &str, head: &str, body: &str, check: &str) -> String {
         format!("<!DOCTYPE html><html{root}>{HARNESS}{head}<body>{body}<script>{check}</script></body></html>")
+    }
+
+    fn anchor_page() -> String {
+        format!(
+            r#"<!doctype html>{HARNESS}<script src="/{ANCHOR_HELPER}"></script>
+            <body onload="checkLayoutForAnchorPos('#t')"><div style="position:relative">
+              <div style="anchor-name:--A;width:35px;height:21px"></div>
+              <div id="t" style="position:absolute;width:anchor-size(--A height)" data-expected-width="21"></div>
+            </div>"#
+        )
     }
 
     fn seeds() -> Vec<Seed> {
@@ -322,8 +333,29 @@ mod seeds {
         };
         // Both select two elements; the record tells one call from two.
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
+        let anchor = anchor_page();
         vec![
             same("control", control.clone(), "pass"),
+            same("anchor-border-box", anchor.clone(), "pass"),
+            same(
+                "missing-anchor-image",
+                format!(
+                    r#"<!doctype html>{HARNESS}<body onload="checkLayout('#t')">
+                    <div style="position:relative">
+                      <img id="t" src="/{SQUARE}" width="30" height="35"
+                        style="position:absolute;width:anchor-size(--missing)"
+                        data-expected-width="35" data-expected-height="35">
+                    </div>"#
+                ),
+                "pass",
+            ),
+            Seed {
+                name: "anchor-wrong-axis",
+                original: anchor.clone(),
+                believed: anchor,
+                edit: Some(("anchor-size(--A height)", "anchor-size(--A width)")),
+                status: "reading-differs",
+            },
             same("serif-digits", digits.clone(), "pass"),
             same(
                 "five-digit-line",
@@ -1101,11 +1133,32 @@ mod seeds {
             .filter(|(path, _)| {
                 path.starts_with("resources/")
                     || path.starts_with("fonts/")
-                    || matches!(path.as_str(), WIDE | SQUARE)
+                    || matches!(path.as_str(), WIDE | SQUARE | ANCHOR_HELPER)
             })
             .collect();
         let face = files["fonts/Ahem.ttf"].clone();
         let font = Font::read(Some(&face)).unwrap();
+        let anchor = anchor_page();
+        let helper = format!(r#"<script src="/{ANCHOR_HELPER}"></script>"#);
+        for source in [
+            anchor.replace(&helper, ""),
+            anchor
+                .replace(&helper, "")
+                .replace(HARNESS, &format!("{helper}{HARNESS}")),
+            anchor.replace("('#t')", "('#t');checkLayout('#t')"),
+            anchor.replace("('#t')", "('#t',false)"),
+            anchor.replace("('#t')", "(checkLayout('#t'))"),
+            anchor.replace("<body", "<body id=\"CHECK_LAYOUT_DELAY\""),
+            anchor.replacen("<div ", "<div id=\"checkLayoutForAnchorPos\" ", 1),
+            anchor.replace("<body", "<script></script><body"),
+        ] {
+            let run = evaluate(&source, "fixture.html", &files, &font, |_| true);
+            assert!(
+                matches!(run.outcome, Outcome::Unsupported(_)),
+                "{source}: {:?}",
+                run.outcome
+            );
+        }
         let mut pages = Vec::new();
         let mut expected = "file\tbrowser\tharness-tests\tcalls\n".to_owned();
         for seed in seeds() {
