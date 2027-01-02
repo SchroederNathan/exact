@@ -897,19 +897,35 @@ pub(crate) fn apply_redirect(
         return Err(CarrierError::Transport("too many HTTP redirects".into()));
     }
     let next_url = resolve_redirect_url(req_url, location)?;
-    let mut cleared = false;
-    if status == 303 || ((status == 301 || status == 302) && *method == HttpMethod::Post) {
-        *method = HttpMethod::Get;
+    let cleared = redirect_to_get(status, method, req_headers);
+    if cleared {
         body.clear();
+    }
+    Ok(Some((next_url, cleared)))
+}
+
+/// Apply Fetch's HTTP-redirect rule: 301 and 302 change only POST to GET, and 303 changes every
+/// method but GET and HEAD. Returns whether the method changed, so the caller must drop the body.
+pub fn redirect_to_get(
+    status: u16,
+    method: &mut HttpMethod,
+    headers: &mut Vec<(String, String)>,
+) -> bool {
+    let changes = match status {
+        301 | 302 => *method == HttpMethod::Post,
+        303 => !matches!(method, HttpMethod::Get | HttpMethod::Head),
+        _ => false,
+    };
+    if changes {
+        *method = HttpMethod::Get;
         // They describe the body that is gone (RFC 9110 §15.4).
-        req_headers.retain(|(name, _)| {
+        headers.retain(|(name, _)| {
             !["type", "encoding", "language", "location"]
                 .iter()
                 .any(|rest| name.eq_ignore_ascii_case(&format!("content-{rest}")))
         });
-        cleared = true;
     }
-    Ok(Some((next_url, cleared)))
+    changes
 }
 
 fn parse_http_origin(url: &str) -> Result<(Origin, String), CarrierError> {

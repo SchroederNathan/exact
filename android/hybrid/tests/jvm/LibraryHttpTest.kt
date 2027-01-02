@@ -255,6 +255,7 @@ object LibraryHttpTest {
         verifyStreamingAndBackpressure()
         verifyStreamingUploadAndDirectFiles()
         verifyBackgroundTransfers()
+        verifyTransferRedirectMethods()
         verifySocketReadBatch()
         verifyWebSockets()
         println("LibraryHttpTest passed")
@@ -708,18 +709,27 @@ object LibraryHttpTest {
         }
     }
 
-    private fun encodeTransferSpec(
+    internal fun encodeTransferSpec(
         id: String,
         direction: String,
         method: String,
         url: String,
         filePath: String,
+        headers: List<Pair<String, String>> = emptyList(),
     ): ByteBuffer {
-        val strs = listOf(id, direction, method, url, filePath).map { it.toByteArray(StandardCharsets.UTF_8) }
+        val strs = ArrayList<ByteArray>()
+        for (s in listOf(id, direction, method, url, filePath)) {
+            strs.add(s.toByteArray(StandardCharsets.UTF_8))
+        }
+        for ((k, v) in headers) {
+            strs.add(k.toByteArray(StandardCharsets.UTF_8))
+            strs.add(v.toByteArray(StandardCharsets.UTF_8))
+        }
         val total = 4 + strs.sumOf { 4 + it.size }
         val buf = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
-        for (s in strs) buf.putInt(s.size).put(s)
-        buf.putInt(0)
+        for (i in 0 until 5) buf.putInt(strs[i].size).put(strs[i])
+        buf.putInt(headers.size)
+        for (i in 5 until strs.size) buf.putInt(strs[i].size).put(strs[i])
         buf.flip()
         return buf
     }
@@ -787,6 +797,76 @@ object LibraryHttpTest {
             server.close()
             t.join(2000)
         } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun verifyTransferRedirectMethods() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "exact-jvm-redirects-${System.nanoTime()}")
+        dir.mkdirs()
+        val server = ServerSocket(0, 8, loopback)
+        val seen = LinkedBlockingQueue<Req>()
+        val t = thread(isDaemon = true) {
+            runCatching {
+                while (true) {
+                    server.accept().use { s ->
+                        val req = readRequest(BufferedInputStream(s.getInputStream())) ?: return@use
+                        seen.add(req)
+                        val status = req.path.removePrefix("/").toIntOrNull()
+                        val head = if (status != null) {
+                            "HTTP/1.1 $status Moved\r\nLocation: /final\r\nContent-Length: 0"
+                        } else {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2"
+                        }
+                        val body = if (status == null && req.method != "HEAD") "ok" else ""
+                        s.getOutputStream().write("$head\r\nConnection: close\r\n\r\n$body".toByteArray())
+                    }
+                }
+            }
+        }
+        val updates = LinkedBlockingQueue<String>()
+        val mgr = LibraryTransferManager(
+            storeDir = dir,
+            appContext = null,
+            mgrCtx = 13L,
+            onUpdate = { _, bytes -> updates.add(String(bytes, StandardCharsets.UTF_8)) },
+            onRelease = {},
+        )
+        try {
+            for ((status, method, expected) in listOf(
+                Triple(303, "GET", "GET"),
+                Triple(303, "HEAD", "HEAD"),
+                Triple(303, "PUT", "GET"),
+                Triple(302, "POST", "GET"),
+                Triple(302, "PUT", "PUT"),
+                Triple(307, "POST", "POST"),
+            )) {
+                val case = "$status-$method"
+                val dest = File(dir, case)
+                val started = mgr.start(
+                    encodeTransferSpec(
+                        case, "download", method, "http://127.0.0.1:${server.localPort}/$status", dest.absolutePath,
+                        listOf("Content-Language" to "en", "X-Note" to "kept"),
+                    ),
+                )
+                check(started[0] == 1.toByte()) { case }
+                var end: String
+                do {
+                    end = updates.poll(5, TimeUnit.SECONDS) ?: error("$case did not end")
+                } while (end.contains("\"kind\":\"progress\""))
+                check(end.contains("\"kind\":\"completed\"")) { "$case: $end" }
+                check(dest.readText() == if (expected == "HEAD") "" else "ok") { case }
+                check(seen.remove().method == method) { case }
+                val last = seen.remove()
+                check(last.method == expected) { "$case was sent on as ${last.method}" }
+                val names = last.headers.map { it.first.lowercase() }
+                check("x-note" in names) { "$case lost X-Note" }
+                check(("content-language" in names) == (method == expected)) { "$case: $names" }
+            }
+        } finally {
+            mgr.close()
+            server.close()
+            t.join(2000)
             dir.deleteRecursively()
         }
     }

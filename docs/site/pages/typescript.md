@@ -1759,7 +1759,7 @@ In the first two forms, include the port if it differs from 443. The app worker 
 
 The worker also checks every resolved address, even for `localhost`. Each non-public address needs its own matching IP grant or a matching `net.fetch local-network` grant. The latter covers private and link-local addresses and includes loopback only with `development`. Cloud metadata addresses are always denied.
 
-A 301 or 302 redirect changes POST to GET. A 303 changes every method to GET, including HEAD. When the method changes to GET, the worker drops the body and its `content-type`, `content-encoding`, `content-language` and `content-location` headers. A 307 or 308 keeps the method and body. The grant for the destination must allow the resulting method.
+A 301 or 302 redirect changes POST to GET. A 303 changes every method except GET and HEAD to GET. When the method changes to GET, the worker drops the body and its `content-type`, `content-encoding`, `content-language` and `content-location` headers. A 307 or 308 keeps the method and body. The grant for the destination must allow the resulting method.
 
 Use HTTPS. The host accepts the certificates that the system trusts, and iOS and macOS also apply App Transport Security. Plain HTTP reaches only a granted loopback address or a [device on the local network](#talk-to-a-device-on-the-local-network). For local HTTPS on macOS, grant and use a loopback IP with a matching certificate. The worker refuses `https://localhost` there because the system can bypass the selected address.
 

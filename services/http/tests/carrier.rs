@@ -509,7 +509,7 @@ fn seeded_http_carrier_blocks_non_global_ips_handles_protocol_relative_redirects
 #[test]
 fn redirect_status_selects_the_method_and_body_for_the_next_grant_check() {
     for status in [301, 302, 303, 307, 308] {
-        for method in ["POST", "PUT", "HEAD"] {
+        for method in ["GET", "POST", "PUT", "HEAD"] {
             let mut policy = AppGrantPolicy::empty();
             policy.app = GrantSet::parse("net.fetch https://api.example.com").unwrap();
             let session = CapSecSession::new(resolve_test_policy(policy));
@@ -531,7 +531,11 @@ fn redirect_status_selects_the_method_and_body_for_the_next_grant_check() {
                 }),
             });
             let carrier = ExactHttpCarrier::new(session, transport.clone());
-            let body = if method == "HEAD" { vec![] } else { vec![1; 7] };
+            let body = if matches!(method, "GET" | "HEAD") {
+                vec![]
+            } else {
+                vec![1; 7]
+            };
             carrier
                 .fetch(
                     "app",
@@ -548,7 +552,7 @@ fn redirect_status_selects_the_method_and_body_for_the_next_grant_check() {
             let calls = transport.seen_requests.lock().unwrap();
             assert_eq!(calls.len(), 2);
             let expected = match (status, method) {
-                (303, _) | (301 | 302, "POST") => ("GET", vec![]),
+                (303, "POST" | "PUT") | (301 | 302, "POST") => ("GET", vec![]),
                 _ => (method, body),
             };
             let names: Vec<_> = calls[1].headers.iter().map(|(name, _)| &name[..]).collect();

@@ -5,6 +5,7 @@ import exact.android.LibraryHttpTest.SocketPeer
 import exact.android.LibraryHttpTest.WsEv
 import exact.android.LibraryHttpTest.decodeHeaders
 import exact.android.LibraryHttpTest.encodeHead
+import exact.android.LibraryHttpTest.encodeTransferSpec
 import exact.android.LibraryHttpTest.encodeWsSpec
 import exact.android.LibraryHttpTest.readClientWsFrame
 import exact.android.LibraryHttpTest.readRequest as readReq
@@ -47,31 +48,6 @@ object LibraryHttpRepairTest {
     private const val FLAG_REPORT_PROGRESS = 0x80
 
     private data class RawEv(val kind: Int, val status: Int, val data: ByteArray, val extra: Long)
-
-    private fun encodeTransferSpec(
-        id: String,
-        direction: String,
-        method: String,
-        url: String,
-        filePath: String,
-        headers: List<Pair<String, String>> = emptyList(),
-    ): ByteBuffer {
-        val strs = ArrayList<ByteArray>()
-        for (s in listOf(id, direction, method, url, filePath)) {
-            strs.add(s.toByteArray(StandardCharsets.UTF_8))
-        }
-        for ((k, v) in headers) {
-            strs.add(k.toByteArray(StandardCharsets.UTF_8))
-            strs.add(v.toByteArray(StandardCharsets.UTF_8))
-        }
-        val total = 4 + strs.sumOf { 4 + it.size }
-        val buf = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until 5) buf.putInt(strs[i].size).put(strs[i])
-        buf.putInt(headers.size)
-        for (i in 5 until strs.size) buf.putInt(strs[i].size).put(strs[i])
-        buf.flip()
-        return buf
-    }
 
     @JvmStatic
     fun main(args: Array<String>) {
