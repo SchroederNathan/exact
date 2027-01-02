@@ -192,6 +192,9 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 /// The wrapper's `float` and `position` have no effect on its children.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
+    if child.part == Some(BoxPart::RenderedLegend) {
+        return false;
+    }
     let uses_static = |axis| {
         !positioned(child)
             || child.display == Display::Contents
@@ -203,15 +206,18 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
                 .into_iter()
                 .all(|side| child.inset[side].is_auto())
     };
-    child.part != Some(BoxPart::RenderedLegend)
-        && ((!plain_align(child.grid_item.justify_self)
-            || !plain_align(parent.grid_container.justify_items))
-            && uses_static(0)
-            || parent.grid_container.legacy_text_align
-                && (child.display == Display::Contents
-                    || in_flow(child)
-                        && legacy_alignment(resolved_alignment(child, parent), parent))
-            || positioned(child) && !plain_align(abspos_self_alignment(child, 1)) && uses_static(1))
+    let justify = !plain_align(child.grid_item.justify_self)
+        || !plain_align(parent.grid_container.justify_items);
+    if justify && uses_static(0) {
+        return true;
+    }
+    let legacy = parent.grid_container.legacy_text_align
+        && (child.display == Display::Contents
+            || in_flow(child) && legacy_alignment(resolved_alignment(child, parent), parent));
+    if legacy {
+        return true;
+    }
+    positioned(child) && !plain_align(abspos_self_alignment(child, 1)) && uses_static(1)
 }
 
 fn in_flow(child: &BoxStyle) -> bool {

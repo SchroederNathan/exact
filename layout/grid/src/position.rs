@@ -6,11 +6,11 @@ use crate::no_std_prelude::*;
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
 
-/// Recover the positioned grid areas and static alignments for a later
-/// anchor query (CSS Grid 2 §10). Keep every item on explicit tracks.
-/// An implicit row can take its height from a label and change the size
-/// of an anchor stretched across that row.
-/// A grid with only in-flow items can still supply an anchor outside it.
+/// Recover positioned areas and static alignments in a relative grid
+/// with default writing mode and fixed tracks and gaps at the start edge
+/// (CSS Grid 2 §10). Absolute children need definite lines. Auto-placed
+/// in-flow items must fit the explicit cells because implicit tracks
+/// can take their sizes from content.
 pub fn fixed_positioned_areas(
     tree: &dyn LayoutTree,
     grid: &Fragment,
