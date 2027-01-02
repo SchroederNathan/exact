@@ -675,6 +675,8 @@ pub fn gesture_edges(plan: &Plan) -> bool {
 
 mod bar_properties;
 pub use bar_properties::*;
+mod bar_target;
+pub use bar_target::{bar_over_native_view, bar_reaches_native_view, has_bottom_bar};
 mod control_properties;
 pub use control_properties::*;
 mod host_properties;

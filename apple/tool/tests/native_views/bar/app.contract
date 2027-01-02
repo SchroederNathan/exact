@@ -6,6 +6,7 @@ component App:
   state bar = true
   state own = 0
   state second = false
+  state visit = 1
   action toggleTable:
     table = !table
   action toggleTall:
@@ -26,12 +27,12 @@ component App:
         button "Second" press=exchange flex=1
       column position="relative" flex=1 min-height=0:
         if table:
-          results-table id="results" own=own second=second flex=1
+          results-table id=`results-${visit}` own=own second=second flex=1
         else:
-          scroll id="results" flex=1 min-height=0:
+          scroll id=`results-${visit}` flex=1 min-height=0:
             for n in range(40) key=n:
               text `Line ${n}` height=44
         if bar:
           row position="absolute" left=0 right=0 bottom="env(safe-area-inset-bottom)" height=(tall ? 72 : 40) background-color="-exact-secondary-background":
-            -exact-scroll-content-inset="bottom #results 8px"
+            -exact-scroll-content-inset=`bottom #results-${visit} ${8}px`
             text "Review"

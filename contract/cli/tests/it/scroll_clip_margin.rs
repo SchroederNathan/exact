@@ -147,9 +147,108 @@ fn bottom_bar_names_the_scroll_and_the_hosts_that_reserve_it() {
 }
 
 #[test]
+fn a_bottom_bar_takes_a_template_for_its_id() {
+    let source = |value: &str| {
+        format!(
+            r##"component App:
+  state visit = 1
+  state gap = "8px"
+  state wide = true
+  view:
+    column:
+      Items(visit=`${{visit}}`, gap=gap, wide=wide)
+      Items(visit="first", gap=gap, wide=wide)
+component Items(visit: string, gap: string, wide: bool):
+  view:
+    column position="relative" height=160:
+      list id=`items-${{visit}}` flex=1:
+        section:
+          row:
+            text "Item"
+      row position="absolute" bottom=0 -exact-scroll-content-inset={value}:
+        text "Add"
+"##
+        )
+    };
+    let path = std::path::Path::new("app.contract");
+    for value in [
+        "`bottom #items-${visit} 8px`",
+        "`bottom #items-${visit}`",
+        "`bottom #${visit}`",
+        "`bottom #${visit}-${visit}-items 0px`",
+        "`bottom #items-${wide ? visit : \"all\"} 8px`",
+        "`bottom #items ${8}px`",
+        "(wide ? `bottom #items-${visit} 8px` : \"bottom #items\")",
+    ] {
+        let (plan, map) = contract::compile_path_source_mapped(path, &source(value)).expect(value);
+        for &host in contract::MODULE_TARGETS {
+            let result = contract::check_plan_target(&plan, host, Some(&map), path);
+            assert_eq!(result.is_ok(), matches!(host, "ios" | "macos"), "{host}");
+        }
+    }
+    for value in [
+        "`${visit}`",
+        "`#items-${visit}`",
+        "`top #items-${visit}`",
+        "`bottom items-${visit}`",
+        "`bottom # ${visit}`",
+        "`bottom ${visit} 8px`",
+        "`bottom #items-${visit} 8`",
+        "`bottom #items-${visit} -3px`",
+        "`bottom #items-${visit} 8px 4px`",
+        "`bottom #items-${visit} ${gap}`",
+        "`bottom #items-${visit} 1${visit}px`",
+        "`bottom #items ${-3}px`",
+        "`bottom #`",
+        "(wide ? `bottom #items-${visit} 8` : \"bottom #items\")",
+    ] {
+        let error = contract::compile(&source(value)).err().expect(value);
+        assert_eq!(error.id, "lower-attr-value", "{value}");
+        assert!(error.message.contains("`bottom #books-${visit} 8px`"));
+    }
+}
+
+#[test]
+fn a_bottom_bar_accepts_a_template_through_a_defaulted_prop() {
+    let source = r##"component App:
+  state visit = 1
+  view:
+    column:
+      scroll id=`items-${visit}` flex=1
+      Bar(inset=`bottom #items-${visit} 8px`)
+      Bar(inset="bottom #other")
+component Bar(inset: string = "bottom #items"):
+  view:
+    row -exact-scroll-content-inset=inset
+"##;
+    contract::compile(source).unwrap();
+    let bad = source.replace("8px", "8");
+    assert_eq!(contract::compile(&bad).unwrap_err().id, "lower-attr-value");
+}
+
+#[test]
+fn a_bottom_bar_checks_the_gap_at_each_call() {
+    let source = r##"component App:
+  state visit = "first"
+  view:
+    column:
+      Bar(visit=visit, gap=8)
+      Bar(visit="other", gap=12)
+component Bar(visit: string, gap: number):
+  view:
+    row -exact-scroll-content-inset=`bottom #items-${visit} ${gap}px`
+"##;
+    contract::compile(source).unwrap();
+    let bad = source.replace("gap=12", "gap=-1");
+    assert_eq!(contract::compile(&bad).unwrap_err().id, "lower-attr-value");
+}
+
+#[test]
 fn macos_refuses_a_bottom_bar_over_a_native_view() {
     let source = r##"use results-table from "local/results"
+type Page = { platform: string }
 component App:
+  resource page = exactPage() as shape Page
   state table = true
   view:
     column:
@@ -208,6 +307,77 @@ component App:
             );
         }
         assert!(refusal(&boundary, "macos", mapped).is_none());
+        // A template names the view when both read the same value.
+        let pane = |id: &str, bar: &str| {
+            let source = named.replace(r#"id="results" flex=1"#, &format!("id={id} flex=1"));
+            source.replace(r##""bottom #results 8px""##, bar)
+        };
+        for (id, bar) in [
+            ("`table-${name}`", "`bottom #table-${name} 8px`"),
+            ("`table-${name}`", "`bottom #table-${name} ${8}px`"),
+            (
+                "`table-${name}`",
+                r#"(some(name) != none ? `bottom #table-${name}` : "bottom #more")"#,
+            ),
+            (
+                "`table-${page.platform}`",
+                "`bottom #table-${page.platform} 8px`",
+            ),
+            (
+                "`table-${name}`",
+                "(table ? `bottom #table-${name}` : \"bottom #more\")",
+            ),
+        ] {
+            let source = pane(id, bar);
+            assert!(refusal(&source, "ios", mapped).is_none());
+            let refused = refusal(&source, "macos", mapped).expect(bar);
+            assert!(refused.message.contains("`#table-…`"), "{refused}");
+        }
+        for (id, bar) in [
+            ("`table-${name}`", "`bottom #list-${name} 8px`"),
+            ("`table-${table}`", "`bottom #table-${name} 8px`"),
+        ] {
+            assert!(refusal(&pane(id, bar), "macos", mapped).is_none());
+        }
+        // The item of an inner loop is another value, though both read the nearest item.
+        let looped = |id: &str| {
+            format!(
+                r##"use results-table from "local/results"
+component App:
+  state names = ["a", "b"]
+  view:
+    column:
+      for name in names key=name:
+        column position="relative" height=160:
+          for inner in names key=inner:
+            results-table id=`table-${{{id}}}` flex=1
+          if names.length > 1:
+            results-table id=`only-${{name}}` flex=1
+          row position="absolute" bottom=0 -exact-scroll-content-inset=`bottom #table-${{name}}`
+"##
+            )
+        };
+        assert!(refusal(&looped("inner"), "macos", mapped).is_none());
+        let only = looped("inner").replace("bottom #table-", "bottom #only-");
+        assert!(refusal(&only, "macos", mapped).is_some());
+        // A component that reads its argument twice keeps the value in a local.
+        for (value, ty) in [("`${visit}`", "string"), ("visit + 1", "number")] {
+            let twice = format!(
+                r##"use results-table from "local/results"
+component App:
+  state visit = 1
+  view:
+    Pane(visit={value}, gap=8)
+component Pane(visit: {ty}, gap: number):
+  view:
+    column position="relative" height=160:
+      results-table id=`${{visit}}-${{visit}}` flex=1
+      row position="absolute" bottom=0 -exact-scroll-content-inset=`bottom #${{visit}}-${{visit}} ${{gap}}px`
+"##
+            );
+            let refused = refusal(&twice, "macos", mapped).expect(ty);
+            assert!(refused.message.contains("`#…-…`"), "{refused}");
+        }
         // The same name outside the bar's parent is no target.
         let apart = source
             .replace("results-table id=\"results\"", "results-table id=\"rows\"")

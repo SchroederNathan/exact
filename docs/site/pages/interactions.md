@@ -1539,7 +1539,9 @@ component App:
 
 On iOS and macOS, put the bar and the list in the same relative column. The list fills the column, so rows can scroll behind the bar. On the bar, `-exact-scroll-content-inset="bottom #books 8px"` reserves the bar’s height for the list with `id="books"` and its vertical scroll indicator. The last row gets another 8 points of space. Omit `8px` for no extra gap.
 
-If a bar stays mounted as the pane changes, use the same condition for the list’s `id=(compact ? "books" : "detail-books")` and the bar’s `-exact-scroll-content-inset=(compact ? "bottom #books 8px" : "bottom #detail-books 8px")`. Both choices must be literal declarations. The previous list loses the bar’s inset as the new list gains it.
+If a bar stays mounted as the pane changes, use the same condition for the list’s `id=(compact ? "books" : "detail-books")` and the bar’s `-exact-scroll-content-inset=(compact ? "bottom #books 8px" : "bottom #detail-books 8px")`. Write a whole declaration for each choice. The previous list loses the bar’s inset as the new list gains it.
+
+When two visits of a route are on screen at once, or a view repeats, give each list its own ID with a template. With `` id=`books-${visit}` `` on the list, write `` -exact-scroll-content-inset=`bottom #books-${visit} 8px` `` on the bar. Only the ID can vary at runtime. Keep the gap fixed.
 
 ```contract
 component App:

@@ -333,3 +333,80 @@ component App:
         assert_eq!(found, edges, "step {step}");
     }
 }
+
+#[test]
+fn each_visit_reserves_for_its_own_list() {
+    let plan = compile(
+        r##"
+routes nav:
+  home "/"
+    items "/items/:shelf"
+component App:
+  state bars = 1
+  action open:
+    nav = push(nav, "/items/b")
+  action rename:
+    bars = bars + 1
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      button "Open" press=open testId="open"
+      button "Rename" press=rename testId="rename"
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0:
+          scroll id=`items-${e.id}-${bars}` testId=`list-${e.id}` flex=1
+          row position="absolute" bottom=0 height=(40 + 10 * e.id):
+            -exact-scroll-content-inset=`bottom #items-${e.id}-${bars} 8px`
+"##,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let open = node_id(&mut engine, "open");
+    let rename = node_id(&mut engine, "rename");
+    let edges = |engine: &mut _, scene: &Snapshot, id: &str| {
+        let (p, _) = scene.row::<ScrollPolicy>(node_id(engine, id)).unwrap();
+        (p.content_bottom, p.vertical_bottom)
+    };
+    let first = edges(&mut engine, &scene, "list-0");
+    assert_eq!(first, (48., 40.));
+    // The second press gives both bars and both lists another name.
+    for node in [open, rename] {
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(edges(&mut engine, &scene, "list-0"), first);
+        assert_eq!(edges(&mut engine, &scene, "list-1"), (58., 50.));
+    }
+}
+
+#[test]
+fn an_empty_target_releases_the_previous_port() {
+    let plan = compile(
+        r##"component App:
+  state target = "books"
+  action clear:
+    target = ""
+  view:
+    column position="relative" height=320:
+      button "Clear" press=clear testId="clear"
+      scroll id="books" flex=1 testId="books" -exact-scroll-content-inset="3px"
+      row position="absolute" bottom=0 height=40 -exact-scroll-content-inset=`bottom #${target} 8px`
+"##,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let books = node_id(&mut engine, "books");
+    let bottom = |scene: &Snapshot| {
+        let (policy, _) = scene.row::<ScrollPolicy>(books).unwrap();
+        (policy.content_bottom, policy.vertical_bottom)
+    };
+    assert_eq!(bottom(&scene), (51., 40.));
+    let node = node_id(&mut engine, "clear");
+    engine.post(exact_engine_api::Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(bottom(&scene), (3., 0.));
+}

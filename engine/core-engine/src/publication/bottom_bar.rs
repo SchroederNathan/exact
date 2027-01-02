@@ -12,13 +12,10 @@ pub(super) fn takes_space(kind: Kind) -> bool {
     matches!(kind, Kind::Scroll | Kind::NativeView)
 }
 
-fn bar<R>(row: &TextNode, read: impl FnOnce(&str, f32) -> R) -> Option<R> {
+fn inset<R>(row: &TextNode, read: impl FnOnce(&str) -> R) -> Option<R> {
     let set = row.properties.carried()?;
     let text = carried::column_text(set.as_ref(), PropId::ScrollContentInset)?;
-    text.with_str(|value| {
-        let (id, gap) = exact_schema::safe_area::bottom_bar(value)?;
-        Some(read(id, gap))
-    })
+    Some(text.with_str(read))
 }
 
 fn parent(row: &TextNode) -> Option<SlotId> {
@@ -47,7 +44,8 @@ fn matching_bars<'a>(
             if row.layout?.display == Display::None {
                 return None;
             }
-            bar(row, |target, gap| {
+            inset(row, |value| {
+                let (target, gap) = exact_schema::safe_area::bottom_bar(value)?;
                 (id == target && parent(row) == Some(scope)).then(|| (row.frame()[3], gap))
             })?
         })?
@@ -131,8 +129,18 @@ pub(crate) fn refresh(
 ) {
     let mut dirty = BTreeSet::new();
     let mut candidates = BTreeSet::new();
+    let previous_kind = |id| {
+        last.rows
+            .index(id)
+            .and_then(|at| Kind::of(last.tables.items[at].node.kind))
+    };
     let mut include = |row: &TextNode| {
-        if bar(row, |_, _| ()).is_some() {
+        // Only an existing bar can have an old target to release when its ID is empty.
+        let changed_bar = |value: &str| match previous_kind(row.id) {
+            Some(kind) => !takes_space(kind),
+            None => exact_schema::safe_area::bottom_bar(value).is_some(),
+        };
+        if inset(row, changed_bar) == Some(true) {
             dirty.extend(parent(row));
         }
         // Adding or renaming a second target can change the first one's inset.
@@ -164,10 +172,7 @@ pub(crate) fn refresh(
     }
     if !dirty.is_empty() || !candidates.is_empty() {
         reader.for_each_named(|row| {
-            let Some(at) = last.rows.index(row.id) else {
-                return;
-            };
-            if !Kind::of(last.tables.items[at].node.kind).is_some_and(takes_space) {
+            if !previous_kind(row.id).is_some_and(takes_space) {
                 return;
             }
             // Only inspect parents on a port's path. A changed list can

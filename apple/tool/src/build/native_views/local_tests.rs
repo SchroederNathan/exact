@@ -584,7 +584,10 @@ fn bar_space_links_only_when_a_bar_can_name_a_native_view() {
     fs::write(dir.join("modules/apple/Panel.swift"), "class Panel {}").unwrap();
     let links = |id: &str, bar: &str| {
         let source = format!(
-            r#"component App:
+            r#"type Page = {{ platform: string }}
+component App:
+  resource page = exactPage() as shape Page
+  state pad = "8px"
   state name = "rows"
   view:
     column position="relative" height=200:
@@ -621,6 +624,38 @@ fn bar_space_links_only_when_a_bar_can_name_a_native_view() {
         r#"id="rows""#,
         &format!(r#"navigationKey="2" {bar}"#)
     ));
+    let visit = "-exact-scroll-content-inset=`bottom #rows-${name} 8px`";
+    for id in [
+        "`rows-${name}`",
+        "page.platform",
+        r#""rows-1""#,
+        "`${name}-1`",
+    ] {
+        assert!(links(&format!("id={id}"), visit), "{id}");
+    }
+    // The only value of name is "rows", shorter than the literal prefix "rows-".
+    for id in ["`other-${name}`", r#""other""#, "name"] {
+        assert!(!links(&format!("id={id}"), visit), "{id}");
+    }
+    let gap = visit.replace("8px", "${8}px");
+    let resource = visit.replace("${name}", "${page.platform}");
+    assert!(links("id=`rows-${name}`", &gap));
+    assert!(!links("id=`table-${page.platform}`", &resource));
+    let optional = visit.replace("${name}", r#"${some(name) ?? "other"}"#);
+    assert!(!links("id=`table-${name}`", &optional));
+    // A computed margin on a port cannot name the native view beside it.
+    for port in ["scroll", "list"] {
+        let other = r##"-exact-scroll-content-inset="bottom #other""##;
+        let rows = format!("{other}\n      {port} -exact-scroll-content-inset=pad");
+        assert!(!links(r#"id="rows""#, &rows), "{port}");
+    }
+    let choice = visit.replace('=', "=(name == \"rows\" ? \"bottom #other\" : ") + ")";
+    assert!(links("id=`rows-${name}`", &choice));
+    assert!(!links("id=`table-${name}`", &choice));
+    let between = "-exact-scroll-content-inset=`bottom #ab-${name}-ab`";
+    assert!(!links(r#"id="ab""#, between));
+    assert!(links(r#"id="ab--ab""#, between));
+    assert!(!links("id=`r${name}ows-rows`", bar));
 }
 
 #[test]

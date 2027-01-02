@@ -418,6 +418,9 @@ pub(crate) fn shared_inputs<'a>(
             };
             // An authored test does not start when a shared body computes `outline-style`.
             let literal = name == "aria-keyshortcuts" && reads_prop(&a.value)
+                || name == "-exact-scroll-content-inset"
+                    && !crate::components_frames::is_scroller(tag)
+                    && !crate::attrs::names_scroll_target(&a.value)
                 || tags::requires_authored_value(name)
                 || matches!(name, "a11y-merge" | "accept" | "outline-style")
                 || matches!(

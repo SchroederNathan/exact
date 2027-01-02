@@ -1,14 +1,39 @@
 //! Checks on attributes and the elements that take them.
 
-use crate::{err, values, LowerError};
-use contract_syntax::{Attr, Expr};
+use crate::{err, labelled_by::untyped, values, LowerError};
+use contract_syntax::{Attr, Expr, TemplatePart};
 
-/// The bottom bar names a scroll target in every branch of its value.
-pub(super) fn names_scroll_target(value: &Expr) -> bool {
-    match value {
-        Expr::Str(word, _) => exact_kernel_style::safe_area::bottom_bar(word).is_some(),
+/// The bottom bar names a scroll target in every branch of its value. In a template the values
+/// that only the running app has can be parts of the ID.
+pub(crate) fn names_scroll_target(value: &Expr) -> bool {
+    use exact_kernel_style::safe_area::bottom_bar;
+    match untyped(value) {
+        Expr::Str(word, _) => bottom_bar(word).is_some(),
+        Expr::Template(parts, _) => {
+            let mut words = String::new();
+            push_known(parts, &mut words);
+            bottom_bar(&words).is_some()
+        }
+        // A component names an argument once that it reads more than once.
+        Expr::Let { body, .. } => names_scroll_target(body),
         Expr::Ternary(_, yes, no, _) => names_scroll_target(yes) && names_scroll_target(no),
         _ => false,
+    }
+}
+
+/// A template's text, with a NUL for each value that is not a literal. No keyword, length or
+/// space has one.
+fn push_known(parts: &[TemplatePart], words: &mut String) {
+    for part in parts {
+        match part {
+            TemplatePart::Text(text) => words.push_str(text),
+            TemplatePart::Expr(value) => match untyped(value) {
+                Expr::Str(text, _) => words.push_str(text),
+                Expr::Number(n, _) => exact_num::push_js(*n, words),
+                Expr::Template(inner, _) => push_known(inner, words),
+                _ => words.push('\0'),
+            },
+        }
     }
 }
 
