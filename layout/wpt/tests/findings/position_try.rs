@@ -90,6 +90,29 @@ fn position_try_measures_min_content_against_both_insets() {
 }
 
 #[test]
+fn position_try_needs_the_line_height_around_an_empty_atomic_inline() {
+    let page = r#"<style>
+        @position-try --right { left:70px; top:43px; width:min-content }
+        @position-try --inside { left:5px; top:10px }
+        </style>
+        <div style="position:relative;width:100px;height:60px">
+            <div id="t" style="position:absolute;left:100px;top:0;width:30px;
+                position-try-fallbacks:--right, --inside;font-family:serif"
+                data-offset-x="5" data-offset-y="10" data-expected-height="18">
+                <span style="display:inline-block;width:30px;height:8px"></span>
+            </div>
+        </div>"#;
+    admit(page, CHECK);
+    for face in [
+        "serif, monospace",
+        "serif;font-size:17px",
+        "serif;font-weight:bold",
+    ] {
+        refuse(&page.replace("serif", face), CHECK, "font");
+    }
+}
+
+#[test]
 fn position_try_rebinds_only_the_default_anchor() {
     let page = r#"<style>
         @position-try --swap { position-anchor:--a }

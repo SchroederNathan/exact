@@ -352,6 +352,7 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
+        checks_anchor_geometry: !anchors.is_empty(),
         independent_text,
         digit_paragraphs: digits::paragraphs(doc, &styles, generated)?,
         flex_progress: None,
@@ -440,6 +441,7 @@ struct Build<'a, 'doc, 'font> {
     buttons: &'a mut BTreeSet<NodeKey>,
     first_float: Option<usize>,
     checks_sticky_offset: bool,
+    checks_anchor_geometry: bool,
     independent_text: BTreeSet<usize>,
     digit_paragraphs: bool,
     flex_progress: Option<usize>,
@@ -576,9 +578,13 @@ impl Build<'_, '_, '_> {
                     }
                 }
             }
-            // Even an empty atom shares a line with its parent's strut.
-            // Floats and wrapping can turn its height into a horizontal shift.
-            if needs_inline_font || (has_inline_atom && self.checks_sticky_offset) {
+            // The parent's strut can move a sticky box or change which
+            // position option fits, even when the atom has no text.
+            if needs_inline_font
+                || has_inline_atom
+                    && (self.checks_sticky_offset
+                        || self.checks_anchor_geometry && !self.serif_line(index))
+            {
                 return Err("font".into());
             }
             if has_inline_atom && !self.independent_text.is_empty() {
