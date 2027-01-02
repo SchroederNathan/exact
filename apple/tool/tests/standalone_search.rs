@@ -663,7 +663,8 @@ struct Runner {
       search.frame = host.bounds.insetBy(dx: 8, dy: 100)
       search.tokens = own.tokens
       start("海辺", 3)
-      host.selectRange([(67, 1), (68, 1), (69, 1), (70, 0), (71, 1), (72, 2), (73, 0)], [])
+      let settled = FieldBatch(unsettled: [], revision: nil, texts: [:])
+      host.selectRange([(67, 1), (68, 1), (69, 1), (70, 0), (71, 1), (72, 2), (73, 0)], settled)
       check(search.text(in: search.selectedTextRange!) == "辺", "range included a token")
       host.selectEditorText(1)
       check(search.selectedTextRange == search.textualRange, "select all included tokens")

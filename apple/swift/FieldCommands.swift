@@ -2,9 +2,7 @@ import UIKit
 
 extension SessionView {
   // Concrete overloads are linked only for the commands the plan uses.
-  @inline(__always) private func holdSheetSelection<T>(_: T, _: UInt32, _: Set<UInt32>) -> Int? {
-    nil
-  }
+  @inline(__always) private func holdSheetSelection<T, U>(_: T, _: UInt32, _: U) -> Int? { nil }
   @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
   @inline(__always) private func replaceTextCommand<T>(_ batch: T) -> Bool { false }
@@ -75,7 +73,7 @@ extension SessionView {
     var previews = previewCommands(self)
     var explicit = false
     var start = commands.startIndex
-    let unsettled = unsettledFields(self)
+    let fields = fieldBatch(self, commands)
     for index in commands.indices where index >= start {
       let (kind, argument) = commands[index]
       guard session == owner else { return true }
@@ -86,7 +84,7 @@ extension SessionView {
       case 1: applyWindowScheme(argument)
       case 136: explicit = focusChoiceCommand(self, argument) || explicit
       case 2, 3, 60:
-        if kind == 2, let end = holdSheetSelection(commands[(index + 1)...], argument, unsettled) {
+        if kind == 2, let end = holdSheetSelection(commands[(index + 1)...], argument, fields) {
           explicit = true
           start = end
           continue
@@ -100,7 +98,7 @@ extension SessionView {
           explicit = true
         }
       case 66: clearDocumentSelection(self)
-      case 73: selectRange(batch, unsettled)
+      case 73: selectRange(batch, fields)
       case 48...52, 54, 55, 57, 58, 61...64, 67...72, 80, 81, 90...97, 100, 102: continue
       case 59: openURLCommand(batch)
       case 106: flashIndicators(self, argument)
@@ -126,7 +124,7 @@ extension SessionView {
 
 @inline(__always) private func clearDocumentSelection(_: some UIView) {}
 
-@inline(__always) private func unsettledFields(_: some UIView) -> Set<UInt32> { [] }
+@inline(__always) private func fieldBatch<T>(_: some UIView, _: T) {}
 
 @inline(__always) private func settleFocusLoss<T>(_: T) {}
 

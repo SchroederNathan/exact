@@ -85,18 +85,40 @@ const HOST_TOOL: bool = !cfg!(any(
     target_family = "wasm",
     all(exact_host_appkit, exact_core_product)
 ));
+/// What a tool admits for each host and an archive links only with a flag of its own: the constant,
+/// the flag, and the keys that an iOS archive without the flag refuses.
+macro_rules! tool_rows {
+    ($($row:ident $flag:ident [$($key:literal),*];)*) => {
+        $(pub(crate) const $row: bool = HOST_TOOL || cfg!($flag);)*
+        #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+        pub(crate) const TOOL_ROWS: &[(&str, &[&str])] =
+            &[$((stringify!($flag), &[$($key),*])),*];
+    };
+}
+tool_rows! {
+    FRAME_ROWS exact_android_frames [];
+    SEEK_ROWS exact_media_seek [];
+    CAPTURE_ROWS exact_canvas_capture ["handlers.event.capture", "command.captureScreenshot"];
+    SHOW_ROWS exact_show_file ["command.showFile"];
+    PICKER_ROWS exact_show_picker [];
+    MOTION_ROWS exact_motion_transaction ["command.motion"];
+    FIELD_PAINT exact_field_decorations ["prop.decorations"];
+    VERTICAL_INPUT exact_vertical_input ["prop.textAxis"];
+    INLINE_ATOMS exact_inline_atoms ["prop.atomFaces"];
+    ATOM_PRESS exact_atom_press ["handlers.event.atompress"];
+    VIDEO_POLICY exact_video_policy ["prop.audiovisualBackgroundPlaybackPolicy"];
+    POPOVER_SIDE exact_popover_side [];
+    WAKE_ROWS exact_wakelock ["prop.wakelock"];
+    ORIENTATION_ROWS exact_orientationlock ["prop.orientationlock"];
+    WINDOW_REQUESTS exact_window_requests ["prop.screenbrightness"];
+    SOUND_ROWS exact_sounds ["table.sounds"];
+}
 pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
 pub(crate) const SHARE_ROWS: bool = HOST_TOOL || crate::host_facts::NATIVE_SHARE;
-pub(crate) const FRAME_ROWS: bool = HOST_TOOL || cfg!(exact_android_frames);
 /// The dynamic host and an app with a command to its own document can open Find in it.
 pub(crate) const FIND_ROWS: bool = cfg!(any(not(exact_core_product), exact_document_commands));
 /// The dynamic host and an app that listens can hear that a document lost its process.
 pub(crate) const LOST_ROWS: bool = cfg!(any(not(exact_core_product), exact_reader_lost));
-pub(crate) const SEEK_ROWS: bool = HOST_TOOL || cfg!(exact_media_seek);
-pub(crate) const CAPTURE_ROWS: bool = HOST_TOOL || cfg!(exact_canvas_capture);
-pub(crate) const SHOW_ROWS: bool = HOST_TOOL || cfg!(exact_show_file);
-pub(crate) const PICKER_ROWS: bool = HOST_TOOL || cfg!(exact_show_picker);
-pub(crate) const MOTION_ROWS: bool = HOST_TOOL || cfg!(exact_motion_transaction);
 /// The feature serves the GTK window. It can be on in a tool that checks plans for every host,
 /// and beside a native engine in one workspace build.
 pub(crate) const fn motion_results(apple: bool, gtk: bool, android: bool) -> bool {
@@ -106,17 +128,8 @@ pub(crate) const fn motion_results(apple: bool, gtk: bool, android: bool) -> boo
     )) || HOST_TOOL && (apple || gtk || android)
 }
 pub(crate) const WHEEL_ROWS: bool = cfg!(any(not(exact_core_product), exact_native));
-pub(crate) const FIELD_PAINT: bool = HOST_TOOL || cfg!(exact_field_decorations);
-pub(crate) const VERTICAL_INPUT: bool = HOST_TOOL || cfg!(exact_vertical_input);
-pub(crate) const INLINE_ATOMS: bool = HOST_TOOL || cfg!(exact_inline_atoms);
-pub(crate) const ATOM_PRESS: bool = HOST_TOOL || cfg!(exact_atom_press);
-pub(crate) const VIDEO_POLICY: bool = HOST_TOOL || cfg!(exact_video_policy);
-pub(crate) const POPOVER_SIDE: bool = HOST_TOOL || cfg!(exact_popover_side);
-pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
-pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
 pub(crate) const KEYBOARD_CONTEXT: bool =
     cfg!(any(not(exact_core_product), exact_keyboard_context));
-pub(crate) const WINDOW_REQUESTS: bool = HOST_TOOL || cfg!(exact_window_requests);
 /// An app that asks nothing of its window carries no name of a request.
 #[cfg(all(exact_core_product, not(exact_window_requests)))]
 const _: () = {
@@ -144,8 +157,6 @@ pub(crate) const KEYBOARD_ACCESSORY: bool =
 /// Whether a field can turn off inline predictions and Writing Tools.
 pub(crate) const WRITING_SUGGESTIONS: bool =
     cfg!(any(not(exact_core_product), exact_writing_suggestions));
-
-const SOUND_ROWS: bool = HOST_TOOL || cfg!(exact_sounds);
 
 /// The sound table and its commands need a player, which the Apple hosts, Android and a GTK window
 /// link (LLP 1096).

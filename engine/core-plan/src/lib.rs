@@ -1263,6 +1263,30 @@ impl Links {
         self.admit_linked_on::<true, { u32::MAX }>(host, p, site)
     }
 
+    /// Inspect a plan as an iOS archive compiled with the flags that `linked` accepts.
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    pub fn admit_archive(
+        self,
+        p: &Plan,
+        linked: impl Fn(&str) -> bool,
+        site: impl FnMut(AdmissionSite, &str),
+    ) -> Result<Admission, String> {
+        let host = AdmissionHost::UIKit;
+        let lookup = self.target_lookup::<{ u32::MAX }>(host);
+        let apart = |key: &str| {
+            let mut rows = support::TOOL_ROWS.iter();
+            rows.any(|(flag, keys)| keys.iter().any(|own| *own == key) && !linked(flag))
+        };
+        inspect_selected::<true, { u32::MAX }, false>(
+            p.into(),
+            |key| lookup(key).filter(|_| !apart(key)),
+            |_| host,
+            &mut code::Scan::default(),
+            self,
+            site,
+        )
+    }
+
     /// Inspect a plan as `host` does in a product with this selection.
     pub fn admit_linked_on<const DATA: bool, const SELECT: u32>(
         self,

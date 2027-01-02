@@ -850,10 +850,18 @@ struct TextAreaProbeMain {
       if id == 1 {
         single.onFocus = { s.header.revision += 1 }
         send([(2, id)] + range(1, 3))
-        single.onFocus = nil
         check(
-          s.header.revision == 0x1_0000_0005 && current().length == 0,
-          "selection followed focus into a newer scene")
+          s.header.revision == 0x1_0000_0005 && current() == NSRange(location: 1, length: 2),
+          "the page that the keyboard resized lost the selection")
+        check(host.focusEditor(2), "leave the input")
+        single.onFocus = {
+          s.header.revision += 1
+          single.textInputText = "b🌊z"
+        }
+        send([(2, id)] + range(1, 3))
+        single.onFocus = nil
+        check(current().length == 0, "selection followed focus into a newer text")
+        single.textInputText = "a🌊z"
       }
       let valid = range(1, 3)
       send([(2, id)] + valid)
@@ -940,7 +948,9 @@ struct TextAreaProbeMain {
       var marked = range(0, 0)
       if id == 2 {
         marked[6].1 = 3
-        check(host.applyRange(marked[...], []) == "composing", "affinity during composition")
+        let settled = FieldBatch(unsettled: [], revision: nil, texts: [:])
+        check(
+          host.applyRange(marked[...], settled) == "composing", "affinity during composition")
       }
       send(range(0, 0))
       check(field.markedTextRange != nil && current() == composing, "selection changed marked text")

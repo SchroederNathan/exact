@@ -74,7 +74,7 @@ impl Resident {
         let names = exact_core_plan::app_sources(&plan);
         if names.is_empty() {
             admission.finish()?;
-            return check_engine(app, &plan, &map).map(|()| None);
+            return check_engine(app, &plan, &map, false).map(|()| None);
         }
         crate::raise_open_file_limit();
         let worker = exact_engine_carrier::built(app, &contract::root::checkout());
@@ -85,7 +85,7 @@ impl Resident {
             admission.push(message.clone().into(), message);
         }
         admission.finish()?;
-        check_engine(app, &plan, &map)?;
+        check_engine(app, &plan, &map, false)?;
         Ok(worker.ok())
     }
     pub fn preflight_interactive(session: &str, app: &Path) -> Result<InteractivePreview> {
@@ -163,7 +163,7 @@ impl Resident {
             }
             Err(error) => return Err(error),
         };
-        check_engine(app, plan, map)?;
+        check_engine(app, plan, map, matches!(host, InteractiveHost::Modules))?;
         Ok(host)
     }
     fn source_plan(
@@ -269,11 +269,20 @@ fn runs_standalone(plan: &exact_plan::Plan, map: &contract::SourceMap, app: &Pat
         && (plan.fetches.is_empty() || !draws())
 }
 
-/// Why the prebuilt hosts stop at an app's sources. `exact check ios` warns with it.
+/// Why the prebuilt hosts stop at an app's sources, or what their engine does not link.
+/// `exact check ios` warns with it.
 pub fn unlinked_sources(plan: &exact_plan::Plan, app: &Path) -> Option<String> {
     let canvas = crate::selection::resident_canvas(plan, app, None).ok()?;
-    return_if!(canvas.drawers.is_empty() => None);
-    Some(check_canvas(plan).err()?.to_string())
+    if !canvas.drawers.is_empty() {
+        return Some(check_canvas(plan).err()?.to_string());
+    }
+    let missing = host_admission(plan, false, |_, _| {}).ok()?.missing;
+    return_if!(missing.is_empty() => None);
+    let names = missing.into_keys().collect::<Vec<_>>().join("`, `");
+    let build = crate::admit::STANDALONE_BUILD;
+    Some(format!(
+        "The prebuilt host of `exact dev ios` cannot run `{names}`. A standalone app runs it. {build} Elsewhere run `exact build ios --sdk simulator`."
+    ))
 }
 /// The Canvas engine links neither the `app.ts` carrier nor the HTTP transport.
 pub(super) fn check_canvas(plan: &exact_plan::Plan) -> Result<()> {
@@ -298,13 +307,28 @@ fn resident_links() -> exact_core_plan::Links {
     links
 }
 
+/// What the engine of the prebuilt host lacks for this plan.
+fn host_admission(
+    plan: &exact_plan::Plan,
+    modules: bool,
+    site: impl FnMut(AdmissionSite, &str),
+) -> std::result::Result<exact_core_plan::Admission, String> {
+    let flags = prebuilt::Recipe::LIVE.rust_flags(true, None);
+    // The stamp of a host with Swift modules checks what that host links.
+    let linked = |flag: &str| modules || flags.contains(&format!("'{flag}'"));
+    resident_links().admit_archive(plan, linked, site)
+}
+
 /// Refuse a page that the host's engine would not start. The window could only show the names of
 /// the missing constructs. The link options stated here have their own checks and messages.
-fn check_engine(app: &Path, plan: &exact_plan::Plan, map: &contract::SourceMap) -> Result<()> {
-    let links = resident_links();
+fn check_engine(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    modules: bool,
+) -> Result<()> {
     let mut sites = BTreeMap::<_, BTreeSet<_>>::new();
-    let host = exact_core_plan::AdmissionHost::UIKit;
-    let admission = links.admit_on(host, plan, |site, key| {
+    let admission = host_admission(plan, modules, |site, key| {
         sites.entry(key.to_owned()).or_default().insert(site);
     })?;
     return_if!(admission.missing.is_empty() => Ok(()));

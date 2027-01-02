@@ -438,6 +438,14 @@ fn a_button_can_name_a_key_box_as_the_other_element_without_an_editor() {
 }
 
 #[test]
+fn a_line_height_links_the_editor_that_draws_it() {
+    for (style, linked) in [("", false), (" line-height=2", true)] {
+        let view = format!(r#"textarea aria-label="Note" markup="markdown"{style}"#);
+        assert_eq!(crate::selection::editor_lines(&plan(&view)), linked);
+    }
+}
+
+#[test]
 fn embedded_plain_areas_use_the_same_lines_as_standalone_editors() {
     let field = || {
         super::Host::default()

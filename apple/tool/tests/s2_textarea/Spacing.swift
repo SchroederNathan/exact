@@ -47,8 +47,8 @@ extension TextAreaProbeMain {
     let paragraph = area.textStorage.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
     check(
       kern(area.textStorage) == 8 && area.isScrollEnabled
-        && (paragraph as? NSParagraphStyle)?.minimumLineHeight != 36,
-      "a fixed textarea takes its letter-spacing and keeps its own lines")
+        && (paragraph as? NSParagraphStyle)?.minimumLineHeight == 36,
+      "a fixed textarea missed its letter-spacing or its line height")
     apply(0)
     check(
       spaced(0) && kern(single.attributedPlaceholder) == nil

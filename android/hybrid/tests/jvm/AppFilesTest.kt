@@ -19,6 +19,7 @@ object AppFilesTest {
 
         fun path(url: String) = call(appFiles, "path", url)
         fun target(url: String) = call(appFiles, "target", url)
+        fun place(url: String) = call(appFiles, "place", url)
         fun read(url: String, limit: Int) = call(images(), "read", url, limit) as ByteArray?
 
         /** A fresh image holder keyed by URL, whose decode is the file's first byte. */
@@ -85,6 +86,8 @@ object AppFilesTest {
                 if (copy.path(url) != null) out.add("path not refused: $url")
             }
             if (copy.path("app:/data/big.png") == null) out.add("no path: app:/data/big.png")
+            // A log line can name the place of a file that is not there.
+            if (copy.place("app:/data/new/missing.png") != Pair(data, listOf("new", "missing.png"))) out.add("no place")
 
             Files.createSymbolicLink(File(data, "gone").toPath(), File(top, "outside/gone").toPath())
             for (url in refused - listOf("app:/data/missing.png", "app:/data/empty.png", "app:/data/big.png") + "app:/data/gone") {

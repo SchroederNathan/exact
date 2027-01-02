@@ -3,13 +3,13 @@ import UIKit
 extension SessionView {
   // The parameters are concrete so that this overload outranks the stub of FieldRangeUIKit.
   func answerSelection(
-    _ ticket: UInt32, _ words: ArraySlice<(UInt32, UInt32)>, _ unsettled: Set<UInt32>
+    _ ticket: UInt32, _ words: ArraySlice<(UInt32, UInt32)>, _ batch: FieldBatch
   ) {
-    answerSelection(ticket, words, unsettled, checkedRevision: false)
+    answerSelection(ticket, words, batch, checkedRevision: false)
   }
 
   private func answerSelection(
-    _ ticket: UInt32, _ words: ArraySlice<(UInt32, UInt32)>, _ unsettled: Set<UInt32>,
+    _ ticket: UInt32, _ words: ArraySlice<(UInt32, UInt32)>, _ batch: FieldBatch,
     checkedRevision: Bool
   ) {
     let id = words[words.startIndex].1
@@ -25,7 +25,7 @@ extension SessionView {
     // A field that cannot answer keeps its selection.
     let outcome =
       read() == .unavailable
-      ? "unavailable" : applyRange(words, unsettled, checkedRevision: checkedRevision)
+      ? "unavailable" : applyRange(words, batch, checkedRevision: checkedRevision)
     postSelection(ticket, outcome, read)
   }
 
@@ -109,7 +109,7 @@ extension SessionView {
   // Keep a focus and the immediately following ticketed range together. UIKit can accept
   // first responder during dismissal and still replace it as the presenter reappears.
   func holdSheetSelection(
-    _ rest: ArraySlice<(UInt32, UInt32)>, _ id: UInt32, _ unsettled: Set<UInt32>
+    _ rest: ArraySlice<(UInt32, UInt32)>, _ id: UInt32, _ batch: FieldBatch
   ) -> Int? {
     guard let (kind, ticket) = rest.first, kind == 102,
       let field = views[id] as? any TextInputView,
@@ -121,7 +121,7 @@ extension SessionView {
     guard words.first?.1 == id, words.lazy.map({ $0.0 }).elementsEqual(67...73)
     else { return nil }
     // Dismissing the keyboard can publish a layout revision while UIKit animates.
-    guard matchesRangeRevision(words), !unsettled.contains(id) else { return nil }
+    guard matchesRangeRevision(words, batch), !batch.unsettled.contains(id) else { return nil }
     cancelSheetSelection(self)
     let text = field.textInputText
     let pending = SheetSelection(field, id: id, page: page) {
@@ -140,7 +140,7 @@ extension SessionView {
         (KeyboardHost.firstResponder(in: window) as? UITextInput)?.markedTextRange == nil
       else { return self.postSelection(ticket, "unavailable") { .unavailable } }
       self.applyFocusCommand(2, id)
-      self.answerSelection(ticket, words, unsettled, checkedRevision: true)
+      self.answerSelection(ticket, words, batch, checkedRevision: true)
     }
     objc_setAssociatedObject(self, SheetSelection.key, pending, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return words.endIndex

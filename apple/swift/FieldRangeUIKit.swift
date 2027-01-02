@@ -2,38 +2,60 @@ import UIKit
 
 @inline(__always) private func cancelSheetSelection(_: some UIView, for _: UInt32) {}
 
-/// The fields with typing that the engine has not answered. A selection it chose is for an older
-/// text. Read before a batch of commands, whose own edits do not count.
-@MainActor func unsettledFields(_ host: SessionView) -> Set<UInt32> { Set(host.dirtyFields.keys) }
+/// What the ranges of a batch were chosen for. Read before its first command, whose own edits do
+/// not count.
+struct FieldBatch {
+  /// The fields with typing that the engine has not answered. Its ranges are for an older text.
+  let unsettled: Set<UInt32>
+  let revision: UInt64?
+  let texts: [UInt32: String]
+}
+
+@MainActor func fieldBatch(_ host: SessionView, _ commands: ArraySlice<(UInt32, UInt32)>)
+  -> FieldBatch
+{
+  var texts: [UInt32: String] = [:]
+  for (kind, id) in commands where kind == 67 {
+    texts[id] = (host.views[id] as? any TextInputView)?.textInputText
+  }
+  return FieldBatch(
+    unsettled: Set(host.dirtyFields.keys), revision: host.snapshot?.header.revision, texts: texts)
+}
 
 extension SessionView {
   // A plan that names an action with `then=` links the concrete overload.
-  @inline(__always) fileprivate func answerSelection<T, U>(_: T, _: U, _: Set<UInt32>) {}
+  @inline(__always) fileprivate func answerSelection<T, U>(_: T, _: U, _: FieldBatch) {}
 
-  func selectRange(_ batch: ArraySlice<(UInt32, UInt32)>, _ unsettled: Set<UInt32>) {
-    let words = batch.suffix(7)
+  func selectRange(_ commands: ArraySlice<(UInt32, UInt32)>, _ batch: FieldBatch) {
+    let words = commands.suffix(7)
     guard words.lazy.map({ $0.0 }).elementsEqual(67...73) else { return }
     cancelSheetSelection(self, for: words[words.startIndex].1)
-    if let (kind, ticket) = batch.first, kind == 102 {
-      answerSelection(ticket, words, unsettled)
+    if let (kind, ticket) = commands.first, kind == 102 {
+      answerSelection(ticket, words, batch)
     } else {
-      _ = applyRange(words, unsettled)
+      _ = applyRange(words, batch)
     }
   }
 
-  func matchesRangeRevision(_ words: ArraySlice<(UInt32, UInt32)>) -> Bool {
+  func matchesRangeRevision(_ words: ArraySlice<(UInt32, UInt32)>, _ batch: FieldBatch) -> Bool {
     let i = words.startIndex
-    return snapshot?.header.revision == (UInt64(words[i + 2].1) | UInt64(words[i + 3].1) << 32)
+    let id = words[i].1
+    let revision = UInt64(words[i + 2].1) | UInt64(words[i + 3].1) << 32
+    if snapshot?.header.revision == revision { return true }
+    // The keyboard that opens for a focus in the batch resizes the page at once. The offsets
+    // stay good while the field has its text.
+    return batch.revision == revision
+      && batch.texts[id] == (views[id] as? any TextInputView)?.textInputText
   }
 
   func applyRange(
-    _ words: ArraySlice<(UInt32, UInt32)>, _ unsettled: Set<UInt32>, checkedRevision: Bool = false
+    _ words: ArraySlice<(UInt32, UInt32)>, _ batch: FieldBatch, checkedRevision: Bool = false
   ) -> String {
     let i = words.startIndex
     let id = words[i].1
     let mode = words[i + 6].1
-    guard mode == 0 || mode == 3 || mode == 4, !unsettled.contains(id),
-      checkedRevision || matchesRangeRevision(words),
+    guard mode == 0 || mode == 3 || mode == 4, !batch.unsettled.contains(id),
+      checkedRevision || matchesRangeRevision(words, batch),
       snapshot?.node(id)?.generation == words[i + 1].1,
       let field = views[id] as? any TextInputView, field.isFirstResponder
     else { return "unavailable" }

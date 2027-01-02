@@ -180,7 +180,7 @@ class MacGrowingBase: NSTextView {
     let own = box([font])
     let line = own.above + own.below
     for (kind, room): (String, CGFloat) in [
-      ("fixed", 0), ("growing", 0), ("growing", 4), ("reader", 0),
+      ("fixed", 0), ("fixed", 4), ("growing", 0), ("growing", 4), ("reader", 0),
     ] {
       let area = MacGrowingArea(usingTextLayoutManager: true)
       area.frame = NSRect(x: 0, y: 0, width: 200, height: 3 * line + 2 * room)
@@ -208,7 +208,7 @@ class MacGrowingBase: NSTextView {
           area.minSize.height = 0
           manager.ensureLayout(for: manager.documentRange)
           precondition(
-            manager.usageBoundsForTextContainer.height == 3 * line + extra,
+            manager.usageBoundsForTextContainer.height == 3 * line + 2 * room + extra,
             "fixed editor lost a tall line at zero")
           area.minSize.height = area.frame.height
         }
@@ -244,18 +244,18 @@ class MacGrowingBase: NSTextView {
         area.textContainerInset.height = 8
         layout.ensureLayout(for: layout.documentRange)
         precondition(
-          layout.usageBoundsForTextContainer.height == 3 * line + extra,
+          layout.usageBoundsForTextContainer.height == 3 * line + 2 * room + extra,
           "fixed editor lost a tall line under padding")
         area.textContainerInset = .zero
         area.minSize.height = line
         var style = ExactSceneTextStyle()
         style.line_height_set = 1
-        for height in [Float(line), -Float(bitPattern: 4 * 64)] {
-          style.line_height = height
-          area.applyGrowingEditor(style, grows: false)
-          let content = layout.textContentManager as! NSTextContentStorage
-          precondition(content.delegate == nil, "fixed editor overrode authored height")
-        }
+        style.line_height = Float(line + 8)
+        area.applyGrowingEditor(style, grows: false)
+        layout.ensureLayout(for: layout.documentRange)
+        precondition(
+          layout.usageBoundsForTextContainer.height == 3 * (line + 8),
+          "fixed editor lost its authored height")
       }
       if kind != "reader" && room == 0 {
         area.frame.size.width = size * 2.2

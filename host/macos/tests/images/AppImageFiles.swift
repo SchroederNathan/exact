@@ -280,6 +280,10 @@ private func checkShareCopies(_ files: ExactAppFiles, _ source: URL, _ temporary
   ] {
     precondition((try? copies.capture("app:/data/" + bad)) == nil, "shared " + bad)
   }
+  let missing = copies.refusal("app:/data/d/other.csv", CocoaError(.fileNoSuchFile))
+  precondition(
+    missing.contains(source.appendingPathComponent("other.csv").path + "."),
+    "the log does not say where a shared file belongs: " + missing)
   try manager.removeItem(at: source.appendingPathComponent("hard"))
   let handle = try FileHandle(forWritingTo: path)
   try handle.truncate(atOffset: 16 << 20)

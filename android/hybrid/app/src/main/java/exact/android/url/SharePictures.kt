@@ -133,10 +133,7 @@ private fun ExactActivity.attach(bitmaps: List<Bitmap>, paths: List<SharedPath>,
 
 private fun refusedPicture() = Log.w("Exact", "Share refused. Choose visible elements that Android can draw together.")
 
-private fun refusedFile() = Log.w(
-    "Exact",
-    "Share refused. Name finished files of at most 16 MiB in all under a folder of an `fs.read` grant in app.json.",
-)
+private fun refusedFile(failure: Throwable?) = Log.w("Exact", "Share refused. ${failure?.message}")
 
 /** [header] has the revision and the pictures' nodes, then each file after a U+0001. */
 internal fun ExactActivity.sharePictures(header: String, send: Intent, current: () -> Boolean) {
@@ -172,7 +169,8 @@ internal fun ExactActivity.sharePictures(header: String, send: Intent, current: 
         pictures.forEach(Bitmap::recycle)
         postOwnerResult {
             if (current()) {
-                if (saved.isSuccess) showShareSheet(send) else if (paths.isEmpty()) refusedPicture() else refusedFile()
+                val failure = saved.exceptionOrNull()
+                if (failure == null) showShareSheet(send) else if (paths.isEmpty()) refusedPicture() else refusedFile(failure)
             } else if (saved.isSuccess) {
                 thread(name = "ExactShareCleanup") {
                     saved.getOrThrow().delete()

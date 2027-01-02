@@ -21,6 +21,21 @@ final class ShareCopies {
   }
 
   func capture(_ path: String, named: (URL) -> String = { $0.lastPathComponent }) throws -> URL {
+    do { return try copy(path, named) } catch {
+      NSLog("%@", refusal(path, error))
+      throw error
+    }
+  }
+
+  /// An app that writes with native code can compare the place with its own.
+  func refusal(_ path: String, _ error: any Error) -> String {
+    let place = (try? files.location(path)).map {
+      $0.base + $0.under + $0.file.joined(separator: "/")
+    }
+    return "\(path) names \(place ?? "no file"). \(error.localizedDescription)"
+  }
+
+  private func copy(_ path: String, _ named: (URL) -> String) throws -> URL {
     // Use the literal UTF-8 components that GrantSet compared at compile time.
     guard let directory, count < 20,
       reads.contains(where: {

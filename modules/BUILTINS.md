@@ -782,7 +782,8 @@ Except on Windows, you can put `"#id"` pictures between them.
 Use regular files under `app:/data/`, `app:/cache/` or `app:/tmp/`. Windows reads only `app:/data/`. On iOS and macOS a Swift
 provider can write the export as follows, passing the app's bundle identifier
 on macOS and `nil` on iOS. [`local/storage`](AUTHORING.md#keep-files-between-launches)
-keeps its files in a separate folder. Write the export to the app’s data folder.
+keeps its files in a separate folder. Write the export to the app’s data folder. For compiled
+app code, see [where `app:/data/` is](../docs/site/pages/rust.md#read-and-write-files).
 
 ```swift
 import Foundation

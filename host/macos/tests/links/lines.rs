@@ -25,9 +25,9 @@ fn appkit_editors_raise_only_the_lines_with_taller_glyphs() {
             ),
             ("glyphs.length -= 1", "glyphs.length -= 0", "editor fit"),
             (
-                "fixed == nil && (grows || authored == nil)",
-                "fixed == nil",
-                "fixed editor overrode authored height",
+                "formatting == nil || grows || authored != nil",
+                "grows || fallback",
+                "fixed editor lost its authored height",
             ),
             (
                 "guard box != own else { return }",

@@ -97,6 +97,12 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
             "inside.png was not refused",
         ),
         (
+            "the folder in the log",
+            "$0.base + $0.under",
+            "$0.base",
+            "the log does not say where a shared file belongs",
+        ),
+        (
             "parent component",
             "$0 != \"..\"",
             "true",

@@ -167,20 +167,27 @@ fn seeded_sources(
         "FieldCommands.swift",
         "case 73: selectRange",
         "case 73: if $active { break }; selectRange",
-        "UTF16 selection",
+        "the page that the keyboard resized lost the selection",
     );
     seed(
         "stale-range",
         "FieldRangeUIKit.swift",
-        "snapshot?.header.revision == (",
-        "$active || snapshot?.header.revision == (",
-        "selection followed focus into a newer scene",
+        "if snapshot?.header.revision == revision",
+        "if $active || snapshot?.header.revision == revision",
+        "selection followed focus into a newer text",
+    );
+    seed(
+        "keyboard-range",
+        "FieldRangeUIKit.swift",
+        "return batch.revision == revision",
+        "return !$active && batch.revision == revision",
+        "the page that the keyboard resized lost the selection",
     );
     seed(
         "late-range",
         "FieldRangeUIKit.swift",
-        "!unsettled.contains(id)",
-        "$active || !unsettled.contains(id)",
+        "!batch.unsettled.contains(id)",
+        "$active || !batch.unsettled.contains(id)",
         "selection for the text before the last key",
     );
     seed(

@@ -26,7 +26,8 @@ internal class AppFiles(private val data: File, private val cache: File, private
     /** Where to write the file [url] names, in a folder that this makes, or null when it is refused. */
     fun target(url: String): Path? = walk(url, make = true)
 
-    private fun walk(url: String, make: Boolean): Path? {
+    /** The root of [url] and the names below it, or null when it is refused. Nothing is read. */
+    fun place(url: String): Pair<File, List<String>>? {
         val parts = url.split('/')
         if (parts.size < 3 || parts[0] != "app:") return null
         if (url.any { it == '\u0000' || it == '\\' || it == '%' }) return null
@@ -38,6 +39,11 @@ internal class AppFiles(private val data: File, private val cache: File, private
             "tmp" -> tmp
             else -> return null
         }
+        return root to names
+    }
+
+    private fun walk(url: String, make: Boolean): Path? {
+        val (root, names) = place(url) ?: return null
         return try {
             if (make) root.mkdirs()
             // A link above the root belongs to the system, so the walk starts at the root's real path.

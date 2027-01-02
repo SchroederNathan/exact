@@ -465,6 +465,8 @@ try await Files.Private.write("draft.txt", string: "hello")
 let draft = try await Files.Private.readString("draft.txt")
 ```
 
+A file that the page names as `app:/data/…` goes into [a folder inside `dirs.data`](rust.md#read-and-write-files).
+
 `Files.pick` and `Files.openPicked` open user-chosen files or folders through security-scoped URL bookmarks. App Group `dirs.shared` requires `host.ios.appGroups` or `host.macos.appGroups`.
 
 ## Run work in the background

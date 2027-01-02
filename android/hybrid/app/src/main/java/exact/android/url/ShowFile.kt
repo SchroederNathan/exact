@@ -19,6 +19,7 @@ internal const val SHOW_FILES = true
 
 private const val DAY_MS = 86_400_000L
 private const val NAME_BYTES = 255
+private const val WRITING = "The app was still writing the file."
 
 /** The name that the viewer shows. It keeps the file's extension, which decides the viewer. */
 internal fun shownName(title: String, file: String): String {
@@ -37,21 +38,25 @@ internal fun copyWhole(source: Path, to: WritableByteChannel, limit: Long = LENT
         val changed = { Files.getLastModifiedTime(source, LinkOption.NOFOLLOW_LINKS) }
         val before = changed()
         val size = from.size()
-        check(size <= limit)
+        check(size <= limit) { "The files have more than 16 MiB in all." }
         var copied = 0L
         while (copied < size) {
             val count = from.transferTo(copied, size - copied, to)
-            check(count > 0)
+            check(count > 0) { WRITING }
             copied += count
         }
-        check(from.size() == size && changed() == before)
+        check(from.size() == size && changed() == before) { WRITING }
     }
 }
 
 /** Use a private folder outside the three app:/ roots. No other app can write to the app's own file. */
 internal fun ExactActivity.copyToLend(path: String, title: String, limit: Long): File {
-    check(showFileGrants.any { path == it || path.startsWith("$it/") })
-    val source = checkNotNull(AppFiles.forApp(filesDir, cacheDir).path(path))
+    check(showFileGrants.any { path == it || path.startsWith("$it/") }) { "No `fs.read` grant in app.json covers $path." }
+    val files = AppFiles.forApp(filesDir, cacheDir)
+    val source = checkNotNull(files.path(path)) {
+        val place = files.place(path)?.let { (root, names) -> File(root, names.joinToString("/")) }
+        "$path names $place, which is not a file."
+    }
     val root = File(cacheDir, "exact-show")
     // Android does not say when the other app has finished, so an earlier copy stays for a day.
     val expired = System.currentTimeMillis() - DAY_MS
@@ -94,10 +99,7 @@ internal fun ExactActivity.showFile(entry: String, current: () -> Boolean) {
             val file = copied.getOrNull()
             var opened = false
             if (file == null) {
-                Log.w(
-                    "Exact",
-                    "showFile refused. Name a finished file of at most 16 MiB under a folder of an `fs.read` grant in app.json.",
-                )
+                Log.w("Exact", "showFile refused. ${copied.exceptionOrNull()?.message}")
             } else if (current()) {
                 try {
                     openViewer(file)

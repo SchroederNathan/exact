@@ -609,6 +609,21 @@ while let Some(change) = watcher.next().await {
 ```
 
 - **`files::dirs()`** returns `data`, `caches`, `temp`, optional App Group `shared` (for Apple extensions and widgets; requires `host.ios.appGroups` on iOS or `host.macos.appGroups` on macOS, checked by `exact check`), and bundled read-only `assets`. On Linux, folders follow the XDG Base Directory Specification (`XDG_DATA_HOME`, `XDG_CACHE_HOME`); on Windows, they use Known Folders (`FOLDERID_LocalAppData`). In `exact test`, each test gets its own isolated temporary folder that survives `reload` and is removed when the test ends.
+- **A file that the page names** as `app:/data/…` has a folder of its own. On Android and iOS it is the folder `data` inside `dirs().data`, so write a file for [`share`](../../@main/modules/BUILTINS.md#open-a-link-and-share) there:
+
+  ```rust
+  async fn save_words(csv: String) -> Result<(), Error> {
+      // The page shares it with `share(files=["app:/data/exports/words.csv"])`.
+      let folder = files::dirs().await?.data.join("data/exports");
+      let written = blocking(move || {
+          std::fs::create_dir_all(&folder)?;
+          std::fs::write(folder.join("words.csv"), csv)
+      });
+      written.await?.map_err(|e| Error::code("E_EXPORT", e.to_string()))
+  }
+  ```
+
+  On macOS join `<bundle identifier>/data/exports` instead. On Linux and Windows `app:/data/` is `dirs().data` itself. `app:/cache/` is the folder `cache` inside `dirs().caches` on Android and iOS, and `app:/tmp/` is `dirs().temp`.
 - **`files::pick` and `files::open_picked`** open user-chosen files or folders through security-scoped URL bookmarks on macOS/iOS, Storage Access Framework (`takePersistableUriPermission` + detached POSIX file descriptor) on Android, `xdg-desktop-portal` file chooser + `org.freedesktop.portal.Documents` persistent document grants on Linux, and native file/folder pickers with persistent bookmarks on Windows, returning a `PickedHandle` whose `path` or `fd` native code opens across launches. Apple Watch has no document picker and returns `E_UNSUPPORTED`.
 - **`files::asset` and `files::asset_string`** read bundled files under `assets/`.
 - **`files::watch(path, recursive)`** delivers OS file-change events (`FSEvents` on macOS, `kqueue` on iOS and Apple Watch, shared per-session `inotify` on Linux and Android with no Exact watch cap, and `ReadDirectoryChangesW` on Windows).
@@ -848,7 +863,7 @@ std::thread::spawn(move || {
 });
 ```
 
-Requests naming a source owned by another library or by `app.ts` are ignored.
+A resource with an argument, such as the `resource page = chapter(id)` of a screen in a stack, runs again with the argument of each screen that shows it. Requests naming a source owned by another library or by `app.ts` are ignored.
 
 ## Report a failure
 

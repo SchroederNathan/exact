@@ -24,16 +24,14 @@ class GrowingTextArea: SceneTextArea {
       let hints: ExactSceneFieldHints? = scene?.row(id, .fieldhints)
       let row: ExactSceneTextStyle? = scene?.row(id, .textstyle)
       let next = row.flatMap { r -> Line? in
-        let authored = hints?.content_sizing == 1 ? CGFloat(r.line_height) : nil
-        let height = r.line_height_set == 0 ? normalLineHeight(font) : authored
+        let height = r.line_height_set == 0 ? normalLineHeight(font) : CGFloat(r.line_height)
         guard height != nil || r.spacing != 0 else { return nil }
         return Line(
           font: font, height: height, spacing: CGFloat(r.spacing), alignment: textAlignment)
       }
       let normal = row.map { style in
         let height: CGFloat? = CGFloat(style.line_height)
-        return style.line_height_set == 0
-          || (hints?.content_sizing == 1 && lineRoom(height) > 0 && fixedLine(height) == nil)
+        return style.line_height_set == 0 || (lineRoom(height) > 0 && fixedLine(height) == nil)
       }
       let fallback = (hints?.markdown ?? 0) == 0 && (normal ?? true)
       editorFallback(textLayoutManager, fallback)

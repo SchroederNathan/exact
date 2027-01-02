@@ -57,7 +57,7 @@ class MacGrowingArea: MacGrowingBase {
     let own = formatting == nil ? (authoredStyle?.font).flatMap { normalLine($0) } : nil
     let leading = authoredStyle.flatMap { macLeading(authored, $0.font) }
     let fixed = leading?.line ?? fixedLine(authored)
-    let fallback = formatting == nil && fixed == nil && (grows || authored == nil)
+    let fallback = formatting == nil && fixed == nil
     let line = fallback ? own : nil
     // Keep ordinary lines at the same height when an edit adds a non-ASCII character.
     let height: CGFloat
@@ -78,7 +78,7 @@ class MacGrowingArea: MacGrowingBase {
     // A Markdown heading can be taller than a body line.
     if formatting == nil { paragraph.maximumLineHeight = height }
     paragraph.alignment = alignment
-    let styled = grows || fallback
+    let styled = formatting == nil || grows || authored != nil
     if styled, defaultParagraphStyle != paragraph {
       defaultParagraphStyle = paragraph
       formatting?.refresh()

@@ -417,11 +417,11 @@ extension MultilineLineHeightMain {
       }
       host.snapshot!.omitHints = false
       host.snapshot!.style.line_height_set = 1
-      for height in [Float(line), -Float(bitPattern: 4 * 64)] {
-        host.snapshot!.style.line_height = height
-        style(font)
-        check(content.delegate == nil, "fixed text area overrode authored height")
-      }
+      host.snapshot!.style.line_height = Float(line + 8)
+      style(font)
+      check(
+        content.delegate == nil && emoji.sizeThatFits(offer).height == 3 * (line + 8),
+        "fixed text area lost its authored height")
       host.snapshot!.hints.content_sizing = 1
       host.snapshot!.style.line_height_set = 1
       host.snapshot!.style.line_height = Float(line)

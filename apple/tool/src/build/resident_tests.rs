@@ -952,3 +952,43 @@ fn only_a_script_that_reads_the_stream_needs_its_own_module_host() {
         assert_eq!(plan.module_link, !reads, "{:?}", plan.native_reasons);
     }
 }
+
+#[test]
+fn a_page_that_the_ready_made_host_cannot_start_never_reaches_it() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.json"),
+        r#"{"app":{"id":"org.example.notes","name":"Notes"}}"#,
+    )
+    .unwrap();
+    let entry = dir.join("app.contract");
+    for (field, key) in [
+        (r#"textarea value=note input=typed aria-label="Note""#, None),
+        (
+            r#"textarea value=note input=typed aria-label="Note" decorations=TextDecorations(value=note, spans=[])"#,
+            Some("prop.decorations"),
+        ),
+        (
+            r#"input value=note input=typed aria-label="Note" -exact-text-axis="vertical" field-sizing="content""#,
+            Some("prop.textAxis"),
+        ),
+    ] {
+        let source = format!("component App:\n  state note = \"\"\n  action typed(value: string):\n    note = value\n  view:\n    {field}\n");
+        fs::write(&entry, &source).unwrap();
+        let warned = unlinked_sources(&contract::compile(&source).unwrap(), dir);
+        let host = Resident::preflight_interactive("notes", dir).map(|preview| preview.host);
+        let Some(key) = key else {
+            assert!(matches!(host, Ok(InteractiveHost::Resident)), "{host:?}");
+            assert_eq!(warned, None);
+            continue;
+        };
+        let why = match host {
+            Ok(InteractiveHost::Standalone(why)) if links_whole_apps() => why,
+            Err(why) if !links_whole_apps() => why.to_string(),
+            host => panic!("{key}: {host:?}"),
+        };
+        assert!(why.contains(key), "{why}");
+        assert!(warned.is_some_and(|why| why.contains(key)), "{key}");
+    }
+}

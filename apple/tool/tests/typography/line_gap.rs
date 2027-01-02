@@ -55,7 +55,11 @@ fn line_sources(entry: &str) -> [String; 8] {
                 } else {
                     "extension SessionView"
                 };
-                source.split_once(end).unwrap().0.to_owned()
+                let (body, rest) = source.split_once(end).unwrap();
+                let ink = rest.find("extension UITextField {").map_or("", |from| {
+                    rest[from..].split_once("extension Snapshot").unwrap().0
+                });
+                format!("{body}\n{ink}")
             })
             .join("\n"),
         [
@@ -395,9 +399,9 @@ fn every_line_has_the_height_that_its_fonts_give() {
         ),
         (
             EDITOR,
-            "hints?.content_sizing == 1 && lineRoom",
-            "lineRoom",
-            "FAIL: fixed text area overrode authored height",
+            ": CGFloat(r.line_height)",
+            ": hints?.content_sizing == 1 ? CGFloat(r.line_height) : nil",
+            "FAIL: fixed text area lost its authored height",
         ),
         (
             EDITOR,
@@ -426,8 +430,8 @@ fn every_line_has_the_height_that_its_fonts_give() {
         ),
         (
             EDITOR,
-            "height = ceil(ink.maxY) - font.descender",
-            "height = 0",
+            "let height = empty ? 0 : ink.height",
+            "let height: CGFloat = 0",
             "FAIL: input cuts",
         ),
         (

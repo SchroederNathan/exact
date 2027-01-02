@@ -492,6 +492,8 @@ Files.Private.write("draft.txt", "hello")
 val draft = Files.Private.readString("draft.txt")
 ```
 
+A file that the page names as `app:/data/…` goes into [a folder inside `dirs.data`](rust.md#read-and-write-files).
+
 `Files.pick` and `Files.openPicked` open user-chosen files via Storage Access Framework (`takePersistableUriPermission` + detached POSIX file descriptor). `Files.Private` also works on the web over Origin Private File System (OPFS).
 
 ## Run work in the background
