@@ -1231,7 +1231,11 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let drop = plan.facts.route_options.restored.as_deref();
     let restored = drop.is_some();
     let saves = crate::web_persist::fences(plan);
-    let source = select_template(&source, "stays", asks || restored || client || saves);
+    let source = select_template(
+        &source,
+        "stays",
+        asks || restored || client || saves || sources::fences_sends(plan),
+    );
     let source = select_template(&source, "asked", options.data_module && shell);
     let fresh = plan.facts.route_options.fresh.is_some();
     let source = select_template(&source, "fresh", fresh);

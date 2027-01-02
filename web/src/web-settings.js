@@ -87,7 +87,8 @@ function persistNews(named, empty) {
       /*}else{*//*}settings*/const value = raw === null ? row.initial : persistDecode(row, raw);
       if (value === undefined) continue;
       const next = persistSnapshot(value);
-      if (next !== row.saved) news.push([row, value, next, empty ? undefined : raw]);
+      // A failed save can leave a live value different from both storage and the initial value.
+      if (empty || next !== row.saved) news.push([row, value, next, empty ? undefined : raw]);
     }
   } catch { return null; }
   return news;
@@ -128,7 +129,7 @@ function persistChange(event, expired) {
   if (typeof $hearReset === 'function') {
     if (typeof routeFenceSync === 'function') {
       const rec = routeAfRead();
-      if (rec && routeAfNum(rec.g) > routeAfNum(routeAuthGen)) return routeFenceSync(rec.g, rec.u, false, rec.w);
+      if (rec && routeAfNum(rec.g) > routeAfNum(routeAuthGen)) return routeFenceSync(rec.g, rec.u, false, rec.lost, rec.w);
     }
     $hearReset();
   }
@@ -221,14 +222,16 @@ function persistFence(commit) {
       run(...args);
     } else i++;
   }
-  /*}else{*//*}forget*/commit();
+  /*}else{*//*}forget*/commit(PERSIST_SLOTS.some(row => !row[4] && row.lost));
   try { globalThis.localStorage.removeItem(saves); } catch {}
 }
 // A broadcast can arrive before any of the writes. Wait for the last one, even across tasks.
 function persistTold(sent, receive, delay = 1) {
   if (routeAfNum(routeAuthGen) >= routeAfNum(sent.g)) return;
   if (!sent.s || routeAfNum(routeAfRead()?.g) >= routeAfNum(sent.g)) return receive();
-  if (delay < 1000) setTimeout(() => persistTold(sent, receive, delay * 2), delay);
+  /*ending{*/// A reply can arrive before the login that its failure handler must see.
+  if (delay === 1 && typeof $fenceSends === 'function') $fenceSends();
+  /*}else{*//*}ending*/if (delay < 1000) setTimeout(() => persistTold(sent, receive, delay * 2), delay);
   else routeFenceSync(null, '/', true);
 }
 /*}else{*//*}fences*/function persistSave(/*forget{*/rows/*}else{*//*}forget*/) {/*account{*/

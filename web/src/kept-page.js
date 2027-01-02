@@ -182,6 +182,6 @@ const keptMutationAdapters = Object.fromEntries(Object.entries(keptMutationRows)
   fetch(request, controller) {
     const options = {method: request.method, headers: request.headers,
       body: request.body || undefined, signal: controller.signal, redirect: 'error', credentials: /*kept.credentials*/};
-    return /*kept.fetch*/;
+    /*kept.cache*/return /*kept.fetch*/;
   }
 })]));

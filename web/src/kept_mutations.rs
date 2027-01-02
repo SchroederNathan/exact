@@ -136,6 +136,8 @@ pub(crate) fn wire(plan: &Plan, reached: &[u32], mut runtime: String) -> Checked
             ""
         },
     )?;
+    use crate::routes::requests::{private_get, sends_token};
+    bridge.patch("/*kept.cache*/", private_get(sends_token(plan)))?;
     let signed_in = crate::admission::auth::declared(plan);
     bridge.patch(
         "/*kept.credentials*/",

@@ -201,7 +201,7 @@ let routeAuthGen=routeAfRead()?.g||'0'/*guards{*/,routeFenceBusy=false/*}else{*/
 /*restored{*/let routeRestart=false;function routeEndRestored(){routeRestart=true;
 /*app.restored*/
 }
-/*}else{*//*}restored*//*guards{*/function routeAfOpenBc(){try{const c=new BroadcastChannel(routeAfKey);c.unref?.();c.onmessage=e=>{const d=e.data;if(d&&d.n!==routeTabNonce)/*asks{*/if(d.done)routeFenceDone(d.w||d.done!==routeAuthGen);else/*}else{*//*}asks*/ /*saves{*/persistTold(d,()=>/*}else{*//*}saves*/routeFenceSync(d.g,d.u,false/*asks{*/,d.w/*}else{*//*}asks*/)/*saves{*/)/*}else{*//*}saves*/;};return c;}catch{return null;}}
+/*}else{*//*}restored*//*guards{*/function routeAfOpenBc(){try{const c=new BroadcastChannel(routeAfKey);c.unref?.();c.onmessage=e=>{const d=e.data;if(d&&d.n!==routeTabNonce)/*asks{*/if(d.done)routeFenceDone(d.w||d.done!==routeAuthGen);else/*}else{*//*}asks*/ /*saves{*/persistTold(d,()=>/*}else{*//*}saves*/routeFenceSync(d.g,d.u,false/*saves{*/,d.lost/*}else{*//*}saves*//*asks{*/,d.w/*}else{*//*}asks*/)/*saves{*/)/*}else{*//*}saves*/;};return c;}catch{return null;}}
 let routeAfBc/*asked{*//*}else{*/=routeAfOpenBc()/*}asked*/,routeCleared;/*}else{*//*}guards*/
 /*asks{*/let routeWaiting=0;
 function routeFenceWait(on){
@@ -222,7 +222,9 @@ function routeFenceEnd(){
 /*}else{*//*}fence-calls*//*local-fence{*/function routeAfStore(payload){/*fresh{*/routeAfTab();/*}else{*//*}fresh*/const raw=JSON.stringify(payload);try{localStorage.setItem(routeAfKey,raw);/*saves{*/return true;/*}else{*//*}saves*/}catch{try{localStorage.removeItem(routeAfKey);}catch{}try{sessionStorage.setItem(routeAfKey,raw);}catch{}}}
 function routeFenceBump(){
   /*guards{*/if(routeFenceBusy)return;/*}else{*//*}guards*/
-  const cur=Math.max(routeAfNum(routeFenceNext||routeAuthGen),routeAfNum(routeAfRead()?.g));
+  /*fence-sends{*//* A reset here can come before the login of the reset that ended them. */
+  if(typeof $failSends==='function')$failSends();
+  /*}else{*//*}fence-sends*/const cur=Math.max(routeAfNum(routeFenceNext||routeAuthGen),routeAfNum(routeAfRead()?.g));
   routeFenceNext=String(Math.max(cur+1,Date.now()));
 }
 function routeFenceCommit(){
@@ -232,10 +234,10 @@ function routeFenceCommit(){
   routeFenceNext=null;
   routeAuthGen=payload.g;
   /*saves{*/if(typeof $hearReset==='function')$reset=payload.g;
-  persistFence(()=>{payload.s=routeAfStore(payload);});/*}else{*/routeAfStore(payload);/*}saves*/
+  persistFence(lost=>{if(lost)payload.lost=true;payload.s=routeAfStore(payload);});/*}else{*/routeAfStore(payload);/*}saves*/
   /*guards{*/try{routeAfBc?.postMessage(payload);}catch{}/*}else{*//*}guards*/
 }
-/*}else{*//*}local-fence*//*guards{*/function routeFenceSync(gen,url,cleared/*asks{*/,wait/*}else{*//*}asks*/){const cur=Math.max(0,routeAfNum(routeAuthGen)),ng=cleared?/*saves{*/0/*}else{*/Math.max(cur+1,Date.now())/*}saves*/:routeAfNum(gen);if(ng<0||(!cleared&&ng<=cur))return;/*restored{*/routeEndRestored();/*}else{*//*}restored*/routeAuthGen=String(ng);/*fresh{*/routeAfTab();/*}else{*//*}fresh*/if(cleared)routeCleared=routeAuthGen;
+/*}else{*//*}local-fence*//*guards{*/function routeFenceSync(gen,url,cleared/*saves{*/,lost/*}else{*//*}saves*//*asks{*/,wait/*}else{*//*}asks*/){const cur=Math.max(0,routeAfNum(routeAuthGen)),ng=cleared?/*saves{*/0/*}else{*/Math.max(cur+1,Date.now())/*}saves*/:routeAfNum(gen);if(ng<0||(!cleared&&ng<=cur))return;/*restored{*/routeEndRestored();/*}else{*//*}restored*/routeAuthGen=String(ng);/*fresh{*/routeAfTab();/*}else{*//*}fresh*/if(cleared)routeCleared=routeAuthGen;
   /*asks{*/routeSettled=new Set();routeAsk=wait?'later':'now';routeFenceWait(wait);/*}else{*//*}asks*/
   if(!published||routeFenceBusy)return;
   /*split-blur{*/if(turn.waits){
@@ -243,6 +245,7 @@ function routeFenceCommit(){
     turn.waits=null;
     if(arrived)turn.receive({navigationType:'traverse'});
   }/*}else{*//*}split-blur*/
+  /*fence-sends{*/if(typeof $fenceSends==='function')$fenceSends();/*}else{*//*}fence-sends*/
   let safeUrl='/';if(typeof url==='string'&&url){try{safeUrl=routeURL(url,true).url;}catch{safeUrl='/';}}const top=routeTop();
   /*stays{*/let stays=false;/*}else{*//*}stays*/
   /*saves{*/const admit=()=>{
@@ -254,10 +257,11 @@ function routeFenceCommit(){
   }catch{}}
   /*saves{*/};
   /*}else{*//*}saves*/routeFenceBusy=true;try{/*client{*/$clientFence/*}else{*/turn/*}client*/((/*client{*/refused/*}else{*//*}client*/)=>{/*saves{*/
-    persistHear(undefined,cleared);
+    persistHear(undefined,cleared||lost);
     if(typeof $hearReset==='function')$hearReset(routeAuthGen);
     admit();
-    /*}else{*//*}saves*//*answers{*/$dropAnswers();/*}else{*//*}answers*/
+    /*}else{*//*}saves*//*fence-sends{*/if(typeof $failSends==='function')$failSends();
+    /*}else{*//*}fence-sends*//*answers{*/$dropAnswers();/*}else{*//*}answers*/
     /*refusable-tabs{*/routeRefused=true;/*}else{*//*}refusable-tabs*/
     /*stays{*/if(stays)return;/*}else{*//*}stays*/
     /*client{*/if(refused)return;/*}else{*//*}client*/
@@ -267,10 +271,10 @@ function routeFenceCommit(){
 function routeFencePoll(){
   const rec=routeAfRead();
   if(!rec){if(routeAuthGen!=='0'&&routeAuthGen!==routeCleared)routeFenceSync(null,'/',true);}
-  else if(rec.n!==routeTabNonce&&routeAfNum(rec.g)>routeAfNum(routeAuthGen))routeFenceSync(rec.g,rec.u,false/*asks{*/,rec.w/*}else{*//*}asks*/);
+  else if(rec.n!==routeTabNonce&&routeAfNum(rec.g)>routeAfNum(routeAuthGen))routeFenceSync(rec.g,rec.u,false/*saves{*/,rec.lost/*}else{*//*}saves*//*asks{*/,rec.w/*}else{*//*}asks*/);
   /*asks{*/if(routeWaiting)routeFenceAsk();/*}else{*//*}asks*/
 }
-if(typeof addEventListener==='function'){addEventListener('pagehide',()=>{/*fence-calls{*/if(routeCalls.length)routeFenceTell(true);/*}else{*//*}fence-calls*/try{routeAfBc?.close();}catch{}routeAfBc=null;});addEventListener('pageshow',e=>{if(e.persisted){if(!routeAfBc)routeAfBc=routeAfOpenBc();routeFencePoll();}});addEventListener('storage',e=>{if(e.key===null){routeFenceSync(null,'/',true);return;}if(e.key===routeAfKey){if(e.newValue===null)routeFenceSync(null,'/',true);else try{const d=JSON.parse(e.newValue);if(d&&d.n!==routeTabNonce)routeFenceSync(d.g,d.u,false/*asks{*/,d.w/*}else{*//*}asks*/);}catch{routeFenceSync(null,'/',true);}}});if(typeof document!=='undefined')document.addEventListener?.('visibilitychange',()=>{if(!document.hidden)routeFencePoll();});}/*}else{*//*}guards*//*}else{*//*}auth-fence*/
+if(typeof addEventListener==='function'){addEventListener('pagehide',()=>{/*fence-calls{*/if(routeCalls.length)routeFenceTell(true);/*}else{*//*}fence-calls*/try{routeAfBc?.close();}catch{}routeAfBc=null;});addEventListener('pageshow',e=>{if(e.persisted){if(!routeAfBc)routeAfBc=routeAfOpenBc();routeFencePoll();}});addEventListener('storage',e=>{if(e.key===null){routeFenceSync(null,'/',true);return;}if(e.key===routeAfKey){if(e.newValue===null)routeFenceSync(null,'/',true);else try{const d=JSON.parse(e.newValue);if(d&&d.n!==routeTabNonce)routeFenceSync(d.g,d.u,false/*saves{*/,d.lost/*}else{*//*}saves*//*asks{*/,d.w/*}else{*//*}asks*/);}catch{routeFenceSync(null,'/',true);}}});if(typeof document!=='undefined')document.addEventListener?.('visibilitychange',()=>{if(!document.hidden)routeFencePoll();});}/*}else{*//*}guards*//*}else{*//*}auth-fence*/
 function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*//*commit-blur{*/,arrival/*}else{*//*}commit-blur*/){
   const old=published?record=readRecord():current(),state={/*startup{*/scope:routeScope,router:published,/*}else{*//*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*//*}startup*//*commit-blur{*/...arrival,/*}else{*//*}commit-blur*/...old,...fields/*auth-fence{*/,authGen:/*local-fence{*/fields.router&&routeFenceNext||/*}else{*//*}local-fence*/routeAuthGen/*}else{*//*}auth-fence*/};
   /*owner-kept{*//*startup{*/state.kept??=keptCopy();/*}else{*//*}startup*//*}else{*//*}owner-kept*/

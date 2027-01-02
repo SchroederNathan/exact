@@ -201,9 +201,14 @@ component Note:
 - With `queue` or `parallel`, `none` clears only the value, and the answers still arrive. Declare such a mutation in the screen that sends it. `reset` ends the screen, so the writes go on and their answers are dropped.
 - A `parallel` mutation can also stay in the root. Send it with `key=token`, and let `action landed(reply: Saved, by: string)` write only `if by == token`.
 - Text that waits in a `persist` state is no request yet. Clear it in the sign-out too, or [keep it with the person's name](forms.md#keep-a-form-after-the-app-closes). Otherwise it is sent with the next person's token.
+- On the web, a declared GET with an `Authorization` header bypasses the browser's HTTP cache. This includes pictures and sends with `keep`. If your token is in another header and the server allows caching, let it answer with [`Vary`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Vary) and the name of that header.
 - To check this in a test, [hold the answer](testing.md#deliver-an-old-reply-late) with `defer fetch`, sign out, and release it.
 
-**When another native window signs out**, a reset in an app with route guards also ends ordinary sends in this window. Each ordinary call or HTTP write still waiting for an answer or a turn in the queue fails once. A pending native `share()` ends without running either handler. A root mutation can count those failures. Press Save twice before the first reply, then press Sign out in another window. The first window shows 2. Its next save starts a new request. A failure here cannot tell you whether the server made the first write.
+**When another window or tab calls `reset`** in an app with route guards, this one clears the answers of its root mutations. A mutation with [`keep`](contract-grammar.md#resources-and-mutations) follows its owner instead. An ordinary root state keeps its value, so show the mutation itself or copy its answer into state on the screen that sends it.
+
+Each ordinary call or HTTP write still waiting for an answer or a turn in the queue fails once. Its `on failed` handler sees the new login and can start a new send. The failure does not tell you whether the server made the write. A pending `share()` ends without running either handler.
+
+Press Save twice before the first reply, then press Sign out in another window or tab. The first one shows 2. Its next save starts a new request.
 
 ```contract
 source save() -> number:

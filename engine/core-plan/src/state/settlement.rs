@@ -359,6 +359,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             } else {
                 None
             };
+            // Add these after processing assignments, which would cancel a newest send
+            // and erase the failure the handler needs to see.
+            #[cfg(exact_fenced_sends)]
+            if fenced {
+                writes.extend(
+                    scheduled::fenced_answers(&self.plan, state).map(|id| (id, Value::NONE)),
+                );
+            }
             #[cfg(all(exact_kept_mutations, not(exact_core_no_std)))]
             if let Some(projected) = &mut self.kept_mutations.projected {
                 writes.append(projected);

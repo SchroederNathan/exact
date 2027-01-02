@@ -167,6 +167,11 @@ pub(crate) fn runtime(
     let hears = plan.facts.route_options.restored.is_some() && plan.route_guards.is_empty();
     let script = select_template(&script, "hears", restored > 0 && hears);
     let fences = crate::web_persist::fences(plan);
+    let script = select_template(
+        &script,
+        "ending",
+        crate::resource::sources::fences_sends(plan),
+    );
     let script = select_template(&script, "fences", fences);
     let views = census.data_regions && !plan.route_guards.is_empty();
     let script = select_template(&script, "views", views);

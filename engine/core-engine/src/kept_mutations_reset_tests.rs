@@ -168,7 +168,7 @@ fn a_kept_answer_leaves_the_screen_with_its_owner_while_another_window_has_them(
     let memory = Memory::new(379);
     let shared = app(&source(false), &memory);
     let mut w = window(shared.clone(), 1, false);
-    let _other = window(shared, 2, false);
+    let mut other = window(shared, 2, false);
     press(&mut w);
     let work = w.work();
     w.engine
@@ -184,6 +184,10 @@ fn a_kept_answer_leaves_the_screen_with_its_owner_while_another_window_has_them(
     };
     let answer = bought(&w);
     assert_ne!(answer, Some(exact_plan::Value::NONE));
+
+    assert_eq!(other.engine.reset("/"), Verdict::Accepted);
+    assert!(w.engine.sync_auth_fence());
+    assert_eq!(bought(&w), answer);
 
     change_owner(&mut w, false, "bob");
     assert_eq!(bought(&w), Some(exact_plan::Value::NONE));

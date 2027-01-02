@@ -543,6 +543,23 @@ enum Handler {
     Refuse,
 }
 
+fn siblings(app: &Arc<ExactApp>) -> (CoreEngine, CoreEngine) {
+    let start = |id| {
+        let mut engine = CoreEngine::new(app.plan(), id, host(390.)).unwrap();
+        engine.attach_app(app.clone(), id == 1, || {});
+        engine.open("/").unwrap();
+        take_and_ack(&mut engine);
+        engine
+    };
+    (start(1), start(2))
+}
+
+fn press(engine: &mut CoreEngine, name: &str) {
+    let node = find_node(engine, name);
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+}
+
 fn sibling_login_queue(http: bool, handler: Handler) {
     use exact_engine_api::Calls;
     use exact_plan::Value;
@@ -580,6 +597,9 @@ component App:
       failures = next
       codes = codes + e.code{extra}
   mutation retry as shape number queue then done
+  mutation checked as shape number
+  action check:
+    send checked = save()
   action done:
     {done}
   action saveOne:
@@ -589,22 +609,11 @@ component App:
   view:
     column:
       button "Save" press=saveOne testId="save"
+      button "Check" press=check testId="check"
       button "Sign out" press=signOut testId="reset"
 "#
     );
     let app = ExactApp::new(contract::compile(&source).unwrap());
-    let start = |id| {
-        let mut engine = CoreEngine::new(app.plan(), id, host(390.)).unwrap();
-        engine.attach_app(app.clone(), id == 1, || {});
-        engine.open("/").unwrap();
-        take_and_ack(&mut engine);
-        engine
-    };
-    let press = |engine: &mut CoreEngine, name| {
-        let node = find_node(engine, name);
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-    };
     let take = |engine: &mut CoreEngine| {
         if http {
             let [work] = engine.take_work().try_into().ok().expect("one request");
@@ -624,7 +633,12 @@ component App:
             )
         }
     };
-    let (mut window, mut other) = (start(1), start(2));
+    let (mut window, mut other) = siblings(&app);
+    press(&mut window, "check");
+    let (old, reply) = take(&mut window);
+    assert_eq!(window.deliver(&old, reply), Verdict::Accepted);
+    let answer = Value::some(Value::Number(1.));
+    assert_eq!(window.slot_by_name("checked"), Some(&answer));
     press(&mut window, "save");
     press(&mut window, "save");
     let (old, reply) = take(&mut window);
@@ -640,6 +654,8 @@ component App:
         press(&mut other, "reset");
         assert_eq!(window.deliver(&old, reply), Verdict::StaleGeneration);
     }
+    // The answer from before the fence is the last person's.
+    assert_eq!(window.slot_by_name("checked"), Some(&Value::NONE));
     // Only the first HTTP write could have reached the server.
     let (failures, codes) = match handler {
         Handler::Refuse => (0., ""),
@@ -705,4 +721,87 @@ component App:
         engine.slot_by_name("reason"),
         Some(&exact_plan::Value::str("Login changed"))
     );
+}
+
+#[test]
+fn sibling_login_ends_old_answers_before_the_failure_handler_writes_and_sends() {
+    use exact_engine_api::Calls;
+    use exact_plan::Value;
+
+    let app = ExactApp::new(contract::compile(r#"
+routes nav:
+  home "/"
+  detail "/detail":
+    when allowed else redirect home
+component App:
+  state allowed = true
+  state count = 0
+  mutation saved as shape string
+    on failed(e):
+      count = count + 1
+      written = some("new")
+      send retry = save()
+      send keyed = save() key="new"
+  mutation fresh as shape string
+  mutation written as shape string
+  mutation retry as shape string
+  mutation keyed as shape string parallel
+  action start:
+    saved = some("old")
+    written = some("old")
+    retry = some("old")
+    keyed = some("old")
+  action saveBoth:
+    send saved = save()
+    send fresh = save()
+  action leave:
+    nav = reset(nav, "/")
+  view:
+    column:
+      button "Start" press=start testId="start"
+      button "Save" press=saveBoth testId="save"
+      button "Leave" press=leave testId="leave"
+      text `${saved ?? "-"}|${failure(saved)?.code ?? "-"}|${failure(fresh)?.code ?? "-"}|${count}` testId="ended"
+      text `${written ?? "-"}|${retry ?? "-"}|${keyed ?? "-"}|${pending(retry)}|${pending(keyed, "new")}` testId="started"
+      for id in ["local"] key=id:
+        Child(id=id)
+
+component Child(id: string):
+  mutation local as shape string
+  action mark:
+    local = some(id)
+  view:
+    column:
+      button "Mark" press=mark testId="mark"
+      text (local ?? "-") testId="local"
+"#).unwrap());
+    let (mut window, mut other) = siblings(&app);
+    let text = |engine: &mut CoreEngine, name| {
+        let node = find_node(engine, name);
+        let Answered::Texts(values) = engine.sync(Question::Text { node }).unwrap() else {
+            panic!("missing {name}")
+        };
+        values.join("")
+    };
+    press(&mut window, "start");
+    press(&mut window, "mark");
+    press(&mut window, "save");
+    assert_eq!(text(&mut window, "ended"), "old|-|-|0");
+    assert_eq!(text(&mut window, "started"), "old|old|old|false|false");
+    assert_eq!(text(&mut window, "local"), "local");
+    let old = window.take_calls();
+    assert_eq!(old.len(), 2);
+    press(&mut other, "leave");
+    assert!(window.sync_auth_fence());
+    assert_eq!(
+        ["ended", "started", "local"].map(|id| text(&mut window, id)),
+        ["-|error|error|1", "new|-|-|true|true", "local"]
+    );
+    let calls = window.take_calls();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        let reply = Reply::Called(Ok(Value::str("ok").to_bytes()));
+        assert_eq!(window.deliver(&call.capability, reply), Verdict::Accepted);
+    }
+    assert_eq!(text(&mut window, "started"), "new|ok|ok|false|false");
 }

@@ -137,6 +137,12 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         runtime = crate::expr::dataset::guard_resource_turn(plan, &mut js, runtime, guarded)?;
     }
     js.push_str(&page.cold.replay(plan));
+    if !simple_get && crate::routes::requests::sends_token(plan) {
+        runtime.patch(
+            "{cache:forced?",
+            "{cache:headers.some(([name])=>/^authorization$/i.test(name))?'no-store':forced?",
+        )?;
+    }
     let runtime = runtime.replace(
         "node.onclick=row.press||null;",
         &(page.cold.bind_action(plan, false) + "node.onclick=row.press||null;"),
