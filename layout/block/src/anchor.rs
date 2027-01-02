@@ -1,4 +1,4 @@
-//! Named anchor sizes in unfragmented block flow (CSS Anchor Positioning 1 §§2.3, 5.1).
+//! Named anchor queries in unfragmented block flow (CSS Anchor Positioning 1 §§2.3, 3.2, 5.1).
 use alloc::{collections::BTreeMap, vec};
 use exact_layout::*;
 
@@ -13,13 +13,45 @@ pub enum AnchorAxis {
     SelfBlock,
 }
 
+/// Physical sides in the order of `BoxStyle::inset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsetEdge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl InsetEdge {
+    fn axis(self) -> usize {
+        usize::from(matches!(self, Self::Top | Self::Bottom))
+    }
+
+    fn high(self) -> bool {
+        matches!(self, Self::Right | Self::Bottom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnchorSide {
+    Edge(InsetEdge),
+    /// From logical start to end in the containing block. Center is 50%.
+    Percentage(f32),
+}
+
+struct Geometry {
+    origin: [LayoutSum; 2],
+    size: [LayoutUnit; 2],
+    border: [LayoutUnit; 4],
+}
+
 struct Block {
     order: usize,
     /// The parent for a box in flow, or the absolute containing block.
     container: Option<NodeKey>,
     absolute: bool,
     contains_fixed: bool,
-    size: Option<LayoutSize>,
+    geometry: Option<Geometry>,
 }
 
 /// The scope of one layout. Resolve independent queries together, then lay out
@@ -69,7 +101,7 @@ impl<'a> AnchorSizes<'a> {
                     container,
                     absolute,
                     contains_fixed: style.contains_fixed,
-                    size: None,
+                    geometry: None,
                 },
             );
             let next = if style.contains_positioned(Position::Absolute) {
@@ -80,8 +112,10 @@ impl<'a> AnchorSizes<'a> {
             pending.extend(tree.children(node).iter().rev().map(|&child| (child, next)));
         }
 
-        let mut fragments = vec![root];
-        while let Some(id) = fragments.pop() {
+        // Follow published placement, including relative shifts and hoisted
+        // boxes. Narrow only the distance between two edges, never a page origin.
+        let mut fragments = vec![(root, [LayoutSum::ZERO; 2])];
+        while let Some((id, origin)) = fragments.pop() {
             let fragment = job.arena().borrow(id);
             let block = blocks
                 .get_mut(&fragment.node)
@@ -89,20 +123,22 @@ impl<'a> AnchorSizes<'a> {
             if fragment.key.1 != tree.epoch(fragment.node) {
                 return Err("stale anchor fragment");
             }
-            if fragment.index != 0
-                || fragment.break_token.is_some()
-                || block.size.replace(fragment.size).is_some()
-            {
+            if fragment.index != 0 || fragment.break_token.is_some() || block.geometry.is_some() {
                 return Err("fragmented anchor box");
             }
-            fragments.extend(
-                fragment
-                    .children
-                    .iter()
-                    .map(|c| job.published_child(c.fragment)),
-            );
+            let border = fragment.border;
+            block.geometry = Some(Geometry {
+                origin,
+                size: [fragment.size.width, fragment.size.height],
+                border: [border.top, border.right, border.bottom, border.left],
+            });
+            fragments.extend(fragment.children.iter().map(|c| {
+                let x = origin[0].add_unit(c.offset.x);
+                let y = origin[1].add_unit(c.offset.y);
+                (job.published_child(c.fragment), [x, y])
+            }));
         }
-        if blocks.values().any(|block| block.size.is_none()) {
+        if blocks.values().any(|block| block.geometry.is_none()) {
             return Err("missing anchor fragment");
         }
         Ok(Self { tree, blocks })
@@ -116,12 +152,11 @@ impl<'a> AnchorSizes<'a> {
     /// A fixed containing block between the winning anchor (inclusive)
     /// and the query's containing block (exclusive) can transform the
     /// border box. Without a coordinate mapping this returns an error.
-    pub fn resolve(
+    fn lookup(
         &self,
         target: NodeKey,
         candidates: &[NodeKey],
-        axis: AnchorAxis,
-    ) -> Result<Option<LayoutUnit>, &'static str> {
+    ) -> Result<Option<(NodeKey, &Geometry)>, &'static str> {
         let query = self.blocks.get(&target).ok_or("anchor target")?;
         let container = query
             .container
@@ -155,7 +190,20 @@ impl<'a> AnchorSizes<'a> {
         if crosses_space {
             return Err("anchor coordinate space");
         }
-        let size = anchor.size.ok_or("missing anchor fragment")?;
+        let geometry = anchor.geometry.as_ref().ok_or("missing anchor fragment")?;
+        Ok(Some((container, geometry)))
+    }
+
+    /// Resolve `anchor-size()` from all boxes with the queried name.
+    pub fn resolve(
+        &self,
+        target: NodeKey,
+        candidates: &[NodeKey],
+        axis: AnchorAxis,
+    ) -> Result<Option<LayoutUnit>, &'static str> {
+        let Some((container, anchor)) = self.lookup(target, candidates)? else {
+            return Ok(None);
+        };
         let vertical = |node| self.tree.style(node).writing.mode.is_vertical();
         let height = match axis {
             AnchorAxis::Width => false,
@@ -165,6 +213,56 @@ impl<'a> AnchorSizes<'a> {
             AnchorAxis::SelfInline => vertical(target),
             AnchorAxis::SelfBlock => !vertical(target),
         };
-        Ok(Some(if height { size.height } else { size.width }))
+        Ok(Some(anchor.size[usize::from(height)]))
+    }
+
+    /// Resolve `anchor()` from the containing padding edge to a point on
+    /// the named border box. A missing anchor or a perpendicular side
+    /// selects the declaration's fallback.
+    pub fn resolve_inset(
+        &self,
+        target: NodeKey,
+        candidates: &[NodeKey],
+        inset: InsetEdge,
+        side: AnchorSide,
+    ) -> Result<Option<LayoutUnit>, &'static str> {
+        let Some((container, anchor)) = self.lookup(target, candidates)? else {
+            return Ok(None);
+        };
+        let cb = self.blocks[&container]
+            .geometry
+            .as_ref()
+            .ok_or("missing anchor fragment")?;
+        let axis = inset.axis();
+        let length = anchor.size[axis];
+        let delta = match side {
+            AnchorSide::Edge(edge) if edge.axis() != axis => return Ok(None),
+            AnchorSide::Edge(edge) if edge.high() => length,
+            AnchorSide::Edge(_) => LayoutUnit::ZERO,
+            AnchorSide::Percentage(percent) => {
+                // Reverse before rounding. A half unit at center goes
+                // toward the physical high edge in either direction.
+                let reversed = self.tree.style(container).writing.reversed_physical_axes()[axis];
+                let percent = if reversed { 100. - percent } else { percent };
+                LayoutUnit::from_f64(
+                    length.to_f64() * f64::from(percent) / 100.,
+                    Rounding::NearestAway,
+                )
+                .map_err(|_| "anchor percentage")?
+            }
+        };
+        let point = anchor.origin[axis].add_unit(delta).raw();
+        let border = cb.border[inset as usize];
+        let distance = if inset.high() {
+            cb.origin[axis]
+                .add_unit(cb.size[axis])
+                .sub_unit(border)
+                .raw()
+                - point
+        } else {
+            point - cb.origin[axis].add_unit(border).raw()
+        };
+        let raw = i32::try_from(distance).map_err(|_| "anchor distance")?;
+        Ok(Some(LayoutUnit::from_raw(raw)))
     }
 }

@@ -1,6 +1,6 @@
 use crate::common::*;
 use exact_layout::*;
-use exact_layout_block::anchor::{AnchorAxis, AnchorSizes};
+use exact_layout_block::anchor::{AnchorAxis, AnchorSide, AnchorSizes, InsetEdge};
 
 fn absolute() -> BoxStyle {
     BoxStyle {
@@ -112,6 +112,49 @@ fn anchor_sizes_keep_subpixel_edges_until_the_caller_reads_them() {
         scope.resolve(query, &[anchor], AnchorAxis::Width),
         Ok(Some(px(21) + LayoutUnit::from_raw(1)))
     );
+}
+
+#[test]
+fn anchor_insets_round_from_the_low_edge_before_measuring_from_either_side() {
+    use AnchorSide::{Edge, Percentage};
+    use InsetEdge::{Left, Right, Top};
+    use LengthValue::{Auto, Px};
+
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let cb = tree.insert(
+        Some(root),
+        BoxStyle {
+            position: Position::Relative,
+            writing: Writing {
+                direction: Direction::Rtl,
+                ..Writing::default()
+            },
+            border: physical_sides([px(1), px(3), px(2), px(5)]),
+            padding: [Px(4.); 4],
+            ..sized(100., 40.)
+        },
+    );
+    let anchor = tree.insert(
+        Some(cb),
+        BoxStyle {
+            position: Position::Absolute,
+            inset: [Px(0.), Auto, Auto, Px(-2.)],
+            ..sized(10.015625, 15.)
+        },
+    );
+    let target = tree.insert(Some(cb), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 200, 1);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    let inset = |edge, side| scope.resolve_inset(target, &[anchor], edge, side);
+    let center = px(3) + LayoutUnit::from_raw(1);
+    assert_eq!(inset(Left, Percentage(50.)), Ok(Some(center)));
+    assert_eq!(inset(Right, Percentage(50.)), Ok(Some(px(108) - center)));
+    assert_eq!(inset(Left, Percentage(100.)), Ok(Some(px(-2))));
+    assert_eq!(inset(Left, Edge(Left)), Ok(Some(px(-2))));
+    assert_eq!(inset(Left, Edge(Top)), Ok(None));
+    assert_eq!(inset(Left, Percentage(f32::NAN)), Err("anchor percentage"));
 }
 
 #[test]
@@ -245,6 +288,15 @@ fn the_winning_anchor_must_share_coordinates_with_the_containing_block() {
         assert_eq!(
             scope.resolve(target, &[late, anchor], AnchorAxis::Width),
             Ok(Some(px(45)))
+        );
+        assert_eq!(
+            scope.resolve_inset(
+                target,
+                &[early, anchor],
+                InsetEdge::Top,
+                AnchorSide::Percentage(0.)
+            ),
+            Err("anchor coordinate space")
         );
     }
 }
