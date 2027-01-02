@@ -201,13 +201,9 @@ fn a_damaged_window_record_restores_no_values() {
 fn restore_requires_a_root_value_and_one_storage_policy() {
     let plan = contract::compile(LIBRARY).unwrap();
     let path = std::path::Path::new("app.contract");
-    for target in ["macos", "ios", "web", "android", "linux"] {
+    for target in ["macos", "ios", "web", "android", "linux", "windows"] {
         contract::check_plan_target(&plan, target, None, path).unwrap();
     }
-    let errors = contract::check_plan_target(&plan, "windows", None, path).unwrap_err();
-    assert!(
-        errors[0].message.contains("`restore`") && errors[0].message.contains("ordinary `state`")
-    );
     let child = LIBRARY.replace(
         "component Home:",
         "component Home:\n  state local = 0 restore",
