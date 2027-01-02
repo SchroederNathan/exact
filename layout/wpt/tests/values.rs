@@ -981,6 +981,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         ),
         "scrollbar-width" => one_of(value, "auto thin none"),
         "z-index" => value == "auto" || value.parse::<i32>().is_ok(),
+        "opacity" => number(value.strip_suffix('%').unwrap_or(value)).is_some(),
         "font-family" => font_family(value),
         "font-weight" => one_of(value, "normal bold 400 700"),
         "font-size" => dim(value, false),

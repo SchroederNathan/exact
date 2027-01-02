@@ -194,18 +194,59 @@ fn stretched_block(item: &BoxStyle) -> bool {
         && stretches(item.grid_item.justify_self)
 }
 
+fn stretched_grid(grid: &parity::Computed) -> bool {
+    let style = &grid.style;
+    style.display == Display::Grid
+        && grid.text.white_space == WhiteSpace::Normal
+        && style.position == Position::Relative
+        && style.writing == Writing::default()
+        && style.overflow == [Overflow::Visible; 2]
+        && stretches(style.grid_container.align_items)
+        && stretches(style.grid_container.justify_items)
+        && fixed_explicit_tracks(style)
+}
+
+// Fixed tracks and stretch isolate the positioned area from line metrics.
+// A label can still change scrollable overflow or a shared baseline.
+pub(super) fn positioned(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+) -> Option<BTreeSet<usize>> {
+    let grid = *doc.checked.first()?.first()?;
+    let target = |i: usize| {
+        doc.elements[i].parent == Some(grid) && computed[i].style.position == Position::Absolute
+    };
+    if !stretched_grid(&computed[grid])
+        || !doc.checked.iter().all(
+            |visit| matches!(visit.as_slice(), [parent, item] if *parent == grid && target(*item)),
+        )
+        || !crate::compare::only_local_geometry(doc, target, |i| i == grid)
+    {
+        return None;
+    }
+    let mut labels = BTreeSet::new();
+    for child in &doc.elements[grid].children {
+        let i = match child {
+            Child::Text(text) if css_whitespace(text) => continue,
+            Child::Text(_) => return None,
+            Child::Element(i) if target(*i) => continue,
+            Child::Element(i) => *i,
+        };
+        if !stretched_block(&computed[i].style) {
+            return None;
+        }
+        let children = &doc.elements[i].children;
+        if !children.is_empty() && children.iter().all(|c| matches!(c, Child::Text(_))) {
+            labels.insert(i);
+        }
+    }
+    Some(labels)
+}
+
 pub(super) fn independent(doc: &Document<'_>, computed: &[parity::Computed], grid: usize) -> bool {
     let style = &computed[grid].style;
     let container = &style.grid_container;
-    if style.display != Display::Grid
-        || computed[grid].text.white_space != WhiteSpace::Normal
-        || style.position != Position::Relative
-        || style.writing != Writing::default()
-        || style.overflow != [Overflow::Visible; 2]
-        || !stretches(container.align_items)
-        || !stretches(container.justify_items)
-        || !fixed_explicit_tracks(style)
-    {
+    if !stretched_grid(&computed[grid]) {
         return false;
     }
     let fixed_columns = fixed(&container.auto_tracks[0]);

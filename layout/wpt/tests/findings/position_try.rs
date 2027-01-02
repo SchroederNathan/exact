@@ -180,6 +180,30 @@ fn position_try_resolves_and_fits_in_the_positioned_grid_area() {
 }
 
 #[test]
+fn position_try_keeps_unmeasured_grid_labels_out_of_the_checks() {
+    let page = GRID.replace("<div></div>", "<div>label</div>");
+    admit(&page, CHECK);
+    let translucent = page.replace("width:36px", "opacity:.2;width:36px");
+    let run = fixture(&translucent, CHECK, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let html = run.html.unwrap();
+    assert!(html.contains("opacity:.2;"));
+    assert_eq!(html.matches(">label</div>").count(), 4);
+    refuse(
+        &page.replace("<div>label", "<div data-expected-height=\"35\">label"),
+        "<script>checkLayout('div')</script>",
+        "font",
+    );
+    for (from, to) in [
+        ("35px 65px", "auto 65px"),
+        ("display:grid", "display:grid;align-items:baseline"),
+        ("<div>label", "<div style=\"align-self:end\">label"),
+    ] {
+        refuse(&page.replace(from, to), CHECK, "font");
+    }
+}
+
+#[test]
 fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
     for (from, to, reason) in [
         ("--Before, --corner", "flip-block", "position try list"),

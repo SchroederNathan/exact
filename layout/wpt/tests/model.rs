@@ -317,6 +317,11 @@ pub fn convert_with_overrides(
         labels.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
         labels
     };
+    if !anchors.is_empty() {
+        if let Some(labels) = grid_labels::positioned(doc, &computed) {
+            independent_text.extend(labels);
+        }
+    }
     if let Some(labels) = flow::scroll_labels(doc, &styles, &computed, generated) {
         independent_text.extend(labels);
     } else if doc.elements.iter().any(|node| node.name == "em") {

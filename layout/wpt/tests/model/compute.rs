@@ -381,7 +381,11 @@ pub(super) fn compute(
                 | "font-size" | "font-weight" | "line-height" | "float" | "clear"
                 | "text-align" | "background" | "background-color" | "color" | "outline"
                 | "outline-offset" | "unicode-bidi" | "z-index" => continue,
-                "visibility"
+                "opacity" if get("position-try-fallbacks").is_none() => {
+                    return Err("property opacity".into());
+                }
+                "opacity"
+                | "visibility"
                 | "content-visibility"
                 | "contain"
                 | "contain-intrinsic-width"
