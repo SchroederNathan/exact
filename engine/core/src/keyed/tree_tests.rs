@@ -366,16 +366,13 @@ fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
 #[test]
 fn declared_children_share_source_order_until_a_static_sibling_arrives() {
     for count in [1, 2] {
-        check_declared_order(count);
+        check_declared_order(count, false);
+        check_declared_order(count, true);
     }
 }
 
-fn check_declared_order(count: usize) {
-    let mut s = CoreSession::new(1);
-    s.set_layout_driver(Some(Box::new(
-        crate::layout_seam::tests::MockDriver::default(),
-    )));
-    let node = |name: &str| Node {
+fn text_row(name: &str) -> Node<String> {
+    Node {
         row: Row {
             key: name.into(),
             text: Some(String::from(name)),
@@ -385,19 +382,27 @@ fn check_declared_order(count: usize) {
         kind: LayoutKind::Text,
         fields: Vec::new(),
         children: Vec::new(),
-    };
-    let put = |turn: &mut Turn<'_>, parent, rows| {
-        reconcile(
-            turn,
-            parent,
-            rows,
-            &Instances::default(),
-            &mut Instances::default(),
-            String::as_str,
-            String::eq,
-            |_, _, _, _| Ok(()),
-        )
-    };
+    }
+}
+
+fn put_rows(turn: &mut Turn<'_>, parent: SlotId, rows: Vec<Node<String>>) -> Result<(), CoreFault> {
+    reconcile(
+        turn,
+        parent,
+        rows,
+        &Instances::default(),
+        &mut Instances::default(),
+        String::as_str,
+        String::eq,
+        |_, _, _, _| Ok(()),
+    )
+}
+
+fn check_declared_order(count: usize, attached: bool) {
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
     let parent = s
         .turn(|turn| {
             let p = turn.layout_node(
@@ -407,10 +412,13 @@ fn check_declared_order(count: usize) {
                 Constraints::default(),
                 StyleSite::default(),
             )?;
-            put(
+            if attached {
+                attach(turn, p)?;
+            }
+            put_rows(
                 turn,
                 p,
-                ["a", "b"].into_iter().take(count).map(node).collect(),
+                ["a", "b"].into_iter().take(count).map(text_row).collect(),
             )?;
             Ok(p)
         })
@@ -426,7 +434,7 @@ fn check_declared_order(count: usize) {
     // A deletion needs the old rendered rank even after the source changes.
     assert!(s
         .turn(|turn| {
-            assert_eq!(put(turn, parent, vec![]), Ok(()));
+            assert_eq!(put_rows(turn, parent, vec![]), Ok(()));
             Err::<(), _>(CoreFault::TypeMismatch)
         })
         .is_err());
@@ -451,7 +459,7 @@ fn check_declared_order(count: usize) {
     assert!(s.keyed.parents.get(parent.bits()).is_none());
     let tail = s.turn(append).unwrap();
     s.turn(|turn| {
-        put(turn, parent, vec![node("b"), node("a")])?;
+        put_rows(turn, parent, vec![text_row("b"), text_row("a")])?;
         if let Some(b) = b {
             assert_eq!(turn.document_order(b)?, [0]);
         }
@@ -841,4 +849,110 @@ fn place_mixed_batch_skips_unchanged_rows_and_updates_changed_ones() {
         crate::keyed::text::role(&session, parent, initial_ids[1]),
         Some((true, Some("tid-b")))
     );
+}
+
+#[test]
+fn the_first_rows_after_an_empty_turn_keep_their_place() {
+    use alloc::string::ToString;
+    for (header, footer) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut s = CoreSession::new(1);
+        s.set_layout_driver(Some(Box::new(
+            crate::layout_seam::tests::MockDriver::default(),
+        )));
+        let (p, head, tail) = s
+            .turn(|t| {
+                let p = t.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )?;
+                let sibling = |t: &mut Turn<'_>, text| {
+                    t.layout_node(
+                        text,
+                        Some(p),
+                        LayoutKind::Text,
+                        Constraints::default(),
+                        StyleSite::default(),
+                    )
+                };
+                let head = header.then(|| sibling(t, "head")).transpose()?;
+                attach(t, p)?;
+                let tail = footer.then(|| sibling(t, "tail")).transpose()?;
+                Ok((p, head, tail))
+            })
+            .unwrap();
+        let fill = |t: &mut Turn<'_>| {
+            let rows = (0..=SMALL_ROWS_LIMIT).map(|i| {
+                let mut row = text_row("duplicate");
+                row.row.text = Some(i.to_string());
+                row
+            });
+            put_rows(t, p, rows.collect())
+        };
+        assert!(s
+            .turn(|t| {
+                fill(t)?;
+                Err::<(), _>(CoreFault::TypeMismatch)
+            })
+            .is_err());
+        assert_eq!(s.collection(p).unwrap().base().version, 0);
+        assert_eq!(s.keyed.parents.get(p.bits()).is_some(), header || footer);
+        s.turn(fill).unwrap();
+        let reader = s.reader();
+        let order = reader.child_order(p);
+        let rows = s.collection(p).unwrap();
+        assert_eq!(rows.order().len() as usize, SMALL_ROWS_LIMIT + 1);
+        let expected: Vec<_> = head.into_iter().chain(rows.iter()).chain(tail).collect();
+        assert_eq!(
+            (0..order.len())
+                .map(|i| order.get(i).unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for (i, id) in rows.iter().enumerate() {
+            assert_eq!(reader.get(id).unwrap().text, i.to_string().as_str());
+        }
+    }
+}
+
+#[test]
+fn a_bad_prepared_style_refuses_the_whole_first_batch() {
+    use crate::style_ir::{StylePropId, StyleValue};
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let result = s.turn(|turn| {
+        let parent = turn.layout_node(
+            "",
+            None,
+            LayoutKind::Container,
+            Constraints::default(),
+            StyleSite::default(),
+        )?;
+        attach(turn, parent)?;
+        let mut second = text_row("second");
+        second.fields.push((
+            Field::Style(StylePropId::WIDTH, true),
+            Some(String::from("red")),
+        ));
+        let batch = reconcile_siblings(
+            None,
+            turn,
+            parent,
+            vec![text_row("first"), second],
+            &Instances::default(),
+            &mut Instances::default(),
+            String::as_str,
+            String::eq,
+            |_, _, _, _| Ok(()),
+            Some(|_, _, _| Some(StyleValue::Color(0xff0000ff))),
+        );
+        assert!(batch.is_err());
+        // A caller that catches the error cannot commit the first row alone.
+        Ok(())
+    });
+    assert!(result.is_err());
 }
