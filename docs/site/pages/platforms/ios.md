@@ -313,11 +313,11 @@ Exact links at every build for other apps with a canvas and for apps with a cont
 
 ### Build a standalone Simulator app
 
-Use this build for Swift files in `modules/apple/` and the other features above when you want the app itself, without `exact dev ios`. Install the [TypeScript tools](../start.md#typescript-tools) first if the app uses `app.ts`.
+Use a standalone build for Swift files in `modules/apple/` and the other features above when you want the app itself, without `exact dev ios`. For one app, [build with `core`](#build-the-app) without prebuilding a catalogue. To reuse the same Rust libraries across apps, follow the catalogue steps below. Install the [TypeScript tools](../start.md#typescript-tools) first if the app uses `app.ts`.
 
 If your [Rust data crate](../rust-data.md) draws a 2D canvas, register its name and argument count in `canvas_surfaces` and implement `draw_2d`. From the app directory, run `exact build ios --sdk simulator --plan` to check that Exact can link the app locally. Run it again without `--plan` to check the registrations and build the app. Omit `--host-pack` because a prebuilt host has no copy of your drawer.
 
-From the root of a fresh clone, prebuild the Simulator catalogue of Rust libraries. The first run can take several minutes. Cargo can download missing packages when it resolves the catalogue’s locked dependencies. For offline work, run `cargo fetch --locked` from the clone while online.
+From the root of the clone, prebuild the Simulator catalogue of Rust libraries. The first run can take several minutes. Cargo can download missing packages when it resolves the catalogue’s locked dependencies. For offline work, run `cargo fetch --locked` from the clone while online.
 
 ```sh
 cargo run --locked -p exact-apple-tool -- prebuild simulator
@@ -471,7 +471,27 @@ The sentence iOS shows when an app asks for the camera or another protected feat
 
 ## Build the app
 
-Run `exact build ios --sdk simulator --plan --json` to see how Exact can build the app. If `stampable` is true, `exact build ios` can stamp the app onto a prebuilt iOS host. If `module_link` is true, Exact can link it with the module SDK. If both are false, `native_reasons` lists what the host lacks. A plan with `state` set to `"prepared"` calls for a build from source and omits `module_link`.
+To build one standalone Simulator app, use `core`. It compiles the libraries your app needs without a host pack or a prebuilt catalogue. For live reload instead, run [`exact dev ios`](#run-the-app-in-the-simulator) in the app directory.
+
+[Install the tools](#install-the-tools) and, if your app uses `app.ts`, the [TypeScript tools](../start.md#typescript-tools). From the root of the Exact clone, pass the path to your app's `app.contract`. This example uses `my-app` beside the clone.
+
+```sh
+cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.contract core development
+```
+
+The first build can take several minutes. In the JSON it prints, `result.bundle` is the path to the `.app` and `result.identifier` is its bundle identifier.
+
+Open the iPhone you want in Simulator. Run `xcrun simctl list devices available` and copy its UDID from the line marked `Booted`. Replace the three values below with that UDID and the two build results.
+
+```sh
+udid="SIMULATOR_UDID"
+bundle="PATH_TO_APP"
+identifier="BUNDLE_IDENTIFIER"
+xcrun simctl install "$udid" "$bundle"
+xcrun simctl launch "$udid" "$identifier"
+```
+
+**Reuse a host pack.** In the app directory, run `exact build ios --sdk simulator --plan --json` to see how Exact can build the app. If `stampable` is true, the app fits the host. If `module_link` is true, the app can link with the module SDK. Neither tells you whether the host or SDK is installed. If both are false, `native_reasons` lists what the host lacks. A plan with `state` set to `"prepared"` calls for a build from source and omits `module_link`.
 
 A plan downloads nothing. When `stampable` or `module_link` is true, `result.host.basis` tells you which capabilities Exact used. With `default`, Exact used built-in defaults. With `toolchain`, it read an embedded or cached manifest. Neither confirms that the pack is installed. Add `--host-pack ../ios-host-simulator` to the plan command to check the template executable and resources. The plan then reports `explicit`.
 

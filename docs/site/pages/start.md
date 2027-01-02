@@ -210,7 +210,7 @@ In `app.contract`, change `Hello world` to `Hello Exact`. Check the new greeting
 | Platform | Command | Output |
 | --- | --- | --- |
 | Web | `exact --static-web build . --out dist` | A static site in `dist`, ready to [serve and deploy](../../@main/web/AUTHORING.md#serve-and-deploy) |
-| iOS | `exact build ios --sdk simulator --host-pack ../ios-host-simulator` | An app bundle in `.exact/build/ios/simulator/`, after you [build the iOS host](platforms/ios.md#build-the-app) |
+| iOS | From the Exact clone, run `cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.contract core development` | A standalone `.app` for the Simulator. [Find and launch the app](platforms/ios.md#build-the-app). |
 | macOS | `exact build macos` | An app bundle in `.exact/build/macos/` |
 | Android | `exact build android` (add `--profile app-drop` on macOS or Linux for an APK to share) | `.exact/build/android/app.apk`, to install with `adb install -r` |
 | Linux | `exact build linux` | An executable in `target/exact-linux/build/`, and a Debian package with `--release` |
