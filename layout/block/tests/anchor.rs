@@ -166,6 +166,62 @@ fn anchor_insets_round_from_the_low_edge_before_measuring_from_either_side() {
 }
 
 #[test]
+fn anchor_insets_use_the_same_cleared_padding_box_as_absolute_placement() {
+    use AnchorSide::Edge;
+    use InsetEdge::{Bottom, Left, Right, Top};
+    use LengthValue::{Auto, Px};
+
+    for (width, height, right, bottom) in [(100., 40., 56, 15), (20., 10., -14, -14)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                position: Position::Relative,
+                overflow: [Overflow::Scroll; 2],
+                border: physical_sides([px(1), px(3), px(2), px(5)]),
+                scrollbar_gutter: physical_sides([px(2), px(8), px(1), px(6)]),
+                absolute_clearance: physical_sides([px(5), px(7), px(3), px(9)]),
+                ..sized(width, height)
+            },
+        );
+        let anchor = tree.insert(
+            Some(root),
+            BoxStyle {
+                position: Position::Absolute,
+                inset: [Px(6.), Auto, Auto, Px(4.)],
+                ..sized(10., 8.)
+            },
+        );
+        let target = tree.insert(Some(root), absolute());
+        let credited = tree.insert(
+            Some(root),
+            BoxStyle {
+                positioned_flags: 1 << Top as usize,
+                ..absolute()
+            },
+        );
+        let mut job = session(tree);
+        run(&mut job, root, 200, 1);
+        let scope = AnchorSizes::from_layout(&job).unwrap();
+        assert_eq!(
+            scope.resolve_inset(credited, &[anchor], Top, Edge(Top)),
+            Err("anchor clearance")
+        );
+        assert_eq!(
+            scope.resolve_inset(credited, &[anchor], Left, Edge(Left)),
+            Ok(Some(px(4)))
+        );
+        for (edge, distance) in [(Top, 6), (Left, 4), (Right, right), (Bottom, bottom)] {
+            assert_eq!(
+                scope.resolve_inset(target, &[anchor], edge, Edge(edge)),
+                Ok(Some(px(distance))),
+                "{width} × {height} {edge:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn anchor_percentages_narrow_only_the_final_inset() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(

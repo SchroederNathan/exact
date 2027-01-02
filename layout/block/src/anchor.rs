@@ -1,4 +1,5 @@
 //! Named anchor queries in unfragmented block flow (CSS Anchor Positioning 1 §§2.3, 3.2, 5.1).
+use super::PositionedBox;
 use alloc::{collections::BTreeMap, vec};
 use exact_layout::*;
 
@@ -41,8 +42,7 @@ pub enum AnchorSide {
 
 struct Geometry {
     origin: [LayoutSum; 2],
-    size: [LayoutUnit; 2],
-    border: [LayoutUnit; 4],
+    size: LayoutSize,
 }
 
 struct Block {
@@ -131,11 +131,9 @@ impl<'a> AnchorSizes<'a> {
             if fragment.index != 0 || fragment.break_token.is_some() || block.geometry.is_some() {
                 return Err("fragmented anchor box");
             }
-            let border = fragment.border;
             block.geometry = Some(Geometry {
                 origin,
-                size: [fragment.size.width, fragment.size.height],
-                border: [border.top, border.right, border.bottom, border.left],
+                size: fragment.size,
             });
             fragments.extend(fragment.children.iter().map(|c| {
                 let x = origin[0].add_unit(c.offset.x);
@@ -227,12 +225,17 @@ impl<'a> AnchorSizes<'a> {
             AnchorAxis::SelfInline => vertical(target),
             AnchorAxis::SelfBlock => !vertical(target),
         };
-        Ok(Some(anchor.size[usize::from(height)]))
+        Ok(Some(if height {
+            anchor.size.height
+        } else {
+            anchor.size.width
+        }))
     }
 
     /// Resolve `anchor()` from the containing padding edge to a point on
     /// the named border box. A missing anchor or a perpendicular side
-    /// selects the declaration's fallback.
+    /// selects the declaration's fallback. The inset is already inside
+    /// any host clearance, so the target must not credit it again.
     pub fn resolve_inset(
         &self,
         target: NodeKey,
@@ -248,25 +251,33 @@ impl<'a> AnchorSizes<'a> {
             .as_ref()
             .ok_or("missing anchor fragment")?;
         let axis = inset.axis();
-        let length = anchor.size[axis];
+        let style = self.tree.style(container);
+        let length = [anchor.size.width, anchor.size.height][axis];
         let delta = match side {
             AnchorSide::Edge(edge) if edge.axis() != axis => return Ok(None),
             AnchorSide::Edge(edge) if edge.high() => LayoutSum::ZERO.add_unit(length),
             AnchorSide::Edge(_) => LayoutSum::ZERO,
             AnchorSide::Percentage(percent) => {
-                let reversed = self.tree.style(container).writing.reversed_physical_axes()[axis];
+                let reversed = style.writing.reversed_physical_axes()[axis];
                 percent
                     .rounded_offset(length, reversed)
                     .ok_or("anchor percentage")?
             }
         };
+        let cl = style.absolute_clearance;
+        if self.tree.style(target).positioned_flags & (1 << inset as usize) != 0
+            && [cl.top, cl.right, cl.bottom, cl.left][inset as usize] > LayoutUnit::ZERO
+        {
+            return Err("anchor clearance");
+        }
+        let rect = PositionedBox::padding_box(style.padding_edge_inset(), cl, cb.size);
+        let low = cb.origin[axis].add_unit([rect.x, rect.y][axis]);
         let point = i128::from(anchor.origin[axis].raw()) + i128::from(delta.raw());
-        let border = cb.border[inset as usize];
         let distance = if inset.high() {
-            let edge = cb.origin[axis].add_unit(cb.size[axis]).sub_unit(border);
-            i128::from(edge.raw()) - point
+            let high = low.add_unit([rect.width, rect.height][axis]);
+            i128::from(high.raw()) - point
         } else {
-            point - i128::from(cb.origin[axis].add_unit(border).raw())
+            point - i128::from(low.raw())
         };
         let raw = i32::try_from(distance).map_err(|_| "anchor distance")?;
         Ok(Some(LayoutUnit::from_raw(raw)))
