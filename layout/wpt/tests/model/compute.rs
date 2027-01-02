@@ -63,7 +63,13 @@ pub(super) fn compute(
             Overrides::Positions(selected) => {
                 let mut rules = cascade.physical_with_overrides(writing, None)?;
                 if let Some(option) = selected.get(&index) {
-                    rules.extend(doc.positions[option].clone());
+                    for (name, value) in &doc.positions[option] {
+                        let value = match crate::anchors::variable(value) {
+                            Some(key) => rules.get(key).ok_or("position try variable")?,
+                            None => value,
+                        };
+                        rules.insert(name.clone(), value.clone());
+                    }
                 }
                 rules
             }
@@ -357,9 +363,9 @@ pub(super) fn compute(
                         return Err("property transform".into());
                     }
                     anchors.identity_transforms.push(index);
-                } else if name == "position-anchor" {
+                } else if name == "position-anchor" || name.starts_with("--") {
                     if hidden || get("position-try-fallbacks").is_none() {
-                        return Err("property position-anchor".into());
+                        return Err(format!("property {name}"));
                     }
                 } else if !hidden {
                     anchors.record(index, name, value, writing, get("position-anchor"))?;

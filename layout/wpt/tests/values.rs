@@ -206,6 +206,25 @@ fn side_name(property: &str, side: &str) -> String {
     }
 }
 
+// Each variable stands for exactly one anchor function. Substitution
+// cannot change the number or order of the shorthand's components.
+pub fn try_insets(name: &str, value: &str) -> Option<Declarations> {
+    if SIDES.contains(&name) && crate::anchors::variable(value).is_some() {
+        return Some(vec![(name.into(), value.into())]);
+    }
+    if name != "inset" {
+        return None;
+    }
+    SIDES
+        .into_iter()
+        .zip(sides(&words(value))?)
+        .map(|(side, part)| {
+            (crate::anchors::variable(part).is_some() || part == "auto" || dim(part, true))
+                .then(|| (side.into(), part.into()))
+        })
+        .collect()
+}
+
 pub fn physical(name: &str, writing: exact_layout::Writing) -> Option<String> {
     use exact_layout::{Direction, WritingMode};
     let rtl = writing.direction == Direction::Rtl;

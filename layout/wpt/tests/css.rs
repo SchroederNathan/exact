@@ -227,7 +227,11 @@ pub fn invalid_auto_flow(value: &str) -> bool {
     invalid_keyword(value, |word| matches!(word, "row" | "column" | "dense"))
 }
 
-struct Declarations;
+enum Declarations {
+    Style,
+    PositionTry,
+}
+
 impl<'i> DeclarationParser<'i> for Declarations {
     type Declaration = RawDeclaration;
     type Error = String;
@@ -243,7 +247,11 @@ impl<'i> DeclarationParser<'i> for Declarations {
         if important {
             parse_important(input)?;
         }
-        let name = name.to_ascii_lowercase();
+        let name = if name.starts_with("--") {
+            name.to_string()
+        } else {
+            name.to_ascii_lowercase()
+        };
         let value = value.trim_matches(space);
         // Filter invalid values before ranking so even !important keeps the fallback.
         let invalid = match name.as_str() {
@@ -260,6 +268,9 @@ impl<'i> DeclarationParser<'i> for Declarations {
         };
         let expanded = if invalid {
             Vec::new()
+        } else if matches!(self, Self::PositionTry) && value.contains("var(") {
+            values::try_insets(&name, value)
+                .ok_or_else(|| ParseError::custom("position try variable"))?
         } else {
             values::expand_static(&name, value).map_err(ParseError::custom)?
         };
@@ -294,8 +305,11 @@ fn raw<'i>(input: &mut Parser<'i>) -> &'i str {
     input.slice_from(start)
 }
 
-fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
-    RuleBodyParser::new(input, &mut Declarations)
+fn declarations(
+    input: &mut Parser<'_>,
+    mut kind: Declarations,
+) -> Result<Vec<RawDeclaration>, String> {
+    RuleBodyParser::new(input, &mut kind)
         .map(|result| {
             result.map_err(|(error, source, _)| match error.kind {
                 cssparser::ParseErrorKind::Custom(reason) => reason,
@@ -459,7 +473,9 @@ impl<'i> AtRuleParser<'i> for Rules {
             AtRule::Media(matches) => matches,
             AtRule::PositionTry(name) => {
                 let mut option = BTreeMap::new();
-                for declaration in declarations(input).map_err(ParseError::custom)? {
+                for declaration in
+                    declarations(input, Declarations::PositionTry).map_err(ParseError::custom)?
+                {
                     for (property, value) in declaration.expanded {
                         if declaration.important || !crate::anchors::try_descriptor(&property) {
                             return Err(ParseError::custom("position try descriptor"));
@@ -516,8 +532,10 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
     ) -> Result<(), ParseError<String>> {
         // Finish the block even when declaration collection stops at its first error.
         let source = raw(input);
-        self.styles
-            .push(Rule(selectors, declarations(&mut Parser::new(source))));
+        self.styles.push(Rule(
+            selectors,
+            declarations(&mut Parser::new(source), Declarations::Style),
+        ));
         Ok(())
     }
 }
@@ -579,7 +597,7 @@ impl Cascade {
     pub fn for_element(element: ElementRef<'_>, rules: &[Rule]) -> Result<Self, String> {
         let mut cascade = Self::for_subject(element, rules, Subject::Element)?.unwrap_or_default();
         if let Some(style) = element.attr("style") {
-            let inline = declarations(&mut Parser::new(style))?;
+            let inline = declarations(&mut Parser::new(style), Declarations::Style)?;
             cascade.add(&inline, true, (0, 0, 0));
         }
         Ok(cascade)

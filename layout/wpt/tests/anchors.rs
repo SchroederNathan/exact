@@ -24,6 +24,14 @@ fn names(value: &str) -> impl Iterator<Item = &str> {
     value.split(',').map(|name| name.trim_matches(space))
 }
 
+pub fn variable(value: &str) -> Option<&str> {
+    let name = value
+        .strip_prefix("var(")?
+        .strip_suffix(')')?
+        .trim_matches(space);
+    dashed(name).then_some(name)
+}
+
 enum Longhand {
     Size(usize),
     Minimum(usize),
@@ -164,6 +172,13 @@ pub fn refusal(value: &str) -> &'static str {
 // A dashed identifier is case-sensitive. Validate it before value folding
 // or comparison of declaration priorities.
 pub fn declaration(property: &str, value: &str) -> Result<String, String> {
+    if property.starts_with("--") {
+        return (dashed(property)
+            && value.starts_with("anchor(")
+            && matches!(query("left", value, Writing::default()), Some((Some(_), _))))
+        .then(|| value.to_owned())
+        .ok_or_else(|| "position try variable".into());
+    }
     if property == "position-anchor" {
         return dashed(value)
             .then(|| value.to_owned())

@@ -111,6 +111,34 @@ fn position_try_rebinds_only_the_default_anchor() {
 }
 
 #[test]
+fn position_try_substitutes_the_targets_own_anchor_queries() {
+    let page = r#"<style>
+        .label { position:absolute; top:0; left:120px; width:24px; height:10px;
+            --X:anchor(--a right); --x:anchor(--a bottom);
+            position-try-fallbacks:--move }
+        @position-try --move { inset:var(--x) 0 0 var(--X) }
+        </style>
+        <div id="t" style="position:relative;width:120px;height:80px">
+            <div style="anchor-name:--a;margin-left:14px;width:20px;height:16px"></div>
+            <div class="label" data-offset-x="34" data-offset-y="16"></div>
+            <div class="label" style="--X:anchor(--a left)" data-offset-x="14" data-offset-y="16"></div>
+        </div>"#;
+    admit(page, CHECK);
+    let longhands = page.replace("inset:var(--x) 0 0 var(--X)", "top:var(--x);left:var(--X)");
+    admit(&longhands, CHECK);
+    refuse(
+        &page.replace("var(--x)", "var(--missing)"),
+        CHECK,
+        "position try variable",
+    );
+    refuse(
+        &page.replace("var(--X)", "var(--X, 10px)"),
+        CHECK,
+        "position try variable",
+    );
+}
+
+#[test]
 fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
     for (from, to, reason) in [
         ("--Before, --corner", "flip-block", "position try list"),
