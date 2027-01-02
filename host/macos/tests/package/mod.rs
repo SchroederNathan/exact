@@ -3,6 +3,7 @@ use super::*;
 mod modules;
 use modules::check_app_modules;
 
+mod frame_health;
 mod login_item;
 mod probe;
 mod reminders;

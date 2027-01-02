@@ -2,14 +2,14 @@ import UIKit
 
 @available(iOS 18.0, *)
 extension UIUpdateLink {
-  /// Leave continuous updates off so an idle window stays idle.
-  func observeCommits(_ record: @escaping (Double, Double, Bool) -> Void) {
+  /// A new link is passive by default. Do not change `requiresContinuousUpdates`.
+  func observeCommits(_ record: @escaping (Double, UIUpdateInfo, Bool) -> Void) {
     for phase in [
       UIUpdateActionPhase.afterCATransactionCommit, .afterLowLatencyCATransactionCommit,
     ] {
       let lowLatency = phase == .afterLowLatencyCATransactionCommit
       addAction(to: phase) { _, info in
-        record(CACurrentMediaTime(), info.completionDeadlineTime, lowLatency)
+        record(CACurrentMediaTime(), info, lowLatency)
       }
     }
     isEnabled = true

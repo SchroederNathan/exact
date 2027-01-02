@@ -585,7 +585,8 @@ final class SessionView: SessionViewBase {
         joinRunLoopTransaction()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        let frameStart = beginMacFrameHealth(self, outermost: outermost)
+        defer { commitMacFrameHealth(self, frameStart) }
         try apply(revision)
         let accepted = acknowledgeAppRevision(self, session, &ack)
         if accepted {
@@ -1490,9 +1491,8 @@ final class SessionView: SessionViewBase {
 
 @MainActor private func macPointerLook<T>(_: T, _: NSEvent) {}
 
-/// Opens the run loop's own transaction, which ends with this turn of it. A transaction that begins
-/// now is inside it, so a frame commits once. By itself it would commit at its end, and what is
-/// changed after it would be a second commit of the same frame.
+/// Nest the revision inside the run loop’s transaction so later changes in this turn
+/// commit in the same frame.
 @MainActor func joinRunLoopTransaction() {
   CATransaction.setValue(true, forKey: "exactJoins")
 }

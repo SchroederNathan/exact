@@ -441,7 +441,9 @@ component App:
   task that runs when [`visibilityState`](#page-fields) changes to `"hidden"`
   reads the new counts. They hold no content, screen names or times.
 
-Each platform sets its own deadline. Keep the two sets of counts separate.
+Each platform sets its own deadline. Keep the two sets of counts separate. To
+measure one window on iOS or macOS with a budget ratio and the time late, [read
+it from a Swift module](AUTHORING.md#time-a-windows-commits-from-swift).
 
 - On iOS, [UIUpdateLink](https://developer.apple.com/documentation/uikit/uiupdatelink)
   reports each update. An update is late if its last commit finishes after

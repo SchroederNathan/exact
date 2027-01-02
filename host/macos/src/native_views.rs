@@ -10,6 +10,13 @@ pub(crate) fn emit(selected: &SelectedPlan, header: &mut String, swift: &mut Str
     use exact_apple_tool::build::native_views::calls::{
         mac_collection, notice, HEADER, VIEW_ONLY_ACK,
     };
+    swift.push_str(
+        r#"
+struct NoFrameTiming {}
+@MainActor @inline(__always) func beginMacFrameHealth(_: some NSView, outermost: Bool) -> NoFrameTiming { NoFrameTiming() }
+@MainActor @inline(__always) func commitMacFrameHealth(_: some NSView, _: NoFrameTiming) { CATransaction.commit() }
+"#,
+    );
     let measures = selected.archive_plan.native_measure;
     swift.push_str(&format!("let measuresNativeViews = {measures}\n"));
     if measures {
