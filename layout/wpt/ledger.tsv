@@ -1,7 +1,7 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
 css/CSS2	18	17	0	1	0	0	fcf2bf4bfacb652b3a2ea391f497c954e2944f05ab62c40bf4b3e27a8f697f7b
 css/css-align	107	71	0	36	0	0	939c320bde47691c1f831b45f69a897ed54a5f3926afa5c254d4c08ce5461e9b
-css/css-anchor-position	100	11	0	89	0	0	c48b9ce1f2579d7f670b9114557342fd2324ed8d52600412f3c3aa1ca966a5fd
+css/css-anchor-position	100	18	0	82	0	0	aa52caa1edee1b3a9df13b96965b01cc13a57fe5aaf12bc6a50554b2f59f42a8
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	173	0	62	0	0	de6ea7fd050a45ca1a93031db3634a2448084e1db63cdbba5fddd83a73877bca
@@ -111,6 +111,13 @@ css/css-anchor-position/anchor-size-001.html
 css/css-anchor-position/anchor-size-minmax-001.html
 css/css-anchor-position/anchor-size-replaced-001.html
 css/css-anchor-position/anchor-size-writing-modes-001.html
+css/css-anchor-position/position-try-001.html
+css/css-anchor-position/position-try-002.html
+css/css-anchor-position/position-try-003.html
+css/css-anchor-position/position-try-004.html
+css/css-anchor-position/position-try-custom-property.html
+css/css-anchor-position/position-try-grid-001.html
+css/css-anchor-position/position-try-position-anchor.html
 css/css-box/margin-trim/block-container-block-end-last-child-with-border.html
 css/css-box/margin-trim/block-container-block-end-nested-last-child-with-border.html
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html
