@@ -124,8 +124,10 @@ only from a relatively positioned column set. Unstyled headings and body
 whitespace can move the set without changing any of these measurements.
 
 A load handler must visit visible text in a column set with a fixed count
-and automatic column width. Both browser documents must report the regular
-Ahem face loaded when the check begins.
+and automatic column width. A `fit-content` sibling can use the same face
+in that call. With only direct text, wait for `document.fonts.ready`.
+Both browser documents must report the regular Ahem face loaded when the
+load handler checks geometry.
 Reserve any existing log for an empty, unstyled `div` directly under the
 body. Exclude generated boxes and selectors that depend on later siblings.
 

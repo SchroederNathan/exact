@@ -770,8 +770,9 @@ with `EXACT_WPT_REFRESH=1` and `--ignored --exact`. Both modes reject lost match
   keep the text and run the original measurement and checker call.
 - **Fonts.** Use pinned regular Ahem with its stylesheet, or regular serif
   for the digit paragraphs below. Pages can wait for `document.fonts.ready`.
-  Static single-axis subgrids, flex lines and counted text columns can
-  also check geometry at load. At each call in both documents, the sole
+  Static single-axis subgrids, flex lines and text columns can also check
+  geometry at load. For columns, visit a paragraph in a set with a fixed
+  count and automatic column width. At each call in both documents, the sole
   [font face](https://www.w3.org/TR/css-font-loading-3/#dom-fontface-status)
   must already be Ahem with status `loaded`. The replay observes this
   without requesting the face or delaying the check.
