@@ -194,6 +194,7 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     let uses_static = |axis| {
         !positioned(child)
+            || child.display == Display::Contents
             || parent.display == Display::Contents
             || !parent.contains_positioned(child.position)
             || parent
@@ -210,7 +211,7 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
                 && (child.display == Display::Contents
                     || in_flow(child)
                         && legacy_alignment(resolved_alignment(child, parent), parent))
-            || positioned(child) && !plain_align(child.grid_item.align_self) && uses_static(1))
+            || positioned(child) && !plain_align(abspos_self_alignment(child, 1)) && uses_static(1))
 }
 
 fn in_flow(child: &BoxStyle) -> bool {

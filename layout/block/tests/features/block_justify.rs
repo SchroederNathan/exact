@@ -516,6 +516,73 @@ fn legacy_right() -> (SimpleTree, NodeKey) {
     (tree, root)
 }
 
+fn scanned_registry(edges: &[(&BoxStyle, &BoxStyle)]) -> SolverRegistry {
+    if edges
+        .iter()
+        .any(|&(child, parent)| exact_layout_block::requests_alignment(child, parent))
+    {
+        aligned_registry()
+    } else {
+        registry()
+    }
+}
+
+#[test]
+fn a_scan_of_authored_edges_preserves_block_alignment_when_left_is_definite() {
+    use exact_layout_block::anchor::AnchorSizes;
+    for always_link in [true, false] {
+        let mut tree = SimpleTree::default();
+        let parent = BoxStyle {
+            position: Position::Relative,
+            ..sized(100., 60.)
+        };
+        let mut child = BoxStyle {
+            position: Position::Absolute,
+            align_self: AlignSelf::End,
+            ..sized(18., 11.)
+        };
+        child.grid_item.justify_self = AlignSelf::End.into();
+        child.inset[3] = LengthValue::Px(0.);
+        let solvers = if always_link {
+            aligned_registry()
+        } else {
+            scanned_registry(&[(&child, &parent)])
+        };
+        let root = tree.insert(None, parent);
+        tree.insert(Some(root), sized(20., 10.));
+        let target = tree.insert(Some(root), child);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        let id = run(&mut job, root, 100, 1).root;
+        let y = job.arena().get(id).children.get(1).unwrap().offset.y;
+        let scope = AnchorSizes::from_layout(&job).unwrap();
+        assert_eq!((y, scope.fits_position_try(target)), (px(-1), Ok(false)));
+    }
+}
+
+#[test]
+fn a_scan_of_authored_edges_ignores_position_on_a_contents_wrapper() {
+    let mut parent = aligned(AlignSelf::End);
+    parent.position = Position::Relative;
+    let mut wrapper = BoxStyle {
+        display: Display::Contents,
+        position: Position::Absolute,
+        ..block()
+    };
+    wrapper.inset[3] = LengthValue::Px(0.);
+    let child = sized(20., 10.);
+    let solvers = scanned_registry(&[(&wrapper, &parent), (&child, &wrapper)]);
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, parent);
+    let contents = tree.insert(Some(root), wrapper);
+    tree.insert(Some(contents), child);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    let id = run(&mut job, root, 100, 1).root;
+    assert_eq!(
+        job.arena().get(id).children.get(0).unwrap().offset.x,
+        px(80)
+    );
+}
+
 #[test]
 fn a_scan_of_authored_edges_links_alignment_through_display_contents() {
     let (mut tree, root) = legacy_right();
@@ -528,16 +595,10 @@ fn a_scan_of_authored_edges_links_alignment_through_display_contents() {
         },
     );
     let child = tree.insert(Some(wrapper), sized(30., 5.));
-    let linked = [(wrapper, root), (child, wrapper)]
-        .iter()
-        .any(|&(node, parent)| {
-            exact_layout_block::requests_alignment(tree.style(node), tree.style(parent))
-        });
-    let solvers = if linked {
-        aligned_registry()
-    } else {
-        registry()
-    };
+    let solvers = scanned_registry(&[
+        (tree.style(wrapper), tree.style(root)),
+        (tree.style(child), tree.style(wrapper)),
+    ]);
     let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
     let id = run(&mut job, root, 300, 1).root;
     assert_eq!(
