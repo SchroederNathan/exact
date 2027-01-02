@@ -113,6 +113,37 @@ fn position_try_needs_the_line_height_around_an_empty_atomic_inline() {
 }
 
 #[test]
+fn position_try_cannot_drop_a_line_before_the_anchor() {
+    let page = r#"<style>
+        body { margin:0; position:relative; width:120px; height:30px }
+        @position-try --move { left:55px; top:0 }
+        </style>
+        <body><br><div style="anchor-name:--a;width:20px;height:8px"></div>
+        <div id="t" style="position:absolute;left:0;top:anchor(--a bottom);
+            width:20px;height:10px;position-try-fallbacks:--move" data-offset-x="55"></div>"#;
+    admit(
+        &page.replace("<br>", "").replace("x=\"55\"", "x=\"0\""),
+        CHECK,
+    );
+    refuse(page, CHECK, "br context");
+}
+
+#[test]
+fn a_space_before_an_inline_anchor_can_change_the_selected_width() {
+    let page = r#"<style>
+        body { margin:0; position:relative; width:100px; height:60px }
+        span { display:inline-block; height:8px }
+        @position-try --move { left:0; width:10px }
+        </style>
+        <body><span style="width:40px"></span> <span style="width:20px;anchor-name:--a"></span>
+        <div id="t" style="position:absolute;left:anchor(--a right);top:0;
+            width:40px;height:5px;position-try-fallbacks:--move" data-expected-width="10"></div>"#;
+    let adjacent = page.replace("</span> <span", "</span><span");
+    admit(&adjacent.replace("width=\"10\"", "width=\"40\""), CHECK);
+    refuse(page, CHECK, "font");
+}
+
+#[test]
 fn position_try_rebinds_only_the_default_anchor() {
     let page = r#"<style>
         @position-try --swap { position-anchor:--a }

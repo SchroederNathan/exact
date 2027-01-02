@@ -492,7 +492,12 @@ impl Build<'_, '_, '_> {
     }
 
     pub(super) fn atomic_gaps(&self, index: usize, children: &[Child]) -> bool {
-        if self.checks_sticky_offset || self.styles[index].font.ready(self.doc) {
+        // Moving an anchor can select a different width even if the
+        // checker never reads an offset.
+        if self.checks_sticky_offset
+            || self.checks_anchor_geometry
+            || self.styles[index].font.ready(self.doc)
+        {
             return false;
         }
         if self.doc.elements[index].name != "body" {

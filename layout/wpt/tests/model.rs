@@ -578,8 +578,8 @@ impl Build<'_, '_, '_> {
                     }
                 }
             }
-            // The parent's strut can move a sticky box or change which
-            // position option fits, even when the atom has no text.
+            // The parent's strut can move a sticky box or an anchor and
+            // change which position fits, even when the atom has no text.
             if needs_inline_font
                 || has_inline_atom
                     && (self.checks_sticky_offset
@@ -674,7 +674,7 @@ impl Build<'_, '_, '_> {
                         && self.styles[*id].clear == ClearSide::None =>
                 {
                     // A zero-height separator omits the break's line box.
-                    if self.checks_sticky_offset {
+                    if self.checks_sticky_offset || self.checks_anchor_geometry {
                         return Err("br context".into());
                     }
                     let bkey = self.tree.insert(
