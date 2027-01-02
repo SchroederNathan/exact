@@ -751,7 +751,6 @@ fn serve_loop(
                 if !accepts_peer(bound, peer.ip()) {
                     continue;
                 }
-                let _ = stream.set_nonblocking(false);
                 let state = Arc::clone(&state);
                 let editors = editors.clone();
                 let _ = thread::Builder::new().spawn(move || {
@@ -993,26 +992,60 @@ fn parse_request(
 }
 
 fn handle_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     bound: SocketAddr,
     state: &Publication,
     editors: Option<&str>,
 ) {
     let previews = editors.is_some();
     let deadline = Instant::now() + IO_TIMEOUT;
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    if let Err(error) = stream.set_nonblocking(false) {
+        eprintln!(
+            "exact dev: cannot configure preview connection ({:?})",
+            error.kind()
+        );
+        return;
+    }
     let mut reader = BufReader::new(&stream);
     // Even an oversized request line can identify HEAD.
     let mut line = Vec::new();
     let request = read_bounded_line(&mut reader, &mut line, MAX_HEADER_LINE, deadline)
         .and_then(|line| parse_request(reader, line, bound, previews, deadline));
-    let request = match request {
-        Ok(parsed) => parsed,
+    // Browsers can drop a speculative connection before sending a request.
+    if line.is_empty() && matches!(request, Err((400 | 408, _))) {
+        return;
+    }
+    if let Err(error) = stream.set_write_timeout(Some(IO_TIMEOUT)) {
+        eprintln!(
+            "exact dev: cannot bound response writes ({:?})",
+            error.kind()
+        );
+        return;
+    }
+    let mut stream = response::Response::new(stream);
+    let (target, head, result) = match &request {
+        Ok(request) => (
+            request.target.as_str(),
+            request.head,
+            respond(&mut stream, request, state, editors),
+        ),
         Err((status, msg)) => {
-            return write_text(&mut stream, status, msg, line.starts_with(b"HEAD "))
+            let head = line.starts_with(b"HEAD ");
+            ("", head, write_text(&mut stream, *status, msg, head))
         }
     };
+    if let Some(message) = stream.failure(target, head, result) {
+        eprintln!("{message}");
+    }
+}
+
+fn respond(
+    stream: &mut response::Response<TcpStream>,
+    request: &Request,
+    state: &Publication,
+    editors: Option<&str>,
+) -> io::Result<()> {
+    let previews = editors.is_some();
     let head = request.head;
     let raw_target = request.target.as_str();
     let (path, previous) = raw_target.split_once('?').unwrap_or((raw_target, ""));
@@ -1044,7 +1077,7 @@ fn handle_connection(
             if let Some(edit) = &state.translation {
                 if edit.0 == previous {
                     return write_text(
-                        &mut stream,
+                        stream,
                         200,
                         &format!("{} {}", state.revision, edit.1),
                         head,
@@ -1052,11 +1085,11 @@ fn handle_connection(
                 }
             }
         }
-        return write_text(&mut stream, 200, state.version(ios), head);
+        return write_text(stream, 200, state.version(ios), head);
     }
     if path == "/__exact_dev/views" {
         let update = state.views.as_ref().and_then(|v| v.answer(previous));
-        return write_text(&mut stream, 200, update.as_deref().unwrap_or("null"), head);
+        return write_text(stream, 200, update.as_deref().unwrap_or("null"), head);
     }
     let mut resolved = resolve_request(&state, raw_target);
     let mut policy = match &mut resolved {
@@ -1070,22 +1103,22 @@ fn handle_connection(
         }
     }
     let page = (state.revision.as_str(), policy.as_deref());
-    let _ = match resolved {
+    match resolved {
         Resolved::Redirect { status, location } => {
             if location.bytes().any(|b| b < 0x20 || b == 0x7f) {
-                return write_text(&mut stream, 500, "Invalid redirect location", head);
+                return write_text(stream, 500, "Invalid redirect location", head);
             }
             let extra = format!("Location: {location}\r\n");
-            write_headers(&mut stream, status, TEXT, 0, &extra)
+            write_headers(stream, status, TEXT, 0, &extra)
         }
         Resolved::File(status, kind, file, size, _) => {
-            request.send(&mut stream, page, status, kind, file, size)
+            request.send(stream, page, status, kind, file, size)
         }
         Resolved::Inline(status, kind, bytes) => {
             let size = bytes.len() as u64;
-            request.send(&mut stream, page, status, kind, Cursor::new(bytes), size)
+            request.send(stream, page, status, kind, Cursor::new(bytes), size)
         }
-    };
+    }
 }
 
 enum Resolved {
@@ -1404,28 +1437,9 @@ const TEXT: &str = "text/plain; charset=utf-8";
 const HTML: &str = "text/html; charset=utf-8";
 const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 
-fn write_text(stream: &mut TcpStream, status: u16, body: &str, head: bool) {
-    if write_headers(stream, status, TEXT, body.len() as u64, "").is_ok() && !head {
-        let _ = stream.write_all(body.as_bytes());
-    }
-}
-
-fn write_headers(
-    stream: &mut TcpStream,
-    status: u16,
-    kind: &str,
-    len: u64,
-    extra: &str,
-) -> io::Result<()> {
-    let reason = reason_phrase(status);
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n{extra}\r\n"
-    );
-    stream.write_all(header.as_bytes())
-}
-
 #[path = "server_response.rs"]
 mod response;
+use response::{write_headers, write_text};
 
 #[path = "origins.rs"]
 mod origins;

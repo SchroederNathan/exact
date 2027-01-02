@@ -60,3 +60,38 @@ fn a_button_or_a_pressed_box_says_only_whether_tab_stops_at_it() {
         );
     }
 }
+
+#[test]
+fn a_text_says_whether_tab_stops_at_it_where_it_takes_a_press() {
+    let check = |element: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action turn:\n    n = 1\n  view:\n    column:\n{element}\n"
+        ))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let checked = exact_linux_api::describe(root.path(), &plan, false);
+        checked.map(drop).map_err(|e| e.to_string())
+    };
+    let alone = |facts: &str| check(&format!("      text \"Turn\" {facts}"));
+    let word = |facts: &str| check(&format!("      text:\n        text \"Turn\" {facts}"));
+    for tab in ["0", "-1", "(n == 1 ? 0 : -1)"] {
+        for action in ["role=\"button\" press=turn", "href=\"https://example.com\""] {
+            let facts = format!("{action} tabindex={tab}");
+            assert_eq!(alone(&facts), Ok(()), "{facts}");
+            assert_eq!(word(&facts), Ok(()), "{facts}");
+        }
+    }
+    for facts in [
+        "tabindex=0",
+        "tabindex=-1",
+        "role=\"button\" press=turn tabindex=2",
+    ] {
+        for refusal in [alone(facts), word(facts)] {
+            let refusal = refusal.unwrap_err();
+            assert!(
+                refusal.contains("a text with `press`"),
+                "{facts}: {refusal}"
+            );
+        }
+    }
+}

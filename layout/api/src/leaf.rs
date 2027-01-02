@@ -247,13 +247,16 @@ fn fills_block(tree: &dyn LayoutTree, node: NodeKey, style: &BoxStyle) -> bool {
         LeafSizing::Block { .. } => true,
         _ => false,
     };
+    let mut around = tree.parent(node).filter(|_| can_fill);
+    while let Some(parent) = around {
+        match tree.style(parent).display {
+            // What is in such a box stands in the box around it.
+            Display::Contents => around = tree.parent(parent),
+            Display::Block | Display::FlowRoot | Display::InlineBlock | Display::TableCell => break,
+            _ => return false,
+        }
+    }
     can_fill
-        && tree.parent(node).is_none_or(|p| {
-            matches!(
-                tree.style(p).display,
-                Display::Block | Display::FlowRoot | Display::InlineBlock | Display::TableCell
-            )
-        })
 }
 
 pub(crate) fn frame(kind: &QuestionKind, source: Option<Source>) -> Box<dyn SolverFrame> {

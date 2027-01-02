@@ -435,6 +435,7 @@ pub(crate) fn project_plan<'p>(
     census.sides = Default::default();
     census.unreachable_destructive.clear();
     census.mounted_shadows.clear();
+    census.shadow_sides.clear();
     if crate::resource::sources::platforms(plan) {
         page.viewport_reads = Some(painted_viewport_reads(plan, runner));
     }
@@ -612,6 +613,9 @@ pub(crate) fn project_plan<'p>(
         plan.facts.motion.drop_layout_marks(&mut page.html);
     }
     page.sides |= context.census.sides;
+    for site in &context.census.mounted_shadows {
+        page.sides |= (context.census.shadow_sides.get(site).copied()).unwrap_or_default();
+    }
     if context.census.fragment.is_some() {
         crate::embed_build::fragment_focus(std::sync::Arc::make_mut(&mut page.activation))
             .map_err(unsupported)?;
@@ -657,7 +661,13 @@ pub(crate) fn project_plan<'p>(
     }
     // Route templates reuse the opening document's styles, tooltip handler and disclosure listener.
     let shared = plan.facts.shared_templates;
-    for (site, node) in plan.view_nodes() {
+    let overlays = plan.sites("overlays", |plan, site, _| {
+        props::has_prop(plan, site, PropId::Popover)
+            || props::has_prop(plan, site, PropId::AccessibilityExpanded)
+            || styles::dialog(plan, site)
+    });
+    for site in overlays.iter().map(|&site| site as usize) {
+        let node = plan.node(exact_plan::NodesId(site as u32));
         let popover =
             || live && (props::has_prop(plan, site, PropId::Popover) || styles::dialog(plan, site));
         let here = || shared || crate::regions::emitted_node(plan, &node);

@@ -155,7 +155,7 @@ action step:
 text(`${now}`)
 ```
 ### keeping a value
-Root `state` ≤16 KB (number, string, bool, option, list). Store records in a source (`files-and-grants`).
+Root `state`, records too. Native: ≤256 KiB each. Web: `vocab persisted-setting`. Long lists: `files-and-grants`.
 ```contract
 state units = "C" persist
 ```

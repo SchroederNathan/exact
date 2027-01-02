@@ -1003,7 +1003,16 @@ fn descend<V: Clone>(
             ids = replaced.place(parts, turn, parent, &mut nodes, refreshed, previous, text)?;
         } else {
             ids.clear();
-            if fresh {
+            // A region can attach before its first rows arrive. With no
+            // static siblings, its source order is also the child order.
+            let first = region == Some(parent)
+                && !nodes.is_empty()
+                && turn.collection(parent).is_some_and(|held| {
+                    held.base.version == 0
+                        && held.binding.declared_kind.is_some()
+                        && turn.session.keyed.parents.get(parent.bits()).is_none()
+                });
+            if fresh || first {
                 begin_children(turn, parent, &nodes, text)?;
                 for index in 0..nodes.len() {
                     let (before, rest) = nodes.split_at_mut(index);
@@ -1027,7 +1036,11 @@ fn descend<V: Clone>(
                             peer = Some(held.id);
                             (held.inline.clone(), held.count)
                         }
-                        (Some(read), _) => prepare(turn, node, read, true)?,
+                        (Some(read), _) => {
+                            // Earlier children may already be mounted.
+                            let style = prepare(turn, node, read, true);
+                            turn.guarded(|_| style)?
+                        }
                         _ => Default::default(),
                     };
                     if let InlineStyle::Owned(values) = inline {

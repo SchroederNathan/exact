@@ -1220,7 +1220,15 @@ impl LayoutSeam {
                 }
             };
             #[cfg(any(exact_native, exact_platform_paint))]
-            let repaint = new.repaint(&row.style.get(), row.kind);
+            let repaint = {
+                let old = row.style.get();
+                // A new box has no place yet, and its first publication carries the axis.
+                let turned = cfg!(exact_native)
+                    && row.participates
+                    && row.kind == LayoutKind::Container
+                    && new.is_flex_column() != old.is_flex_column();
+                turned || new.repaint(&old, row.kind)
+            };
             #[cfg(exact_decoration_ink)]
             let inked = new.line_ink_changed(&row.style.get());
             #[cfg(exact_view_that_fits)]

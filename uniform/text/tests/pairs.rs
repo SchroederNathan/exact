@@ -178,3 +178,25 @@ fn seeded_colon_that_is_read_from_its_pairs_is_refused() {
     assert_ne!(before.glyphs[1].id, whole.glyphs[1].id);
     assert_eq!(difference(&mut shaper, "at 1:2", asked, 16.), None);
 }
+
+#[test]
+fn a_line_feed_has_the_same_glyph_and_flags_as_the_font_gives_it() {
+    let mut shaper = BundledShaper::default();
+    for face in asked() {
+        for size in [12., 17.5] {
+            // The following letter sends the whole request to the font.
+            let whole = shape(&mut shaper, "xx\nł", 2, face, size);
+            let single = shape(&mut shaper, "xx\n", 2, face, size);
+            assert_eq!(single.glyphs.as_ref(), &whole.glyphs[..1], "{face:?}");
+            assert_eq!(single.font, whole.font);
+            assert_eq!(
+                single.unsafe_to_break.unwrap(),
+                whole.unsafe_to_break.unwrap()[..1]
+            );
+            assert_eq!(
+                single.unsafe_to_concat.unwrap(),
+                whole.unsafe_to_concat.unwrap()[..1]
+            );
+        }
+    }
+}

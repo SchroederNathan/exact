@@ -458,4 +458,549 @@ mod hand {
             hand.0.close();
         });
     }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn tab_passes_over_a_word_and_a_text_that_ask_for_it() {
+        const APP: &str = r#"component App:
+  state log = "Log"
+  state out = true
+  action run(name: string):
+    log = `${log} ${name}`
+  action aim:
+    focus("rules")
+  action turn:
+    out = !out
+  view:
+    column width=300 gap=8:
+      button "Aim" press=aim
+      text:
+        text "Read the "
+        text "rules" id="rules" role="link" tabindex=-1 press=run("rules")
+        text " or "
+        text "ask" role="button" tabindex=(out ? -1 : 0) press=run("ask")
+      text "Whole" role="button" tabindex=-1 press=run("whole")
+      button "Turn" press=turn
+      text log
+"#;
+        let name =
+            "worker::tests::pressed_words::hand::tab_passes_over_a_word_and_a_text_that_ask_for_it";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Aim").await;
+            hand.click("1", "Turn").await;
+            hand.click("1", "Turn").await;
+            hand.focused("Turn").await;
+            hand.key("shift+Tab").await;
+            hand.focused("Aim").await;
+            // A script still gives a word the focus, and Tab goes on from it.
+            hand.key("Return").await;
+            focused(&hand, "rules").await;
+            hand.key("Return").await;
+            hand.shows("Log rules").await;
+            hand.key("Tab").await;
+            hand.focused("Turn").await;
+            // So does a click.
+            for (word, log) in [
+                (find(&hand, "ask").await, "Log rules ask"),
+                (
+                    labelled(hand.0.upcast_ref(), "Whole").unwrap(),
+                    "Log rules ask whole",
+                ),
+            ] {
+                click(&hand, &word, (word.width().min(20) / 2, word.height() / 2)).await;
+                hand.shows(log).await;
+                let on = |w: &Window| {
+                    let focus = gtk4::prelude::GtkWindowExt::focus(w);
+                    focus.is_some_and(|f| word == f || word.is_ancestor(&f))
+                };
+                hand.eventually(on).await;
+            }
+            let ask = find(&hand, "ask").await;
+            hand.click("1", "Turn").await;
+            hand.eventually(|_| !native::skipped(&ask)).await;
+            hand.key("shift+Tab").await;
+            focused(&hand, "ask").await;
+            hand.key("shift+Tab").await;
+            hand.focused("Aim").await;
+            hand.0.close();
+        });
+    }
+
+    const ADDRESSES: &str = r#"routes nav:
+  home "/" Home
+  rules "/rules" Rules
+  terms "/terms" Terms
+component App:
+  view:
+    column:
+      outlet
+component Rules:
+  view:
+    text "The rules"
+component Terms:
+  view:
+    text "The terms"
+component Home:
+  view:
+    column width=300 gap=8:
+      text "Home"
+      text:
+        text "Read the "
+        text "rules" href="/rules"
+        text " or the "
+        text "terms" href="/terms" tabindex=-1
+      text "All terms" href="/terms"
+"#;
+
+    async fn follow_addresses() {
+        use gtk4::AccessibleRole as Ar;
+        let hand = Hand::opened("Home").await;
+        let middle = |w: &Widget| (w.width().min(30) / 2, w.height() / 2);
+        let rules = find(&hand, "rules").await;
+        assert_eq!(rules.accessible_role(), Ar::Link);
+        click(&hand, &rules, middle(&rules)).await;
+        hand.shows("The rules").await;
+        hand.key("alt+Left").await;
+        let terms = find(&hand, "terms").await;
+        click(&hand, &terms, middle(&terms)).await;
+        hand.shows("The terms").await;
+        hand.key("alt+Left").await;
+        hand.shows("Home").await;
+        let all = labelled(hand.0.upcast_ref(), "All terms").unwrap();
+        click(&hand, &all, middle(&all)).await;
+        hand.shows("The terms").await;
+        hand.key("alt+Left").await;
+        // Tab stops at the first link, and passes over the second one.
+        let rules = find(&hand, "rules").await;
+        rules.grab_focus();
+        focused(&hand, "rules").await;
+        hand.key("Tab").await;
+        hand.focused("All terms").await;
+        hand.key("shift+Tab").await;
+        focused(&hand, "rules").await;
+        hand.key("Return").await;
+        hand.shows("The rules").await;
+        hand.0.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_text_with_an_address_goes_there() {
+        let name = "worker::tests::pressed_words::hand::a_text_with_an_address_goes_there";
+        in_window(
+            name,
+            contract::compile(ADDRESSES).unwrap(),
+            follow_addresses(),
+        );
+    }
+
+    #[cfg(feature = "origin")]
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn words_and_boxes_take_a_press_beside_a_collection() {
+        const APP: &str = r#"component App:
+  state log = "Log"
+  action run(name: string):
+    log = `${log} ${name}`
+  view:
+    column width=300 gap=8:
+      text log
+      text:
+        text "Read the "
+        text "rules" role="button" press=run("word")
+      text "Terms" role="button" press=run("text")
+      row role="button" aria-label="Box" press=run("box"):
+        text "Inside"
+      link "Site" href="https://example.com"
+"#;
+        let name =
+            "worker::tests::pressed_words::hand::words_and_boxes_take_a_press_beside_a_collection";
+        crate::desktop::forms::tests::beside_a_collection(name, APP, async {
+            let hand = Hand::opened("Log").await;
+            let rules = find(&hand, "rules").await;
+            click(&hand, &rules, (rules.width() / 2, rules.height() / 2)).await;
+            hand.shows("Log word").await;
+            hand.click("1", "Terms").await;
+            hand.shows("Log word text").await;
+            hand.click("1", "Inside").await;
+            hand.shows("Log word text box").await;
+            rules.grab_focus();
+            focused(&hand, "rules").await;
+            hand.key("Return").await;
+            hand.shows("Log word text box word").await;
+            hand.0.close();
+        });
+    }
+
+    #[cfg(feature = "origin")]
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_text_with_an_address_goes_there_beside_a_collection() {
+        let name =
+            "worker::tests::pressed_words::hand::a_text_with_an_address_goes_there_beside_a_collection";
+        crate::desktop::forms::tests::beside_a_collection(name, ADDRESSES, follow_addresses());
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_word_hears_the_pointer_and_opens_a_context_menu() {
+        const APP: &str = r#"component App:
+  state log = "Log"
+  action tell(name: string, e: PointerEvent):
+    log = `${log} ${name}:${e.target}`
+  action run(name: string):
+    log = `${log} ${name}`
+  action clear:
+    log = "Log"
+  view:
+    column width=300 gap=8:
+      button "Clear" press=clear
+      text id="text" pointerdown=tell("outer"):
+        text "Read the "
+        text "rules" id="rules" role="link" aria-describedby="hint" press=run("rules") pointerdown=tell("down") pointerup=tell("up") contextmenu=tell("asked") contextPopover="actions"
+        text " of "
+        text "chess" id="chess" pointerdown=tell("plain")
+      text id="more" pointerdowncapture=tell("first"):
+        text "Or ask the "
+        text "club" id="club" pointerup=tell("lifted")
+      text "Opens the book" id="hint"
+      text log
+      column id="actions" popover="auto" role="menu" position="absolute":
+        button "Copy" role="menuitem" press=run("copied") popovertarget="actions" popovertargetaction="hide"
+"#;
+        let name =
+            "worker::tests::pressed_words::hand::a_word_hears_the_pointer_and_opens_a_context_menu";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Clear").await;
+            let rules = find(&hand, "rules").await;
+            assert!(semantics::description_matches(&rules, c"Opens the book"));
+            let middle = |w: &Widget| (w.width() / 2, w.height() / 2);
+            // The innermost element that hears a press keeps it.
+            click(&hand, &rules, middle(&rules)).await;
+            hand.shows("Log down:rules up:rules rules").await;
+            hand.click("1", "Clear").await;
+            hand.shows("Log").await;
+            // A listener around the word names it, and a mouse that left it is over the text.
+            let club = find(&hand, "club").await;
+            hand.over(&club, 0.5, &["mousedown", "1"]).await;
+            hand.shows("Log first:club").await;
+            let text = club.parent().unwrap();
+            hand.over(&text, 0.05, &["mouseup", "1"]).await;
+            hand.shows("Log first:club lifted:more").await;
+            hand.click("1", "Clear").await;
+            hand.shows("Log").await;
+            let chess = find(&hand, "chess").await;
+            assert!(!chess.is_focusable());
+            click(&hand, &chess, middle(&chess)).await;
+            hand.shows("Log plain:chess").await;
+            hand.click("1", "Clear").await;
+            hand.shows("Log").await;
+            // With the mouse, and then with the keys on the word.
+            hand.over(&rules, 0.5, &["click", "3"]).await;
+            hand.focused("Copy").await;
+            hand.shows("Log asked:rules").await;
+            hand.key("Return").await;
+            hand.shows("Log asked:rules copied").await;
+            rules.grab_focus();
+            focused(&hand, "rules").await;
+            hand.key("shift+F10").await;
+            hand.focused("Copy").await;
+            hand.shows("Log asked:rules copied asked:rules").await;
+            hand.key("Escape").await;
+            focused(&hand, "rules").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn the_arrows_of_a_toolbar_reach_its_words() {
+        const APP: &str = r#"component App:
+  state log = "Log"
+  state gone = false
+  action run(name: string):
+    log = `${log} ${name}`
+  action drop:
+    gone = true
+  view:
+    column width=300 gap=8:
+      button "Before"
+      row role="toolbar" aria-label="Tools" gap=8:
+        button "Bold" press=run("bold")
+        text:
+          text "See "
+          text "help" role="link" press=run("help")
+          text " or "
+          text "off" role="button" disabled=true press=run("off")
+          if !gone:
+            text "drop" role="button" press=drop
+          text " or "
+          text "ask" role="button" tabindex=-1 press=run("ask")
+        button "Italic"
+      button "After"
+      text log
+"#;
+        let name = "worker::tests::pressed_words::hand::the_arrows_of_a_toolbar_reach_its_words";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Before").await;
+            find(&hand, "help").await;
+            labelled(hand.0.upcast_ref(), "Before")
+                .unwrap()
+                .parent()
+                .unwrap()
+                .grab_focus();
+            hand.focused("Before").await;
+            hand.key("Tab").await;
+            hand.focused("Bold").await;
+            for (key, word) in [("Right", "help"), ("Right", "drop"), ("Right", "ask")] {
+                hand.key(key).await;
+                focused(&hand, word).await;
+            }
+            hand.key("Right").await;
+            hand.focused("Italic").await;
+            for (key, word) in [("Left", "ask"), ("Left", "drop"), ("Left", "help")] {
+                hand.key(key).await;
+                focused(&hand, word).await;
+            }
+            hand.key("Return").await;
+            hand.shows("Log help").await;
+            // The toolbar is one stop, and Tab comes back to its last member.
+            hand.key("Tab").await;
+            hand.focused("After").await;
+            hand.key("shift+Tab").await;
+            focused(&hand, "help").await;
+            hand.key("shift+Tab").await;
+            hand.focused("Before").await;
+            hand.key("Tab").await;
+            focused(&hand, "help").await;
+            // A word that goes leaves the focus to its neighbour.
+            hand.key("Right").await;
+            focused(&hand, "drop").await;
+            hand.key("Return").await;
+            focused(&hand, "ask").await;
+            hand.0.close();
+        });
+    }
+
+    /// As on the web, `tabindex=-1` chooses where Tab enters a toolbar first. Afterwards the last
+    /// member is its stop.
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_toolbar_stays_a_stop_when_its_last_word_asks_for_none() {
+        const APP: &str = r#"component App:
+  state count = 0
+  action run:
+    count = count + 1
+  view:
+    column width=300 gap=8:
+      button "Before"
+      row role="toolbar" aria-label="Tools":
+        text:
+          text "ask" role="button" tabindex=-1 press=run
+          text " or "
+          text "help" role="link" press=run
+      button "Between"
+      row role="toolbar" aria-label="More":
+        text:
+          text "See "
+          text "alone" role="button" tabindex=-1 press=run
+      button "After"
+"#;
+        let name = "worker::tests::pressed_words::hand::a_toolbar_stays_a_stop_when_its_last_word_asks_for_none";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Before").await;
+            hand.click("1", "Before").await;
+            hand.focused("Before").await;
+            hand.key("Tab").await;
+            focused(&hand, "help").await;
+            hand.key("Left").await;
+            focused(&hand, "ask").await;
+            hand.key("Tab").await;
+            hand.focused("Between").await;
+            hand.key("shift+Tab").await;
+            focused(&hand, "ask").await;
+            hand.key("Tab").await;
+            hand.focused("Between").await;
+            hand.key("Tab").await;
+            focused(&hand, "alone").await;
+            hand.key("Tab").await;
+            hand.focused("After").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn tab_enters_a_radio_group_at_its_checked_word() {
+        const APP: &str = r#"component App:
+  state size = "large"
+  action pick(name: string):
+    size = name
+  view:
+    column width=300 gap=8:
+      button "Before"
+      row role="radiogroup" aria-label="Size":
+        text:
+          text "small" role="radio" aria-checked=(size == "small") press=pick("small")
+          text " or "
+          text "large" role="radio" aria-checked=(size == "large") press=pick("large")
+      text `Now ${size}.`
+"#;
+        let name =
+            "worker::tests::pressed_words::hand::tab_enters_a_radio_group_at_its_checked_word";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Before").await;
+            hand.click("1", "Before").await;
+            hand.focused("Before").await;
+            hand.key("Tab").await;
+            focused(&hand, "large").await;
+            hand.key("Left").await;
+            focused(&hand, "small").await;
+            hand.shows("Now small.").await;
+            hand.0.close();
+        });
+    }
+
+    #[cfg(feature = "origin")]
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_link_with_an_action_keeps_the_focus_beside_a_collection() {
+        const APP: &str = r#"component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    column width=300 gap=8:
+      text `Count ${count}.`
+      text:
+        text "Read "
+        text "about" role="link" href="https://example.com" press=add
+        text " the "
+        text "rules" role="link" href="https://example.com" press=add
+      button "After"
+"#;
+        let name = "worker::tests::pressed_words::hand::a_link_with_an_action_keeps_the_focus_beside_a_collection";
+        crate::desktop::forms::tests::beside_a_collection(name, APP, async {
+            let hand = Hand::opened("Count 0.").await;
+            find(&hand, "rules").await.grab_focus();
+            focused(&hand, "rules").await;
+            for count in ["Count 1.", "Count 2."] {
+                hand.key("Return").await;
+                hand.shows(count).await;
+                focused(&hand, "rules").await;
+            }
+            hand.key("Tab").await;
+            hand.focused("After").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_word_hears_a_drag_and_its_end() {
+        const APP: &str = r#"component App:
+  state log = "Log"
+  state moved = ""
+  action tell(name: string, e: PointerEvent):
+    log = `${log} ${name}:${e.target}`
+  action move(e: PointerEvent):
+    if e.buttons == 1:
+      moved = `Moved ${e.target}.`
+  action open(e: PointerEvent):
+    showModal("card")
+  view:
+    column width=300 gap=8:
+      text:
+        text "Drag the "
+        text "handle" id="handle" pointerdown=tell("down") pointermove=move pointerup=tell("up") pointercancel=tell("lost")
+        text " or the "
+        text "card" id="opens" pointerdown=open pointerup=tell("up") pointercancel=tell("lost")
+      text log
+      text moved
+      dialog id="card" aria-label="Card":
+        text "Inside"
+"#;
+        let name = "worker::tests::pressed_words::hand::a_word_hears_a_drag_and_its_end";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Log").await;
+            let handle = find(&hand, "handle").await;
+            hand.over(&handle, 0.3, &["mousedown", "1"]).await;
+            hand.shows("Log down:handle").await;
+            hand.over(&handle, 0.7, &[]).await;
+            hand.shows("Moved handle.").await;
+            hand.run(&["mouseup", "1"]).await;
+            hand.shows("Log down:handle up:handle").await;
+            // A dialog that opens ends the press.
+            let opens = find(&hand, "card").await;
+            hand.over(&opens, 0.5, &["mousedown", "1"]).await;
+            hand.shows("Inside").await;
+            hand.shows("Log down:handle up:handle lost:opens").await;
+            hand.run(&["mouseup", "1"]).await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn a_word_whose_text_turns_off_leaves_the_focus_to_its_neighbour() {
+        const APP: &str = r#"component App:
+  state off = false
+  action turn:
+    off = true
+    focus("drop")
+  view:
+    column width=300 gap=8:
+      row role="toolbar" aria-label="Tools" gap=8:
+        button "Bold"
+        text disabled=off:
+          text "or "
+          text "drop" id="drop" role="button" press=turn
+          text " it"
+        button "Last"
+"#;
+        let name = "worker::tests::pressed_words::hand::a_word_whose_text_turns_off_leaves_the_focus_to_its_neighbour";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Bold").await;
+            hand.click("1", "Bold").await;
+            hand.focused("Bold").await;
+            hand.key("Right").await;
+            focused(&hand, "drop").await;
+            // The action asks for the word, which cannot have the focus any more.
+            hand.key("Return").await;
+            hand.focused("Last").await;
+            hand.0.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X11 display with xdotool"]
+    fn the_keys_pass_over_a_word_whose_role_is_empty() {
+        const APP: &str = r#"component App:
+  state kind = ""
+  action run:
+    kind = ""
+  view:
+    column width=300 gap=8:
+      button "Before"
+      row role="toolbar" aria-label="Tools" gap=8:
+        text:
+          text "See "
+          text "plain" role=kind press=run
+          text " or "
+          text "help" role="link" press=run
+        button "Italic"
+"#;
+        let name =
+            "worker::tests::pressed_words::hand::the_keys_pass_over_a_word_whose_role_is_empty";
+        in_window(name, contract::compile(APP).unwrap(), async {
+            let hand = Hand::opened("Before").await;
+            hand.click("1", "Before").await;
+            hand.focused("Before").await;
+            hand.key("Tab").await;
+            focused(&hand, "help").await;
+            hand.key("Right").await;
+            hand.focused("Italic").await;
+            hand.0.close();
+        });
+    }
 }

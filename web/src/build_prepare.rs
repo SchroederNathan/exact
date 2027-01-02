@@ -151,7 +151,7 @@ pub(crate) fn prepare_for(
     census.development = options.development;
     let mut local = None;
     let mut local_map = None;
-    let mut original = None;
+    let mut original = census.omitted.take();
     let mut kept = 0;
     let (source, installed, layout_warnings) = if let Some((source, installed)) = checked {
         (source, installed, Vec::new())
@@ -196,7 +196,11 @@ pub(crate) fn prepare_for(
     let full = original.as_deref().or_else(|| source.1.unpruned());
     let large = !census.unpublished && census.large_plan(full.unwrap_or(source).0.nodes.len());
     #[cfg(test)]
-    let record = |step| census.publication_work.preparation.borrow_mut().push(step);
+    let record = |step| {
+        let work = &census.publication_work;
+        let held = work.omitted.strong_count() > 0;
+        work.preparation.borrow_mut().push((step, held));
+    };
     let release = || {
         if large {
             exact_op::memory::release();
@@ -277,7 +281,7 @@ pub(crate) fn prepare_for(
                         ("whole", usize::from(whole)),
                     ]
                 });
-            let again = Findings::again(documents, whole, passed);
+            let again = Findings::again(jobs.progress, documents, whole, passed);
             let cleared = check(&lifted, Some(again)).0.is_ok();
             rechecking.end(|| [("cleared", usize::from(cleared))]);
             if !cleared {

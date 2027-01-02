@@ -1248,13 +1248,26 @@ pub(in crate::desktop) fn button_window(input: Sender<Action>) -> WindowState {
 }
 
 pub(super) fn label_matches(widget: &Widget, expected: &std::ffi::CStr) -> bool {
+    matches(widget, gtk4::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL, expected)
+}
+
+pub(super) fn description_matches(widget: &Widget, expected: &std::ffi::CStr) -> bool {
+    let property = gtk4::ffi::GTK_ACCESSIBLE_PROPERTY_DESCRIPTION;
+    matches(widget, property, expected)
+}
+
+fn matches(
+    widget: &Widget,
+    property: gtk4::ffi::GtkAccessibleProperty,
+    expected: &std::ffi::CStr,
+) -> bool {
     use gtk4::ffi;
-    // GTK's variadic label check takes a C string and returns an owned mismatch.
+    // GTK's variadic check of a text takes a C string and returns an owned mismatch.
     unsafe {
         let mismatch: Option<glib::GString> =
             glib::translate::from_glib_full(ffi::gtk_test_accessible_check_property(
                 widget.upcast_ref::<gtk4::Accessible>().as_ptr(),
-                ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+                property,
                 expected.as_ptr(),
             ));
         mismatch.is_none()

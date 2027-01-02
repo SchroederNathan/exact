@@ -144,7 +144,9 @@ impl Handlers<'_> {
                 #[cfg(exact_pointer_capture)]
                 E::Pointerdowncapture
                     if matches!(name, Some("TextInput" | "NativeView" | "WebView"))
-                        || name == Some("Text") && runs::in_text(mounts, n) =>
+                        || name == Some("Text")
+                            && host != AdmissionHost::Gtk
+                            && runs::in_text(mounts, n) =>
                 {
                     Some("handlers.pointer-source")
                 }
@@ -163,7 +165,9 @@ impl Handlers<'_> {
                 E::Pointerdown | E::Pointermove | E::Pointerup | E::Pointercancel
                     if matches!(host, AndroidCanvas | UIKit | AdmissionHost::Gtk)
                         && (matches!(name, Some("TextInput" | "NativeView" | "WebView"))
-                            || name == Some("Text") && runs::in_text(mounts, n)) =>
+                            || name == Some("Text")
+                                && host != AdmissionHost::Gtk
+                                && runs::in_text(mounts, n)) =>
                 {
                     Some("handlers.pointer-source")
                 }

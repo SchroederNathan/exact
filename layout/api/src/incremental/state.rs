@@ -121,7 +121,7 @@ impl LayoutJob {
         }
         let mut patched: Vec<_> = patched_live.nodes().collect();
         patched.small_sort_by_key(|(key, _)| *key);
-        for (key, (id, chain)) in &patched {
+        for (key, (id, chain, _)) in &patched {
             let _ = writeln!(out, "held {key:?} {id:?} below {chain:?}");
         }
         let mut above: Vec<_> = patched_above.nodes().collect();
@@ -180,7 +180,7 @@ impl LayoutJob {
             questions.chain(o.accepted()).collect::<Vec<_>>()
         });
         let tables = roots.iter().map(|(_, (_, _, id))| *id);
-        let tables = tables.chain(patched.iter().map(|(_, (id, _))| *id));
+        let tables = tables.chain(patched.iter().map(|(_, (id, ..))| *id));
         for id in owners
             .chain(asked)
             .chain(tables)

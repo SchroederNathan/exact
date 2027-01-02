@@ -6,7 +6,7 @@ use crate::{
 };
 use exact_scene::Paint;
 
-/// An element with a box of its own, one that hears the pointer or one that takes a press.
+/// An element with a box of its own, or one that takes a press or hears the pointer.
 #[derive(Clone, PartialEq)]
 pub(super) struct Span {
     pub target: Target,
@@ -78,10 +78,17 @@ pub(super) fn parts(c: &Control) -> Option<&Parts> {
     Some(&c.inner.as_ref()?.parts).filter(|p| !p.is_empty())
 }
 
+/// The words of a text that are widgets, in its order.
+pub(super) fn words(c: &Control) -> impl Iterator<Item = (Target, &native::Word)> {
+    let spans = parts(c).map_or(&[][..], |parts| &parts.spans);
+    spans
+        .iter()
+        .filter_map(|s| Some((s.target, s.word.as_deref()?)))
+}
+
 /// The word of a text that is this node.
 pub(super) fn word(c: &Control, node: u32) -> Option<(Target, &native::Word)> {
-    let span = parts(c)?.spans.iter().find(|s| s.target.node == node)?;
-    Some((span.target, span.word.as_deref()?))
+    words(c).find(|(target, _)| target.node == node)
 }
 
 #[derive(Clone, PartialEq)]
@@ -342,6 +349,8 @@ glib::wrapper! {
 pub(super) struct ParagraphData {
     label: std::cell::OnceCell<Label>,
     input: std::cell::OnceCell<Sender<Action>>,
+    #[cfg(feature = "commands")]
+    pointer: std::cell::OnceCell<native::crossing::Pointers>,
     parts: RefCell<Parts>,
     /// In the order of the text.
     words: RefCell<Vec<Widget>>,
@@ -459,7 +468,14 @@ impl ParagraphData {
             let Some(word) = &span.word else { continue };
             let kept = old.iter().position(|w| word.fits(w, span.target));
             let widget = kept.map(|at| old.swap_remove(at));
-            let widget = widget.unwrap_or_else(|| word.mount(span.target, input));
+            let widget = widget.unwrap_or_else(|| {
+                word.mount(
+                    span.target,
+                    input,
+                    #[cfg(feature = "commands")]
+                    self.pointer.get_or_init(Default::default),
+                )
+            });
             let before = words.last().or(paragraph.first_child().as_ref()).cloned();
             widget.insert_after(&*paragraph, before.as_ref());
             word.apply(&widget);
@@ -747,6 +763,12 @@ impl Paragraph {
         });
     }
 
+    /// Its words share the pointer with the other elements of the window.
+    #[cfg(feature = "commands")]
+    pub fn follow_pointer(&self, pointer: native::crossing::Pointers) {
+        self.imp().pointer.get_or_init(|| pointer);
+    }
+
     pub fn label(&self) -> &Label {
         self.imp().label.get().expect("a paragraph keeps its label")
     }
@@ -777,6 +799,14 @@ impl Paragraph {
         let words = self.imp().words.borrow();
         let mut words = words.iter();
         words.find(|w| native::target(w) == Some(target)).cloned()
+    }
+
+    pub fn has_words(&self) -> bool {
+        !self.imp().words.borrow().is_empty()
+    }
+
+    pub fn words(&self) -> Vec<Widget> {
+        self.imp().words.borrow().clone()
     }
 
     #[cfg(test)]

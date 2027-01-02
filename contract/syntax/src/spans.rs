@@ -6,6 +6,7 @@ use crate::params::{ComponentParam, ParamAttr, ParamValue, Params};
 use crate::parser::SyntaxError;
 use crate::tool::{Consequence, Tool};
 use crate::{ast::*, sequence::Sequence, ModuleDecl, ModuleKind, PlatformWords, Span};
+use std::sync::Arc;
 
 /// Visit every source range, without changing the AST's non-location fields.
 /// Destructuring is exhaustive so new syntax must account for its locations.
@@ -326,7 +327,9 @@ structs! {
 impl VisitSpans for ExpressionRanges {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         for (id, mut ranges) in std::mem::take(&mut self.0) {
-            ranges.visit_spans(visit);
+            for range in Arc::make_mut(&mut ranges) {
+                range.visit_spans(visit);
+            }
             let id = if let Some((start, _)) = ranges.first() {
                 start.source_id
             } else {

@@ -344,6 +344,8 @@ pub(crate) struct Facts {
     pub(crate) component_derives: crate::expr::component_derives::Facts,
     pub(crate) action_functions: RefCell<BTreeMap<u32, String>>,
     pub(crate) view: Arc<ViewIndex>,
+    /// The nodes that the page of this plan shows, in order, if its data is its own (`page_data`).
+    pub(crate) own_nodes: Option<Arc<[u32]>>,
     #[cfg(test)]
     pub(crate) route_index_work: Cell<u64>,
     #[cfg(test)]
@@ -425,7 +427,6 @@ pub(crate) struct Facts {
     pub(crate) multiple_handlers: OnceCell<bool>,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) keyed_resources: OnceCell<bool>,
-    pub(crate) input_gates: OnceCell<bool>,
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) split_navigation: bool,
     pub(crate) joined: OnceCell<bool>,
@@ -539,6 +540,7 @@ impl Facts {
         target.app_id.clone_from(&self.app_id);
         target.kept_pictures.clone_from(&self.kept_pictures);
         target.dead_length_arms.clone_from(&self.dead_length_arms);
+        target.own_nodes.clone_from(&self.own_nodes);
         #[cfg(test)]
         if self.publication_work.rebuild_view_index {
             return;
@@ -1212,9 +1214,7 @@ impl<'p> Plan<'p> {
     }
 
     pub(crate) fn view_nodes(&self) -> impl Iterator<Item = (usize, exact_plan::NodesRow)> + '_ {
-        self.nodes
-            .iter()
-            .enumerate()
+        self.own_nodes()
             .filter(move |(_, node)| self.baked_site(node))
     }
 

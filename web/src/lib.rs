@@ -706,6 +706,12 @@ fn prepare_inner(
             });
         }
     }
+    // A check publishes no plan, so it needs the bytes only for the digest.
+    let encoded_plan = if census.check_only {
+        Vec::new()
+    } else {
+        encoded_plan
+    };
     finish_edit(
         comparing,
         "plan admission and input digest",
@@ -1039,11 +1045,13 @@ fn prepare_inner(
         without_drawing: without_drawing.as_ref(),
         readers: &mut readers,
     };
-    let threads = route_documents::threads(&plan, census, &shared, &alone);
+    let workers = route_documents::workers(&plan, census, &shared, &alone);
     let projected =
-        route_documents::project_first(&shared, &plan, census, threads, alone, &mut out);
+        route_documents::project_first(&shared, &plan, census, workers, alone, &mut out);
     if let Err(error) = projected {
-        views.end(|| [("views", census.findings.projected())]);
+        let projected = ("views", census.findings.projected());
+        let [workers, made, took, wait, held] = census.work(out.workers);
+        views.end(|| [projected, workers, made, took, wait, held]);
         return Err(error);
     }
     OpenStage::Assemble.report(options, census)?;
@@ -1051,7 +1059,7 @@ fn prepare_inner(
         &shared,
         &plan,
         census,
-        threads,
+        workers,
         snapshot.as_ref(),
         without_drawing.as_ref(),
         &mut out,
@@ -1076,6 +1084,7 @@ fn prepare_inner(
         tx_docs,
         colds,
         local_sites,
+        workers,
         ..
     } = out;
     for (idx, (selected, node)) in local_sites.into_iter().zip(plan.nodes.iter()).enumerate() {
@@ -1094,14 +1103,7 @@ fn prepare_inner(
         &mut activations,
         &mut modules,
     )?;
-    if let Some(readers) = &plan.facts.replies.files {
-        let readers = readers.lock().unwrap();
-        files.extend(
-            readers
-                .iter()
-                .map(|(path, wasm)| (path.clone(), wasm.to_vec())),
-        );
-    }
+    plan.facts.replies.publish(&mut files);
     if split_shell && census.shell_codec.is_none() {
         census.data_regions = false;
     }
@@ -1117,12 +1119,12 @@ fn prepare_inner(
     if census.development && census.data_regions {
         census.styles.clear();
     }
+    let [workers, made, took, wait, held] = census.work(workers);
     views.end(|| {
-        [
-            ("views", document_files.len()),
-            ("activations", activations.len()),
-            ("bytes", files.values().map(Vec::len).sum()),
-        ]
+        let views = ("views", document_files.len());
+        let activations = ("activations", activations.len());
+        let bytes = ("bytes", files.values().map(Vec::len).sum());
+        [views, activations, bytes, workers, made, took, wait, held]
     });
     let regions = phase_for(progress, "web_regions", || {
         [("regions", plan.regions.len())]
@@ -1378,21 +1380,10 @@ fn prepare_inner(
         })
         .transpose()?;
     let head_policies = if head_policy && !census.edit_only && !uses_sdui {
-        let docs = document_files
-            .iter()
-            .filter(|file| {
-                !needs_reader_policy
-                    && !census
-                        .regions
-                        .as_ref()
-                        .is_some_and(|r| r["policies"].get(*file).is_some())
-            })
-            .cloned()
-            .chain(
-                (!document_files.contains("404.html") && files.contains_key("404.html"))
-                    .then(|| "404.html".into()),
-            )
-            .collect::<Vec<_>>();
+        let regions = census.regions.as_ref().map(|regions| &regions["policies"]);
+        let own =
+            |file: &str| needs_reader_policy || regions.is_some_and(|r| r.get(file).is_some());
+        let docs = chunk_api::without_policy(&document_files, &files, own);
         // The host recognizes head directives by head_policies or web_previews.
         if docs.is_empty() && deployment.is_some() {
             None

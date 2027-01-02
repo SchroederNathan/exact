@@ -3,7 +3,7 @@
 use super::*;
 use exact_core_engine::PointerHandlers;
 use exact_engine_api::{Contact, ContactEdge, PointerType};
-use forms::Holder;
+use gesture::Holder;
 use gtk4::{
     EventSequenceState::{Claimed, Denied},
     GestureDrag, ScrolledWindow,
@@ -96,6 +96,8 @@ struct Hold {
     /// The innermost widget under the press.
     hit: Widget,
     dragged: bool,
+    /// The element captured the pointer, and is the target of the rest of the press.
+    captured: bool,
     claimed: bool,
     /// The control under the press. It acts on its press and its drag as if no element heard them.
     control: Option<Widget>,
@@ -129,7 +131,7 @@ impl Hold {
             PointerType::Touch => self.contact.aim,
             _ => contact.aim,
         };
-        let aim = self.contact.aim.and(over);
+        let aim = over.filter(|_| !self.captured);
         self.contact = Contact { aim, ..contact };
     }
 }
@@ -168,7 +170,12 @@ impl Listener {
             return;
         }
         contact.edge = edge;
-        (self.trail).tell(self.hears, self.target, &self.tx, contact);
+        // The engine needs each press, also one on a word, which has no `aim`.
+        let hears = PointerHandlers {
+            down: self.hears.down || edge == ContactEdge::Down,
+            ..self.hears
+        };
+        self.trail.tell(hears, self.target, &self.tx, contact);
     }
 
     /// Start the press, if no element inside hears it and it is on no scroll bar.
@@ -185,7 +192,7 @@ impl Listener {
             second,
             hit,
             self.contact(widget, event),
-            forms::holder(event),
+            gesture::holder(event),
         ) else {
             return false;
         };
@@ -202,6 +209,7 @@ impl Listener {
             from: contact.at.client,
             hit,
             dragged: false,
+            captured: false,
             claimed: false,
             control,
             still: still.then(|| Still::around(widget)),
@@ -228,6 +236,7 @@ impl Listener {
         // from the next event on (https://www.w3.org/TR/pointerevents3/#pointer-capture).
         let hears = self.hears;
         if hold.dragged && hears.down && hears.moves && (hears.up || hears.cancel) {
+            hold.captured = true;
             hold.contact.aim = None;
         }
         let finger = contact.pointer == PointerType::Touch && hold.still.is_none();
@@ -269,7 +278,7 @@ impl Listener {
     /// The pointer lifted. After a drag, the button under it hears no release.
     fn release(&self, widget: &Widget, gesture: &GestureDrag, event: &gdk::Event) {
         let mut held = self.held.borrow_mut();
-        let lifts = |hold: &&mut Hold| forms::holder(event).as_ref() == Some(&hold.holder);
+        let lifts = |hold: &&mut Hold| gesture::holder(event).as_ref() == Some(&hold.holder);
         let Some(hold) = held.as_mut().filter(lifts) else {
             return;
         };
@@ -633,7 +642,7 @@ impl Pressed {
     fn lifts(&self, event: &gdk::Event) -> bool {
         use gdk::EventType::{ButtonRelease, TouchEnd};
         matches!(event.event_type(), ButtonRelease | TouchEnd)
-            && forms::holder(event).as_ref() == Some(&self.holder)
+            && gesture::holder(event).as_ref() == Some(&self.holder)
     }
 }
 
@@ -662,7 +671,7 @@ fn early(
     let contact = forms::contact(&widget, event)?;
     let edge = ContactEdge::Early;
     pressed.replace(Some(Pressed {
-        holder: forms::holder(event)?,
+        holder: gesture::holder(event)?,
         target,
         contact,
         widget: widget.downgrade(),

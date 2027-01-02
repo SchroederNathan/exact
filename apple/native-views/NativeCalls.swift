@@ -21,6 +21,24 @@ extension _ExactUnsafeInteger {
 
 @MainActor private func finishPendingModuleTurn<T>(_: T) -> Bool { false }
 
+// The engine resolves the element at the press. The screen that owns the press
+// travels separately so it can outlive that element.
+struct NamedMount {
+  let node: UInt32
+  let mount: UInt32
+
+  init?(taking arguments: inout Data) {
+    guard arguments.count >= 9, arguments.first == 0xfd else { return nil }
+    (node, mount) = arguments.withUnsafeBytes { bytes in
+      (
+        UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 1, as: UInt32.self)),
+        UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 5, as: UInt32.self))
+      )
+    }
+    arguments = Data(arguments.dropFirst(9))
+  }
+}
+
 extension SessionView {
   @MainActor func pumpAppModules(activated: Bool = false) {
     guard let session else { return }
@@ -91,15 +109,26 @@ extension SessionView {
       else { return false }
       return exact_app_modules_live(session, id)
     }
+    var arguments = arguments
+    let anchor = NamedMount(taking: &arguments)
+    let element = { [weak self] () -> ExactNativeView? in
+      guard let self, let anchor, self.snapshot?.node(anchor.node)?.generation == anchor.mount
+      else { return nil }
+      #if os(macOS)
+        return mountedMacView(self, anchor.node)
+      #else
+        return self.views[anchor.node]
+      #endif
+    }
     #if os(macOS)
       let define = { [weak self] term in
-        self.map { macDefine($0, term, node, mount) } ?? false
+        self.map { macDefine($0, term, anchor?.node ?? node, anchor?.mount ?? mount) } ?? false
       }
-      services.begin(context, define: define, live: live)
+      services.begin(context, element: element, define: define, live: live)
     #else
       let resolve = context.userActivation ? presentationOrigin(node, mount) : nil
       let wait = context.userActivation ? dialogWait(self) : nil
-      services.begin(context, wait: wait, resolve: resolve, live: live)
+      services.begin(context, wait: wait, element: element, resolve: resolve, live: live)
     #endif
     host.requests[id] = Task { @MainActor [weak self, weak host] in
       defer {

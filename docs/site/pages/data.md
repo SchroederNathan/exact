@@ -10,6 +10,8 @@ An app can keep two kinds of data on the device: a small value, such as a settin
 
 "Refused" means that `exact check <host>` stops at the declaration.
 
+Need to tell someone when a save fails? `persist` gives the app no reply. For a few editable records, [save the list in one call and offer a retry](#save-changes-to-a-small-list).
+
 This page covers the data. For a web app that also opens without a connection, add `"host": {"web": {"offline": true}}` to `app.json` and see [what it stores and needs](../../@main/web/REFERENCE.md#open-without-a-connection).
 
 Data from elsewhere has its own guides:
@@ -182,6 +184,111 @@ out/Probe.app/Contents/MacOS/Probe --exact-background --exact-exit-after-probe \
 ```
 
 Without the flag, the probe shares the installed app's preferences. A bad directory or failed save stops the probe before it replaces the report. The flag leaves Keychain items and other AppKit preferences alone. For a local collection, choose its store separately with `--exact-origin-dir <dir>`.
+
+## Save changes to a small list
+
+This example edits two quick replies on iOS, macOS, Android and the web. It keeps them under one key so a retry replaces the same list instead of adding a second copy. Use one editor at a time: another window writing the same key can overwrite your changes.
+
+[Install the TypeScript tools](start.md#typescript-tools), add `storage.files` to the `grants` array in `app.json` and run `exact module install kv-storage` in the app folder. The command adds `local/kv-storage` to `packages`. With `persistent: true`, [the key-value store](../../@main/modules/AUTHORING.md#keep-drafts-and-preferences) keeps the text across launches and sign-outs. Don't put secrets there.
+
+Only a missing key starts with the two defaults. A read error, broken JSON or an unexpected record stops the editor from saving over the old value.
+
+```ts app.ts
+import { getItem, setItem } from "local/kv-storage";
+
+type Reply = { id: number; text: string };
+const key = "quick-replies-v1";
+
+export async function loadReplies(): Promise<Reply[]> {
+  const raw = await getItem({ key, persistent: true });
+  if (raw === null) return [{ id: 1, text: "Yes" }, { id: 2, text: "No" }];
+  const rows = JSON.parse(raw);
+  if (!Array.isArray(rows) || rows.length !== 2 ||
+      !rows.every((r, i) => r !== null && typeof r === "object" &&
+        Object.keys(r).length === 2 && r.id === i + 1 &&
+        typeof r.text === "string" && r.text.length <= 80)) {
+    throw new Error("Invalid replies");
+  }
+  return rows;
+}
+
+export async function saveReplies(rows: Reply[]): Promise<boolean> {
+  const ok = await setItem({ key, persistent: true, value: JSON.stringify(rows) });
+  if (!ok) throw new Error("Not saved");
+  return true;
+}
+```
+
+Keep the edits on screen until the module answers. Disable both fields and Save while a write is pending. On failure the same button sends the edits again.
+
+```contract app.contract
+type Reply = { id: number, text: string }
+
+component App:
+  resource loaded = loadReplies() as shape Reply[2] else empty()
+  state edits: Reply[2] = []
+  derive rows = edits.length == 0 ? loaded : edits
+  mutation saved as shape bool
+  action edit(id: number, value: string):
+    if !pending(saved) && value.length <= 80:
+      edits = rows.map(r => r.id == id ? Reply(id=id, text=value) : r)
+  action save:
+    if !pending(saved) && !failed(loaded) && !pending(loaded):
+      send saved = saveReplies(rows)
+  action retryRead:
+    refresh loaded
+  view:
+    scroll width="100%" height="100%":
+      column:
+        if failed(loaded):
+          button "Could not load. Retry" press=retryRead testId="read"
+        elif pending(loaded):
+          text "Loading"
+        else:
+          for r in rows key=r.id:
+            input value=r.text input=edit(r.id) maxlength=80 disabled=pending(saved) aria-label=`Reply ${r.id}` testId=`reply-${r.id}`
+          if failed(saved):
+            text "Not saved" role="status" testId="error"
+          button press=save disabled=pending(saved) testId="save":
+            text (pending(saved) ? "Saving" : failed(saved) ? "Retry" : "Save")
+```
+
+A failed write leaves the last saved list in place. Success means the write returned, not that the data will survive a power cut. If the app quits before it saves, edits in memory can be lost.
+
+Run `exact check` for each host the app runs on, then `exact test`. The tests supply the module replies instead of saving anything.
+
+```contract-test app.test.contract
+test "retry without losing the edit":
+  answer call "getItem" with null
+  fail call "setItem" as error "busy" times 1
+  type "reply-1" "Of course"
+  tap "save"
+  expect text "error" == "Not saved"
+  expect text "reply-1" == "Of course"
+  answer call "setItem" with true
+  defer send saved
+  tap "save"
+  expect disabled "save"
+  expect disabled "reply-1"
+  expect sent saveReplies times == 2
+  expect sent saveReplies.0.0.text == "Of course"
+  release send saved
+  expect tree missing "error"
+  expect text "reply-1" == "Of course"
+
+test "do not overwrite an invalid list":
+  answer call "getItem" with "[{\"id\":1,\"text\":\"A\"},{\"id\":1,\"text\":\"B\"}]"
+  expect tree has "read"
+  expect tree missing "save"
+  fail call "getItem" as error "busy" times 1
+  tap "read"
+  expect tree missing "save"
+  expect sent saveReplies times == 0
+  answer call "getItem" with "[{\"id\":1,\"text\":\"Sure\"},{\"id\":2,\"text\":\"No\"}]"
+  tap "read"
+  expect text "reply-1" == "Sure"
+  expect enabled "save"
+```
 
 ## Keep a value with its window
 

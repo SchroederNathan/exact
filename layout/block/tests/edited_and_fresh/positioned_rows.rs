@@ -56,3 +56,34 @@ fn a_box_put_into_a_popup_that_moved_to_a_cell_reaches_the_host() {
         assert_fresh(page, &[Edit::AtOnce(edits)]);
     }
 }
+
+/// The edit of its text lays out the row alone. The move then lays out the popup twice: as high as
+/// the page was with the row in the flow, and as high as it is without.
+#[test]
+fn a_row_edited_and_then_put_into_a_popup_has_its_last_height_in_the_host() {
+    let words = || text(style(Display::Block), 1);
+    let popup = BoxStyle {
+        position: Position::Absolute,
+        inset: [px(0.); 4],
+        overflow: [Overflow::Hidden; 2],
+        ..flex(FlexDirection::Row)
+    };
+    let list = super::block(vec![row(vec![words(), words()])]);
+    let page = super::block(vec![list, words(), node(popup, vec![words()])]);
+    let edits = [Edit::Text(4, 2), Edit::Move(3, 7, 1)];
+    assert_fresh(super::block(vec![page]), &edits);
+}
+
+/// As above, but the box around the edited one moves, and a box leaves the edited one.
+#[test]
+fn a_popup_put_into_another_keeps_its_boxes_in_the_host() {
+    // 0 > 1 > { 2 grid > 3, 4 > { 5, 6 popup > 7 }, 8 popup > 9 > { 10 > 11, 12 } }
+    let words = |words| text(block(), words);
+    let around = |inside| node(block(), inside);
+    let cells = node(grid(Display::Grid, 2), vec![around(vec![])]);
+    let target = around(vec![words(1), popup(vec![words(-3)])]);
+    let edited = around(vec![around(vec![words(-3)]), words(1)]);
+    let parts = vec![cells, target, popup(vec![edited])];
+    let moves = Edit::AtOnce(vec![Edit::Move(10, 2, 1), Edit::Move(8, 6, 0)]);
+    assert_fresh(around(vec![row(parts)]), &[Edit::Text(12, 3), moves]);
+}

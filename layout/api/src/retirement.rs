@@ -180,7 +180,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             } else if let Some((space, _, fragment)) = state.accepted_roots.pop() {
                 arena.release_space(space);
                 arena.release(fragment);
-            } else if let Some((fragment, _)) = state.patched_live.pop() {
+            } else if let Some((fragment, ..)) = state.patched_live.pop() {
                 arena.release(fragment);
             } else if state.deferred.retire_waiting(arena)
                 || state.patched_above.pop().is_some()

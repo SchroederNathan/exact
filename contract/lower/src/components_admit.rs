@@ -284,6 +284,7 @@ pub(crate) fn prepare(
         &mut BTreeSet::new(),
         &Default::default(),
         None,
+        None,
         work,
     )
 }
@@ -300,6 +301,7 @@ pub(crate) fn prepare_with_expanded_tier(
     apart: &mut BTreeSet<String>,
     options: &crate::LowerOptions,
     mut previous: Option<Prepared>,
+    verdicts: Option<&mut crate::components_inputs::InputVerdicts>,
     #[cfg(test)] work: &mut AdmissionWork,
 ) -> Option<Prepared> {
     // Without the checks that `keep_keyed_calls` leaves out, a shared body can lose a style or
@@ -621,6 +623,7 @@ pub(crate) fn prepare_with_expanded_tier(
         candidates,
         images,
         detail(&mut census),
+        verdicts,
         folding,
         #[cfg(test)]
         work,

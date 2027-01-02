@@ -47,6 +47,6 @@ fn seeded_a_toolbar_that_no_dialog_covers_keeps_its_member_without_a_search() {
     let window = &page.state.window;
     let groups = &page.state.groups.groups;
     gtk4::prelude::GtkWindowExt::set_focus(window, None::<&Widget>);
-    assert_eq!(groups.passed(window), [page.widget("add")]);
+    assert_eq!(groups.passed(window).0, [page.widget("add")]);
     assert_eq!(groups.returns.get(), 0);
 }

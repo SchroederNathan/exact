@@ -3485,12 +3485,15 @@ can write in its container. Access outside it needs separate permission.
 
 #### Hash a picked file
 
-A server that stores uploads can ask for the SHA-256 of a file before it takes
-the file. On iOS and macOS, neither Contract nor `app.ts` can read the bytes of a
-picked file, so the hash needs a module. Declare an operation such as
-`async fileHash(path: string) -> string` beside `importDictionary`, and add it
-to the provider. It reads the file in parts, so a video of several gigabytes
-needs no more memory than a small one.
+An upload server may ask for the SHA-256 of a file picked with
+`input type="file"`. On macOS, [install `local/files`](#keep-files-between-launches)
+to read up to 1 MiB at a time from `app.ts` with
+`await readFile({ path, start, end })`. On iOS, use a Swift provider to read
+the pick.
+
+To hash a large file on either host, declare
+`async fileHash(path: string) -> string` beside `importDictionary` and add
+this method to the same Swift provider. It reads the file in 1 MiB chunks.
 
 ```swift
 import CryptoKit
@@ -6960,7 +6963,17 @@ the typed answer survives.
 
 ### Host a SwiftUI chart and present Translate
 
-Use one local module for a Swift Charts view and a Translate button.
+For the system translation panel alone, import `presentTranslation` from
+`"@exact/translation"` and declare `mutation shown as shape bool`. From a press,
+call `send shown = presentTranslation(text=sentence, element="original")`
+beside `text sentence id="original"`. Omit `element` to use the presenting view.
+The call returns true on dismissal or false if the named element is gone or
+out of sight. A second presentation in the same window gets `busy`.
+For the panel alone, set `host.ios.minimumOS` to `"17.4"` or later or
+`host.macos.minimumOS` to `"14.4"` or later in `app.json`.
+The offline calls still need version 26.
+
+To host both controls yourself, use one local module for a Swift Charts view and a Translate button.
 The [panel fixture](https://github.com/expo/exact/blob/main/host/macos/tests/package/Panel.contract) shows
 how to place multiple instances on one screen. For this example, set
 `host.ios.minimumOS` to `"17.4"` and `host.macos.minimumOS` to `"14.4"`
@@ -8728,6 +8741,60 @@ to `owner.finish`. The Cancel button and the cleanup closure returned to
 `present` use the same owner. It takes the reply once, clears it before
 ending the sheet and ignores late completions. Switching windows leaves
 the sheet in place. Closing the requesting window revokes the call.
+
+### Time a window's commits from Swift
+
+A Swift module can measure its window in a distribution build. Declare the call
+in `modules/frames/module.contract`.
+
+```text
+type Frames = { commits: int, late: int, exposure: number }
+
+module:
+  async readFrames() -> Frames
+```
+
+Answer it in `modules/frames/apple/Frames.swift`.
+
+```swift
+import ExactAppModules
+import ExactModules
+
+final class FramesModule: ExactModule {
+  func readFrames(
+    context: CallContext, args: LocalFrames_ReadFramesArgs
+  ) async throws -> Frames {
+    #if os(macOS)
+      let window = try self.context.window(context)
+    #else
+      guard let window = try self.context.windowScene(context).keyWindow else {
+        throw ModuleCallError.declaredRefusal(reason: "The page has no window.")
+      }
+    #endif
+    let report = ExactFrameHealth.readAndReset(in: window)
+    return Frames(
+      commits: Int64(report.commits), late: Int64(report.late1), exposure: report.exposureMs)
+  }
+}
+```
+
+The first read starts the count and returns zeros. Each later read returns what
+happened since the one before, and `ExactFrameHealth.stop(in: window)` ends the
+count. Counting never asks for a frame, so an idle window stays idle.
+
+- iOS needs version 18. Set `host.ios.minimumOS` to `"18.0"`, or put the calls
+  inside `if #available(iOS 18, *)`. A commit is late if it ends after UIKit's
+  completion deadline.
+- On macOS a commit is late if applying a change of the page and committing it
+  takes longer than one refresh of the display. AppKit's own layout and drawing
+  are left out. Call `readAndReset` in the module's own Swift files. The build
+  does not see a call inside a Swift package or framework.
+
+`exposureMs` is the time since the last read in milliseconds, also when nothing
+was committed. `late2plus` counts the commits that were late by another refresh
+or more. The report is `Encodable`, so a module can also send it as JSON. It
+measures commits and cannot tell when the display showed them. For counts
+without a Swift module, use [`exactFrames()`](BUILTINS.md#count-late-screen-updates).
 
 ### Cover the page with a transparent Android view
 

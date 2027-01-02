@@ -50,6 +50,120 @@ final class ForegroundApp: NSApplication {
 }
 
 @main struct Offline {
+  @MainActor static func panels() async throws {
+    let window = NSWindow(
+      contentRect: NSRect(x: 100, y: 100, width: 540, height: 320),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.makeKeyAndOrderFront(nil)
+    let root = window.contentView!
+    let host = ExactSDKHost(anchor: root)
+    defer {
+      host.close()
+      window.close()
+    }
+    let module = ExactTranslationModule(context: ExactModuleContext())
+    func show(_ id: UInt64, _ label: NSTextField?, pressed: Bool = true) async throws -> Bool {
+      let call = CallContext(
+        sessionId: 1, generation: 1, owner: 1, requestId: id,
+        origin: pressed ? .userGesture : .app, userActivation: pressed, foreground: true)
+      host.begin(call, element: { pressed ? label : nil }) { true }
+      host.bind(module.context, call, grants: [])
+      defer { host.retire(id) }
+      return try await module.presentTranslation(
+        context: call,
+        args: .init(text: label?.stringValue ?? "Bonjour", element: label == nil ? nil : "sentence")
+      )
+    }
+    // A reply can arrive while the system is still dismissing the panel.
+    let call = CallContext(
+      sessionId: 1, generation: 1, owner: 1, requestId: 8,
+      origin: .userGesture, userActivation: true, foreground: true)
+    host.begin(call) { true }
+    host.bind(module.context, call, grants: [])
+    var waited = false
+    let shown: Bool = try await module.context.present(
+      call,
+      waitForDismissal: {
+        do {
+          _ = try await show(9, NSTextField(labelWithString: "Bonjour"))
+          fatalError("The window was released during dismissal")
+        } catch ModuleCallError.busy {
+          waited = true
+        } catch {
+          fatalError("Unexpected error during dismissal: \(error)")
+        }
+      },
+      start: { _, reply in
+        reply.send(true)
+        return {}
+      })
+    precondition(shown && waited, "A successful presentation skipped dismissal")
+    host.retire(8)
+    let first = NSTextField(labelWithString: "Bonjour le monde")
+    let second = NSTextField(labelWithString: "Buenos días")
+    let stale = try await show(1, first)
+    precondition(!stale)
+    first.frame.origin.x = -first.frame.width - 10
+    root.addSubview(first)
+    let clipped = try await show(5, first)
+    precondition(!clipped)
+    first.frame.origin.x = 10
+    first.isHidden = true
+    let hidden = try await show(6, first)
+    precondition(!hidden)
+    first.isHidden = false
+    for (id, label) in [(2, first), (3, second), (7, nil)] {
+      if let label {
+        label.frame.origin = CGPoint(x: id * 100, y: id * 50)
+        root.addSubview(label)
+      }
+      let before = root.subviews
+      let existing = Set(NSApp.windows)
+      let pending = Task { try await show(UInt64(id), label) }
+      let deadline = ContinuousClock.now + .seconds(10)
+      var dismissed = false
+      while ContinuousClock.now < deadline {
+        if let panel = NSApp.windows.first(where: { $0.isVisible && !existing.contains($0) }) {
+          precondition(root.subviews.last?.frame == (label?.frame ?? root.bounds))
+          do {
+            _ = try await show(4, label)
+            fatalError("Two presentations in one window")
+          } catch ModuleCallError.busy {}
+          dismissed = true
+          if label == nil {
+            host.retire(UInt64(id))
+          } else {
+            panel.cancelOperation(nil)
+          }
+          while panel.isVisible && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+          }
+          precondition(!panel.isVisible)
+          break
+        }
+        try await Task.sleep(for: .milliseconds(30))
+      }
+      precondition(dismissed)
+      while root.subviews != before && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(30))
+      }
+      precondition(root.subviews == before)
+      do {
+        let shown = try await pending.value
+        precondition(label != nil && shown)
+      } catch ModuleCallError.cancelled(let ticket) {
+        precondition(label == nil && ticket == UInt64(id))
+      }
+    }
+    do {
+      _ = try await show(8, first, pressed: false)
+      fatalError("Presentation without a press")
+    } catch let error as ModuleCallError {
+      precondition(error == .presentationRefused)
+    }
+  }
+
   @MainActor static func windows() async throws {
     func reader(_ id: UInt64) -> (NSWindow, ExactSDKHost, Task<String, Error>) {
       let window = NSWindow(
@@ -108,6 +222,7 @@ final class ForegroundApp: NSApplication {
     let call = CallContext(
       sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .app,
       userActivation: false, foreground: true)
+    if #available(macOS 14.4, *) { try await panels() }
     let setup = ExactTranslation_PrepareTranslationArgs(source: "ja", target: "fr")
     let tea = ExactTranslation_TranslateArgs(source: "ja", target: "en", text: "お茶を飲む", id: "tea")
     guard #available(macOS 26, *) else {

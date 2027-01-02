@@ -327,3 +327,15 @@ fn every_authored_expression_kind_gets_an_occurrence() {
         SAMPLES.len()
     );
 }
+
+#[test]
+fn copies_of_a_file_share_expression_ranges_until_one_moves() {
+    attribute("(a) + (b)", |source, file, value| {
+        let mut copy = file.clone();
+        let ranges = |file: &File| file.names.expressions.0[&17].clone();
+        assert!(std::sync::Arc::ptr_eq(&ranges(file), &ranges(&copy)));
+        copy.visit_spans(&mut |span| span.line += 1);
+        assert_ne!(ranges(file), ranges(&copy));
+        assert_eq!(value_range(source, file, value), "(a) + (b)");
+    });
+}

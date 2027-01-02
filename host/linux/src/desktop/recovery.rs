@@ -14,7 +14,10 @@ pub(super) fn allowed(
     let takes = |node: u32| {
         controls.iter().any(|c| match c.target.node == node {
             true => c.enabled,
-            false => inline::word(c, node).is_some_and(|(_, word)| word.takes_focus()),
+            false => {
+                let word = inline::word(c, node).filter(|_| c.enabled);
+                word.is_some_and(|(_, word)| word.takes_focus())
+            }
         })
     };
     active
@@ -61,13 +64,18 @@ fn member(kind: Kind, presses: bool) -> bool {
 }
 
 pub(super) fn selected(c: &Control) -> bool {
+    chosen(c.written, c.state)
+}
+
+/// Whether the state of an element with this role makes it the chosen one of its group.
+pub(super) fn chosen(role: Role, state: u32) -> bool {
     use exact_scene::state;
-    let mask = if c.written == Role::Radio {
+    let mask = if role == Role::Radio {
         state::CHECKED
     } else {
         state::SELECTED
     };
-    c.state & mask != 0
+    state & mask != 0
 }
 
 /// Whether the keys of a group pass over the control.
@@ -85,11 +93,26 @@ pub(super) fn passed_items(controls: &[Control]) -> HashSet<(u32, u32)> {
     items.flat_map(|items| items.off()).collect()
 }
 
+/// The controls of a frame and the words of its texts that the keys of a group do not pass over.
+pub(super) fn reached(controls: &[Control]) -> impl Iterator<Item = Target> + '_ {
+    let own = controls.iter().filter(|c| !passed(c)).map(|c| c.target);
+    own.chain(words(controls))
+}
+
+fn words(controls: &[Control]) -> impl Iterator<Item = Target> + '_ {
+    // A text that is off or behind a dialog turns its words off too.
+    let texts = controls.iter().filter(|c| c.enabled);
+    let words = texts.flat_map(inline::words);
+    words.filter(|(_, word)| word.member()).map(|(t, _)| t)
+}
+
 /// The controls that can take the place of one that goes.
 fn live(controls: &[Control]) -> HashSet<Target> {
     let off = passed_items(controls);
     let live = controls.iter().filter(|c| eligible(c)).map(|c| c.target);
-    live.filter(|&t| !off.contains(&groups::node(t))).collect()
+    live.chain(words(controls))
+        .filter(|&t| !off.contains(&groups::node(t)))
+        .collect()
 }
 
 /// The controls of a toolbar or a grid on this page.
@@ -147,6 +170,12 @@ pub(super) fn read(
                 if group.accepts(native.written, native.kind, presses, takes) {
                     group.add(place, target.node, target, hidden);
                 }
+            } else if let Some((target, role, passed)) = native::member(&widget) {
+                if widget.is_sensitive() && group.accepts(role, Kind::Text, true, true) {
+                    let chosen = selected(target);
+                    let place = place.child(target.node, role, chosen, || sides(target, &widget));
+                    group.add(place, target.node, target, hidden || passed);
+                }
             }
         }
         let children = std::iter::successors(widget.last_child(), WidgetExt::prev_sibling);
@@ -160,14 +189,23 @@ pub(super) fn replacements(
     focused: Target,
     controls: &[Control],
 ) -> Option<impl Iterator<Item = Target>> {
-    let current = old.get(&focused)?;
-    if !member(current.kind, native::pressed(&current.widget)) {
-        return None;
-    }
-    let owner = std::iter::successors(current.parent, |p| old.get(p)?.parent)
+    let (written, parent) = match old.get(&focused) {
+        Some(n) => {
+            let takes = member(n.kind, native::pressed(&n.widget));
+            takes.then_some((n.written, n.parent))?
+        }
+        None => {
+            let word = native::aim::shown_word(old, focused)?;
+            (
+                native::member(&word)?.1,
+                native::target(&WidgetExt::parent(&word)?),
+            )
+        }
+    };
+    let owner = std::iter::successors(parent, |p| old.get(p)?.parent)
         .find_map(|p| old.get(&p).filter(|n| boundary(n.written)))?;
     if !matches!(owner.written, Role::Grid | Role::Toolbar | Role::Radiogroup)
-        && item_role(owner.written) != Some(current.written)
+        && item_role(owner.written) != Some(written)
     {
         return None;
     }

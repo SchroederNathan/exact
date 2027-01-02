@@ -26,9 +26,9 @@ import UIKit
 
   private init(_ window: UIWindow) {
     link = UIUpdateLink(view: window)
-    link.observeCommits { [weak self] finish, deadline, lowLatency in
+    link.observeCommits { [weak self] finish, info, lowLatency in
       guard let self else { return }
-      counts.commit(at: finish, deadline: deadline, lowLatency: lowLatency)
+      counts.commit(at: finish, deadline: info.completionDeadlineTime, lowLatency: lowLatency)
       exact_frame_counts_set(
         handle, UInt32(truncatingIfNeeded: counts.updates), UInt32(truncatingIfNeeded: counts.late))
     }

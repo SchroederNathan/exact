@@ -5,9 +5,9 @@ use crate::components::{component_inputs, component_reads};
 use crate::components_admit::AdmissionWork;
 use crate::components_frames::{bundled_family, style_prop_reads, style_results};
 use contract_syntax::{Attr, Component, Expr, Node, Nodes, Part, Span, VisitSpans};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::mem::discriminant;
+use std::mem::{discriminant, Discriminant};
 
 pub(crate) enum StyleCheckKind {
     Value,
@@ -1087,6 +1087,52 @@ fn image_needs_caller(value: &Expr, icons: bool) -> bool {
     })
 }
 
+/// What one admission learned of the values that calls pass. Another admission of the same view
+/// reads it before it scans the view for the rest.
+#[derive(Default)]
+pub(crate) struct InputVerdicts {
+    /// Whether an attribute needs its caller.
+    styles: HashMap<(Span, String), (StyleRule, bool)>,
+    images: HashMap<Span, bool>,
+}
+
+/// The checks that an attribute gets.
+type StyleRule = (
+    &'static [exact_kernel_style::StyleId],
+    Discriminant<StyleCheckKind>,
+);
+
+impl InputVerdicts {
+    /// Take out the candidates whose verdict is known, and return the components that need their
+    /// callers.
+    fn settle<'a>(
+        &self,
+        styles: &mut StyleRows<'a>,
+        images: &mut BTreeMap<Span, (&'a str, bool)>,
+    ) -> BTreeSet<&'a str> {
+        let mut refused = BTreeSet::new();
+        styles.retain(|(span, attr), (name, rows, kind)| {
+            let known = self.styles.get(&(*span, attr.to_string()));
+            let known = known.filter(|(rule, _)| *rule == (*rows, discriminant(kind)));
+            if known.is_some_and(|(_, fails)| *fails) {
+                refused.insert(*name);
+            }
+            known.is_none()
+        });
+        images.retain(|span, (name, _)| {
+            let known = self.images.get(span);
+            if known == Some(&true) {
+                refused.insert(*name);
+            }
+            known.is_none()
+        });
+        // One refusal decides for the component.
+        styles.retain(|_, (name, ..)| !refused.contains(name));
+        images.retain(|_, (name, _)| !refused.contains(name));
+        refused
+    }
+}
+
 pub(crate) fn expanded_input_refusals<'a>(
     file: &'a contract_syntax::File,
     types: &contract_types::Types,
@@ -1094,13 +1140,23 @@ pub(crate) fn expanded_input_refusals<'a>(
     mut candidates: StyleRows<'a>,
     mut images: BTreeMap<Span, (&'a str, bool)>,
     mut detail: Option<&mut crate::components_costs::Detail>,
+    mut verdicts: Option<&mut InputVerdicts>,
     folding: impl FnOnce() -> Option<&'a exact_forma::Folding>,
     #[cfg(test)] work: &mut AdmissionWork,
 ) -> BTreeSet<&'a str> {
-    let mut refused = BTreeSet::new();
+    // A trace of the costs names every attribute that needs its caller.
+    if detail.is_some() {
+        verdicts = None;
+    }
+    let mut refused = (verdicts.as_deref())
+        .map(|known| known.settle(&mut candidates, &mut images))
+        .unwrap_or_default();
     if candidates.is_empty() && images.is_empty() {
         return refused;
     }
+    // The attributes and images that need their callers. The others of a refused component stay
+    // open, for the scan skips them.
+    let mut failed = HashSet::new();
     #[cfg(test)]
     {
         work.walks += 1;
@@ -1170,6 +1226,7 @@ pub(crate) fn expanded_input_refusals<'a>(
                         trace.block(name, trace.at("element", "image", *span));
                     }
                     refused.insert(*name);
+                    failed.insert((*span, ""));
                 }
             }
         }
@@ -1199,6 +1256,7 @@ pub(crate) fn expanded_input_refusals<'a>(
                         trace.attribute(name, a);
                     }
                     refused.insert(name);
+                    failed.insert((a.span, attr));
                     continue;
                 }
             }
@@ -1271,6 +1329,7 @@ pub(crate) fn expanded_input_refusals<'a>(
                     trace.attribute(name, a);
                 }
                 refused.insert(name);
+                failed.insert((a.span, attr));
             }
         }
     }
@@ -1278,16 +1337,33 @@ pub(crate) fn expanded_input_refusals<'a>(
     {
         work.style_parts += parts.prepared.len();
     }
-    for (name, _, kind) in candidates.into_values() {
+    for (&(span, attr), (name, _, kind)) in &candidates {
         if let StyleCheckKind::ScrollLimit { seen } = kind {
-            if !seen || expanded.unexpanded.contains(name) {
+            if !seen || expanded.unexpanded.contains(*name) {
                 refused.insert(name);
+                failed.insert((span, attr));
             }
         }
     }
-    for (name, seen) in images.into_values() {
+    for (span, (name, seen)) in &images {
         if !seen {
             refused.insert(name);
+            failed.insert((*span, ""));
+        }
+    }
+    if let Some(verdicts) = verdicts {
+        for ((span, attr), (name, rows, kind)) in candidates {
+            let fails = failed.contains(&(span, attr));
+            if fails || !refused.contains(name) {
+                let verdict = ((rows, discriminant(&kind)), fails);
+                verdicts.styles.insert((span, attr.to_string()), verdict);
+            }
+        }
+        for (span, (name, _)) in images {
+            let fails = failed.contains(&(span, ""));
+            if fails || !refused.contains(name) {
+                verdicts.images.insert(span, fails);
+            }
         }
     }
     refused

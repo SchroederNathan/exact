@@ -1003,14 +1003,10 @@ mod tests;
 
 /// The repeated rows that hold an `anchor-name`, when a popover uses `position-anchor`.
 fn anchor_rows<'a>(plan: &'a Plan) -> Option<&'a BTreeSet<exact_plan::ArmsId>> {
-    use exact_kernel_style::PropId;
     let rows = plan.facts.anchor_rows.get_or_init(|| {
-        crate::plan::has_prop(plan.view_bindings(), PropId::PositionAnchor).then(|| {
-            plan.view_nodes()
-                .filter(|(site, _)| {
-                    crate::projection::props::has_prop(plan, *site, PropId::AnchorName)
-                })
-                .flat_map(|(_, node)| plan.arm_path(node.arm))
+        (!anchor_positions(plan).is_empty()).then(|| {
+            (anchor_names(plan).iter())
+                .flat_map(|&site| plan.arm_path(plan.node(NodesId(site)).arm))
                 .filter(|(_, region)| plan.region(*region).kind == exact_plan::RegionKind::Each)
                 .map(|(arm, _)| arm)
                 .collect()
@@ -1023,8 +1019,20 @@ pub(crate) fn named_positions(plan: &Plan) -> bool {
     anchor_rows(plan).is_some()
 }
 
+fn anchor_names(plan: &Plan) -> std::sync::Arc<[u32]> {
+    plan.sites("anchor-name", |plan, site, _| {
+        crate::projection::props::has_prop(plan, site, exact_kernel_style::PropId::AnchorName)
+    })
+}
+
+fn anchor_positions(plan: &Plan) -> std::sync::Arc<[u32]> {
+    plan.sites("position-anchor", |plan, site, _| {
+        crate::projection::props::has_prop(plan, site, exact_kernel_style::PropId::PositionAnchor)
+    })
+}
+
 pub(crate) fn names_anchors(plan: &Plan) -> bool {
-    crate::plan::has_prop(plan.view_bindings(), exact_kernel_style::PropId::AnchorName)
+    !anchor_names(plan).is_empty()
 }
 
 /// Whether the node is the root of a row that holds an anchor. `anchor-scope` hides the names
@@ -1078,12 +1086,22 @@ pub(crate) fn anchors(plan: &Plan, root: &str) -> Option<String> {
         return None;
     }
     let mut rules = plan.facts.part_rules.borrow_mut();
-    for (site, _) in plan.view_nodes() {
-        for (id, attr, css) in [
-            (PropId::AnchorName, "anchor", "anchor-name"),
-            (PropId::PositionAnchor, "position", "position-anchor"),
-        ] {
-            if let Some(name) = crate::projection::props::direct(plan, site, id) {
+    for (sites, id, attr, css) in [
+        (
+            anchor_names(plan),
+            PropId::AnchorName,
+            "anchor",
+            "anchor-name",
+        ),
+        (
+            anchor_positions(plan),
+            PropId::PositionAnchor,
+            "position",
+            "position-anchor",
+        ),
+    ] {
+        for &site in &*sites {
+            if let Some(name) = crate::projection::props::direct(plan, site as usize, id) {
                 let mut ident = String::new();
                 cssparser::serialize_identifier(name, &mut ident).unwrap();
                 rules.insert(format!("[data-exact-{attr}={ident}]{{{css}:{ident}}}"));

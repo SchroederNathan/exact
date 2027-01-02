@@ -270,7 +270,13 @@ fn seeded_a_hover_action_that_takes_the_pointer_opens_through_gtk() {
 
 #[test]
 fn seeded_a_word_with_a_press_opens_through_gtk() {
-    for (press, direct) in [("", true), (" role=\"link\" press=go", false)] {
+    for (press, direct) in [
+        ("", true),
+        (" role=\"link\" press=go", false),
+        (" href=\"https://example.com\"", false),
+        (" pointerdown=go", false),
+        (" contextmenu=go", false),
+    ] {
         let source = format!("component App:\n  state gone = false\n  action go:\n    gone = true\n  view:\n    text:\n      text \"Read the \"\n      text \"rules\"{press}\n");
         let plan = contract::compile(&source).unwrap();
         assert_eq!(supports(&plan), direct, "{press}");

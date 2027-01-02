@@ -4,7 +4,12 @@ use super::*;
 fn host_reuse_imports_transport_only_with_its_host() {
     let work = tempfile::tempdir().unwrap();
     let out = work.path();
-    for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
+    for name in [
+        "ExactModules",
+        "ExactAppModules",
+        "ExactAppModules.private",
+        "ExactRegistration",
+    ] {
         fs::write(out.join(format!("{name}.swiftinterface")), "").unwrap();
     }
     let flags = strings(&["swiftc", "-I", out.to_str().unwrap(), "-cache-compile-job"]);

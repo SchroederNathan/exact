@@ -44,14 +44,19 @@ pub(in crate::desktop) fn focuses(
     widgets: &HashMap<Target, Native>,
 ) -> bool {
     let mut aims = aims.iter().filter(|(_, how)| matches!(how, Aimed::Focus));
-    aims.any(|(target, _)| {
-        let own = || Some(widgets.get(target)?.widget.clone());
-        let widget = own().or_else(|| shown_word(widgets, *target));
-        widget.is_some_and(|w| stop(&w).is_some())
-    })
+    aims.any(|(target, _)| shown(widgets, *target).is_some_and(|w| stop(&w).is_some()))
 }
 
-/// The widget of a word with a press, which its text holds.
+/// The widget of an element, also of a word that its text holds.
+pub(in crate::desktop) fn shown(
+    widgets: &HashMap<Target, Native>,
+    target: Target,
+) -> Option<Widget> {
+    let own = widgets.get(&target).map(|n| n.widget.clone());
+    own.or_else(|| shown_word(widgets, target))
+}
+
+/// The widget of a word, which its text holds.
 pub(in crate::desktop) fn shown_word(
     widgets: &HashMap<Target, Native>,
     target: Target,
@@ -853,6 +858,27 @@ pub(in super::super) fn place(
     let mut release = held(event.modifier_state()).release(client, Some(border), detail);
     release.modifiers |= (pointer(event) as u8) << 4 | locks(event.seat());
     Some(release)
+}
+
+/// Where the engine looks for the target of a pointer event at `at`. The layout has no box for a word
+/// of a text, so a word is its own target where the pointer is on it. Elsewhere the point counts from
+/// the corner of the text.
+#[cfg(feature = "commands")]
+pub(in super::super) fn over(
+    widget: &Widget,
+    event: &gdk::Event,
+    at: &MouseRelease,
+) -> Option<[f32; 2]> {
+    if !words::is_word(widget) {
+        return at.border;
+    }
+    let [x, y] = at.border?.map(f64::from);
+    if widget.contains(x, y) {
+        return None;
+    }
+    let text = std::iter::successors(widget.parent(), WidgetExt::parent)
+        .find(|w| super::target(w).is_some())?;
+    place(&text, event, 1)?.border
 }
 
 /// A place on the surface of a window, from the corners of the viewport and of a widget.

@@ -830,6 +830,8 @@ async fn open_apart() {
     // Without that box, a panel closes as it opens, and the others stay in their places.
     hand.click("1", "Keep").await;
     hand.shows("Kept").await;
+    // The panel has its place from the first frame that lays it out.
+    hand.paints().await;
     let kept = hand.at("Kept");
     hand.click("1", "Unname").await;
     hand.click("1", "Lost 1").await;

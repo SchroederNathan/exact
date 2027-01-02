@@ -35,6 +35,10 @@ fn phones_and_linux_hear_a_pointer_except_where_another_view_or_paragraph_takes_
             "text:\n        text \"Hold \"\n        text \"this\" pointermove=start",
         ] {
             let out = check(host, body);
+            if host == "linux" && body.starts_with("text") {
+                assert!(finding(&out, "handlers.pointer-source").is_none());
+                continue;
+            }
             // The Linux check of an `iframe` names each handler that it lacks.
             if host == "linux" && body.starts_with("iframe") {
                 assert!(

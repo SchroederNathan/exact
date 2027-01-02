@@ -1020,6 +1020,9 @@ pub(super) fn is_closed_const_literal(raw_js: &str) -> bool {
     ok
 }
 
+/// A text of this many bytes, with its quotes, is printed by name where the scope shares it.
+pub(crate) const NAMED_TEXT: usize = 28;
+
 /// Intern a closed JS string/list/record literal under a deterministic `$ct_<12hex>` binding
 /// stored in `plan.facts.printed_fns`, probing `_1`, `_2`, ... on hash collision.
 pub(super) fn intern_const_table(plan: &Plan, literal_js: &str) -> String {

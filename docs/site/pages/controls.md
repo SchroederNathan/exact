@@ -807,6 +807,41 @@ On Windows, you can also use `input type="radio"`. Give all choices in a group t
 
 On iOS, a source build sizes `input type="checkbox" bind=done aria-label="Done"` to the system button with a square symbol. Checking it leaves its size unchanged. Omit `width` and `height` to let it grow with Dynamic Type. Tapping the surrounding `label` or activating the checkbox with VoiceOver also runs its `press` handler once. The embedded UIKit session builder has no checkbox presenter. Use a standalone app for this control.
 
+To make the whole [list row](interactions.md#long-and-grouped-lists) toggle a setting on iOS, use a `label` as the row. Its `text` names the control. An `aria-label` alone gives the control a name but does not make adjacent text tappable. In a grouped list, iOS presents a checkbox inside a `label` as a switch. Add `role="checkbox"` to the `input` to keep the square checkbox.
+
+```contract
+type Task = { id: number, title: string, done: bool }
+
+component App:
+  state tasks: Task[12] = [Task(id=7, title="Read", done=true), Task(id=24, title="Write", done=false)]
+  state pending = false
+  state editing = false
+  derive visible = tasks.filter(t => !pending || !t.done)
+  action mark(id: number, value: bool):
+    tasks = tasks.map(t => t.id == id ? t with { done: value } : t)
+  action remove(id: number):
+    tasks = tasks.filter(t => t.id != id)
+  action edit:
+    editing = !editing
+  view:
+    column height="100%":
+      button (editing ? "Done" : "Edit") press=edit
+      label:
+        text "Pending only"
+        input type="checkbox" switch bind=pending
+      list listStyle="plain" flex=1:
+        section:
+          for task in visible key=task.id:
+            if editing:
+              button `Delete ${task.title}` press=remove(task.id) destructive=true
+            else:
+              label delete=remove(task.id) width="100%" min-height=52 display="flex" flex-direction="row" align-items="center":
+                input type="checkbox" checked=task.done change=mark(task.id)
+                text task.title.slice(0, 80) flex=1
+```
+
+The checkbox supplies the second argument to `mark`. Update the task by ID, not by its position in the filtered list. Use only `change` for the update. On iOS, macOS and Android, `delete` adds swipe to delete. Edit shows a [visible alternative](accessibility.md#actions-beyond-a-press) for anyone who cannot swipe.
+
 On iOS and macOS a switch takes the size that the system draws, which is wider than on the web: 63 by 28 on iOS 27 and 54 by 24 on macOS 27. Leave its `width` out, so the text beside it starts after it. On Android a switch is 52 by 32 and a checkbox 18 by 18, the sizes of Material 3, unless you give it a size of its own. When it is on, it is drawn in the nearest `accent-color`. A tap on the `label` around it, or in the 48 by 48 area around its middle, changes it as well. On Android 11 and later, TalkBack says its state in the same words as for a system control.
 
 On the web, Safari 17.5 and later draws its own switch. In other browsers, Exact draws one of 38 by 22 pixels in the nearest `accent-color`, or else in the browser's accent. It follows the writing direction, forced colours and reduced motion. On a touch screen, a tap in the 44 by 44 pixels around its middle also changes it. Your own styles, such as `width`, `height` and `background-color`, replace the defaults, but forced colours replace a `background-color`. To draw the whole control yourself, write `appearance="none"`.
@@ -1140,7 +1175,7 @@ This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows
 - On the web, Windows and Linux, the radio buttons in a `role="radiogroup"` share one Tab stop. On the web, put the buttons directly inside the group.
   - Tab enters at the checked button if it is enabled. Otherwise Windows and Linux start at the first enabled button. The web starts there too, but remembers the last focused button on return if it is still enabled.
   - The arrow keys focus and press the next or previous enabled button, wrapping at the ends. Left and Right follow the writing direction.
-  - If you handle `keydown`, `keyup` or `keycapture` on the group or a radio button, you supply the navigation. On Windows and Linux this also applies to other elements in the group except text fields. Windows refuses `keyup`.
+  - If you handle `keydown`, `keyup` or `keycapture` on the group or a radio button, you supply the navigation. On Windows and Linux this also applies to other elements in the group except text fields.
 - On Android, the arrow keys move focus between the tabs of a `tablist`, without pressing them. [Toolbars and grids](#toolbars-and-grids) describes these keys.
 - Each activation of a `radio` or `tab` button runs its `press`, even when it is already selected. To scroll the current list back to the top, check for that choice in the action before setting the selection.
 - On iOS, a `row role="radiogroup"` of two or more plain native `radio` buttons is a segmented control.
@@ -1320,7 +1355,7 @@ component App:
 - Left and Right follow the writing direction. Disabled and hidden controls are passed over. If the focused control is removed or disabled, the nearest one takes the focus.
 - A text field, a `select`, a slider, and a group inside with its own role each keep their keys and their own Tab stop.
 
-A `keydown`, `keycapture` or `keyup` action on the group supplies its own navigation. The same holds for an action inside the group, except on a text field or, on Android, a pressable member of the group. A grid with its own action inside a toolbar, for example in a popover, leaves the toolbar its arrows. To hear other keys, such as Page Down for the next month, put the action on an element around the group. It hears the arrows too. On Linux, Windows and Android, that outer action hears an arrow before the focus moves, and `preventDefault()` keeps the focus where it is. Windows refuses `keyup`.
+A `keydown`, `keycapture` or `keyup` action on the group supplies its own navigation. The same holds for an action inside the group, except on a text field or, on Android, a pressable member of the group. A grid with its own action inside a toolbar, for example in a popover, leaves the toolbar its arrows. To hear other keys, such as Page Down for the next month, put the action on an element around the group. It hears the arrows too. On Linux, Windows and Android, an outer `keydown` or `keycapture` action hears an arrow before the focus moves, and `preventDefault()` in it keeps the focus where it is.
 
 On iPad, the Days grid above starts each row on the right. From day 2, Left moves to day 3 and Right returns to day 2. Home reaches day 1. Set `direction="rtl"` on the grid or on a column around it. If your language picker [changes the layout direction](styles.md#spacing-that-follows-text-direction), the next arrow follows the new order.
 
@@ -1475,6 +1510,44 @@ component App:
 ```
 
 In a GTK window on Linux, Tab stops at the word, also when it wraps over two lines, and the focus ring goes around each part. Enter runs its action, and Space does too if its role is `button`. Orca finds the word by its role and its name, which is its `aria-label` or else its text. With `aria-hidden=true` on the word or on an element around it, Tab and a screen reader pass over the word, and a click still presses it. A word inside a `button` is part of that button and has no press of its own there.
+
+A word with an `href` goes to its address and is a link without a `role`. Here Tab stops at "rules" and passes over "chess", which a click still opens. A right click on "rules" opens a menu, and so does Shift+F10 while the word has the focus:
+
+```contract
+routes nav:
+  home "/" Home
+  rules "/rules" Rules
+  chess "/chess" Chess
+
+component App:
+  view:
+    column:
+      outlet
+
+component Home:
+  action copy:
+    copyText("The rules of chess")
+  view:
+    column gap=12 padding=16:
+      text:
+        text "Read the "
+        text "rules" href="/rules" aria-describedby="about" contextPopover="word-menu"
+        text " of "
+        text "chess" href="/chess" tabindex=-1
+      text "Opens the rule book" id="about"
+      column id="word-menu" popover="auto" role="menu":
+        button "Copy title" role="menuitem" press=copy popovertarget="word-menu" popovertargetaction="hide"
+
+component Rules:
+  view:
+    text "The rules"
+
+component Chess:
+  view:
+    text "About chess"
+```
+
+On Linux, a word also hears `contextmenu` and the [pointer actions](interactions.md#gestures-and-pointer-events), such as `pointerdown`, with or without a `press`. The arrow keys of a [toolbar](#toolbars-and-grids) move to the words of its texts that have a `press` or an `href`. `popovertarget` belongs on a `button`, as in HTML, and the compiler refuses it on a `text`. To open a [panel](platforms/linux.md#open-a-panel-from-an-action) from a word, give the word an `id` and call `showPopover("panel", source="word")` in its `press`.
 
 ## Sliders and progress
 

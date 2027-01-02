@@ -977,7 +977,8 @@ fn web_progress(source: &str, args: &[&str]) -> (serde_json::Value, Vec<serde_js
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|row| {
             let web = |step: &str| row[step].as_str().is_some_and(|s| s.starts_with("web_"));
-            row["finding"].is_string() || web("phase") || web("ended")
+            let workers = row["limited_by"].is_string();
+            row["finding"].is_string() || workers || web("running") || web("phase") || web("ended")
         })
         .collect();
     (serde_json::from_slice(&output.stdout).unwrap(), rows)
@@ -1172,6 +1173,67 @@ fn check_progress_flag_reports_the_retry_on_standard_error() {
     let (result, rows) = web_progress(TWO_PAGES, &["check", "web", "--progress", "--json"]);
     assert_eq!(result["verdict"], "pass", "{result:#}");
     assert!(tells_first(&rows), "{rows:#?}");
+}
+
+#[test]
+fn check_reports_its_workers_and_the_time_they_wait_for_scripts() {
+    for (jobs, limit) in [("1", "jobs"), ("60", "processors maximum")] {
+        let (result, rows) = check_progress(&constant_arm_site("", ""), jobs);
+        assert_eq!(result["verdict"], "pass", "{result:#}");
+        let choice = rows.iter().find(|row| row["limited_by"].is_string());
+        let choice = choice.unwrap_or_else(|| panic!("{rows:#?}"));
+        assert!(
+            limit.contains(choice["limited_by"].as_str().unwrap()),
+            "{choice}"
+        );
+        let views = rows.iter().find(|row| row["ended"] == "web_views").unwrap();
+        assert_eq!(views["workers"], choice["workers"]);
+        for count in [
+            "scripts",
+            "script_ms",
+            "script_wait_ms",
+            "script_memory_wait_ms",
+        ] {
+            assert!(views[count].is_u64(), "{count}: {views}");
+        }
+        if jobs == "1" {
+            assert_eq!(views["workers"], 1);
+            assert_eq!(views["script_wait_ms"], 0);
+            assert_eq!(views["script_memory_wait_ms"], 0);
+        }
+    }
+}
+
+/// Two of the pages have buttons. A release projects them again to keep early presses.
+#[test]
+fn each_build_reports_its_workers_once() {
+    let mut routes = String::new();
+    let mut view = String::new();
+    for i in 0..20 {
+        let path = if i == 0 { "/".into() } else { format!("/p{i}") };
+        routes += &format!("  p{i} \"{path}\" render=build\n");
+        view += &format!("      if top(nav).name == \"p{i}\":\n        text \"Page {i}\"\n");
+        if i == 3 || i == 4 {
+            view += "        button `Add ${n}` press=add\n";
+        }
+    }
+    let source = format!(
+        "routes nav:\n{routes}component App:\n  state n = 0\n  action add:\n    n = n + 1\n  view:\n    main:\n{view}"
+    );
+    let (result, rows) = check_progress(&source, "4");
+    assert_eq!(result["verdict"], "pass", "{result:#}");
+    let choices = rows.iter().filter(|row| row["limited_by"].is_string());
+    let builds = rows.iter().filter(|row| row["ended"] == "web_views");
+    assert_eq!(choices.count(), builds.count(), "{rows:#?}");
+
+    // Each tenth of the 20 pages, until the end of the phase tells the last one.
+    let first = rows.iter().position(|row| row["ended"] == "web_views");
+    let running = rows[..first.unwrap()]
+        .iter()
+        .filter(|row| row["running"] == "web_views" && row["documents"] == 20);
+    let finished: Vec<_> = running.filter_map(|row| row["finished"].as_u64()).collect();
+    assert!(finished.is_sorted(), "{finished:?}");
+    assert!((9..20).contains(&finished.len()), "{finished:?}");
 }
 
 #[test]

@@ -50,7 +50,7 @@ pub(crate) fn opens_with(plan: &Plan, code: Code) -> bool {
 
 fn first_read_in(plan: &Plan, mut analyzer: Analyzer, selected: bool) -> Option<Input> {
     let shown = |parent, arm| !selected || crate::regions::included(plan, parent, arm);
-    for (site, node) in plan.nodes.iter().enumerate() {
+    for (site, node) in plan.own_nodes() {
         if !shown(node.parent, node.arm) {
             continue;
         }

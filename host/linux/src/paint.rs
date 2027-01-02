@@ -101,7 +101,10 @@ const FIELD_PAD: i32 = 3;
 
 pub(crate) fn text_action(kind: Kind, meta: Option<&TerminalNodeMeta>) -> bool {
     matches!(kind, Kind::Text | Kind::Box)
-        && meta.is_some_and(|m| m.has_press || cfg!(feature = "text-links") && m.href.is_some())
+        && meta.is_some_and(|m| {
+            let links = cfg!(any(feature = "text-links", feature = "desktop"));
+            m.has_press || links && m.href.is_some()
+        })
 }
 
 #[cfg(feature = "app-surfaces")]

@@ -144,12 +144,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let border = contact.at.border.unwrap_or_default();
             let under = match contact.pointer {
                 PointerType::Touch => Some(heard.inner),
-                _ => self.under(node, border),
+                _ => match contact.aim {
+                    Some(aim) => self.under(node, aim),
+                    None => self.mounted_node(node).map(|(_, id)| id),
+                },
             };
             let press = down_route::Press {
                 pointer: POINTERS[contact.pointer as usize],
                 pressure: 0.,
                 border,
+                aim: contact.aim,
                 client: contact.at.client,
                 modifiers: contact.at.modifiers,
             };
@@ -198,6 +202,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             pointer: POINTERS[contact.pointer as usize],
             pressure: contact.pressure.into(),
             border: contact.at.border.unwrap_or_default(),
+            aim: contact.aim,
             client: contact.at.client,
             modifiers: contact.at.modifiers,
         };

@@ -1,16 +1,20 @@
-//! A word with a `press` of its own inside a text. It is a widget over the boxes of the word in the
-//! lines of the label, so the keys and a screen reader find it too.
+//! A word of a text that takes a press, goes to an address or hears the pointer. It is a widget over
+//! the boxes of the word in the lines of the label, so the keys and a screen reader find it too.
 use super::*;
 use crate::Rect;
 use exact_scene::{flag, Authored};
-use pressed::{Keys, Press, CLICK};
+use pressed::{Keys, Press, Sends, CLICK};
 
 /// What a text says of a word in it.
 #[derive(Clone, PartialEq)]
 pub(in crate::desktop) struct Word {
     role: Role,
     name: String,
+    /// The text that `aria-describedby` names.
+    about: Option<String>,
     state: u32,
+    /// It has an action or an address, and does not only hear the pointer.
+    presses: bool,
     enabled: bool,
     /// `aria-disabled`, here or on an element around it.
     off: bool,
@@ -23,6 +27,30 @@ pub(in crate::desktop) struct Word {
     passes: bool,
     /// A click leaves the focus where it is.
     keeps_focus: bool,
+    /// Tab passes over it, as its `tabindex` asks.
+    skipped: bool,
+    /// A middle click opens its address in a new window.
+    apart: bool,
+    /// It answers a secondary click.
+    asks: bool,
+    #[cfg(feature = "commands")]
+    hears: exact_core_engine::PointerHandlers,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    link: Option<std::sync::Arc<origin::links::Link>>,
+}
+
+/// What needs another widget when it changes.
+#[derive(Clone, PartialEq)]
+struct Made {
+    role: Role,
+    presses: bool,
+    mouse: bool,
+    apart: bool,
+    asks: bool,
+    #[cfg(feature = "commands")]
+    hears: exact_core_engine::PointerHandlers,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    link: Option<std::sync::Arc<origin::links::Link>>,
 }
 
 impl Word {
@@ -34,7 +62,12 @@ impl Word {
         companion: &exact_core_engine::TerminalCompanion,
     ) -> Option<Self> {
         let id = item.node.node;
-        let meta = companion.node(id).filter(|m| m.has_press)?;
+        let meta = companion.node(id)?;
+        let presses = meta.has_press || meta.href.is_some();
+        let asks = layers::asks_context(meta);
+        if !(presses || asks || layers::hears_pointer(meta) || layers::captures(meta)) {
+            return None;
+        }
         let authored = scene.row::<Authored>(id);
         let state = authored.map_or(0, |(row, _)| row.state);
         let name = scene.name(id).filter(|name| !name.is_empty());
@@ -45,9 +78,14 @@ impl Word {
         let around = std::iter::successors(Some(id), |&id| scene.parent(id));
         let off = item.node.flags & flag::DISABLED != 0 || companion.authored_inert(scene, id);
         Some(Self {
-            role: scene.role(id).unwrap_or(Role::None),
+            role: match meta.href.is_some() {
+                true => Role::Link,
+                false => scene.role(id).unwrap_or(Role::None),
+            },
             name: name.unwrap_or_else(|| crate::paint::label(scene, id)),
+            about: None,
             state,
+            presses,
             enabled: !off,
             off: crate::focus_group::turned_off(scene, id),
             hidden: around.take_while(|&id| id != text).any(hides),
@@ -55,7 +93,50 @@ impl Word {
             mouse: meta.mouse_press,
             passes: meta.pointer_ignored,
             keeps_focus: companion.retains_focus(scene, id),
+            skipped: meta.negative_tab_index(),
+            apart: false,
+            asks,
+            #[cfg(feature = "commands")]
+            hears: meta.pointer,
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: None,
         })
+    }
+
+    pub fn describe(&mut self, about: String) {
+        self.about = Some(about);
+    }
+
+    /// It has an address. `open` says that this window can go there, and `apart` that a middle click
+    /// opens another one.
+    pub fn goes(&mut self, open: bool, apart: bool) {
+        self.enabled &= open;
+        self.apart = apart;
+        self.mouse |= apart;
+    }
+
+    /// The window of a collection checks each link before it follows it.
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub fn follow(
+        &mut self,
+        link: Option<std::sync::Arc<origin::links::Link>>,
+    ) -> Option<&origin::links::Link> {
+        self.link = link;
+        self.link.as_deref()
+    }
+
+    fn made(&self) -> Made {
+        Made {
+            role: self.role,
+            presses: self.presses,
+            mouse: self.mouse,
+            apart: self.apart,
+            asks: self.asks,
+            #[cfg(feature = "commands")]
+            hears: self.hears,
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: self.link.clone(),
+        }
     }
 
     /// Screen readers skip the text it is in.
@@ -65,7 +146,7 @@ impl Word {
 
     /// Whether the keys reach it. `aria-hidden` leaves it to the pointer.
     fn stops(&self) -> bool {
-        roles::pressed_role(self.role).is_some() && !self.hidden
+        self.presses && roles::pressed_role(self.role).is_some() && !self.hidden
     }
 
     /// Whether it can take the focus.
@@ -73,26 +154,77 @@ impl Word {
         self.enabled && self.stops()
     }
 
-    /// Whether `widget` can stay the widget of this word.
-    pub fn fits(&self, widget: &Widget, target: Target) -> bool {
-        let shown = widget.downcast_ref::<Shown>().map(|w| w.imp().kind.get());
-        super::target(widget) == Some(target) && shown == Some(Some((self.role, self.mouse)))
+    /// Whether the keys of a group reach it.
+    pub fn member(&self) -> bool {
+        self.takes_focus() && !self.off
     }
 
-    pub fn mount(&self, target: Target, input: &Sender<Action>) -> Widget {
+    pub fn selected(&self) -> bool {
+        recovery::chosen(self.role, self.state)
+    }
+
+    /// Whether `widget` can stay the widget of this word.
+    pub fn fits(&self, widget: &Widget, target: Target) -> bool {
+        let shown = widget.downcast_ref::<Shown>();
+        super::target(widget) == Some(target)
+            && shown.is_some_and(|w| w.imp().made.borrow().as_ref() == Some(&self.made()))
+    }
+
+    pub fn mount(
+        &self,
+        target: Target,
+        input: &Sender<Action>,
+        #[cfg(feature = "commands")] pointer: &crossing::Pointers,
+    ) -> Widget {
         let shown: Shown = glib::Object::new();
         let data = shown.imp();
-        data.kind.set(Some((self.role, self.mouse)));
-        data.press.sends(target, input);
-        let widget: Widget = shown.upcast();
+        data.made.replace(Some(self.made()));
         let role = roles::pressed_role(self.role);
+        let sends = self.presses.then(|| {
+            Rc::new(Sends {
+                target,
+                input: input.clone(),
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                link: self.link.clone(),
+            })
+        });
+        sends.iter().for_each(|s| data.press.sends(s.clone()));
+        let widget: Widget = shown.upcast();
         if let Some(role) = role {
             widget.set_accessible_role(role);
         }
-        let keys = role.map(|_| Keys::of(self.role));
-        pressed::listen(&widget, target, self.mouse, keys, input);
-        if role.is_some() {
-            pressed::take_focus_on_click(&widget);
+        if let Some(sends) = sends {
+            #[cfg(feature = "commands")]
+            if self.apart {
+                pressed::middle(&widget, target, input);
+            }
+            let keys = role.map(|_| Keys::of(self.role));
+            pressed::listen(&widget, self.mouse, keys, sends);
+            if role.is_some() {
+                pressed::take_focus_on_click(&widget);
+            }
+        }
+        #[cfg(feature = "commands")]
+        if self.hears.any() || self.hears.captures {
+            let pointer = pointer.get_or_init(Box::default);
+            if self.hears.captures {
+                contacts::hear_early(&widget, &pointer.queue, input);
+            }
+            if self.hears.any() {
+                contacts::attach(
+                    &widget,
+                    target,
+                    self.hears,
+                    contacts::Over::Own,
+                    pointer.trails.of(target),
+                    &pointer.queue,
+                    input.clone(),
+                );
+            }
+        }
+        #[cfg(feature = "context-menus")]
+        if self.asks {
+            layers::watch_context(&widget, target, Some(&widget), false, input);
         }
         let shown = widget.downgrade();
         keep_unread(&widget, move || {
@@ -114,6 +246,15 @@ impl Word {
         widget.set_focus_on_click(!self.keeps_focus);
         let spoken = widget.upcast_ref();
         content::set_name(spoken, &self.name);
+        match &self.about {
+            Some(about) => widget.update_property(&[Property::Description(about)]),
+            None if data.about.get() => {
+                widget.reset_property(gtk4::AccessibleProperty::Description)
+            }
+            None => {}
+        }
+        data.about.set(self.about.is_some());
+        data.skipped.set(self.skipped);
         data.unread.set(self.hidden);
         content::set_flags(spoken, self.hidden, self.state & state::BUSY != 0);
         let opens = self.state & (state::EXPANDED | state::COLLAPSED) != 0;
@@ -144,7 +285,9 @@ glib::wrapper! {
 #[derive(Default)]
 struct ShownData {
     press: Press,
-    kind: Cell<Option<(Role, bool)>>,
+    made: RefCell<Option<Made>>,
+    about: Cell<bool>,
+    skipped: Cell<bool>,
     opens: Cell<bool>,
     /// `aria-disabled` turned it off.
     off: Cell<bool>,
@@ -196,7 +339,33 @@ impl WidgetImpl for ShownData {
     }
 }
 
-/// The boxes of a word with a press, from the corner of its widget.
+/// Whether a widget is a word of a text.
+pub(in crate::desktop) fn is_word(widget: &Widget) -> bool {
+    widget.is::<Shown>()
+}
+
+/// Whether Tab passes over a word, as its `tabindex` asks.
+pub(in crate::desktop) fn skipped(word: &Widget) -> bool {
+    let shown = word.downcast_ref::<Shown>();
+    shown.is_some_and(|w| w.imp().skipped.get())
+}
+
+/// What a toolbar or a grid needs to know of a word with a press: its element and its role, and
+/// whether the keys pass over it.
+pub(in crate::desktop) fn member(widget: &Widget) -> Option<(Target, Role, bool)> {
+    let data = widget.downcast_ref::<Shown>()?.imp();
+    let made = data.made.borrow();
+    let stops = |made: &&Made| made.presses && roles::pressed_role(made.role).is_some();
+    let made = made.as_ref().filter(stops)?;
+    Some((
+        super::target(widget)?,
+        made.role,
+        data.unread.get() || data.off.get(),
+    ))
+}
+
+/// The boxes of a word, from the corner of its widget.
+#[cfg(test)]
 pub(in crate::desktop) fn word(widget: &Widget) -> Option<Vec<Rect>> {
     let shown = widget.downcast_ref::<Shown>()?;
     Some(shown.imp().places.borrow().clone())

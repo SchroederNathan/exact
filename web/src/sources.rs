@@ -726,7 +726,7 @@ fn scalar_gate_rows(plan: &Plan, runtime: impl Into<String>) -> Checked<String> 
 
 /// Keep the arguments apart from the request when a read can fail before dispatch.
 pub(crate) fn tracks_inputs(plan: &Plan) -> bool {
-    *plan.facts.input_gates.get_or_init(|| {
+    *plan.facts.view.input_gates.get_or_init(|| {
         !plan.resource_pages.is_empty()
             || plan.has_http_context()
             || plan.resources.iter().any(|row| {

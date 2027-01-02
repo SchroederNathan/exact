@@ -479,36 +479,6 @@ const HOST: exact_scene::Host = if cfg!(target_os = "macos") {
     exact_scene::Host::Uikit
 };
 
-/// Let the surrounding part paint many translated siblings in the scene's order.
-/// Keep the platform's layers for mixed content and interactive or named boxes.
-fn together(scene: &Snapshot, nodes: &[u32]) -> bool {
-    use exact_scene::{Authored, Kind, Label, Paint};
-    if nodes.len() < 100 || !scene.rows::<Gesture>().is_empty() {
-        return false;
-    }
-    let Some(parent) = scene.parent(nodes[0]) else {
-        return false;
-    };
-    let plain = |&node: &u32| {
-        scene.item(node).is_some_and(|i| {
-            i.children.is_empty()
-                && i.node.kind == Kind::Box as u32
-                && i.node.flags & (flag::FOCUSABLE | flag::PRESSABLE | flag::EDITABLE) == 0
-        }) && scene.row::<Paint>(node).is_some()
-            && scene.row::<Label>(node).is_none()
-            && scene.row::<Authored>(node).is_none()
-            && scene.row::<Effect>(node).is_none()
-    };
-    nodes.iter().all(|&node| {
-        scene.parent(node) == Some(parent)
-            && scene
-                .row::<Transform>(node)
-                .is_some_and(|(t, _)| scene.plain_leaf(node, HOST, [t.tx, t.ty]))
-    }) && scene
-        .item(parent)
-        .is_some_and(|p| p.children.iter().all(plain))
-}
-
 /// The nodes that [`View::apart`] gives.
 fn apart(scene: &Snapshot, casters: &[u32]) -> Vec<u32> {
     let moved = scene.rows::<Transform>().values().map(|(row, _)| row);
@@ -544,7 +514,7 @@ fn apart(scene: &Snapshot, casters: &[u32]) -> Vec<u32> {
             .map(|(row, _)| row.node),
     );
     // An animation, gesture, material or continuation still needs its own layer.
-    if transforms == nodes.len() && together(scene, &nodes) {
+    if transforms == nodes.len() && exact_painted::together(scene, HOST, nodes.iter().copied()) {
         return Vec::new();
     }
     nodes.sort_unstable();

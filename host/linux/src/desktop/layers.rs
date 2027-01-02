@@ -539,7 +539,7 @@ impl Layer {
 
 /// Where a press began. Its release can close what the whole press was outside of.
 struct LightPress {
-    holder: forms::Holder,
+    holder: gesture::Holder,
     at: (f64, f64),
     /// The automatic popover that it began in, or on whose button.
     on: Option<Occurrence>,
@@ -640,7 +640,7 @@ impl Shown {
         automatic.map(|i| self.stack.bindings[i].root)
     }
 
-    fn begin_light_press(&mut self, hit: Option<&Widget>, holder: forms::Holder, at: (f64, f64)) {
+    fn begin_light_press(&mut self, hit: Option<&Widget>, holder: gesture::Holder, at: (f64, f64)) {
         self.press = Some(LightPress {
             holder,
             at,
@@ -715,9 +715,9 @@ impl Shown {
                 return before;
             }
             let opener = self.stack.target(self.stack.bindings[i].opener);
-            let widget = &widgets.get(&opener)?.widget;
-            let takes = widget.is_sensitive() && !native::concealed(widget);
-            takes.then(|| widget.clone())
+            let widget = native::aim::shown(widgets, opener)?;
+            let takes = widget.is_sensitive() && !native::concealed(&widget);
+            takes.then_some(widget)
         })
     }
 
@@ -767,7 +767,7 @@ impl Shown {
 /// Close what a press of any button, or of the first finger, began and ended outside of.
 fn follow_press(window: &Widget, event: &gdk::Event, shown: &RefCell<Shown>, tx: &Sender<Action>) {
     use gdk::EventType::*;
-    let Some((holder, at)) = forms::holder(event).zip(event.position()) else {
+    let Some((holder, at)) = gesture::holder(event).zip(event.position()) else {
         return;
     };
     let mut shown = shown.borrow_mut();
@@ -799,7 +799,7 @@ fn follow_press(window: &Widget, event: &gdk::Event, shown: &RefCell<Shown>, tx:
     let Some(press) = shown.press.take_if(held) else {
         return;
     };
-    let primary = holder == forms::Holder::Button(gdk::BUTTON_PRIMARY);
+    let primary = holder == gesture::Holder::Button(gdk::BUTTON_PRIMARY);
     let hit = gesture::hit(window, event);
     let Some(depth) = shown.end_light_press(&press, hit.as_ref(), primary) else {
         return;
@@ -1084,7 +1084,7 @@ impl Display {
             return None;
         }
         let mut layers = Vec::new();
-        let lookup = |o| widgets.get(&stack.target(o)).map(|n| n.widget.clone());
+        let lookup = |o| native::aim::shown(widgets, stack.target(o));
         #[cfg(feature = "popover-commands")]
         let focused = self.root.root().and_then(|w| w.focus());
         for (i, (b, anchor)) in stack.bindings.iter().zip(&stack.anchors).enumerate() {
@@ -1132,17 +1132,17 @@ impl Display {
                     button.widget.update_state(&[expanded]);
                 }
             }
-            let anchor = anchor.as_ref().and_then(|t| widgets.get(t));
+            let anchor = anchor.and_then(|t| native::aim::shown(widgets, t));
             layers.push(Layer {
                 root,
                 opener,
-                anchor: anchor.map(|n| n.widget.clone()),
+                anchor,
                 items,
                 at: Cell::default(),
                 keeps: {
                     let keeps = stack.keeps(i);
-                    let keeps = keeps.filter_map(|t| widgets.get(&t));
-                    keeps.map(|n| n.widget.clone()).collect()
+                    let keeps = keeps.filter_map(|t| native::aim::shown(widgets, t));
+                    keeps.collect()
                 },
                 #[cfg(feature = "popover-commands")]
                 before: {
@@ -1184,7 +1184,7 @@ impl Display {
                     (None, Some(_)) => back.as_ref()?.upgrade(),
                     (None, None) => previous.before(i, widgets).unwrap_or_else(|| {
                         let trigger = previous.stack.target(old[i].opener);
-                        widgets.get(&trigger).map(|n| n.widget.clone())
+                        native::aim::shown(widgets, trigger)
                     }),
                 });
                 focus.filter(|_| opened.is_none() || !autofocus)

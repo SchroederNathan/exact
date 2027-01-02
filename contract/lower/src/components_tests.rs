@@ -1076,6 +1076,7 @@ component Chip
         &mut Default::default(),
         &Default::default(),
         None,
+        None,
         &mut work,
     );
     assert_eq!(prepared.unwrap().defs.len(), 1);

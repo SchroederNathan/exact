@@ -578,9 +578,17 @@ impl Ctx<'_> {
         let mounts = self.checked.is_some() && !rows && self.draws_again(name);
         let (mut state, mut work) = (false, false);
         let here = self.fill.as_deref().filter(|fill| !fill.unknown);
-        let mut pending = vec![(children, self.popover_child, Some((here, self.instance)))];
+        // Work that `children` passes on was lifted with the fill, before this call, so
+        // `check_fill` does not find it.
+        let parts = self.parts_fill(name);
+        let mut pending = vec![(
+            children,
+            self.popover_child,
+            Some((here, self.instance)),
+            false,
+        )];
         let mut seen = BTreeSet::new();
-        while let Some((nodes, popover, around)) = pending.pop() {
+        while let Some((nodes, popover, around, passed)) = pending.pop() {
             let instance = around.map(|(_, instance)| instance);
             for node in nodes {
                 let child_popover = match node {
@@ -588,7 +596,7 @@ impl Ctx<'_> {
                     _ => popover,
                 };
                 for list in node.child_lists().filter(|list| !list.is_empty()) {
-                    pending.push((list, child_popover, around));
+                    pending.push((list, child_popover, around, passed));
                 }
                 match node {
                     Node::Use { name, span, .. }
@@ -597,18 +605,22 @@ impl Ctx<'_> {
                         let Some(&index) = self.component_index.get(name.as_str()) else {
                             continue;
                         };
-                        if seen.insert((index, popover)) {
+                        if seen.insert((index, popover, passed)) {
                             let c = &self.file.components[index];
                             if !c.mutations.is_empty() || (!c.tasks.is_empty() && keyed_mount(self))
                             {
                                 return Declares::Copies;
                             }
                             state |= !c.states.is_empty() && !rows;
-                            work |= !c.tasks.is_empty()
+                            let works = !c.tasks.is_empty()
                                 || c.resources.iter().any(|r| !reads_device(r))
                                 || c.states.iter().any(|s| s.name.starts_with('@'));
+                            if works && passed && parts {
+                                return Declares::Copies;
+                            }
+                            work |= works;
                             // `children` in this view are those of a call already in the list.
-                            pending.push((&c.view, popover, None));
+                            pending.push((&c.view, popover, None, passed));
                         }
                     }
                     Node::Children { .. } | Node::Slot { .. } => {
@@ -622,7 +634,7 @@ impl Ctx<'_> {
                         let outer = fill.outer.as_deref().filter(|fill| !fill.unknown);
                         let lists = fill.named.values().chain([&fill.nodes]);
                         let around = Some((outer, fill.instance));
-                        pending.extend(lists.map(|list| (list.as_slice(), popover, around)));
+                        pending.extend(lists.map(|list| (list.as_slice(), popover, around, true)));
                     }
                     _ => {}
                 }

@@ -331,7 +331,7 @@ fn a_stationary_parent_still_compares_live_descendants() {
         ..Default::default()
     });
     let mut live = PatchedLive::default();
-    live.insert(node, (replacement, Vec::new()));
+    live.insert(node, (replacement, Vec::new(), arena.next_id()));
     let mut above = Pages::default();
     for id in [root, group] {
         above.insert(arena.with(id, |f| f.node), 1);

@@ -1301,3 +1301,28 @@ fn seeded_a_save_during_a_requested_build_is_a_save() {
     assert_eq!(revisions[1], revisions[2]);
     assert_ne!(revisions[2], revisions[3]);
 }
+
+#[test]
+fn a_spare_connection_closes_without_an_http_response() {
+    let state = Publication {
+        ios_requested: None,
+        active: Mutex::default(),
+        changed: Condvar::new(),
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let bound = listener.local_addr().unwrap();
+    let mut spare = TcpStream::connect(bound).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_nonblocking(true).unwrap();
+    let socket = stream.try_clone().unwrap();
+    spare.shutdown(std::net::Shutdown::Write).unwrap();
+    handle_connection(stream, bound, &state, None);
+    #[cfg(unix)]
+    assert!(!rustix::fs::fcntl_getfl(&socket)
+        .unwrap()
+        .contains(rustix::fs::OFlags::NONBLOCK));
+    drop(socket);
+    let mut reply = String::new();
+    spare.read_to_string(&mut reply).unwrap();
+    assert!(reply.is_empty(), "{reply}");
+}

@@ -97,7 +97,7 @@ pub fn clock_object(out: &Path, args: &[String]) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Build against the public, resilient declarations alone. In particular the
+/// Build against resilient declarations alone. In particular the
 /// Swift scanner must never prefer a serialized registration implementation
 /// over the textual interface or discover private imports of a provider.
 pub fn host_object(out: &Path, args: &[String], sources: &[PathBuf]) -> Result<PathBuf> {
@@ -124,6 +124,8 @@ fn host_command(
     for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
         stage(&api, &format!("{name}.swiftinterface"))?;
     }
+    // The Swift driver writes this beside the public interface. It declares the AppKit frame recorder.
+    stage(&api, "ExactAppModules.private.swiftinterface")?;
     let mut command = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {

@@ -359,6 +359,42 @@ fn frame_health_counts_updates_at_the_last_commit() -> Result<()> {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn passive_frame_rollup_replaces_and_resets_verdicts() -> Result<()> {
+    use exact_apple_tool::{run, strings};
+    let out = tempfile::tempdir().unwrap();
+    let bin = out.path().join("frame-rollup");
+    let counter = out.path().join("FrameRollup.swift");
+    let source = include_str!("../../frame-health/FrameRollup.swift");
+    let no_replacement = source.replace("if replacing {", "if false {");
+    let wrong_update = source.replace(
+        "guard let update, pending?.update == update else { return }",
+        "guard pending != nil else { return }",
+    );
+    assert_ne!(no_replacement, source);
+    assert_ne!(wrong_update, source);
+    for (swift, passes) in [
+        (source, true),
+        (&no_replacement, false),
+        (&wrong_update, false),
+    ] {
+        fs::write(&counter, swift)?;
+        run(
+            "xcrun",
+            &strings(&[
+                "swiftc",
+                counter.to_str().unwrap(),
+                "apple/tool/tests/clock/RollupChecks.swift",
+                "-o",
+                bin.to_str().unwrap(),
+            ]),
+        )?;
+        assert_eq!(Command::new(&bin).output()?.status.success(), passes);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_timer_that_came_due_while_the_device_slept_fires_once_on_return() -> Result<()> {
     use exact_apple_tool::{run, strings};
     let sdk = run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))?;
@@ -539,7 +575,11 @@ component App:
     fs::create_dir_all(out.path().join("modules/apple"))?;
     fs::write(
         out.path().join("modules/apple/Stall.swift"),
-        include_str!("clock/Stall.swift"),
+        concat!(
+            include_str!("../../frame-health/FrameRollup.swift"),
+            include_str!("../../frame-health/PassiveFrames.swift"),
+            include_str!("clock/Stall.swift"),
+        ),
     )?;
     let mut check = prepare_observer(out.path(), "")?;
     check.push(String::new());

@@ -963,6 +963,9 @@ final class FilePreview: UIView, UISceneDelegate {
     guard #available(iOS 26, *), let windowScene = scene as? UIWindowScene else { return }
     let link = UIUpdateLink(windowScene: windowScene)
     link.isEnabled = true
+    if let window = windowScene.windows.first {
+      print(ExactFrameHealth.readAndReset(in: window))
+    }
     let classes: [AnyClass] = [
       FrameHealthTap.self, ImageLoader.self, SceneAudioView.self, InlineSearch.self,
       UIColorPickerViewController.self, AVQueuePlayer.self, AVPlayerLooper.self,

@@ -627,7 +627,7 @@ pub(super) use rows::{plain as plain_row, Mounts};
 use selection::selection_keys;
 #[cfg(test)]
 pub(super) use words::word;
-pub(super) use words::{place_word, Word};
+pub(super) use words::{is_word, member, place_word, skipped, Word};
 pub(super) mod history;
 
 /// Whether the uniform renderer draws what this control shows.
@@ -645,7 +645,14 @@ impl Native {
 
     /// Whether other controls can be inside this one.
     pub fn holds(&self) -> bool {
-        self.content.is_some() || self.scroll.is_some() || self.widget.is::<Fixed>()
+        let words = || {
+            let text = self.widget.downcast_ref::<inline::Paragraph>();
+            text.is_some_and(|text| text.has_words())
+        };
+        self.content.is_some()
+            || self.scroll.is_some()
+            || self.widget.is::<Fixed>()
+            || self.kind == Kind::Text && words()
     }
 
     /// Whether it is a list that paints its rows without a widget for each.
@@ -927,7 +934,7 @@ impl Native {
                     let release = release.as_ref().and_then(|read| read());
                     #[cfg(all(feature = "commands", feature = "origin"))]
                     if let Some(link) = &link {
-                        return link.activate(_button, target, release, &tx);
+                        return link.activate(_button.upcast_ref(), target, release, &tx);
                     }
                     let action = match (&menu, release) {
                         (Some(cmd), release) => Action::Menu(target, cmd.clone(), release),
@@ -995,6 +1002,7 @@ impl Native {
         }
         #[cfg(feature = "commands")]
         if let Some(paragraph) = widget.downcast_ref::<inline::Paragraph>() {
+            paragraph.follow_pointer(mounts.pointer.clone());
             if c.meta.hears_selection {
                 paragraph.report_selection(target, contacts);
             }

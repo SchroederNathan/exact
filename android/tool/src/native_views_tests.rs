@@ -976,6 +976,8 @@ fn passkeys_signal_through_generated_calls() {
     run_generated_calls("passkeys", "details", "exact.android.DetailsTestKt");
 }
 
+#[path = "../../../modules/registry/tests/betapkg_s1/artifact.rs"]
+mod artifact;
 #[path = "native_views/sign_in_tests.rs"]
 mod sign_in;
 
@@ -1234,7 +1236,23 @@ fn run_with_doubles(package: &str, app: &str, main: &str, doubles: &[&str]) {
         .join("tests");
     let staged = dir.path().join(app.replace('/', "-"));
     let app = fixtures.join(app);
-    stage_package(&app, &staged);
+    let plan = android_plan(&app);
+    stage_android_native_views(&plan, &app, &staged).unwrap();
+    let libraries = dir.path().join("libraries");
+    std::fs::create_dir(&libraries).unwrap();
+    let sanitizes = |call| exact_module_schema::local::sanitizes_clipboard(&plan, call);
+    if sanitizes(exact_pkg_clipboard::WRITE_HTML) || sanitizes(exact_pkg_clipboard::WRITE_PNG) {
+        let library = artifact::reported_artifact(
+            std::process::Command::new(env!("CARGO"))
+                .args(["rustc", "--locked", "--lib", "-p", "exact-pkg-clipboard"])
+                .args(["--features", "jni", "--crate-type", "cdylib"])
+                .arg("--message-format=json-render-diagnostics"),
+            "exact_pkg_clipboard",
+            std::env::consts::DLL_EXTENSION,
+        )
+        .unwrap();
+        std::fs::copy(&library, libraries.join(library.file_name().unwrap())).unwrap();
+    }
     let doubles: Vec<_> = doubles.iter().map(|name| fixtures.join(name)).collect();
     run_staged(&staged, main, &doubles);
 }

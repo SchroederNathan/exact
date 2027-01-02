@@ -7,7 +7,8 @@ const target = () => {
   return {
     addEventListener(type, fn) { const list = listeners.get(type) ?? new Set(); list.add(fn); listeners.set(type, list); },
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
-    dispatch(type) { for (const fn of listeners.get(type) ?? []) fn({type}); },
+    count: type => listeners.get(type)?.size ?? 0,
+    dispatch(type, fields) { for (const fn of listeners.get(type) ?? []) fn({type, ...fields}); },
   };
 };
 
@@ -19,6 +20,7 @@ export class World {
     this.database = {version: 0, stores: new Map(), connections: new Set(), transactions: [], blocked: new Map()};
     this.presses = new Map(); this.orders = new Map(); this.fates = new Map(); this.calls = [];
     this.failures = new Map(); this.full = false; this.silent = false; this.network = 'random';
+    this.entries = {}; this.entriesFull = false;
   }
   get available() {
     return !this.database.blocked.size && !this.database.transactions.some(tx => tx.active && tx.tab.paused);
@@ -171,6 +173,21 @@ export class World {
       storageTask(1, attempt, 'open'); return req;
     }};
   }
+  // One object for each tab over the shared entries. The other tabs hear of a change a little later.
+  localStorage(tab) {
+    const world = this, entries = this.entries;
+    const change = (key, newValue) => {
+      if (newValue === null ? !(key in entries) : entries[key] === newValue) return;
+      if (newValue === null) delete entries[key]; else entries[key] = newValue;
+      world.carried?.(tab, key, newValue);
+      for (const other of world.tabs) if (other !== tab) world.later(1 + world.below(4), other, () => other.window.dispatch('storage', {key, newValue}));
+    };
+    return new Proxy(entries, {get(_, name) {
+      if (name === 'getItem') return key => entries[key] ?? null;
+      if (name === 'removeItem') return key => change(key, null);
+      if (name === 'setItem') return (key, value) => { if (world.entriesFull) throw error('QuotaExceededError'); change(key, value); };
+    }});
+  }
   requestLock(tab, name, options, callback) {
     return new Promise((resolve, reject) => {
       const lease = {tab, owner: tab.owner, name, callback, resolve, reject, options, granted: false, ended: false};
@@ -218,7 +235,7 @@ export class World {
       Math: Object.assign(Object.create(Math), {random: () => world.below(1_000_000) / 1_000_000}),
       crypto: {getRandomValues(bytes) { for (let i = 0; i < bytes.length; i++) bytes[i] = world.below(256); return bytes; }},
       navigator: {onLine: true, locks: {request: (...args) => this.requestLock(tab, ...args)}},
-      indexedDB: this.idb(tab),
+      indexedDB: this.idb(tab), localStorage: this.localStorage(tab), console: {error: () => {}},
       setTimeout: (fn, delay) => this.later(delay, tab, fn), clearTimeout: timer => { if (timer) timer.cancelled = true; },
       queueMicrotask: fn => queueMicrotask(() => { if (!tab.dead) fn(); }),
       BroadcastChannel: class {
@@ -247,8 +264,9 @@ export class World {
   }
   end(tab, graceful = false) {
     this.note(`t${tab.id} ${graceful ? 'close' : 'crash'}`);
-    this.onEnd?.(tab);
-    if (graceful && !tab.paused) tab.adapter.close();
+    const tells = new Set(tab.adapter.tells.keys());
+    if (graceful && !tab.paused) { tab.document.dispatch('beforeunload', {preventDefault() {}}); tab.adapter.close(); }
+    this.onEnd?.(tab, graceful, tells);
     tab.dead = true;
     for (const db of tab.dbs) { for (const tx of db.transactions) if (!tx.ended) tx.abort(); db.close(); }
     for (const channel of this.channels) if (channel.tab === tab) channel.close();

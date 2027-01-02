@@ -168,7 +168,7 @@ Check each package's entry for browser requirements.
 | [`@exact/sensors`](#exactsensors) | Follow the hinge angle and status | Refused |
 | [`@exact/shader`](#exactshader) | Draw a WGSL fragment shader in a canvas | The `shader` surface, with WebGPU |
 | [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | `signInWithApple` and `signInWithGoogle` with the provider's SDK, plus `getAppleCredentialState` |
-| [`@exact/translation`](#exacttranslation) | Check and prepare language pairs and translate offline | Refused |
+| [`@exact/translation`](#exacttranslation) | Show the system translation panel or translate offline | Refused |
 | [`@exact/webview`](#exactwebview) | Private browser tabs and web view storage partitions | Refused |
 
 Contract imports operations, result shapes, sets of names such as
@@ -5397,13 +5397,23 @@ with Apple in this session and `"not-found"` for an unknown user.
 
 ### `@exact/translation`
 
-Translate a sentence inline on iOS 26 and macOS 26 or later. Use a
-standalone app without collections. On iOS, leave out Canvas drawers in
-`data/` too. Add `"packages": ["@exact/translation"]` in `app.json`.
+Use a standalone app without collections. On iOS, leave out Canvas drawers
+and worlds too. Add `"packages": ["@exact/translation"]` in `app.json`.
+
+For the system panel alone, set `host.ios.minimumOS` to `"17.4"` or later
+or `host.macos.minimumOS` to `"14.4"` or later. Import `presentTranslation`
+and declare `mutation shown as shape bool`. From a press, call
+`send shown = presentTranslation(text=sentence, element="original")` beside
+`text sentence id="original"`. Omit `element` to use the presenting view.
+The call returns true on dismissal or false if the named element is missing
+or out of sight. A second presentation in the same window gets `busy`.
+
+The three offline operations need iOS 26 or macOS 26 or later.
 Pass both languages as BCP 47 tags.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
+| `presentTranslation` | `text: string`, optional `element: string` | `bool` | none |
 | `translationStatus` | `source: string`, `target: string` | `string` | none |
 | `prepareTranslation` | `source: string`, `target: string` | `string` | none |
 | `translate` | `source: string`, `target: string`, `text: string`, `id: string` | `TranslatedText` | none |

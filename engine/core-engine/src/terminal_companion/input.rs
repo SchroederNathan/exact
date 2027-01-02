@@ -303,6 +303,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             pointer: "mouse",
             pressure: 0.5,
             border: sample.border,
+            aim: Some(sample.border),
             client: sample.client,
             modifiers: sample.modifiers,
         };

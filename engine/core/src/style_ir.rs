@@ -620,9 +620,6 @@ impl ComputedStyle {
         if !cfg!(exact_native) {
             return false;
         }
-        if kind == LayoutKind::Container && self.is_flex_column() != old.is_flex_column() {
-            return true;
-        }
         if matches!(kind, LayoutKind::Button | LayoutKind::ButtonBox)
             && (self.flex_direction != old.flex_direction
                 || self.display != old.display

@@ -73,6 +73,8 @@ mod early {
         pub pressure: f64,
         /// From the corner of the border box of the element that the host names.
         pub border: [f32; 2],
+        /// As [`exact_engine_api::Contact::aim`].
+        pub aim: Option<[f32; 2]>,
         pub client: [f32; 2],
         pub modifiers: u8,
     }
@@ -125,7 +127,10 @@ mod early {
         /// Measure each listener before any action can move it.
         fn press_turns(&self, node: u32, press: &Press) -> Option<(Heard, Vec<Turn>)> {
             let session = self.session.as_ref()?;
-            let inner = self.under(node, press.border)?;
+            let inner = match press.aim {
+                Some(aim) => self.under(node, aim)?,
+                None => self.mounted_node(node)?.1,
+            };
             let listeners = self.down_listeners(session, inner);
             if listeners.captures.is_empty() {
                 return None;
@@ -158,13 +163,18 @@ mod early {
             let session = self.session.as_ref()?;
             let reader = session.reader();
             let client = press.client.map(f64::from);
-            let border = press.border.map(f64::from);
             let to = self
                 .view
                 .numbers
                 .held(slot)
                 .or_else(|| reader.number(slot))?;
-            let placed = points.as_ref().and_then(|p| p.across(node, border, to));
+            let placed = match press.aim {
+                Some(aim) => {
+                    let points = points.as_ref();
+                    points.and_then(|p| p.across(node, aim.map(f64::from), to))
+                }
+                None => (to == node).then(|| press.border.map(f64::from)),
+            };
             let offset = match placed {
                 Some(at) => {
                     let edge = Self::padding_edge(&self.view, session, to);

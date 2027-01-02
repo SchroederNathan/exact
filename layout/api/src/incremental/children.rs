@@ -372,7 +372,7 @@ impl crate::job::JobState {
         if obs.accepted() != Some(mark.fragment)
             || obs.run_serial != mark.serial
             || obs.held.below()
-            || replacement.is_some_and(|(live, _)| *live != mark.fragment)
+            || replacement.is_some_and(|(live, ..)| *live != mark.fragment)
             || mark.first != usize::MAX
             || !mark.overlays.is_empty()
             || tree.children(node).len() > RESIZED_ROWS

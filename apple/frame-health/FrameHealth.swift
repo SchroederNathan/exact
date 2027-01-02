@@ -20,9 +20,9 @@ private final class FrameHealthTap: UITapGestureRecognizer, UIGestureRecognizerD
     delaysTouchesEnded = false
     delegate = self
     addTarget(self, action: #selector(showReport))
-    link.observeCommits { [weak self] finish, deadline, lowLatency in
+    link.observeCommits { [weak self] finish, info, lowLatency in
       guard let self, !showingReport else { return }
-      counts.commit(at: finish, deadline: deadline, lowLatency: lowLatency)
+      counts.commit(at: finish, deadline: info.completionDeadlineTime, lowLatency: lowLatency)
       counts.observerSeconds += CACurrentMediaTime() - finish
     }
   }

@@ -267,8 +267,8 @@ impl LayoutJob {
         let Some(boxed) = old.take() else {
             return true;
         };
-        let (fragment, chain) = *boxed;
-        let live = (fragment, Vec::with_capacity(chain.len()));
+        let (fragment, chain, next) = *boxed;
+        let live = (fragment, Vec::with_capacity(chain.len()), next);
         self.state.patched_live.insert(key, live);
         *self.state.txn.undo.last_mut().unwrap() = TxnUndo::PatchedChain(Box::new((key, chain)));
         false

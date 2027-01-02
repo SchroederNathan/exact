@@ -195,6 +195,18 @@ pub(crate) fn reader_policies(
     Ok((rows, worker))
 }
 
+/// The documents, and the page for an address that is not found, which have no policy of their `own`.
+pub(crate) fn without_policy(
+    documents: &BTreeSet<String>,
+    files: &BTreeMap<String, Vec<u8>>,
+    own: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let not_found = "404.html";
+    let listed = documents.iter().filter(|file| !own(file)).cloned();
+    let apart = !documents.contains(not_found) && files.contains_key(not_found);
+    listed.chain(apart.then(|| not_found.into())).collect()
+}
+
 /// Each scripted document's policy names its inline scripts and shared map.
 pub(crate) fn policies(
     documents: &[String],

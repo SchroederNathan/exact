@@ -1261,7 +1261,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 #[cfg(all(feature = "commands", feature = "origin"))]
                 Action::Link(t, _)
                     if surface.collection_modal.is_some()
-                        && matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) =>
+                        && input::takes_press(&surface, *t, shown(*t)) =>
                 {
                     host.input(action)?;
                     activated = true;

@@ -432,12 +432,18 @@ Thirty-three consecutive parents starting at slot zero use three entries
 (`nearby_collections_share_a_page_but_keep_their_generations`).
 
 A newly declared parent with one site mounts its children in source
-order. The receipt borrows their text and appends each slot to one
-order shared by the source and the reader. The trailing site marker has
-zero width. Before a structural receipt or a new sibling changes that
-order, copy it and add the marker at the end. A refusal leaves the
-committed order intact. Retiring the parent clears its rendered
-children even if no copy was needed
+order. This includes the first nonempty batch at a declared site
+attached before its rows arrive, provided its version is still zero
+and no mixed child order exists. The receipt borrows the text and
+appends each slot to one order shared by the source and the reader.
+The trailing site marker has zero width. Before a structural receipt
+or a new sibling changes that order, copy it and add the marker at
+the end. If preparing a style during the append fails, refuse the
+entire turn even if the caller catches the error
+(`a_bad_prepared_style_refuses_the_whole_first_batch`). Rows that arrive
+after an empty turn stay between their static siblings
+(`the_first_rows_after_an_empty_turn_keep_their_place`).
+Retiring the parent clears its rendered children even if no copy was needed
 (`declared_children_share_source_order_until_a_static_sibling_arrives`).
 
 Changing a key retires the row and its descendants even when the
