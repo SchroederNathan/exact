@@ -443,11 +443,26 @@ fn basis_only(word: &str) -> bool {
 }
 
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
-    if name == "anchor-name" || value.starts_with("anchor-size(") {
+    if crate::anchors::handles(name, value) {
         return Ok(vec![(
             name.into(),
             crate::anchors::declaration(name, value)?,
         )]);
+    }
+    // A zero translation preserves coordinates but still establishes a
+    // containing block. Use the parity adapter's identity transform.
+    if name == "transform"
+        && value
+            .strip_prefix("translate(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once(','))
+            .is_some_and(|(x, y)| {
+                [x, y]
+                    .iter()
+                    .all(|v| matches!(v.trim_matches(space), "0" | "0px"))
+            })
+    {
+        return Ok(vec![(name.into(), "translateX(0px)".into())]);
     }
     // CSS Text 3 §5.5 gives both spellings one place in the cascade.
     if name == "word-wrap" {

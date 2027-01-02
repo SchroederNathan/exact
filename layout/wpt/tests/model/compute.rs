@@ -11,6 +11,7 @@ pub(super) fn compute(
     let mut styles: Vec<Resolved> = vec![];
     let mut root_overflow = [Overflow::Visible; 2];
     let mut zoomed = false;
+    let mut translated = false;
     for (index, cascade) in doc.cascades().enumerate() {
         let element = &doc.elements[index];
         let name = element.name.as_str();
@@ -336,12 +337,12 @@ pub(super) fn compute(
         };
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
-            if name == "anchor-name" || value.starts_with("anchor-size(") {
+            if crate::anchors::handles(name, value) {
                 if !hidden {
                     anchors.record(index, name, value, writing)?;
                 } else if name != "anchor-name" {
                     // A boxless element can still expose a query's fallback in getComputedStyle.
-                    return Err("anchor size".into());
+                    return Err(crate::anchors::refusal(value).into());
                 }
                 reading_extras.push_str(&format!("{name}:{value};"));
                 continue;
@@ -529,6 +530,16 @@ pub(super) fn compute(
                 || (matches!(name.as_str(), "justify-items" | "align-items")
                     && (grid(display) || (name == "justify-items" && block_self)));
             let canonical = match name.as_str() {
+                "transform" => {
+                    if matches!(element.name.as_str(), "html" | "body")
+                        || !matches!(get("position"), None | Some("static"))
+                        || !matches!(display, Display::Block | Display::FlowRoot)
+                    {
+                        return Err("anchor containing block".into());
+                    }
+                    translated = true;
+                    value.clone()
+                }
                 "grid-template-rows"
                 | "grid-template-columns"
                 | "grid-auto-rows"
@@ -736,6 +747,9 @@ pub(super) fn compute(
     // even when the unscaled lengths fill the containing block.
     if zoomed && !anchors.is_empty() {
         return Err("zoom geometry".into());
+    }
+    if translated && anchors.is_empty() {
+        return Err("property transform".into());
     }
     Ok(styles)
 }

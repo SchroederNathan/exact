@@ -438,10 +438,12 @@ paints as one group. A relative or absolute box at an automatic level groups its
 context with a nonautomatic level even when static. Layout alone incurs
 no traversal or storage for this projection.
 
-**Named anchor sizes.** A caller that has `anchor-size()` queries builds
-`AnchorSizes` from one accepted block layout. Source order determines which
-named box wins, even when an absolute box was placed by an ancestor. The
-published fragments supply physical border-box dimensions in layout units.
+**Named anchors.** Build `AnchorSizes` from one accepted block layout for
+`anchor-size()` and `anchor()`. Source order determines which named box
+wins, even when an ancestor placed an absolute box. Published fragments
+supply border-box dimensions and offsets. For an inset, measure from the
+containing padding edge to the requested point on the anchor. Accumulate
+offsets in `LayoutSum` and return the local distance in layout units.
 Require one current fragment per visible block, including blocks without
 names. Resolve independent queries together and revalidate the changed
 absolute boxes. A new layout needs a fresh scope (LLP 1186.000 S8.2).
