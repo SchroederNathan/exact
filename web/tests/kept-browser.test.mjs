@@ -31,9 +31,9 @@ const seeds = {
   noFence: text => once(text, 'number.result !== this.fence', 'false'),
   ownerless: text => once(text, "this.page.name + ':' + this.key", "this.page.name + ':' + this.page.mutation"),
   hiddenTell: text => once(text, "this.paused || this.closed || document.visibilityState !== 'visible'", 'this.paused || this.closed'),
-  absentRemove: text => once(text, 'return () => {\n        this.inputs', "queueMicrotask(()=>tx.dispatchEvent(new Event('complete')));return () => {\n        this.inputs"),
+  absentRemove: text => once(text, 'return () => {\n        this.drop', "queueMicrotask(()=>tx.dispatchEvent(new Event('complete')));return () => {\n        this.drop"),
   closingTimeout: text => once(text, 'timer = setTimeout(() => controller.abort(), request.timeout ?? 60000);', "if(effect.call !== 'Closing')timer = setTimeout(() => controller.abort(), request.timeout ?? 60000);"),
-  early: text => once(text, 'return () => {\n        this.inputs', "queueMicrotask(()=>tx.dispatchEvent(new Event('complete')));return () => {\n        this.inputs"),
+  early: text => once(text, 'return () => {\n        this.drop', "queueMicrotask(()=>tx.dispatchEvent(new Event('complete')));return () => {\n        this.drop"),
   rebuilt: text => once(text, 'const request = JSON.parse(effect.request);', "const request = {...JSON.parse(effect.request),url:JSON.parse(effect.request).url.replace('/buy/old/', '/buy/'+window.currentSource+'/')};"),
 };
 

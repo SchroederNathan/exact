@@ -34,7 +34,11 @@ export class KeptAdapter {
     this.operations = [];
     this.tells = new Map();
     this.keepers = new Set();
-    this.hide = () => { this.paused = true; for (const k of this.keepers) k.stop(); this.channel?.close(); this.channel = null; };
+    this.hide = () => {
+      this.paused = true;
+      for (const k of this.keepers) { k.leave(); k.stop(); }
+      this.channel?.close(); this.channel = null;
+    };
     this.show = () => {
       this.paused = false;
       this.connect();
@@ -46,7 +50,19 @@ export class KeptAdapter {
       this.keeper?.publish();
       if (document.visibilityState === 'visible') this.show();
     };
+    this.left = ({key, newValue}) => {
+      const k = this.keeper;
+      if (!k || !newValue || !key?.startsWith(this.name + ':')) return;
+      if (k.ready) k.take();
+      // The tab with the lock may not run any more, so a tab that only waits reads again.
+      else if (!k.held && !k.loading && !k.inputs.length) k.recover();
+    };
+    this.unload = event => {
+      // A closing tab can end its scripts before `pagehide` has run. If localStorage refuses, the page requests the browser's confirmation.
+      for (const k of this.keepers) if (!k.leave()) event.preventDefault();
+    };
     this.events = [
+      ['storage', this.left],
       ['pagehide', this.hide],
       ['pageshow', this.show],
       ['freeze', this.hide],
@@ -56,6 +72,15 @@ export class KeptAdapter {
     for (const [type, run] of this.events) addEventListener(type, run, true);
     this.connect();
     this.setOwner(config.owner);
+  }
+  // The sends that a page left in localStorage because it ended before IndexedDB had them.
+  carried(owner) {
+    try {
+      return Object.keys(localStorage).filter(key => key.startsWith(this.name + ':')).flatMap(entry => {
+        const text = localStorage.getItem(entry) ?? '', record = decode(text.slice(1));
+        return record?.mutation === this.mutation && record.owner === owner ? [{type: 'Send', queue: text[0] === '+', owner, record, entry}] : [];
+      }).sort(({record: a}, {record: b}) => a.since - b.since || a.place - b.place);
+    } catch { return []; }
   }
   connect() {
     if (this.channel || this.closed) return;
@@ -74,7 +99,7 @@ export class KeptAdapter {
     this.keeper = owner === null ? null : [...this.keepers].find(k => k.owner === owner);
     if (owner !== null) {
       if (!this.keeper) { this.keeper = new Keeper(this, owner); this.keepers.add(this.keeper); }
-      if (this.keeper.ready) this.keeper.step({type: 'Owner', owner});
+      if (this.keeper.ready) { this.keeper.step({type: 'Owner', owner}); this.keeper.take(); }
       else this.keeper.wake();
     }
     old?.retire();
@@ -154,6 +179,7 @@ export class KeptAdapter {
     this.hide();
     this.tells.clear();
     for (const [type, run] of this.events) removeEventListener(type, run, true);
+    removeEventListener('beforeunload', this.unload);
   }
 }
 
@@ -183,7 +209,40 @@ class Keeper {
       this.release?.(); this.release = null;
     }
     this.machine = null;
+    // Another tab can finish these now, so only the entry may bring one back.
+    this.inputs = this.inputs.filter(i => !i.entry);
     for (const [id, tell] of this.page.tells) if (tell.keeper === this && tell.acknowledge) this.page.tells.delete(id);
+  }
+  get unsaved() { return this.inputs.filter(i => i.type === 'Send' && !/*servers{*/i.failure && !/*}else{*//*}servers*/i.entry && !this.disk.has(i.record.id)); }
+  // An ending page cannot wait for IndexedDB, so the keeper that holds the lock takes each send over.
+  leave() {
+    this.unsaved.forEach((input, place) => {
+      input.record.place = place;
+      const entry = this.page.name + ':' + input.record.id;
+      try {
+        localStorage.setItem(entry, (input.queue ? '+' : '-') + encode(input.record));
+        input.entry = entry;
+      } catch (error) { console.error('A request of ' + this.page.mutation + ' is not saved', error); }
+    });
+    return !this.unsaved.length;
+  }
+  take() {
+    if (this.page.paused) return;
+    for (const input of this.page.carried(this.owner)) {
+      if (this.inputs.some(i => i.record?.id === input.record.id)) continue;
+      // A later `none` must find it.
+      const at = this.inputs.findIndex(i => (i.at ?? i.record.since) > input.record.since);
+      this.inputs.splice(at < 0 ? this.inputs.length : at, 0, input);
+    }
+    if (this.ready) this.batch();
+  }
+  drop(test) {
+    this.inputs = this.inputs.filter(i => !test(i) || this.uncopy(i));
+    if (![...this.page.keepers].some(k => k.inputs.length)) removeEventListener('beforeunload', this.page.unload);
+  }
+  uncopy(input) {
+    if (input.entry) try { localStorage.removeItem(input.entry); } catch {}
+    input.entry = null;
   }
   retire() {
     if (this.ready) this.batch();
@@ -295,6 +354,7 @@ class Keeper {
       this.readFailed = false;
       if (held) {
         this.fence = fence;
+        this.take();
         this.machine = new Machine();
         this.batch({type:'Launch',owner:this.owner,records});
       } else {
@@ -324,6 +384,7 @@ class Keeper {
   preview() {
     const machine = new Machine();
     machine.step({type:'Launch',owner:this.owner,records:[...this.disk],now:Date.now()},0);
+    for (const input of this.page.carried(this.owner)) machine.step({...input,now:Date.now()},0);
     const operations = machine.operations();
     this.page.publish(this, operations);
     return operations;
@@ -333,7 +394,7 @@ class Keeper {
     this.readFailed = true;
     this.preview();
     const failed = this.inputs.filter(i => i.type === 'Send' && !i.taken && !this.disk.has(i.record.id));
-    this.inputs = this.inputs.filter(i => !failed.includes(i));
+    this.drop(i => failed.includes(i));
     for (const input of failed) this.submit(input);
     if (!this.closed && !this.page.paused) this.retry = setTimeout(() => this.wake(), 500 + Math.floor(Math.random()*500));
   }
@@ -352,9 +413,11 @@ class Keeper {
     if (input.type === 'Forget') {
       input.at ??= Date.now();
       input.ids ??= [...this.page.operations.map(o=>o.record.id), ...this.inputs.flatMap(i=>i.record?[i.record.id]:[])];
-      this.inputs = this.inputs.filter(i=>/*servers{*/!i.failure && /*}else{*//*}servers*/i.record?.phase !== 'Send');
+      this.drop(i=>/*servers{*/i.failure || /*}else{*//*}servers*/i.record?.phase === 'Send');
     }
     this.inputs.push(input);
+    if (this.page.paused) { this.leave(); return; }
+    if (input.type === 'Send') addEventListener('beforeunload', this.page.unload);
     if (this.ready) this.batch();
     else if (this.held) this.wake();
     else if (!this.lock || !this.taking) this.acquire(true);
@@ -366,19 +429,23 @@ class Keeper {
   }/*}else{*//*}servers*/
   settle() {
     if (!this.ready) return;
-    this.inputs = this.inputs.filter(input => {
+    this.drop(input => {
       /*servers{*/if (input.failure) {
         // The reply handler can switch owners. Its turn ends after Told and before the next failure.
-        if (this.page.turn || this.retired || this.behind(input)) return true;
+        if (this.page.turn || this.retired || this.behind(input)) return false;
         this.page.deliver(this, input.record, {type:'Failed', failure:input.failure}, false);
-        return false;
+        return true;
       }/*}else{*//*}servers*/
       if (input.type === 'Send') {
         const op = this.machine.ops.find(o => o.record.id === input.record.id);
-        if (op && op.record.phase !== 'Send') input.record = {...op.record};
-        return !this.disk.has(input.record.id) && !!op;
+        if (op && op.record.phase !== input.record.phase) {
+          input.record = {...op.record};
+          // From a copy of the send, the next keeper would make the request that has failed here.
+          if (input.entry) { this.uncopy(input); this.leave(); }
+        }
+        return this.disk.has(input.record.id) || !op;
       }
-      return input.epoch !== this.epoch || this.machine.ops.some(o => o.work !== undefined || this.machine.canStore(o));
+      return input.epoch === this.epoch && !this.machine.ops.some(o => o.work !== undefined || this.machine.canStore(o));
     });
     this.finish();
   }
@@ -455,7 +522,7 @@ class Keeper {
         }/*}else{*//*}servers*/
       });
       return () => {
-        this.inputs = this.inputs.filter(i => i.record?.id !== id);
+        this.drop(i => i.record?.id === id);
         return true;
       };
     }).catch(() => false);

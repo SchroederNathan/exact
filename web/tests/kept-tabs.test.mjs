@@ -18,6 +18,7 @@ const statements = [
   'a readable store shows every open operation',
   'a visible press reaches an end within bounded time',
   'an idle hidden page never steals a visible keeper',
+  'a page that ends leaves every unsaved press to the next one',
 ];
 const open = state => ['Sending', 'Waiting', 'Checking', 'Closing'].includes(state);
 const BOUND = 90000, VIEW_BOUND = 5000;
@@ -38,8 +39,22 @@ function model(seed, text = adapter) {
   w.aborted = (tab, tx) => {
     for (const p of w.presses.values()) if (p.cancelTab === tab && p.pendingCancel && !p.cancelDurable && tx.pending.some(t => t.name === 'fences' && t.kind === 'put' && !t.key.startsWith('forget:') && JSON.parse(t.key)[1] === p.owner)) interrupt(p, 'launch failed');
   };
-  w.onEnd = tab => {
-    for (const [id, p] of w.presses) if ((p.memory ?? p.tab) === tab && !p.durable && !p.requests && !w.heard.has(id)) p.abandoned = true;
+  w.onEnd = (tab, graceful, refused) => {
+    for (const [id, p] of w.presses) if ((p.memory ?? p.tab) === tab && !p.carried && !p.durable && !p.requests && !w.heard.has(id)) {
+      // A send that storage refused is not kept, and its tell waits in memory for its owner.
+      if (graceful && !tab.paused && !refused.has(id) && !p.cancelled && !p.swept && !p.joined && !p.abandoned) w.bad(statements[11], 'an unsaved press ends with its page', id);
+      p.abandoned = true;
+    }
+  };
+  // A cancel that waits for storage in another tab covers each earlier press that it then reads.
+  const sweep = p => { if (w.tabs.some(t => !t.dead && [...t.adapter.keepers].some(k => k.owner === p.owner && k.inputs.some(i => i.type === 'Forget' && i.at >= p.record.since)))) p.swept = true; };
+  w.carried = (tab, key, value) => {
+    const p = w.presses.get(key.split(':').at(-1));
+    if (!p) return;
+    w.note(`t${tab.id} ${value ? 'carry' : 'uncarry'} ${p.record.id.slice(-6)}`);
+    p.carried = value !== null;
+    p.memory = tab;
+    if (value) sweep(p);
   };
   w.view = (tab, operations) => {
     for (const p of w.presses.values()) if (p.tab === tab && !p.durable && !p.requests && !w.heard.has(p.record.id)) {
@@ -71,17 +86,17 @@ function model(seed, text = adapter) {
       }
       // An input or end without a stored record survives only in its tab, whose turn waits for its visible owner.
       const memory = p.memory ?? p.tab;
-      const eligible = visible && !p.abandoned && !answered(p) && (p.durable || !memory.dead && !memory.paused && memory.visible && memory.owner === p.owner);
-      // D4 cannot finish a saved operation while its store is silent or blocked by a frozen connection or transaction.
+      const eligible = visible && !p.abandoned && !answered(p) && (p.durable || p.carried || !memory.dead && !memory.paused && memory.visible && memory.owner === p.owner);
+      // D4 cannot finish a saved or carried operation while its store is silent or blocked by a frozen connection or transaction.
       const target = w.presses.get(p.joined) ?? p;
-      const storage = !target.durable || !w.full && !w.silent && w.available;
-      p.waitSince = eligible && !p.cancelled && !w.orders.has(id) && storage ? p.waitSince ?? w.now : null;
+      const storage = !target.durable && !target.carried || !w.full && !w.silent && w.available;
+      p.waitSince = eligible && !p.cancelled && !p.swept && !w.orders.has(id) && storage ? p.waitSince ?? w.now : null;
       if (p.waitSince !== null && w.now - p.waitSince >= (target.requests ? 440000 : BOUND)) w.bad(statements[9], `silent=${w.silent}`, id);
-      const healthy = eligible && !(p.cancelled && p.cancelDurable && !w.disk.has(id)) && (w.orders.has(id) || ['Done', 'Failed', 'Lost'].includes(w.disk.get(id)?.phase)) && w.network === 'good' && !w.full && !w.silent && w.available;
+      const healthy = eligible && !((p.swept || p.cancelled && p.cancelDurable) && !w.disk.has(id)) && (w.orders.has(id) || ['Done', 'Failed', 'Lost'].includes(w.disk.get(id)?.phase)) && w.network === 'good' && !w.full && !w.silent && w.available;
       p.healthySince = healthy ? Math.max(p.healthySince ?? w.now, w.changedAt ?? w.now) : null;
       const keeper = w.fences.get(JSON.stringify(['bought', p.owner]))?.tab;
       if (p.healthySince !== null && w.now - p.healthySince >= BOUND) w.bad(statements[4], keeper && !keeper.visible && !keeper.paused ? p.hiddenTakeover && !p.hiddenTakeover.dead && !p.hiddenTakeover.paused && p.hiddenTakeover.visible && p.hiddenTakeover.owner === p.owner ? 'hidden takeover holds the end' : 'hidden keeper holds the end' : 'end never told without lifecycle changes', id);
-      if (w.settling && storage && eligible && !p.cancelled && !w.orders.has(id) && p.waitSince !== null && w.now - p.waitSince > BOUND && !w.tabs.some(t => !t.dead && t.owner === p.owner && t.view.some(o => o.record.id === id || o.record.id === p.joined))) w.bad(statements[2], 'press has no order, told failure or open operation', id);
+      if (w.settling && storage && eligible && !p.cancelled && !p.swept && !w.orders.has(id) && p.waitSince !== null && w.now - p.waitSince > BOUND && !w.tabs.some(t => !t.dead && t.owner === p.owner && t.view.some(o => o.record.id === id || o.record.id === p.joined))) w.bad(statements[2], 'press has no order, told failure or open operation', id);
     }
   };
   // A cancel not saved cannot bind another keeper: D4 permits it to read the old Send.
@@ -129,7 +144,7 @@ function model(seed, text = adapter) {
       if (!record) continue;
       if (value) w.disk.set(id, record); else w.disk.delete(id);
       const p = w.presses.get(id);
-      if (p) { p.durable = !!value; if (value) delete p.joined; else p.memory = tab; if (p.cancelled && (!value || record.phase !== 'Send')) p.cancelDurable = true; }
+      if (p) { p.durable = !!value; if (value) { delete p.joined; sweep(p); } else p.memory = tab; if (p.cancelled && (!value || record.phase !== 'Send')) p.cancelDurable = true; }
       w.note(`t${tab.id} ${value ? 'save' : 'remove'} ${id.slice(-6)} ${record.phase}${record.seen ? ' seen' : ''}`);
     }
   };
@@ -178,6 +193,8 @@ function cancel(w, tab) {
   // Forget covers the owner's records read during takeover, including ids absent from the old view.
   // A press that another tab has not saved is known to nobody else.
   for (const [id, p] of w.presses) if (p.owner === tab.owner && (p.tab === tab || p.durable) && !w.heard.has(id) && !p.abandoned && p.record.since <= w.now) ids.push(id);
+  // A cancel during a takeover covers a carried press too, and one after it does not. The tab shows neither.
+  for (const [id, p] of w.presses) if (p.owner === tab.owner && p.carried && !ids.includes(id)) p.swept = true;
   for (const id of new Set(ids)) {
     const p = w.presses.get(id); if (!p) continue;
     Object.assign(p, {cancelled: true, cancelAt: p.cancelAt ?? w.now, queuedAt: w.now, cancelTab: tab, interrupted: undefined, pendingCancel: !holder || (w.launches.get(tab)?.get(p.owner) ?? -1) < holder.granted});
@@ -216,7 +233,7 @@ async function randomRun(seed, text = adapter) {
   for (let step = 0; step < 45; step++) {
     w.changedAt = w.now;
     const live = w.tabs.filter(t => !t.dead), tab = live[w.below(live.length)];
-    switch (w.below(18)) {
+    switch (w.below(19)) {
       case 0: case 1: case 2: press(w, tab); break;
       case 3: cancel(w, tab); break;
       case 4: turn(w, tab, ['a', 'b', null, ''][w.below(4)]); break;
@@ -235,6 +252,7 @@ async function randomRun(seed, text = adapter) {
       case 13: if (!tab.paused) tab.document.dispatch('freeze'); tab.paused = tab.frozen = true; w.note(`t${tab.id} freeze`); break;
       case 14: tab.paused = tab.frozen = false; tab.document.dispatch('resume'); w.note(`t${tab.id} resume`); break;
       case 15: case 16: w.storage(['close', 'upgrade', 'abort'][w.below(3)]); break;
+      case 18: if (!tab.paused) { w.note(`t${tab.id} beforeunload`); tab.document.dispatch('beforeunload', {preventDefault() {}}); } break;
       case 17: w.note('quiet recovery without lifecycle changes'); w.network = 'good'; w.full = w.silent = false; w.recovered = w.now - 1_000_000; await w.pump(500000); break;
     }
     await w.pump([1, 2, 4, 20, 100, 1000][w.below(6)]);
@@ -271,7 +289,8 @@ const faults = {
   launchFirst: text => replace(text, 'if (first) step(first);', 'if(first)this.run(this.machine.step({...first,now:Date.now()},Math.random()));'),
   hiddenSteal: text => replace(text, "const visible = document.visibilityState === 'visible';", 'const visible = true;'),
   retiredAbort: text => replace(text, 'retire() {', 'retire() {for(const c of this.calls.values())c.abort();'),
-  failedInput: text => replace(text, 'this.inputs = this.inputs.filter(i => !failed.includes(i));', 'void failed;'),
+  noCarry: text => replace(text, 'localStorage.setItem(entry, ', 'void (0, '),
+  failedInput: text => replace(text, 'this.drop(i => failed.includes(i));', 'void failed;'),
 };
 async function exercise(name, text) {
 
@@ -293,6 +312,11 @@ async function exercise(name, text) {
   } else if (name === 'launchFirst') {
     w.network = 1; press(w, a); await w.pump(40);
     w.silent = 'transaction'; const b = w.open('a'); await w.pump(5); cancel(w, b); w.silent = false; await w.pump(100);
+  } else if (name === 'noCarry') {
+    // The other tab takes the lock before the press is saved, and the page ends before it tries again.
+    w.network = 'good'; w.settling = true;
+    const b = w.open('a'); await w.pump(50); press(w, a); w.revokeDelay = 1; cancel(w, b); await w.pump(100);
+    w.end(a, true); w.open('a'); await settle(w);
   } else if (name === 'hiddenSteal') {
     w.network = 1; press(w, a); await w.pump(40); w.open('a', false); await w.pump(100);
   } else if (name === 'failedInput') {
@@ -308,10 +332,66 @@ async function exercise(name, text) {
   return [...w.failures.keys()];
 }
 for (const [name, fault] of Object.entries(faults)) test(`source fault: ${name}`, async () => {
-  const statement = statements[{noFence: 7, ownerlessLock: 5, lostSend: 2, ignoreCancel: 1, falseFailure: 3, noTell: 4, abortSignout: 6, launchFirst: 1, hiddenSteal: 10, retiredAbort: 6, failedInput: 3}[name]];
+  const statement = statements[{noFence: 7, ownerlessLock: 5, lostSend: 2, ignoreCancel: 1, falseFailure: 3, noTell: 4, abortSignout: 6, launchFirst: 1, hiddenSteal: 10, retiredAbort: 6, failedInput: 3, noCarry: 11}[name]];
   expect((await exercise(name, adapter)).filter(s => s.startsWith(statement))).toEqual([]);
   const found = await exercise(name, fault(adapter));
   expect(found.some(s => s.startsWith(statement)), found.join('\n')).toBe(true);
+}, 10000);
+
+test('source fault: a page that lost the lock still sends its own copy of a carried press', async () => {
+  const fault = replace(adapter, 'this.inputs = this.inputs.filter(i => !i.entry);', '');
+  const requests = async text => {
+    const w = model(701, text); w.network = 'good'; w.settling = true;
+    const a = w.open('a'), b = w.open('a'); await w.pump(50);
+    press(w, a); w.revokeDelay = 1; cancel(w, b); await w.pump(30);
+    // The first page stays open. The other tab ends and removes the operation before the first one tries again.
+    a.document.dispatch('beforeunload'); await w.pump(100); cancel(w, b); await w.pump(5000);
+    expect(w.heard.size).toBe(1);
+    return w.calls.length;
+  };
+  expect(await requests(adapter)).toBe(1);
+  expect(await requests(fault)).toBe(2);
+}, 10000);
+
+test('source fault: a copied press that failed is sent by the next keeper', async () => {
+  const run = async text => {
+    const w = model(701, text); w.network = 'good'; w.settling = true;
+    const told = w.told;
+    // The reply handler is still at work when another tab takes the lock.
+    w.told = (tab, record, outcome) => { const ran = told(tab, record, outcome); return outcome.type === 'Failed' ? new Promise(() => {}) : ran; };
+    const a = w.open('a'), b = w.open('a'); await w.pump(50);
+    press(w, a); w.revokeDelay = 1; cancel(w, b); await w.pump(30);
+    w.full = true; w.end(a, true); await w.pump(3000);
+    expect([...w.heard.values()].map(o => o.failure?.code)).toEqual(['storage']);
+    w.full = false; press(w, w.open('a')); await w.pump(5000);
+    return [...w.failures.keys()].filter(s => s.startsWith(statements[3]));
+  };
+  expect(await run(adapter)).toEqual([]);
+  expect(await run(replace(adapter, 'if (input.entry) { this.uncopy(input); this.leave(); }', ''))).not.toEqual([]);
+}, 10000);
+
+test('an idle tab takes over a copied press when the tab with the lock stops running', async () => {
+  const told = async text => {
+    const w = model(701, text); w.network = 'good'; w.settling = true;
+    const a = w.open('a'), b = w.open('a'); w.open('a'); await w.pump(50);
+    press(w, a); w.revokeDelay = 1; cancel(w, b); await w.pump(30);
+    b.paused = true; w.end(a, true); await w.pump(60000);
+    return [...w.heard.values()].map(o => o.failure?.code);
+  };
+  // The lock changes hands after the deadline of this press.
+  expect(await told(adapter)).toEqual(['offline']);
+  expect(await told(replace(adapter, 'else if (!k.held && !k.loading && !k.inputs.length) k.recover();', ''))).toEqual([]);
+}, 10000);
+
+test('a page listens for beforeunload only while a press is unsaved', async () => {
+  for (const silent of [false, 'open']) {
+    const w = model(701); w.network = 'good'; w.silent = silent;
+    const a = w.open('a');
+    press(w, a);
+    expect(a.window.count('beforeunload')).toBe(1);
+    await w.pump(12000);
+    expect(a.window.count('beforeunload')).toBe(0);
+  }
 }, 10000);
 
 test('server fault: one claim creates two orders', async () => {
