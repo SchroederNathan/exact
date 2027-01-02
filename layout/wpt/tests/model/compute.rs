@@ -11,7 +11,6 @@ pub(super) fn compute(
     let mut styles: Vec<Resolved> = vec![];
     let mut root_overflow = [Overflow::Visible; 2];
     let mut zoomed = false;
-    let mut translated = false;
     for (index, cascade) in doc.cascades().enumerate() {
         let element = &doc.elements[index];
         let name = element.name.as_str();
@@ -338,7 +337,16 @@ pub(super) fn compute(
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
             if crate::anchors::handles(name, value) {
-                if !hidden {
+                if name == "transform" {
+                    if hidden
+                        || matches!(element.name.as_str(), "html" | "body")
+                        || !matches!(get("position"), None | Some("static"))
+                        || !matches!(display, Display::Block | Display::FlowRoot)
+                    {
+                        return Err("property transform".into());
+                    }
+                    anchors.identity_transforms.push(index);
+                } else if !hidden {
                     anchors.record(index, name, value, writing)?;
                 } else if name != "anchor-name" {
                     // A boxless element can still expose a query's fallback in getComputedStyle.
@@ -530,16 +538,6 @@ pub(super) fn compute(
                 || (matches!(name.as_str(), "justify-items" | "align-items")
                     && (grid(display) || (name == "justify-items" && block_self)));
             let canonical = match name.as_str() {
-                "transform" => {
-                    if matches!(element.name.as_str(), "html" | "body")
-                        || !matches!(get("position"), None | Some("static"))
-                        || !matches!(display, Display::Block | Display::FlowRoot)
-                    {
-                        return Err("anchor containing block".into());
-                    }
-                    translated = true;
-                    value.clone()
-                }
                 "grid-template-rows"
                 | "grid-template-columns"
                 | "grid-auto-rows"
@@ -748,7 +746,7 @@ pub(super) fn compute(
     if zoomed && !anchors.is_empty() {
         return Err("zoom geometry".into());
     }
-    if translated && anchors.is_empty() {
+    if !anchors.identity_transforms.is_empty() && anchors.is_empty() {
         return Err("property transform".into());
     }
     Ok(styles)

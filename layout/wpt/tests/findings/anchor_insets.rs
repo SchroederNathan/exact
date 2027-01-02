@@ -53,6 +53,26 @@ fn decimal_anchor_percentages_keep_half_units_in_both_directions() {
 }
 
 #[test]
+fn an_identity_transform_contains_fixed_descendants_without_positioning_the_block() {
+    use exact_layout::{LayoutTree, Position};
+
+    let source = format!(
+        r#"<!doctype html>{HARNESS}<div id="t" style="transform:translate(0,0);left:11px">
+            <div style="anchor-name:--a;width:35px"></div>
+            <div style="position:absolute;left:anchor(--a right)" data-offset-x="35"></div>
+        </div>{CHECK}"#
+    );
+    let html = crate::Html::parse_document(&source);
+    let files = crate::seeds::fixture_files();
+    let doc = crate::Document::parse(&html, &source, "seed.html", &files).unwrap();
+    let case = crate::model::convert(&doc, "seed.html", &files, &crate::Font::read(None).unwrap())
+        .unwrap();
+    let style = case.tree().style(case.nodes[doc.unique_id("t").unwrap()]);
+    assert_eq!(style.position, Position::Static);
+    assert!(style.contains_positioned(Position::Fixed));
+}
+
+#[test]
 fn a_zero_translation_keeps_the_anchor_coordinates_but_limits_lookup() {
     let page = r#"<div id="t" style="position:relative;width:160px;height:70px">
         <div style="transform:translate(0, 0);margin-left:20px;border:3px solid;padding:4px">
@@ -76,13 +96,13 @@ fn a_zero_translation_keeps_the_anchor_coordinates_but_limits_lookup() {
         refuse(
             &page.replace("transform:", &format!("position:{position};transform:")),
             CHECK,
-            "anchor containing block",
+            "property transform",
         );
     }
     refuse(
         &format!("<style>body {{ transform:translate(0,0) }}</style>{page}"),
         CHECK,
-        "anchor containing block",
+        "property transform",
     );
     refuse(
         r#"<div id="t" style="transform:translate(0px,0)" data-expected-height="0"></div>"#,

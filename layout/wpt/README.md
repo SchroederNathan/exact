@@ -502,7 +502,7 @@ run `suite::held_out_geometry_ledger` with `EXACT_WPT_REFRESH=1` and
   limits, insets and margins. An `anchor()` inset names a physical side,
   center or percentage of the last eligible border box (LLP 1186.000 S8.2).
   A missing name or perpendicular side selects the pixel fallback, if any.
-  A static block with `translate(0, 0)` establishes a containing block.
+  A static block with `transform: translate(0, 0)` contains fixed descendants.
   Require independent anchors, explicit containing blocks and one static
   check. Keep queries in the reading. Exclude zoom and boxless queries.
   After parsing, confine absolute positioning to the body and exclude geometry

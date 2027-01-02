@@ -134,7 +134,9 @@ fn query(property: &str, value: &str, writing: Writing) -> Option<Query> {
 }
 
 pub fn handles(property: &str, value: &str) -> bool {
-    property == "anchor-name" || value.starts_with("anchor-size(") || value.starts_with("anchor(")
+    matches!(property, "anchor-name" | "transform")
+        || value.starts_with("anchor-size(")
+        || value.starts_with("anchor(")
 }
 
 pub fn refusal(value: &str) -> &'static str {
@@ -148,6 +150,18 @@ pub fn refusal(value: &str) -> &'static str {
 // A dashed identifier is case-sensitive. Validate it before value folding
 // or comparison of declaration priorities.
 pub fn declaration(property: &str, value: &str) -> Result<String, String> {
+    if property == "transform" {
+        let (x, y) = value
+            .strip_prefix("translate(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once(','))
+            .ok_or("property transform")?;
+        return [x, y]
+            .iter()
+            .all(|v| matches!(v.trim_matches(space), "0" | "0px"))
+            .then(|| value.to_owned())
+            .ok_or_else(|| "property transform".into());
+    }
     if property == "anchor-name" {
         return (value == "none" || names(value).all(dashed))
             .then(|| value.to_owned())
@@ -169,6 +183,7 @@ pub fn declaration(property: &str, value: &str) -> Result<String, String> {
 pub struct Queries {
     names: BTreeMap<String, Vec<usize>>,
     targets: BTreeMap<usize, Vec<Query>>,
+    pub identity_transforms: Vec<usize>,
 }
 
 fn validate_containers(doc: &Document<'_>, computed: &[Computed]) -> Result<(), String> {
@@ -285,7 +300,8 @@ impl Queries {
         laid: &mut LaidOut,
         nodes: &[NodeKey],
     ) -> Result<Result<(), LayoutRefusal>, String> {
-        let scope = AnchorSizes::from_layout(&laid.job)?;
+        let scope = AnchorSizes::from_layout(&laid.job)?
+            .with_identity_transforms(self.identity_transforms.iter().map(|&i| nodes[i]))?;
         let named: BTreeMap<_, Vec<_>> = self
             .names
             .into_iter()

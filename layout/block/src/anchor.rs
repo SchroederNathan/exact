@@ -50,12 +50,17 @@ struct Block {
     /// The parent for a box in flow, or the absolute containing block.
     container: Option<NodeKey>,
     absolute: bool,
-    contains_fixed: bool,
+    unmapped_effect: bool,
     geometry: Option<Geometry>,
 }
 
 /// The scope of one layout. Resolve independent queries together, then lay out
 /// the changed absolute boxes. Rebuild the scope after a change to an anchor.
+///
+/// Supply all boxes with the queried name. Chromium 156 takes the last
+/// eligible box in tree order even when the draft prefers an ancestor
+/// (LLP 1186.000 S8.2). A missing anchor leaves the declaration to its
+/// fallback or the invalid-at-computed-value rule.
 pub struct AnchorSizes<'a> {
     tree: &'a dyn LayoutTree,
     blocks: BTreeMap<NodeKey, Block>,
@@ -100,7 +105,7 @@ impl<'a> AnchorSizes<'a> {
                     order: blocks.len(),
                     container,
                     absolute,
-                    contains_fixed: style.contains_fixed,
+                    unmapped_effect: style.contains_fixed,
                     geometry: None,
                 },
             );
@@ -144,14 +149,23 @@ impl<'a> AnchorSizes<'a> {
         Ok(Self { tree, blocks })
     }
 
-    /// Supply all boxes with the queried name. Chromium 156 takes the last
-    /// eligible box in tree order even when the draft prefers an ancestor
-    /// (LLP 1186.000 S8.2). A missing anchor leaves the declaration to its
-    /// fallback or the invalid-at-computed-value rule.
-    ///
-    /// A fixed containing block between the winning anchor (inclusive)
-    /// and the query's containing block (exclusive) can transform the
-    /// border box. Without a coordinate mapping this returns an error.
+    /// Supply only boxes whose complete effect is known to be an identity
+    /// transform. They still contain fixed descendants. Every other fixed
+    /// containing block on the path requires a coordinate mapping.
+    pub fn with_identity_transforms(
+        mut self,
+        nodes: impl IntoIterator<Item = NodeKey>,
+    ) -> Result<Self, &'static str> {
+        for node in nodes {
+            let block = self.blocks.get_mut(&node).ok_or("anchor transform")?;
+            if !self.tree.style(node).contains_fixed {
+                return Err("anchor transform");
+            }
+            block.unmapped_effect = false;
+        }
+        Ok(self)
+    }
+
     fn lookup(
         &self,
         target: NodeKey,
@@ -169,7 +183,7 @@ impl<'a> AnchorSizes<'a> {
             let mut block = candidate;
             let mut crosses_space = false;
             loop {
-                crosses_space |= block.contains_fixed;
+                crosses_space |= block.unmapped_effect;
                 let parent = block.container?;
                 if parent == container {
                     return (!block.absolute || block.order < query.order)

@@ -306,6 +306,13 @@ fn the_winning_anchor_must_share_coordinates_with_the_containing_block() {
         },
     );
     let nested = tree.insert(Some(transformed), sized(20., 31.));
+    let unknown = tree.insert(
+        Some(transformed),
+        BoxStyle {
+            contains_fixed: true,
+            ..sized(12., 8.)
+        },
+    );
     let late = tree.insert(Some(root), sized(45., 23.));
     let target = tree.insert(Some(root), absolute());
     let mut job = session(tree);
@@ -325,6 +332,14 @@ fn the_winning_anchor_must_share_coordinates_with_the_containing_block() {
             Err("anchor coordinate space")
         );
     }
+    let mapped = scope.with_identity_transforms([transformed]).unwrap();
+    let top = |node| mapped.resolve_inset(target, &[node], InsetEdge::Top, percentage("0"));
+    assert_eq!(top(nested), Ok(Some(px(15))));
+    assert_eq!(top(unknown), Err("anchor coordinate space"));
+    assert_eq!(
+        mapped.with_identity_transforms([early]).err(),
+        Some("anchor transform")
+    );
 }
 
 #[test]
