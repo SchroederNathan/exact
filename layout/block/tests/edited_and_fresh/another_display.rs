@@ -39,15 +39,16 @@ fn a_box_with_another_display_and_position_has_the_width_of_its_new_content() {
 }
 
 /// A text with a ratio fills a table cell, as it does any other block container. It fits its content
-/// in a flex box or a grid, and follows what its container becomes or where it is moved.
+/// in a flex box or a grid, and follows what its container becomes or where it is moved. A
+/// `display: contents` box is no container: the text in one stands in the box around it.
 #[test]
 fn a_text_with_a_ratio_has_the_width_for_the_display_of_its_container() {
-    use Display::{Block, Flex, FlowRoot, Grid, Table, TableCell};
+    use Display::{Block, Contents, Flex, FlowRoot, Grid, Table, TableCell};
     let ratio = BoxStyle {
         aspect_ratio: Some(AspectRatio::new(2., 1.)),
         ..style(Block)
     };
-    let kinds = [Block, FlowRoot, TableCell, Table, Flex, Grid];
+    let kinds = [Block, FlowRoot, TableCell, Contents, Table, Flex, Grid];
     for before in kinds {
         for after in kinds {
             let inside = vec![
@@ -55,14 +56,27 @@ fn a_text_with_a_ratio_has_the_width_for_the_display_of_its_container() {
                 node(style(after), vec![]),
             ];
             let page = node(style(Block), vec![node(style(Block), inside)]);
-            if matches!(before, Block | FlowRoot | TableCell) {
-                let (boxes, _) = turns(&in_width(320), &page, &[], Lay::Fresh);
-                let size = boxes[0][3].2;
-                assert_eq!([size.width, size.height], [units(320), units(160)]);
+            let size = |page: &Node, at: usize| {
+                let (_, keys, boxes, _) = job_after(&in_width(320), page, &[], Lay::Fresh);
+                let of = boxes[0].iter().find(|of| of.0 == keys[at]).unwrap().2;
+                [of.width, of.height]
+            };
+            let filled = [units(320), units(160)];
+            if matches!(before, Block | FlowRoot | TableCell | Contents) {
+                assert_eq!(size(&page, 3), filled);
             }
             let there_and_back = [after, before].map(|d| Edit::Style(2, style(d)));
             assert_fresh(page.clone(), &there_and_back);
             assert_fresh(page, &[Edit::Move(3, 4, 0), Edit::Move(3, 2, 0)]);
+            let inside = vec![text(ratio.clone(), 1), text(style(Block), 1)];
+            let contents = node(style(Contents), inside);
+            let page = node(style(Block), vec![node(style(before), vec![contents])]);
+            if matches!(before, Block | FlowRoot | TableCell | Contents) {
+                assert_eq!(size(&page, 3), filled);
+                assert_eq!(size(&page, 4)[0], units(320), "without a ratio");
+            }
+            let there_and_back = [after, before].map(|d| Edit::Style(1, style(d)));
+            assert_fresh(page, &there_and_back);
         }
     }
 }
