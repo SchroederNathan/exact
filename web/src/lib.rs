@@ -653,7 +653,8 @@ fn prepare_inner(
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
     if let Some(cache) = &mut census.dev_site {
-        cache.translation = (standalone
+        cache.translation = (!census.unpublished
+            && standalone
             && texts::files(&plan)
             && !map.language_documents()
             && snapshot.is_none()
@@ -681,8 +682,20 @@ fn prepare_inner(
         let assets = (&collected.fingerprints, &inputs);
         module.edit(others, &encoded_plan, cold_entries, assets)
     });
-    if let (Some(edit), Some(cache)) = (&edit, &mut census.dev_site) {
-        if let Some(site) = cache.reuse(edit, &hash, &plan, manifest, &collected.head_sources) {
+    let omitted = census.unpublished;
+    if let Some(cache) = &mut census.dev_site {
+        if let Some(site) = cache.reuse(
+            edit.as_ref(),
+            omitted,
+            &hash,
+            &plan,
+            manifest,
+            &collected.head_sources,
+        ) {
+            if omitted {
+                preparing.end(|| [("reused_check", 1)]);
+                return Ok(site);
+            }
             let witness = witness::build_witness_for_files(&compiled, &site.files, &hash);
             preparing.end(|| [("reused_files", site.files.len())]);
             return Ok(Prepared {
@@ -1442,7 +1455,9 @@ fn prepare_inner(
         lowering_witness,
     };
     if let (Some(edit), Some(cache)) = (edit, &mut census.dev_site) {
-        cache.keep(edit, &prepared);
+        if census.refusals.is_empty() {
+            cache.keep(edit, &prepared, omitted);
+        }
     }
     documents.end(|| {
         [

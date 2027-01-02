@@ -277,6 +277,8 @@ pub struct InputWatch {
     /// Keep a digest after a file leaves the recent set, so an equal save stays a no-op.
     contents: BTreeMap<PathBuf, (Stamp, Option<u64>)>,
     changed: Option<BTreeSet<PathBuf>>,
+    /// One changed input before adding the paths of earlier superseded builds.
+    trigger: Option<Box<Path>>,
     /// Whether something that the last build made was not shown, because of a newer save.
     skipped: bool,
     /// When the first of the builds in a row that were not shown ended.
@@ -367,6 +369,7 @@ impl InputWatch {
             },
             contents: BTreeMap::new(),
             changed: None,
+            trigger: None,
             skipped: false,
             held: None,
         };
@@ -397,6 +400,17 @@ impl InputWatch {
     /// that were not shown. `None` means all of them, because a person asked for the build.
     pub fn changed(&self) -> Option<&BTreeSet<PathBuf>> {
         self.changed.as_ref()
+    }
+
+    pub(super) fn trigger(&self) -> std::borrow::Cow<'_, str> {
+        match self.trigger.as_deref() {
+            Some(path) => path
+                .strip_prefix(&self.root)
+                .unwrap_or(path)
+                .to_string_lossy(),
+            None if self.changed.is_none() => "manual".into(),
+            None => "catch-up".into(),
+        }
     }
 
     /// Whether a save has replaced what the running build read. Ask just before showing what it
@@ -775,6 +789,21 @@ impl InputWatch {
             }
             std::mem::swap(&mut self.seen, &mut self.scratch);
             self.refresh_contents(changed.as_mut());
+            // A lookup without a pre-build stamp needs a catch-up. Prefer a save in the same scan.
+            self.trigger = changed.as_ref().and_then(|paths| {
+                paths
+                    .iter()
+                    .find(|path| {
+                        !self.readers.contains_key(*path)
+                            || self
+                                .scratch
+                                .imports
+                                .binary_search_by(|(p, _)| p.cmp(path))
+                                .is_ok()
+                    })
+                    .cloned()
+                    .map(PathBuf::into_boxed_path)
+            });
             if !std::mem::take(&mut self.skipped) {
                 self.held = None;
                 if changed.as_ref().is_some_and(BTreeSet::is_empty) {

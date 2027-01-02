@@ -592,6 +592,7 @@ pub(super) fn install_inspector(
 ) -> Option<std::ops::Range<usize>> {
     let inspector = census.inspector.get_or_insert_with(|| {
         if stateful
+            && !census.unpublished
             && census.dev_site.is_some()
             && !census.data_regions
             && !census.edit_only

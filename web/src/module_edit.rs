@@ -69,7 +69,10 @@ impl Module {
         // A page can quote the module's URL as text. Only projection can tell those
         // occurrences from the imports.
         let entry = memchr::memmem::Finder::new(self.entry.as_bytes());
-        for part in others.chain([plan, self.facts.as_bytes(), &[entries as u8]]) {
+        if self.facts.contains(&self.entry) {
+            return None;
+        }
+        for part in others.chain([plan, &[entries as u8]]) {
             if entry.find(part).is_some() {
                 return None;
             }
@@ -78,17 +81,27 @@ impl Module {
         }
         crate::assets::fingerprint(&mut digest, assets, inputs);
         Some(Edit {
-            environment: digest.finalize().into(),
+            key: Projection {
+                inputs: digest.finalize().into(),
+                requirements: Sha256::digest(self.facts.as_bytes()).into(),
+                files: self.files.len(),
+            },
             entry: self.entry,
             module: self.files,
         })
     }
 }
 
+/// All that can change the documents apart from the entry URL.
+struct Projection {
+    inputs: [u8; 32],
+    requirements: [u8; 32],
+    files: usize,
+}
+
 /// What a build has read when it could still take the last site.
 pub(crate) struct Edit {
-    /// A digest of every input of the site but the contents of its module.
-    environment: [u8; 32],
+    key: Projection,
     entry: String,
     module: Files,
 }
@@ -96,7 +109,9 @@ pub(crate) struct Edit {
 /// The last site of a development session.
 #[derive(Default)]
 pub(crate) struct Cache {
-    last: Option<(Edit, Prepared)>,
+    last: Option<Box<(Edit, Prepared)>>,
+    /// Only the proof that the omitted arms passed survives their check.
+    checked: Option<Box<Projection>>,
     pub(crate) translation: Option<Box<crate::translation_edit::Edit>>,
     #[cfg(test)]
     pub(crate) reused: usize,
@@ -107,18 +122,68 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    pub(crate) fn keep(&mut self, edit: Edit, site: &Prepared) {
+    pub(crate) fn keep(&mut self, edit: Edit, site: &Prepared, omitted: bool) {
+        if omitted {
+            self.checked = Some(Box::new(edit.key));
+            return;
+        }
         let regions = site.regions.as_ref();
         let whole = regions.is_none_or(|regions| regions["client_shell"] == true);
-        self.last = (whole && site.route_loading.is_none()).then(|| (edit, copied(site)));
+        self.last = (whole && site.route_loading.is_none()).then(|| Box::new((edit, copied(site))));
     }
 
     pub(crate) fn forget(&mut self) {
         self.last = None;
     }
 
-    /// The site of a build that differs from the last only in its module.
+    /// Compare the same facts for both plans, after admitting the current TypeScript against
+    /// each one's declarations. A check needs no files. A publication must also update every URL.
+    fn matching<'a>(&self, edit: Option<&'a Edit>, omitted: bool) -> Option<&'a Edit> {
+        let last = if omitted {
+            self.checked.as_deref()
+        } else {
+            self.last.as_deref().map(|(last, _)| &last.key)
+        };
+        let reason = match (edit, last) {
+            (None, _) => "no reusable data module",
+            (_, None) => "no previous projection",
+            (Some(edit), Some(last)) if last.inputs != edit.key.inputs => "plan or inputs changed",
+            (Some(edit), Some(last))
+                if last.requirements != edit.key.requirements || last.files != edit.key.files =>
+            {
+                "module requirements changed"
+            }
+            _ => return edit,
+        };
+        projection(omitted, "project", reason);
+        None
+    }
+
     pub(crate) fn reuse(
+        &mut self,
+        edit: Option<&Edit>,
+        omitted: bool,
+        inputs_sha256: &str,
+        plan: &Plan,
+        manifest: &serde_json::Value,
+        head: &chunk_api::HeadSources,
+    ) -> Option<Prepared> {
+        let edit = self.matching(edit, omitted)?;
+        if omitted {
+            projection(true, "reuse", "omitted arms already checked");
+            return Some(Prepared::default());
+        }
+        let site = self.readdress(edit, inputs_sha256, plan, manifest, head);
+        if site.is_some() {
+            projection(false, "reuse", "only module contents may differ");
+        } else {
+            projection(false, "project", "cannot update module references");
+        }
+        site
+    }
+
+    /// The site of a build that differs from the last only in its module.
+    fn readdress(
         &mut self,
         edit: &Edit,
         inputs_sha256: &str,
@@ -126,10 +191,7 @@ impl Cache {
         manifest: &serde_json::Value,
         head: &chunk_api::HeadSources,
     ) -> Option<Prepared> {
-        let (last, site) = self.last.as_ref()?;
-        if last.environment != edit.environment || last.module.len() != edit.module.len() {
-            return None;
-        }
+        let (last, site) = self.last.as_deref()?;
         let mut site = copied(site);
         for name in last.module.keys() {
             site.files.remove(name);
@@ -197,6 +259,16 @@ impl Cache {
             self.reused += 1;
         }
         Some(site)
+    }
+}
+
+fn projection(omitted: bool, action: &str, reason: &str) {
+    use contract_syntax::progress;
+    if progress::asked() {
+        let plan = if omitted { "omitted" } else { "selected" };
+        progress::write(&format!(
+            r#""boundary":"web_projection","plan":"{plan}","action":"{action}","reason":"{reason}""#
+        ));
     }
 }
 
