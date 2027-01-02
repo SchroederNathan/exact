@@ -120,7 +120,7 @@ pub(crate) enum TxnUndo {
     },
     PatchedLive {
         key: NodeKey,
-        old: Option<Box<(FragmentId, Vec<NodeKey>)>>,
+        old: Option<Box<crate::receipt::Replacement>>,
     },
     /// The held boundary answers with another fragment than this one, on the same chain.
     PatchedFragment(NodeKey, FragmentId),
@@ -598,9 +598,9 @@ impl LayoutJob {
         if !self.state.txn.active || !self.state.txn.patched_saved.insert(key) {
             return;
         }
-        let old = self.state.patched_live.get(&key).map(|(f, chain)| {
-            self.state.arena.retain(*f);
-            Box::new((*f, chain.clone()))
+        let old = self.state.patched_live.get(&key).map(|live| {
+            self.state.arena.retain(live.0);
+            Box::new(live.clone())
         });
         self.state.txn.undo.push(TxnUndo::PatchedLive { key, old });
     }
@@ -618,7 +618,7 @@ impl LayoutJob {
         slices: &LayoutCheckpoints,
     ) {
         self.state.arena.retain(frag);
-        if let Some((live, _)) = self.state.patched_live.get_mut(&node) {
+        if let Some((live, ..)) = self.state.patched_live.get_mut(&node) {
             let undo = TxnUndo::PatchedFragment(node, core::mem::replace(live, frag));
             let txn = &mut self.state.txn;
             match txn.active && !txn.patched_saved.contains(&node) {
@@ -628,10 +628,9 @@ impl LayoutJob {
             return;
         }
         self.save_patched_for_txn(node);
-        self.state.patched_live.insert(
-            node,
-            (frag, Vec::with_capacity(usize::from(parent.is_some()) * 8)),
-        );
+        let chain = Vec::with_capacity(usize::from(parent.is_some()) * 8);
+        let next = self.state.arena.next_id();
+        self.state.patched_live.insert(node, (frag, chain, next));
         let mut walked = 0;
         while let Some(p) = parent {
             *self.state.patched_above.get_or_insert_with(p, || 0) += 1;
@@ -659,7 +658,7 @@ impl LayoutJob {
     /// the boxes still counted at every return.
     pub(super) fn forget_patched(&mut self, key: NodeKey) -> bool {
         let state = &mut self.state;
-        let Some((_, chain)) = state.patched_live.get_mut(&key) else {
+        let Some((_, chain, _)) = state.patched_live.get_mut(&key) else {
             return true;
         };
         for _ in 0..LEVELS {
@@ -676,7 +675,7 @@ impl LayoutJob {
         if !chain.is_empty() {
             return false;
         }
-        let (fragment, _) = state.patched_live.remove(&key).expect("read above");
+        let (fragment, ..) = state.patched_live.remove(&key).expect("read above");
         state.arena.release(fragment);
         true
     }
@@ -830,7 +829,7 @@ impl LayoutJob {
     /// compared with it.
     fn retire_child(&mut self, mut fragment: FragmentId) {
         let node = self.state.arena.with(fragment, |f| f.node);
-        if let Some(&(live, _)) = self.state.patched_live.get(&node) {
+        if let Some(&(live, ..)) = self.state.patched_live.get(&node) {
             fragment = live;
             self.state.txn.retiring.push(Retiring::Boundary(node));
         }

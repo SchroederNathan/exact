@@ -14,17 +14,21 @@ fn frag(store: &crate::fragment::Storage, id: FragmentId) -> &Fragment {
     &store.fragments.get(&id).expect("unknown fragment").0
 }
 
+/// The layout that the host has of a box that the layout `above` placed as `fid`. An older
+/// replacement is for the place that the box, or one around it, moved from.
 #[inline(always)]
 fn resolve_old<'a>(
     store: &'a crate::fragment::Storage,
     patches: &mut Option<DiffOverrides<'_>>,
+    above: FragmentId,
     mut fid: FragmentId,
 ) -> (FragmentId, &'a Fragment) {
     let mut f = frag(store, fid);
     if let Some(ov) = patches.as_mut() {
-        if let Some(live_id) = boundary_patch(ov.live, f) {
+        let live = ov.live.get(&f.node).filter(|_| f.index == 0);
+        if let Some((live, ..)) = live.filter(|(.., next)| above < *next) {
             ov.consumed.push(f.node);
-            fid = live_id;
+            fid = *live;
             f = frag(store, fid);
         }
     }
@@ -429,14 +433,9 @@ struct DiffOverrides<'a> {
     above: &'a Pages<u32>,
     consumed: &'a mut Vec<NodeKey>,
 }
-pub(crate) type PatchedLive = Pages<(FragmentId, Vec<NodeKey>)>;
-
-fn boundary_patch(live: &PatchedLive, fragment: &Fragment) -> Option<FragmentId> {
-    if fragment.index != 0 {
-        return None;
-    }
-    live.get(&fragment.node).map(|entry| entry.0)
-}
+/// The layout itself, the boxes it is counted on, and the first fragment made after it.
+pub(crate) type Replacement = (FragmentId, Vec<NodeKey>, FragmentId);
+pub(crate) type PatchedLive = Pages<Replacement>;
 
 impl<T: LayoutTree> LayoutJob<T> {
     /// Follow a child edge during a walk of the committed layout. A boundary
@@ -447,9 +446,8 @@ impl<T: LayoutTree> LayoutJob<T> {
         if live.is_empty() {
             return child;
         }
-        self.arena()
-            .with(child, |f| boundary_patch(live, f))
-            .unwrap_or(child)
+        let node = (self.arena()).with(child, |f| (f.index == 0).then_some(f.node));
+        node.and_then(|node| live.get(&node)).map_or(child, |p| p.0)
     }
 }
 
@@ -560,7 +558,7 @@ impl<'a> Walk<'a, '_> {
     fn pairs(
         &mut self,
         [olds, news]: [&[PlacedChild]; 2],
-        (parent, plain): (SceneKey, bool),
+        (above, parent, plain): (FragmentId, SceneKey, bool),
         lists: [&ChildList; 2],
         at: &mut Aligned,
     ) -> Unpaired {
@@ -573,7 +571,7 @@ impl<'a> Walk<'a, '_> {
             let ordinals = start.map(|first| first + seen);
             seen += 1;
             if !(plain && o == n) {
-                let old = resolve_old(self.store, self.patches, o.fragment);
+                let old = resolve_old(self.store, self.patches, above, o.fragment);
                 let new = if n.fragment == old.0 {
                     old
                 } else {
@@ -619,7 +617,7 @@ impl<'a> Walk<'a, '_> {
         let mut found = [None, None];
         let few = before.inline_slice().zip(after.inline_slice());
         if let Some((olds, news)) = few.filter(|(a, b)| a.len() == b.len() && at.next == [0; 2]) {
-            found = self.pairs([olds, news], (parent, plain), lists, &mut at);
+            found = self.pairs([olds, news], (old.0, parent, plain), lists, &mut at);
         }
         let lens = lists.map(ChildList::len);
         let shares = plain && lens[0].max(lens[1]) > crate::child_list::INLINE_LIST_CAP;
@@ -643,13 +641,13 @@ impl<'a> Walk<'a, '_> {
                     at.next = at.next.map(|n| n + olds.len());
                     self.room -= 1;
                 } else {
-                    found = self.pairs([olds, news], (parent, plain), lists, &mut at);
+                    found = self.pairs([olds, news], (old.0, parent, plain), lists, &mut at);
                 }
                 continue;
             };
             let child = [olds, news][side].first().unwrap();
             let box_of = if side == 0 {
-                resolve_old(self.store, self.patches, child.fragment)
+                resolve_old(self.store, self.patches, old.0, child.fragment)
             } else {
                 (child.fragment, frag(self.store, child.fragment))
             };
@@ -872,7 +870,8 @@ impl ReceiptDiffJob {
         store: &crate::fragment::Storage,
         patches: &mut Option<DiffOverrides<'_>>,
     ) {
-        let (parent, idx) = (frag(store, list.ids[side].unwrap()), list.at.next[side]);
+        let (above, idx) = (list.ids[side].unwrap(), list.at.next[side]);
+        let parent = frag(store, above);
         let child = parent.children.get(idx).unwrap();
         if idx + 1 < parent.children.len() {
             let mut rest = list;
@@ -880,7 +879,7 @@ impl ReceiptDiffJob {
             self.lists.push(rest);
         }
         let found = if side == 0 {
-            resolve_old(store, patches, child.fragment)
+            resolve_old(store, patches, above, child.fragment)
         } else {
             (child.fragment, frag(store, child.fragment))
         };
