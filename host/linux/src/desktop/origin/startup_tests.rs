@@ -209,7 +209,8 @@ fn compiled_code(root: &std::path::Path) -> Opened {
     let manifest = serde_json::json!({"app": {"id": "org.example.notes", "name": "Notes"}});
     let bytes = envelope(root, manifest, COUNTED);
     let (app, plan) = api::origin::describe_app_code(root, bytes, false, counted(), None).unwrap();
-    api::origin::decode_app_code::<false>(&api::encode(&app, &plan).unwrap(), false).unwrap()
+    let package = api::encode(&app, &plan).unwrap();
+    api::origin::decode_app_code::<false>(&package, app.provider(&plan), false).unwrap()
 }
 
 #[cfg(all(feature = "app-code", feature = "login-item"))]

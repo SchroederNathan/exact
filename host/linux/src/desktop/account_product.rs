@@ -86,19 +86,17 @@ pub fn run_script<const MOTION: bool>() -> Result<(), String> {
 }
 
 #[cfg(feature = "app-code")]
-pub fn run_app_code<const HTTP: bool>(commands: bool) -> Result<(), String> {
-    let provider = if cfg!(feature = "script") {
-        #[cfg(feature = "script")]
-        {
-            api::Provider::AccountScript
-        }
-        #[cfg(not(feature = "script"))]
-        unreachable!()
-    } else {
-        api::Provider::account(commands && cfg!(feature = "commands"))
+pub fn run_app_code<const MOTION: bool, const HTTP: bool>(commands: bool) -> Result<(), String> {
+    #[cfg(feature = "script")]
+    let window = api::MotionWindow::AccountScript;
+    #[cfg(not(feature = "script"))]
+    let window = api::MotionWindow::Account;
+    let provider = match cfg!(feature = "script") || MOTION {
+        true => window.presenter(MOTION),
+        false => api::Provider::account(commands && cfg!(feature = "commands")),
     };
     let _ = HTTP;
-    run_with::<false>(
+    run_with::<MOTION>(
         provider,
         commands,
         #[cfg(feature = "providers")]

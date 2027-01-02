@@ -500,13 +500,13 @@ sudo apt install libsecret-1-dev
 cargo install --locked --profile linux --path host/linux --features script-actor --bin exact-linux-script-actor
 ```
 
-An app that also has a [collection](data.md) opens in this presenter instead:
+An app that also has a [collection](data.md) opens in the first of these presenters instead, or in the second if it has [motion](motion.md):
 
 ```sh
-cargo install --locked --profile linux --path host/linux --features origin,script-actor --bin exact-linux-origin-script-actor
+cargo install --locked --profile linux --path host/linux --features origin,script-actor --bin exact-linux-origin-script-actor --bin exact-linux-origin-script-actor-motion
 ```
 
-Add `wall-clock` or another [presenter feature](platforms/linux.md#install-the-tools) to `--features` if the app needs it. Apps without `dataActor` use neither presenter. An app with [compiled app code](compiled-app-code.md) or a package that runs Rust on Linux, such as `local/<slug>`, `@exact/clipboard` or `@exact/notifications`, needs neither, because `exact build linux` compiles its window.
+Add `wall-clock` or another [presenter feature](platforms/linux.md#install-the-tools) to `--features` if the app needs it. Apps without `dataActor` use none of these presenters. An app with [compiled app code](compiled-app-code.md) or a package that runs Rust on Linux, such as `local/<slug>`, `@exact/clipboard` or `@exact/notifications`, needs none of them, because `exact build linux` compiles its window.
 
 This app follows prices over a WebSocket and keeps a login token. Replace the two example addresses with your server.
 

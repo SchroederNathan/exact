@@ -238,9 +238,13 @@ pub(in crate::desktop) fn present_beside(
 
 /// The window of a device-local collection.
 #[cfg(feature = "origin")]
-pub fn run_collection() -> Result<(), String> {
-    let provider = api::Provider::OriginScriptActor;
-    origin::run_presenter::<false>(provider, true, api::origin::decode_actor, connect)
+pub fn run_collection<const MOTION: bool>() -> Result<(), String> {
+    let provider = api::MotionWindow::OriginScriptActor.presenter(MOTION);
+    let read = |bytes: &[u8]| {
+        let opened = api::origin::decode_actor::<MOTION>(bytes)?;
+        origin::admitted(opened, provider)
+    };
+    origin::run_presenter::<MOTION>(provider, true, read, connect)
 }
 
 #[cfg(feature = "origin")]

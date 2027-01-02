@@ -620,7 +620,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             }
             provider if DATA && provider.data_commands() => {}
             #[cfg(feature = "wall-clock")]
-            _ if presenter == Provider::TimedCommands => {}
+            _ if presenter.still() == Provider::TimedCommands => {}
             #[cfg(feature = "query-clock")]
             _ if presenter == Provider::QueryCommands => {}
             #[cfg(feature = "script")]

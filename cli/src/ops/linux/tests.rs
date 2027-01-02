@@ -1,6 +1,7 @@
 mod actor;
 mod gated;
 mod guide;
+mod motion;
 mod notebook;
 mod packages;
 mod presenter;
@@ -158,6 +159,7 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         Facts,
         TimedFacts,
         TimedCommands,
+        MotionWindow(Window::Timed),
         QueryCommands,
         Queries,
         Activities,
@@ -169,6 +171,10 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         OriginScript,
         OriginScriptHttp,
         OriginScriptActor,
+        MotionWindow(Window::Origin),
+        MotionWindow(Window::OriginScript),
+        MotionWindow(Window::OriginScriptHttp),
+        MotionWindow(Window::OriginScriptActor),
         Account,
         Providers,
         Documents,
@@ -1197,6 +1203,11 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-origin", "field action"),
         ("exact-linux-origin-commands", "text command"),
         ("exact-linux-origin-motion", "fade"),
+        ("exact-linux-origin-script-motion", "fade"),
+        ("exact-linux-origin-script-http-motion", "fade"),
+        ("exact-linux-origin-script-actor-motion", "fade"),
+        ("exact-linux-timed-commands-motion", "fade"),
+        ("exact-linux-timed-commands-motion", "swipe"),
         ("exact-linux-origin-script", "text command"),
         ("exact-linux-origin-script-actor", "text command"),
         ("exact-linux-origin-script-http", "text command"),

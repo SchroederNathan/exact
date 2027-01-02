@@ -273,35 +273,25 @@ fn present_queries<const HTTP: bool>(
 /// Runs a Linux device-local collection with compiled app code (and optional `app.ts`).
 #[cfg(all(feature = "origin", feature = "app-code"))]
 pub fn run_origin<const MOTION: bool, const HTTP: bool>(commands: bool) -> Result<(), String> {
-    let provider = if cfg!(feature = "script") {
-        #[cfg(feature = "script")]
-        {
-            if cfg!(feature = "script-actor") {
-                #[cfg(feature = "script-actor")]
-                {
-                    api::Provider::OriginScriptActor
-                }
-                #[cfg(not(feature = "script-actor"))]
-                unreachable!()
-            } else if HTTP {
-                api::Provider::OriginScriptHttp
-            } else {
-                api::Provider::OriginScript
-            }
-        }
-        #[cfg(not(feature = "script"))]
-        unreachable!()
-    } else if MOTION {
-        api::MotionWindow::Origin.presenter(true)
-    } else {
-        api::Provider::origin(commands && cfg!(feature = "commands"))
+    #[cfg(feature = "script-actor")]
+    let window = api::MotionWindow::OriginScriptActor;
+    #[cfg(all(feature = "script", not(feature = "script-actor")))]
+    let window = match HTTP {
+        true => api::MotionWindow::OriginScriptHttp,
+        false => api::MotionWindow::OriginScript,
+    };
+    #[cfg(not(feature = "script"))]
+    let window = api::MotionWindow::Origin;
+    let provider = match cfg!(feature = "script") || MOTION {
+        true => window.presenter(MOTION),
+        false => api::Provider::origin(commands && cfg!(feature = "commands")),
     };
     let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
         return Ok(());
     };
     #[cfg_attr(not(feature = "app-code-direct"), allow(unused_mut))]
     let (mut app, plan) =
-        bundle.decode(|bytes| api::origin::decode_app_code::<MOTION>(bytes, HTTP))?;
+        bundle.decode(|bytes| api::origin::decode_app_code::<MOTION>(bytes, provider, HTTP))?;
     let (digest, path) = verify_and_digest(&app)?;
     let code_http = app.app_code.as_ref().is_some_and(|c| c.http);
     if std::env::args_os()
@@ -317,7 +307,6 @@ pub fn run_origin<const MOTION: bool, const HTTP: bool>(commands: bool) -> Resul
     let Some(entry) = entry.first(plan.plan(), dev)? else {
         return Ok(());
     };
-    let catalogue = vector::decode(&app)?;
     #[cfg(feature = "script-actor")]
     let client = script::actor::Client::take(&mut app)?;
     #[cfg(all(feature = "app-code-direct", not(feature = "script-actor")))]
@@ -376,41 +365,7 @@ pub fn run_origin<const MOTION: bool, const HTTP: bool>(commands: bool) -> Resul
             Ok(script::CollectionCalls::app_code(Box::new(app_code), input))
         }
     });
-    #[cfg(feature = "collection-windows")]
-    if api::opens_windows(plan.plan()) {
-        return origin::several::run::<MOTION>(
-            data_dir(&app)?,
-            app,
-            plan.plan(),
-            catalogue,
-            entry,
-            dev,
-            |_, _| Some(connect.again()),
-        );
-    }
-    let mut options = Options::collection(&app.id, commands, plan.plan(), dev);
-    options.entry = entry;
-    options = options.returning(plan.plan(), || data_dir(&app));
-    options.hint_delays = app.hint_delays;
-    if MOTION {
-        options.play(plan.plan());
-    }
-    #[cfg(feature = "surfaces")]
-    {
-        options.surfaces = surface::App::new(&app);
-    }
-    window(app.name.clone(), options, move |font, channels| {
-        origin::run::<MOTION>(
-            data_dir(&app)?,
-            app,
-            plan,
-            catalogue,
-            font,
-            channels,
-            dev,
-            Some(connect),
-        )
-    })
+    origin::present::<MOTION>(app, plan, entry, dev, commands, Some(connect))
 }
 
 #[cfg(all(test, feature = "commands"))]
@@ -557,33 +512,12 @@ done
             + &format!("      image \"{origin}/ada.png\" width=8 height=8 alt=\"Ada\"\n");
         let root = tempfile::tempdir().unwrap();
         let hand = async {
-            gtk4::Settings::default()
-                .unwrap()
-                .set_gtk_enable_animations(true);
             let hand = layers::tests::Hand::opened("Hello from app.rs").await;
             hand.shows("Empty").await;
             hand.shows("Ada").await;
             hand.click("1", "Send").await;
             hand.shows("Kept").await;
-            let person = layers::tests::labelled(hand.0.upcast_ref(), "Ada").unwrap();
-            // The text or a box around it fades.
-            let shown = || {
-                std::iter::successors(Some(person.clone()), |w| w.parent())
-                    .map(|w| w.opacity())
-                    .fold(1., f64::min)
-            };
-            assert_eq!(shown(), 1.);
-            hand.click("1", "Leave").await;
-            let mut between = 0;
-            for _ in 0..500 {
-                match shown() {
-                    0. => break,
-                    now => between += usize::from((0.2..0.8).contains(&now)),
-                }
-                glib::timeout_future(std::time::Duration::from_millis(20)).await;
-            }
-            assert_eq!(shown(), 0.);
-            assert!(between > 2, "the text jumped to its end");
+            hand.fades("Leave", "Ada").await;
             hand.0.close();
         };
         layers::tests::alone(name, hand, |name| {

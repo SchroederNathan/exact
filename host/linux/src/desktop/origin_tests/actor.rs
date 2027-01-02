@@ -71,8 +71,8 @@ fn open(
     let described = api::origin::describe_script(root, compiled.envelope, true, module.to_vec());
     let (app, plan) = described.unwrap();
     let bytes = api::encode(&app, &plan).unwrap();
-    api::origin::decode_sending(&bytes).unwrap_err();
-    let (mut app, envelope) = api::origin::decode_actor(&bytes).unwrap();
+    api::origin::decode_sending::<false>(&bytes).unwrap_err();
+    let (mut app, envelope) = api::origin::decode_actor::<false>(&bytes).unwrap();
     let calls = script::actor::connect(&mut app).map(|open| open as script::Connect);
     start(root, app, envelope, LaunchUrl::default(), calls)
 }

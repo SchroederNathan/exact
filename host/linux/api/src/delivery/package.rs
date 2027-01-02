@@ -123,7 +123,7 @@ pub fn decode(bytes: &[u8], provider: Provider, domain: &str) -> Result<(App, Pl
         }
         #[cfg(feature = "data-actor")]
         Provider::ScriptActor => script::decode_actor(bytes)?,
-        _ => decode_for(bytes, provider)?,
+        _ => decode_for::<false>(bytes, provider)?,
     };
     if app.surfaces.is_some() {
         return Err(crate::surfaces::REFUSAL.into());

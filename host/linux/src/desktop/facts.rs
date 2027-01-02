@@ -1,10 +1,11 @@
 use super::*;
 
-pub fn run_facts(provider: api::Provider) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
+/// `MOTION` is for an app whose boxes move.
+pub fn run_facts<const MOTION: bool>(provider: api::Provider) -> Result<(), String> {
+    let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
         return Ok(());
     };
-    let (app, plan) = bundle.decode(|data| api::delivery::decode_for(data, provider))?;
+    let (app, plan) = bundle.decode(|data| api::delivery::decode_for::<MOTION>(data, provider))?;
     if dev && !app.dev {
         return Err("wrong Linux launch mode".into());
     }
@@ -13,8 +14,8 @@ pub fn run_facts(provider: api::Provider) -> Result<(), String> {
         return Ok(());
     };
     #[cfg(all(feature = "commands", feature = "wall-clock"))]
-    if provider == api::Provider::TimedCommands {
-        return windows::run::<false, _>(app, plan, entry, dev, |_| Ok(()));
+    if provider.still() == api::Provider::TimedCommands {
+        return windows::run::<MOTION, _>(app, plan, entry, dev, |_| Ok(()));
     }
     let catalogue = vector::decode(&app)?;
     resource_window(app, plan, entry, dev, catalogue, ())

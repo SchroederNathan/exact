@@ -173,8 +173,10 @@ fn the_client_keeps_its_window_beside_a_collection() {
             let provider = app.provider(&plan);
             assert_eq!(provider, api::Provider::OriginScriptActor);
             let package = api::encode(&app, &plan).unwrap();
-            api::origin::decode_actor(&package).unwrap();
-            api::origin::decode_sending(&package).map(drop).unwrap_err();
+            api::origin::decode_actor::<false>(&package).unwrap();
+            api::origin::decode_sending::<false>(&package)
+                .map(drop)
+                .unwrap_err();
             let depends = super::super::debian_dependencies(&app, &plan, false);
             for needed in ["libsecret-1-0", "ca-certificates"] {
                 assert!(depends.contains(needed), "{depends}");
@@ -190,7 +192,7 @@ fn the_client_keeps_its_window_beside_a_collection() {
     let (found, plan) = built(dir.path(), true).unwrap();
     assert_eq!(found.provider(&plan), api::Provider::OriginScriptActor);
     let package = api::encode(&found, &plan).unwrap();
-    api::origin::decode_app_code::<false>(&package, true).unwrap();
+    api::origin::decode_app_code::<false>(&package, found.provider(&plan), true).unwrap();
     let (features, entry) = program(&found, &plan);
     assert!(features.contains(&"script-actor") && features.contains(&"origin"));
     let run = "exact_linux::desktop::app_code::run_origin::<false, true>(true)";

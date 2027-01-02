@@ -361,8 +361,9 @@ fn package_at<const MOTION: bool>(
             #[cfg(feature = "script-http")]
             p if p.app_http() => return Ok(Some((Package(bytes), false, entry))),
             #[cfg(feature = "origin")]
-            p if p.base() == api::Provider::Origin => {
-                check_surfaces(&super::origin::decode(&bytes, p)?.0)?
+            // A pattern, unlike `==`, lets the compiler drop the arms below from these programs.
+            p if matches!(p.base(), api::Provider::Origin) => {
+                return Ok(Some((Package(bytes), false, entry)));
             }
             #[cfg(all(feature = "activities", feature = "app-code"))]
             api::Provider::Activities => return Ok(Some((Package(bytes), false, entry))),
@@ -374,7 +375,7 @@ fn package_at<const MOTION: bool>(
                     .map(drop)?
             }
             #[cfg(feature = "facts")]
-            p if p.is_facts() => api::delivery::decode_for(&bytes, p).map(drop)?,
+            p if p.is_facts() => api::delivery::decode_for::<MOTION>(&bytes, p).map(drop)?,
             #[cfg(feature = "queries")]
             api::Provider::Queries => queries()?,
             #[cfg(feature = "query-clock")]

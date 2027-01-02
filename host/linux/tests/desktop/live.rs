@@ -709,7 +709,7 @@ component App:
         assert!(!exact_linux_api::services::needs_clock(&plan));
         let bytes = encode(&app, &plan).unwrap();
         assert!(delivery::decode(&bytes).is_err());
-        delivery::decode_for(&bytes, Provider::TimedCommands).unwrap();
+        delivery::decode_for::<false>(&bytes, Provider::TimedCommands).unwrap();
     }
     let bytes = encode(&app, &plan).unwrap();
     assert!(decode(&bytes).is_err());
@@ -810,7 +810,7 @@ component App:
     let before = compile(release);
     let untimed = product(&before);
     let ordinary = encode(&untimed, &before).unwrap();
-    assert!(delivery::decode_for(&ordinary, Provider::TimedFacts).is_err());
+    assert!(delivery::decode_for::<false>(&ordinary, Provider::TimedFacts).is_err());
     for source in [hidden.as_str(), time, countdown] {
         let plan = compile(source);
         let app = product(&plan);
@@ -820,7 +820,8 @@ component App:
         assert!(decode(&bytes).is_err());
         assert!(decode(&encode(&plain, &plan).unwrap()).is_err());
         assert!(delivery::decode(&bytes).is_err());
-        let (restored, decoded) = delivery::decode_for(&bytes, Provider::TimedFacts).unwrap();
+        let (restored, decoded) =
+            delivery::decode_for::<false>(&bytes, Provider::TimedFacts).unwrap();
         assert_eq!(restored.provider(&decoded), Provider::TimedFacts);
         assert_eq!(services::select(&decoded), services::select(&plan));
         assert!(services::needs_clock(&decoded));
@@ -853,9 +854,10 @@ component App:
         assert_eq!(app.provider(&plan), Provider::TimedCommands);
         let bytes = encode(&app, &plan).unwrap();
         for other in [Provider::TimedFacts, Provider::Facts] {
-            assert!(delivery::decode_for(&bytes, other).is_err());
+            assert!(delivery::decode_for::<false>(&bytes, other).is_err());
         }
-        let (restored, decoded) = delivery::decode_for(&bytes, Provider::TimedCommands).unwrap();
+        let (restored, decoded) =
+            delivery::decode_for::<false>(&bytes, Provider::TimedCommands).unwrap();
         assert_eq!(restored.provider(&decoded), Provider::TimedCommands);
     }
     let rewrite = |package: &[u8], plan: &exact_plan::Plan| {
@@ -869,12 +871,14 @@ component App:
     let offscreen = compile(&hidden);
     let timed = encode(&product(&offscreen), &offscreen).unwrap();
     assert!(delivery::decode(&rewrite(&ordinary, &offscreen)).is_err());
-    assert!(delivery::decode_for(&rewrite(&timed, &before), Provider::TimedFacts).is_err());
+    assert!(
+        delivery::decode_for::<false>(&rewrite(&timed, &before), Provider::TimedFacts).is_err()
+    );
     let mixed = compile(&hidden.replace(
         "  state show",
         "  resource value = twice(1) as shape number\n  state show",
     ));
-    assert!(delivery::decode_for(&rewrite(&timed, &mixed), Provider::TimedFacts).is_err());
+    assert!(delivery::decode_for::<false>(&rewrite(&timed, &mixed), Provider::TimedFacts).is_err());
     assert_eq!(services::select(&mixed), Some(Provider::TimedQueries));
 }
 

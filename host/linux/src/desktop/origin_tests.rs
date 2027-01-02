@@ -8,6 +8,9 @@ mod actor;
 #[cfg(all(feature = "clipboard", feature = "clipboard-rich"))]
 #[path = "origin_tests/clipboard.rs"]
 pub(in crate::desktop) mod clipboard;
+#[cfg(feature = "script")]
+#[path = "origin_tests/fades.rs"]
+mod fades;
 #[path = "origin_tests/intersect.rs"]
 mod intersect;
 #[cfg(any(feature = "clipboard-rich", feature = "login-item"))]
@@ -137,7 +140,19 @@ pub(in crate::desktop) fn compiled(
     let provider = app.provider(&plan);
     #[cfg(feature = "script-http")]
     if provider.app_http() {
-        return admitted(api::origin::decode_sending(&bytes).unwrap(), provider).unwrap();
+        return admitted(
+            api::origin::decode_sending::<false>(&bytes).unwrap(),
+            provider,
+        )
+        .unwrap();
+    }
+    #[cfg(feature = "script")]
+    if matches!(app.payload, Some(api::Payload::DeviceScript(..))) {
+        return admitted(
+            api::origin::decode_script::<false>(&bytes).unwrap(),
+            provider,
+        )
+        .unwrap();
     }
     decode(&bytes, provider).unwrap()
 }

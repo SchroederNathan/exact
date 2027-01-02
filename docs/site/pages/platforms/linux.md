@@ -74,11 +74,13 @@ An app with [`"renderer": "uniform"`](../../../@main/contract/reference/APP-JSON
 
 Such an app can also use styles that `exact check linux` refuses in other apps, on boxes, texts, pictures and buttons: `dashed` and `dotted` borders, `box-shadow`, [`text-shadow`, `-webkit-text-stroke` and `drop-shadow()`](../styles.md#cast-a-shadow-from-text-or-artwork), [`blur()`](../styles.md#blur-a-picture) and, on boxes, [gradients](../styles.md#layer-gradients-behind-a-container). GTK draws text fields and other form controls, which refuse them.
 
-An app with [translations](../contract.md#translated-text), `exactTime()` or a countdown needs these two presenters.
+An app with [translations](../contract.md#translated-text), `exactTime()` or a countdown needs these presenters.
 
 ```sh
-cargo install --locked --profile linux --path host/linux --features commands,wall-clock --bin exact-linux-timed-facts --bin exact-linux-timed-commands
+cargo install --locked --profile linux --path host/linux --features commands,wall-clock --bin exact-linux-timed-facts --bin exact-linux-timed-commands --bin exact-linux-timed-commands-motion
 ```
+
+The last one shows such an app if it has [motion](../motion.md). The same holds for an app that reads `exactDelivery()`.
 
 If it also makes requests or has sample rows, it needs core presenters with the `wall-clock` feature. Install them again with it:
 
@@ -601,10 +603,10 @@ The windows of an app share its [local collection](../data.md#keep-records-in-a-
 cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,origin,collection-windows,wayland-desktop --bins
 ```
 
-If the app's `app.ts` [keeps a client](../typescript.md#keep-a-client-on-linux) with `dataActor`, install its presenter with the same feature:
+If the app's `app.ts` [keeps a client](../typescript.md#keep-a-client-on-linux) with `dataActor`, install its presenters with the same feature:
 
 ```sh
-cargo install --locked --profile linux --path host/linux --features origin,script-actor,collection-windows --bin exact-linux-origin-script-actor
+cargo install --locked --profile linux --path host/linux --features origin,script-actor,collection-windows --bin exact-linux-origin-script-actor --bin exact-linux-origin-script-actor-motion
 ```
 
 An app with native modules, the clipboard or [compiled app code](../compiled-app-code.md) needs no other presenter, because `exact build` compiles its window. Leave the feature out if none of your apps opens a second window over a collection.

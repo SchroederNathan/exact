@@ -148,7 +148,7 @@ fn a_window_shows_the_version_of_the_installed_app() {
     let (app, plan) = {
         assert!(!api::services::needs_clock(&plan));
         let bytes = api::encode(&app, &plan).unwrap();
-        api::delivery::decode_for(&bytes, api::Provider::TimedCommands).unwrap()
+        api::delivery::decode_for::<false>(&bytes, api::Provider::TimedCommands).unwrap()
     };
     let updates = unbounded().0;
     let port = Port::new(&app, (2, "/note".into()), Ticket::default(), updates);
@@ -170,6 +170,43 @@ fn a_window_shows_the_version_of_the_installed_app() {
         host.frame().unwrap();
         assert_eq!(host.text("focus").as_deref(), Some(shown));
     }
+}
+
+#[cfg(all(feature = "wall-clock", feature = "commands"))]
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn a_window_with_a_clock_plays_its_motion() {
+    use crate::desktop::layers::tests::{alone, Hand};
+    let source = r#"type Clock = { epochAtZero: number }
+component App:
+  state away = false
+  resource clock = exactTime() as shape Clock
+  action leave:
+    away = true
+  view:
+    column width=300 height=300:
+      text (clock.epochAtZero > 0 ? "Ticks" : "Stands")
+      text "Fades" opacity=(away ? 0 : 1) transition="opacity 1s linear"
+      button "Leave" press=leave width=80
+"#;
+    let hand = async {
+        let hand = Hand::opened("Ticks").await;
+        hand.fades("Leave", "Fades").await;
+        hand.0.close();
+    };
+    let name = "windows::tests::a_window_with_a_clock_plays_its_motion";
+    alone(name, hand, |name| {
+        let root = tempfile::tempdir().unwrap();
+        let named = format!(r#"{{"app":{{"id":"org.example.clock","name":"{name}"}}}}"#);
+        std::fs::write(root.path().join("app.json"), named).unwrap();
+        let mut plan = contract::compile(source).unwrap();
+        plan.app_id = "org.example.clock".into();
+        let app = api::delivery::product(root.path(), &plan, false, None)?;
+        let provider = api::MotionWindow::Timed.presenter(true);
+        let bytes = api::encode(&app, &plan)?;
+        let (app, plan) = api::delivery::decode_for::<true>(&bytes, provider)?;
+        run::<true, _>(app, plan, LaunchUrl::default(), false, |_| Ok(()))
+    });
 }
 
 #[test]

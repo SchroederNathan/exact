@@ -647,14 +647,32 @@ required-features = ["origin", "script"]
 test = false
 
 [[bin]]
+name = "exact-linux-origin-script-motion"
+path = "src/origin_script_motion_main.rs"
+required-features = ["origin", "script"]
+test = false
+
+[[bin]]
 name = "exact-linux-origin-script-http"
 path = "src/origin_script_http_main.rs"
 required-features = ["origin", "script-http"]
 test = false
 
 [[bin]]
+name = "exact-linux-origin-script-http-motion"
+path = "src/origin_script_http_motion_main.rs"
+required-features = ["origin", "script-http"]
+test = false
+
+[[bin]]
 name = "exact-linux-origin-script-actor"
 path = "src/origin_script_actor_main.rs"
+required-features = ["origin", "script-actor"]
+test = false
+
+[[bin]]
+name = "exact-linux-origin-script-actor-motion"
+path = "src/origin_script_actor_motion_main.rs"
 required-features = ["origin", "script-actor"]
 test = false
 
@@ -702,6 +720,12 @@ test = false
 [[bin]]
 name = "exact-linux-timed-commands"
 path = "src/timed_commands_main.rs"
+required-features = ["wall-clock", "commands"]
+test = false
+
+[[bin]]
+name = "exact-linux-timed-commands-motion"
+path = "src/timed_commands_motion_main.rs"
 required-features = ["wall-clock", "commands"]
 test = false
 

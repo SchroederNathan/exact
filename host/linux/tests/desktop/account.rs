@@ -624,7 +624,7 @@ fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
     assert!(describe(bytes.clone(), "other").is_err());
     let (mut app, plan) = describe(bytes.clone(), "heading").unwrap();
     let package = encode(&app, &plan).unwrap();
-    let (loaded, envelope) = origin::decode_script(&package).unwrap();
+    let (loaded, envelope) = origin::decode_script::<false>(&package).unwrap();
     assert_eq!(encode(&loaded, envelope.plan()).unwrap(), package);
     assert!(origin::decode(&package).is_err());
     assert!(package::decode(&package).is_err());
@@ -636,8 +636,8 @@ fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
     let (sending, _) = origin::describe_script(dir, bytes.clone(), false, sends).unwrap();
     assert_eq!(sending.provider(&plan), Provider::OriginScriptHttp);
     let package = encode(&sending, &plan).unwrap();
-    origin::decode_sending(&package).unwrap();
-    assert!(origin::decode_script(&package).is_err());
+    origin::decode_sending::<false>(&package).unwrap();
+    assert!(origin::decode_script::<false>(&package).is_err());
 
     // A fresh digest cannot make the wrong export or collection usable.
     for payload in [
@@ -648,7 +648,7 @@ fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
         Payload::Device(bytes),
     ] {
         app.payload = Some(payload);
-        assert!(origin::decode_script(&encode(&app, &plan).unwrap()).is_err());
+        assert!(origin::decode_script::<false>(&encode(&app, &plan).unwrap()).is_err());
     }
 }
 
@@ -689,7 +689,7 @@ fn seeded_account_script_binds_its_worker_without_changing_the_login_namespace()
     let (installed, loaded) = package::decode_with_plan::<false>(&bundle).unwrap();
     assert_eq!(installed.provider(&loaded), Provider::AccountScript);
     assert_eq!(bundle, encode(&installed, &loaded).unwrap());
-    assert!(origin::decode_script(&bundle).is_err());
+    assert!(origin::decode_script::<false>(&bundle).is_err());
     assert!(exact_linux_api::script::decode(&bundle).is_err());
     for system in [true, false] {
         let namespace = |app: &exact_linux_api::App| {

@@ -45,9 +45,16 @@ pub(in crate::ops::linux) fn open(
         }
         MotionWindow(Window::Origin) => api::origin::decode_moving(&bytes).map(drop),
         Origin | OriginCommands => api::origin::decode(&bytes).map(drop),
-        OriginScript => api::origin::decode_script(&bytes).map(drop),
-        OriginScriptHttp => api::origin::decode_sending(&bytes).map(drop),
-        OriginScriptActor => api::origin::decode_actor(&bytes).map(drop),
+        OriginScript => api::origin::decode_script::<false>(&bytes).map(drop),
+        OriginScriptHttp => api::origin::decode_sending::<false>(&bytes).map(drop),
+        OriginScriptActor => api::origin::decode_actor::<false>(&bytes).map(drop),
+        MotionWindow(Window::OriginScript) => api::origin::decode_script::<true>(&bytes).map(drop),
+        MotionWindow(Window::OriginScriptHttp) => {
+            api::origin::decode_sending::<true>(&bytes).map(drop)
+        }
+        MotionWindow(Window::OriginScriptActor) => {
+            api::origin::decode_actor::<true>(&bytes).map(drop)
+        }
         MotionWindow(Window::Account | Window::AccountScript) => {
             api::account::decode_with_plan::<true>(&bytes).map(drop)
         }
@@ -65,7 +72,12 @@ pub(in crate::ops::linux) fn open(
         Queries | TimedQueries | QueryCommands => {
             api::live::decode(&bytes, worker, provider).map(drop)
         }
-        Facts | TimedFacts | TimedCommands => api::delivery::decode_for(&bytes, provider).map(drop),
+        Facts | TimedFacts | TimedCommands => {
+            api::delivery::decode_for::<false>(&bytes, provider).map(drop)
+        }
+        MotionWindow(Window::Timed) => {
+            api::delivery::decode_for::<true>(&bytes, provider).map(drop)
+        }
         Live => api::delivery::decode_live(&bytes).map(drop),
         Regions => api::regions::decode(&bytes).map(drop),
         World(_) => api::decode(&bytes).map(drop),

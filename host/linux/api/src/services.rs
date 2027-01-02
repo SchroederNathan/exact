@@ -77,7 +77,7 @@ pub(super) fn check(app: &App, plan: &Plan) -> Result<bool, String> {
     } else {
         provider
     };
-    let base = match provider {
+    let base = match provider.still() {
         // Its window also shows untimed build facts.
         Provider::TimedCommands if !needs_clock(plan) => Provider::Facts,
         #[cfg(feature = "query-clock")]

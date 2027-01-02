@@ -226,6 +226,11 @@ pub fn updated_product(
     if app.surfaces.is_some() {
         return Err(super::surfaces::REFUSAL.into());
     }
+    // An update could bring motion later, so every app with updates would link the player.
+    if app.provider(p).supports_motion() {
+        let drags = interactions(p, false).drags;
+        return Err(super::motion::refusal("signed updates", drags).into());
+    }
     Ok(app)
 }
 
@@ -273,11 +278,15 @@ pub(super) fn standalone(
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
-    decode_for(bytes, Provider::Facts)
+    decode_for::<false>(bytes, Provider::Facts)
 }
 
-pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), String> {
-    decode_status(bytes, presenter, validate_header::<false, true>)
+/// `MOTION` is for the presenter with a player.
+pub fn decode_for<const MOTION: bool>(
+    bytes: &[u8],
+    presenter: Provider,
+) -> Result<(App, Plan), String> {
+    decode_status(bytes, presenter, validate_header::<MOTION, true>)
 }
 
 fn decode_status(

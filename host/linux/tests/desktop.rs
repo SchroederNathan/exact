@@ -6,6 +6,9 @@ use std::path::Path;
 mod account;
 #[path = "desktop/account_requests.rs"]
 mod account_requests;
+#[cfg(all(feature = "origin", feature = "script-actor"))]
+#[path = "desktop/collection_programs.rs"]
+mod collection_programs;
 #[path = "desktop/documents.rs"]
 mod documents;
 #[path = "desktop/editor.rs"]
