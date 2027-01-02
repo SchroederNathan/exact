@@ -554,6 +554,9 @@ mod tests {
 
     #[test]
     fn a_module_supplies_the_apk_kotlin_jars() {
+        if !exact_library_build::test_compiler(Language::Kotlin) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let hand = root.join("modules/hand");

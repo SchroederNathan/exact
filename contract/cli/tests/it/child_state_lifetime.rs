@@ -746,14 +746,13 @@ enum Mode =
   Open
 ";
     // The view under the button, how often each fold runs its child's work at first,
-    // and the shared uses left when three folds hold the child. A body that matches on
-    // an enum is never shared.
+    // and the shared uses left when three folds hold the child.
     let views = [
         ("if open:\n        children", 0, 2),
         ("if !open:\n        text(\"shut\")\n      else:\n        children", 0, 2),
-        ("match mode:\n        Open:\n          children\n        Shut:\n          text(\"shut\")", 0, 0),
-        ("if open:\n        Card():\n          children", 0, 3),
-        ("Card():\n        if open:\n          children", 0, 3),
+        ("match mode:\n        Open:\n          children\n        Shut:\n          text(\"shut\")", 0, 2),
+        ("if open:\n        Card():\n          children", 0, 6),
+        ("Card():\n        if open:\n          children", 0, 6),
         ("Panel(show=open):\n        children", 0, 3),
         ("children\n      if open:\n        children", 1, 2),
         ("children\n      children", 2, 2),

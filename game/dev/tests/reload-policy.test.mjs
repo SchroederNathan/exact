@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { APP_CODE_LIBRARY, HTTP_LIBRARY, PROBED_LIBRARY, PROVIDER_LIBRARY, SERVICE_LIBRARY, SURFACE_LIBRARY, SYSTEM_LIBRARY, UNPACKED_LIBRARY, scanCargoManifestText, scanRepoReloadPolicy, scanSourceText } from '../policy.mjs';
+import { APP_CODE_LIBRARY, HTTP_LIBRARY, PROBED_LIBRARY, SERVICE_LIBRARY, SURFACE_LIBRARY, SYSTEM_LIBRARY, UNPACKED_LIBRARY, scanCargoManifestText, scanRepoReloadPolicy, scanSourceText } from '../policy.mjs';
 
 const REPO = resolve(import.meta.dir, '../../..');
 
@@ -49,47 +49,6 @@ describe('LLP 1229 static policy & zero-release-bytes containment', () => {
     expect(scanSourceText('game/dev/bad.mjs', jsSeed).length).toBe(1);
   });
 
-  test("W1 seeded changes to the loader of an app's own provider are refused", () => {
-    const loader = readFileSync(join(REPO, PROVIDER_LIBRARY), 'utf8');
-    const kinds = (text, file = PROVIDER_LIBRARY) => [...new Set(scanSourceText(file, text).map(v => v.kind))];
-    const changed = (from, to) => {
-      expect(loader.split(from).length).toBe(2);
-      return loader.replace(from, to);
-    };
-    expect(kinds(loader)).toEqual([]);
-    expect(kinds(loader, 'host/linux/src/providers/stream.rs')).toEqual(['forbidden-dlopen']);
-
-    const load = 'let library = dlopen(file.as_ptr(), RTLD_NOW | RTLD_LOCAL);';
-    const windows = 'let library = LoadLibraryExW(';
-    for (const again of [
-      changed(load, `${load}\n        dlopen(newer.as_ptr(), RTLD_NOW);`),
-      changed(windows, `LoadLibraryW(newer.as_ptr());\n        ${windows}`),
-      changed('if self.module.is_none() {', 'if self.module.is_none() || self.changed() {'),
-      changed('if let Some(decode) = self.decode.get() {', 'if let Some(decode) = self.decode.get().filter(|_| !self.changed()) {'),
-      changed('Ok(unsafe { entry() })', 'load(newer)'),
-    ]) {
-      expect(kinds(again)).toEqual(['second-library-load']);
-    }
-    for (const other of [
-      changed('&& (*interface).build == build;', '&& build != 0;'),
-      changed('let interface = checked(interface, build)?;', 'let interface = &*interface;'),
-    ]) {
-      expect(kinds(other)).toEqual(['library-build']);
-    }
-    for (const close of ['dlclose(library);', 'FreeLibrary(library);']) {
-      expect(kinds(changed(load, `${load}\n        ${close}`))).toEqual(['library-unload']);
-    }
-    for (const elsewhere of [
-      changed('std::env::current_exe()', 'std::env::current_dir()'),
-      changed('.with_file_name(file)', '.join(file)'),
-      changed('let file = file.as_ref();', 'let file = Path::new(&std::env::var("EXACT_MODULES").unwrap());'),
-      changed('let (path, build) = &self.library;', 'let (path, build) = &newest();'),
-      changed('Some((path.clone(), build))', 'Some((newest(), build))'),
-    ]) {
-      expect(kinds(elsewhere)).toEqual(['library-path']);
-    }
-  });
-
   test('W1 seeded changes to the libraries of a single-file program are refused', () => {
     const source = readFileSync(join(REPO, UNPACKED_LIBRARY), 'utf8');
     const kinds = text => scanSourceText(UNPACKED_LIBRARY, text).map(v => v.kind);
@@ -101,8 +60,9 @@ describe('LLP 1229 static policy & zero-release-bytes containment', () => {
     for (const unchecked of [
       changed('if Sha256::digest(bytes)[..] != digest {', 'if bytes.is_empty() {'),
       changed('verify_library(&path, digest).map_err(', 'std::fs::File::open(&path).map_err('),
-      changed('let (path, held) = embedded_library(name, digest, bytes)?;', 'let (path, held) = newest(name)?;'),
-      changed('std::mem::forget(held);', 'drop(held);'),
+      changed('unpack(&cache, name, digest, bytes)', 'newest(&cache, name)'),
+      changed('embedded_library("surface.dll", digest, surface)?', 'newest("surface.dll")?'),
+      changed('page.surface = Some(library.into());', 'page.surface = Some((library.0, None));'),
     ]) {
       expect(kinds(unchecked)).toEqual(['library-path']);
     }

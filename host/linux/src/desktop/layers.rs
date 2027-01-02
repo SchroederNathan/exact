@@ -539,7 +539,7 @@ impl Layer {
 
 /// Where a press began. Its release can close what the whole press was outside of.
 struct LightPress {
-    holder: forms::Holder,
+    holder: gesture::Holder,
     at: (f64, f64),
     /// The automatic popover that it began in, or on whose button.
     on: Option<Occurrence>,
@@ -640,7 +640,7 @@ impl Shown {
         automatic.map(|i| self.stack.bindings[i].root)
     }
 
-    fn begin_light_press(&mut self, hit: Option<&Widget>, holder: forms::Holder, at: (f64, f64)) {
+    fn begin_light_press(&mut self, hit: Option<&Widget>, holder: gesture::Holder, at: (f64, f64)) {
         self.press = Some(LightPress {
             holder,
             at,
@@ -767,7 +767,7 @@ impl Shown {
 /// Close what a press of any button, or of the first finger, began and ended outside of.
 fn follow_press(window: &Widget, event: &gdk::Event, shown: &RefCell<Shown>, tx: &Sender<Action>) {
     use gdk::EventType::*;
-    let Some((holder, at)) = forms::holder(event).zip(event.position()) else {
+    let Some((holder, at)) = gesture::holder(event).zip(event.position()) else {
         return;
     };
     let mut shown = shown.borrow_mut();
@@ -799,7 +799,7 @@ fn follow_press(window: &Widget, event: &gdk::Event, shown: &RefCell<Shown>, tx:
     let Some(press) = shown.press.take_if(held) else {
         return;
     };
-    let primary = holder == forms::Holder::Button(gdk::BUTTON_PRIMARY);
+    let primary = holder == gesture::Holder::Button(gdk::BUTTON_PRIMARY);
     let hit = gesture::hit(window, event);
     let Some(depth) = shown.end_light_press(&press, hit.as_ref(), primary) else {
         return;

@@ -904,6 +904,11 @@ fn reminder_clicks_through_generated_calls() {
 #[test]
 #[ignore = "requires Android SDK, Kotlin and Java"]
 fn compiled_reminders_through_generated_calls() {
+    if super::ran_with_kotlin(
+        "native_views_tests::providers::compiled_reminders_through_generated_calls",
+    ) {
+        return;
+    }
     super::run_generated_calls(
         "notifications",
         "compiled",
