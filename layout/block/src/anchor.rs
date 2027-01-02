@@ -55,6 +55,12 @@ struct Block {
     geometry: Option<Geometry>,
 }
 
+impl Block {
+    fn geometry(&self) -> Result<&Geometry, &'static str> {
+        self.geometry.as_ref().ok_or("missing anchor fragment")
+    }
+}
+
 /// The scope of one layout. Resolve independent queries together, then lay out
 /// the changed absolute boxes. Rebuild the scope after a change to an anchor.
 ///
@@ -165,16 +171,68 @@ impl<'a> AnchorSizes<'a> {
         Ok(self)
     }
 
-    fn lookup(
-        &self,
-        target: NodeKey,
-        candidates: &[NodeKey],
-    ) -> Result<Option<(NodeKey, &Geometry)>, &'static str> {
+    fn absolute(&self, target: NodeKey) -> Result<(&Block, NodeKey), &'static str> {
         let query = self.blocks.get(&target).ok_or("anchor target")?;
         let container = query
             .container
             .filter(|_| query.absolute)
             .ok_or("anchor containing block")?;
+        Ok((query, container))
+    }
+
+    /// CSS Anchor Positioning 1 §6.5. Test a laid-out option's own margin
+    /// box before correcting crossed insets to zero available space.
+    /// The caller supplies independent options in order, with no scroll shift.
+    pub fn fits_position_try(&self, target: NodeKey) -> Result<bool, &'static str> {
+        let (query, container) = self.absolute(target)?;
+        let cb = self.blocks[&container].geometry()?;
+        let child = query.geometry()?;
+        let parent = self.tree.style(container);
+        if parent.is_scroll_container() {
+            return Err("position try scroll container");
+        }
+        let cl = parent.absolute_clearance;
+        let rect = PositionedBox::padding_box(parent.padding_edge_inset(), cl, cb.size);
+        let bounds = [rect.width, rect.height];
+        let style = self.tree.style(target);
+        let calc = self.tree.calc_table();
+        let insets = style
+            .positioned_insets(rect, [cl.top, cl.right, cl.bottom, cl.left], calc)
+            .map_err(|_| "position try inset")?;
+        let inline = |writing: Writing| bounds[usize::from(writing.mode.is_vertical())];
+        let margins = style
+            .positioned_margins(inline(parent.writing), inline(style.writing), calc)
+            .map_err(|_| "position try margin")?
+            .placement;
+        let [Some(top), Some(right), Some(bottom), Some(left)] = margins else {
+            return Err("position try margin");
+        };
+        let margins = [top, right, bottom, left];
+        if margins.iter().any(|&m| m < LayoutUnit::ZERO) {
+            return Err("position try margin");
+        }
+        for (axis, [lo, hi]) in [[3, 1], [0, 2]].into_iter().enumerate() {
+            let origin = cb.origin[axis].add_unit([rect.x, rect.y][axis]);
+            let start = origin.add_unit(insets[lo].unwrap_or_default());
+            let end = origin
+                .add_unit(bounds[axis])
+                .sub_unit(insets[hi].unwrap_or_default());
+            let extent = [child.size.width, child.size.height][axis];
+            let low = child.origin[axis].sub_unit(margins[lo]);
+            let high = child.origin[axis].add_unit(extent).add_unit(margins[hi]);
+            if start > end || low < start || high > end {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn lookup(
+        &self,
+        target: NodeKey,
+        candidates: &[NodeKey],
+    ) -> Result<Option<(NodeKey, &Geometry)>, &'static str> {
+        let (query, container) = self.absolute(target)?;
         // At the shared containing block, an in-flow subtree is already
         // laid out. An absolute subtree must precede the query.
         let available = |node: &NodeKey| {
@@ -203,8 +261,7 @@ impl<'a> AnchorSizes<'a> {
         if crosses_space {
             return Err("anchor coordinate space");
         }
-        let geometry = anchor.geometry.as_ref().ok_or("missing anchor fragment")?;
-        Ok(Some((container, geometry)))
+        Ok(Some((container, anchor.geometry()?)))
     }
 
     /// Resolve `anchor-size()` from all boxes with the queried name.
@@ -247,10 +304,7 @@ impl<'a> AnchorSizes<'a> {
         let Some((container, anchor)) = self.lookup(target, candidates)? else {
             return Ok(None);
         };
-        let cb = self.blocks[&container]
-            .geometry
-            .as_ref()
-            .ok_or("missing anchor fragment")?;
+        let cb = self.blocks[&container].geometry()?;
         let axis = inset.axis();
         let style = self.tree.style(container);
         let length = [anchor.size.width, anchor.size.height][axis];

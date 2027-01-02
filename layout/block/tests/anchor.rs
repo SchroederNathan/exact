@@ -14,6 +14,56 @@ fn percentage(decimal: &str) -> AnchorSide {
 }
 
 #[test]
+fn position_try_checks_both_insets_before_rounding_the_margin_box() {
+    use LengthValue::{Auto, Px};
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let cb = tree.insert(
+        Some(root),
+        BoxStyle {
+            position: Position::Relative,
+            border: physical_sides([px(3); 4]),
+            ..sized(100., 60.)
+        },
+    );
+    let mut option = |width, right, bottom, left_margin| {
+        tree.insert(
+            Some(cb),
+            BoxStyle {
+                position: Position::Absolute,
+                inset: [Px(10.), Px(right), bottom, Px(60.)],
+                margin: [Px(1.), Px(7.), Px(9.), left_margin],
+                ..sized(width, 20.)
+            },
+        )
+    };
+    let exact = option(20., 10., Px(20.), Px(3.));
+    let wide = option(20.015625, 10., Px(20.), Px(3.));
+    let tall = option(20., 10., Px(20.015625), Px(3.));
+    let automatic = option(20., 10., Auto, Auto);
+    let crossed = tree.insert(
+        Some(cb),
+        BoxStyle {
+            position: Position::Absolute,
+            inset: [Px(0.), Px(41.), Auto, Px(60.)],
+            ..sized(0., 0.)
+        },
+    );
+    tree.insert(Some(exact), sized(200., 150.));
+    let mut job = session(tree);
+    run(&mut job, root, 250, 3);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    assert_eq!(scope.fits_position_try(exact), Ok(true));
+    for target in [wide, tall, crossed] {
+        assert_eq!(scope.fits_position_try(target), Ok(false));
+    }
+    assert_eq!(
+        scope.fits_position_try(automatic),
+        Err("position try margin")
+    );
+}
+
+#[test]
 fn the_last_available_anchor_follows_tree_order_across_positioned_subtrees() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(
