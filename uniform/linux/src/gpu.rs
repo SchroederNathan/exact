@@ -9,8 +9,9 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        mpsc::{Receiver, Sender, TryRecvError, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
     },
+    time::{Duration, Instant},
 };
 
 /// The first handles of the renderers, each of which has a range, and those of the tiles.
@@ -61,6 +62,7 @@ pub struct Targets {
 }
 
 enum Work {
+    Close,
     Draw {
         number: u64,
         frame: Frame,
@@ -164,6 +166,7 @@ fn draw(
             false => works.try_recv(),
         };
         match work {
+            Ok(Work::Close) => return Ok(()),
             Ok(Work::Save) => kept.save(device),
             Ok(Work::Draw {
                 number,
@@ -229,7 +232,29 @@ fn draw(
     }
 }
 
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        self.close(Duration::from_secs(1));
+    }
+}
+
 impl Gpu {
+    // The worker owns the only reply sender. It releases the Vulkan device before
+    // dropping that sender. Let it finish before the driver's process exit handlers
+    // run, but bound the wait in case the driver stops answering.
+    fn close(&self, wait: Duration) -> bool {
+        let _ = self.work.send(Work::Close);
+        let until = Instant::now() + wait;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match self.told.recv_timeout(left) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => return true,
+                Err(RecvTimeoutError::Timeout) => break,
+            }
+        }
+        false
+    }
+
     /// Opens the device with the shaders that an earlier launch compiled and kept in `cache`, a file that
     /// only this person can write. `read` are the ways that the window reads a picture's memory, as
     /// `VulkanDevice::layer_memory` takes them.
@@ -415,4 +440,56 @@ fn made(new: &[(u32, [u32; 2])], shared: bool) -> Vec<Command> {
         ]
     });
     made.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue() -> (Gpu, Receiver<Work>, Sender<Told>) {
+        let (work, works) = channel();
+        let (tell, told) = channel();
+        let gpu = Gpu {
+            work,
+            told,
+            given: 0,
+            done: 0,
+            real: None,
+            frames: vec![],
+            next: TILES,
+            drawn: Default::default(),
+            lost: None,
+            page: ShaderKey([0; 32]),
+            renderers: 0,
+        };
+        (gpu, works, tell)
+    }
+
+    #[test]
+    fn closing_drains_the_queue_and_waits_for_the_device() {
+        let (mut gpu, works, tell) = queue();
+        for _ in 0..64 {
+            gpu.calm();
+        }
+        let worker = std::thread::spawn(move || {
+            for _ in 0..64 {
+                assert!(matches!(works.recv(), Ok(Work::Save)));
+            }
+            assert!(matches!(works.recv(), Ok(Work::Close)));
+            assert!(tell.send(Told::Lost("device closed".into())).is_ok());
+        });
+        drop(gpu);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn closing_can_give_up_or_find_the_worker_already_gone() {
+        let (gpu, works, tell) = queue();
+        assert!(!gpu.close(Duration::ZERO));
+        assert!(matches!(works.try_recv(), Ok(Work::Close)));
+        drop(works);
+        assert!(tell.send(Told::Lost("device lost".into())).is_ok());
+        drop(tell);
+        assert!(gpu.close(Duration::from_secs(1)));
+    }
 }
