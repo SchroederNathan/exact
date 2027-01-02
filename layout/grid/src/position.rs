@@ -10,6 +10,7 @@ const ZERO: U = U::ZERO;
 /// anchor query (CSS Grid 2 §10). Keep every item on explicit tracks.
 /// An implicit row can take its height from a label and change the size
 /// of an anchor stretched across that row.
+/// A grid with only in-flow items can still supply an anchor outside it.
 pub fn fixed_positioned_areas(
     tree: &dyn LayoutTree,
     grid: &Fragment,
@@ -72,7 +73,7 @@ pub fn fixed_positioned_areas(
             ),
         );
     }
-    (!areas.is_empty()).then_some(areas)
+    Some(areas)
 }
 
 fn static_alignment(parent: &BoxStyle, child: &BoxStyle, axis: usize) -> (AlignSelf, bool) {

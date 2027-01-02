@@ -331,6 +331,20 @@ fn position_try_checks_the_symmetric_space_of_a_centered_grid_item() {
 }
 
 #[test]
+fn position_try_can_use_an_anchor_in_a_grid_without_absolute_items() {
+    let page = r#"<style>@position-try --move { left:anchor(--a right); top:0 }</style>
+        <div style="position:relative;width:100px;height:60px">
+            <div style="display:grid;position:relative;grid-template-columns:35px;grid-template-rows:30px">
+                <div style="anchor-name:--a"></div>
+            </div>
+            <div id="t" style="position:absolute;left:100px;top:0;width:20px;height:10px;
+                position-try-fallbacks:--move" data-offset-x="35"></div>
+        </div>"#;
+    admit(page, CHECK);
+    refuse(&page.replace("35px", "1fr"), CHECK, "anchor grid area");
+}
+
+#[test]
 fn position_try_keeps_unmeasured_grid_labels_out_of_the_checks() {
     let page = GRID.replace("<div></div>", "<div>label</div>");
     admit(&page, CHECK);
