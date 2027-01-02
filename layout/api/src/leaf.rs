@@ -6,6 +6,7 @@ use crate::*;
 use alloc::rc::Rc;
 
 mod memo;
+mod scrollbar;
 mod simple;
 mod unread;
 pub use memo::measure_leaf_over;
@@ -16,7 +17,7 @@ use memo::*;
 pub use metrics::*;
 pub use simple::{
     is_image_in_flow, is_image_of_given_width, is_simple_absolute_image, is_simple_leaf,
-    measure_open_image, measure_simple_leaf, natural_image_width,
+    measure_image, measure_open_image, measure_simple_leaf, natural_image_width,
 };
 
 type U = LayoutUnit;
@@ -366,70 +367,6 @@ pub fn measure_leaf_cached(
     ))
 }
 
-/// The content size of an image whose host gives its ratio, or whose source has no ratio. A size
-/// that is `None` follows from the other. If both are, they are natural, and an image without a
-/// natural size, such as an `svg` with a `viewBox`, is left to the general solver. So is one with a
-/// natural size and no width or height in its style whose ratio is not that of its rounded size: it
-/// takes its width back from its height.
-#[cold]
-pub fn measure_image(
-    s: &BoxStyle,
-    src: &dyn MeasureLeaf,
-    known: [Option<U>; 2],
-    edges: [U; 2],
-) -> Option<[U; 2]> {
-    let natural = src.measure([None; 2]).ok()?;
-    let size = natural.size;
-    if let Some(ratio) = s.own_image_ratio().ok()? {
-        let is_plain = natural.valid([None; 2])
-            && (natural.has_natural_size || known != [None; 2])
-            && natural.baseline.is_none()
-            && natural.contributions == size.map(MinMaxSizes::fixed);
-        let across = |to: usize, from: U| {
-            let border = s.transfer_border_size(ratio, edges, to, from + edges[1 - to]);
-            (border - edges[to]).max(ZERO)
-        };
-        return match known {
-            _ if !is_plain => None,
-            [None, Some(h)] => Some([across(0, h), h]),
-            [Some(w), h] => Some([w, h.unwrap_or_else(|| across(1, w))]),
-            // A natural width takes itself back from its height, which can round it.
-            [None, None] => {
-                let h = across(1, size[0]);
-                (across(0, h) == size[0]).then_some([size[0], h])
-            }
-        };
-    }
-    let Some(ratio) = natural.ratio else {
-        // Neither size gives the other. An image that has not loaded is empty, and a video 300px by
-        // 150px.
-        let is_plain = natural.valid([None; 2])
-            && natural.baseline.is_none()
-            && natural.contributions == size.map(MinMaxSizes::fixed);
-        return is_plain.then(|| [0, 1].map(|axis| known[axis].unwrap_or(size[axis])));
-    };
-    let parts = ratio_components(ratio, size);
-    let given = |v: LengthValue| v.is_nonneg_finite_px() || v.is_percentage();
-    let is_plain = natural.valid([None; 2])
-        && if natural.has_natural_size {
-            parts.is_some() || s.size.into_iter().any(given)
-        } else {
-            known != [None; 2]
-        }
-        && natural.baseline.is_none()
-        && natural.contributions == size.map(MinMaxSizes::fixed);
-    if !is_plain {
-        return None;
-    }
-    let transfer = |axis, from| transfer_natural(ratio, parts, axis, from).ok();
-    Some(match known {
-        [None, None] => size,
-        [Some(w), None] => [w, transfer(0, w)?],
-        [None, Some(h)] => [transfer(1, h)?, h],
-        [Some(w), Some(h)] => [w, h],
-    })
-}
-
 /// A `natural_block_is_final()` leaf's unconstrained `(min_w, max_w, nat_h, baseline)`,
 /// with `min_w` only when it is known without a host question: a source that answers
 /// `unwrapped_text()` is asked for no minimum, and an invalid answer refuses. Any other
@@ -711,7 +648,22 @@ fn answer(
     let calc = ctx.tree.calc_table();
     let padding = resolve_nonneg_edges(&style.padding, space.padding_basis(), calc)?;
     let mut edges = edge_extents(style.writing, padding, style.padding_edge_inset());
-    space.fit_edges(style, &mut edges, calc)?;
+    if style.has_gutter() {
+        if scrollbar::is_in_ratio(style)? {
+            return scrollbar::answer_in_ratio(
+                source,
+                space,
+                intrinsic_query,
+                ctx,
+                style,
+                padding,
+                epoch,
+                memos,
+                budget,
+            );
+        }
+        space.fit_edges(style, &mut edges, calc)?;
+    }
     let content =
         if style.has_content_block_limits() && !intrinsic_query && !space.ignore_own_bounds[1] {
             Some(content_block(source, space, ctx, epoch, memos.as_deref_mut(), budget)? - edges[1])
@@ -1097,6 +1049,7 @@ fn answer_complex(
     }
     if has_ratio && !replaced {
         // The block solver's steps for a preferred ratio (CSS Sizing 4 §§5.1–5.2).
+        let measure = |known| scrollbar::read_with_scrollbar(source, ctx, style, known, edges[1]);
         let mut size = known;
         let mut grows = [false; 2];
         if size == [None; 2] && !space.ignore_own_size[0] {

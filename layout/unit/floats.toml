@@ -154,7 +154,6 @@ class = "host"
 reason = "An answer passes on the ratio of a host's measurement, and a font-relative block's ems times its font size are truncated once."
 "answer" = "call 1, field 1"
 "answer_complex" = "local 3, call 32, field 1"
-"measure_image" = "local 1, call 4, field 1"
 "read_em_block" = "named 2, local 1, arithmetic 1, call 5, field 1"
 
 ["layout/api/src/leaf/metrics.rs"]
@@ -169,6 +168,11 @@ reason = "A host's measurement states its ratio as a float. A ratio equal to the
 "ratio_components" = "named 1, local 1, arithmetic 1, comparison 1, call 2"
 "transfer_natural" = "named 1, local 3, arithmetic 2, call 2"
 "valid" = "local 1, comparison 1, call 2, constant 1, field 1"
+
+["layout/api/src/leaf/simple.rs"]
+class = "host"
+reason = "An image's measurement passes on the ratio that the host states."
+"measure_image" = "local 1, call 4, field 1"
 
 ["layout/api/src/natural.rs"]
 class = "distribution"

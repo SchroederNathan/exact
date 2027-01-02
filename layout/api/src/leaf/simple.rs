@@ -33,6 +33,70 @@ pub fn is_image_of_given_width(style: &BoxStyle, source: &dyn MeasureLeaf) -> bo
     !heights.iter().any(|v| v.is_percentage()) && is_image_in_flow(style, source)
 }
 
+/// The content size of an image whose host gives its ratio, or whose source has no ratio. A size
+/// that is `None` follows from the other. If both are, they are natural, and an image without a
+/// natural size, such as an `svg` with a `viewBox`, is left to the general solver. So is one with a
+/// natural size and no width or height in its style whose ratio is not that of its rounded size: it
+/// takes its width back from its height.
+#[cold]
+pub fn measure_image(
+    s: &BoxStyle,
+    src: &dyn MeasureLeaf,
+    known: [Option<U>; 2],
+    edges: [U; 2],
+) -> Option<[U; 2]> {
+    let natural = src.measure([None; 2]).ok()?;
+    let size = natural.size;
+    if let Some(ratio) = s.own_image_ratio().ok()? {
+        let is_plain = natural.valid([None; 2])
+            && (natural.has_natural_size || known != [None; 2])
+            && natural.baseline.is_none()
+            && natural.contributions == size.map(MinMaxSizes::fixed);
+        let across = |to: usize, from: U| {
+            let border = s.transfer_border_size(ratio, edges, to, from + edges[1 - to]);
+            (border - edges[to]).max(ZERO)
+        };
+        return match known {
+            _ if !is_plain => None,
+            [None, Some(h)] => Some([across(0, h), h]),
+            [Some(w), h] => Some([w, h.unwrap_or_else(|| across(1, w))]),
+            // A natural width takes itself back from its height, which can round it.
+            [None, None] => {
+                let h = across(1, size[0]);
+                (across(0, h) == size[0]).then_some([size[0], h])
+            }
+        };
+    }
+    let Some(ratio) = natural.ratio else {
+        // Neither size gives the other. An image that has not loaded is empty, and a video 300px by
+        // 150px.
+        let is_plain = natural.valid([None; 2])
+            && natural.baseline.is_none()
+            && natural.contributions == size.map(MinMaxSizes::fixed);
+        return is_plain.then(|| [0, 1].map(|axis| known[axis].unwrap_or(size[axis])));
+    };
+    let parts = ratio_components(ratio, size);
+    let given = |v: LengthValue| v.is_nonneg_finite_px() || v.is_percentage();
+    let is_plain = natural.valid([None; 2])
+        && if natural.has_natural_size {
+            parts.is_some() || s.size.into_iter().any(given)
+        } else {
+            known != [None; 2]
+        }
+        && natural.baseline.is_none()
+        && natural.contributions == size.map(MinMaxSizes::fixed);
+    if !is_plain {
+        return None;
+    }
+    let transfer = |axis, from| transfer_natural(ratio, parts, axis, from).ok();
+    Some(match known {
+        [None, None] => size,
+        [Some(w), None] => [w, transfer(0, w)?],
+        [None, Some(h)] => [transfer(1, h)?, h],
+        [Some(w), Some(h)] => [w, h],
+    })
+}
+
 /// The answer for an image with an automatic size, or a height that is a percentage of an unknown
 /// one. The general solver has to find what the natural size of an image with two sizes decides.
 #[cold]

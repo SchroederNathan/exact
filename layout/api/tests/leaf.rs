@@ -792,6 +792,33 @@ fn unwrapped_text_is_checked_even_on_a_one_unit_poll() {
     }
 }
 
+/// The size of a text with a ratio counts its scrollbar, but the text has only the room beside it.
+#[test]
+fn a_text_with_a_ratio_is_measured_beside_its_scrollbar() {
+    struct Words(Rc<Cell<Option<LayoutUnit>>>);
+    impl MeasureLeaf for Words {
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            self.0.set(known[0]);
+            LeafMetrics::fixed([px(40), px(16)]).measure(known)
+        }
+    }
+    let mut style = BoxStyle {
+        aspect_ratio: Some(AspectRatio::new(1., 1.)),
+        overflow: [Overflow::Hidden, Overflow::Scroll],
+        ..Default::default()
+    };
+    style.size[0] = LengthValue::Px(92.);
+    style.scrollbar_gutter.right = px(12);
+    let asked = Rc::new(Cell::new(None));
+    let mut tree = SimpleTree::default();
+    let node = tree.insert(None, style);
+    post(&mut tree, node, Rc::new(Words(asked.clone())));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
+    assert_eq!(width(&mut job, node), px(92));
+    assert_eq!(asked.get(), Some(px(80)));
+}
+
 #[test]
 fn width_reuse_preserves_the_uncapped_baseline_and_intrinsic_width() {
     struct Label(Cell<usize>);

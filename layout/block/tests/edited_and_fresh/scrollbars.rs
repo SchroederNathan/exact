@@ -146,17 +146,64 @@ fn a_scrollbar_makes_no_box_larger_than_a_stretch_fit() {
     }
 }
 
-/// A text has the same size as another box. Sizes from Chromium and Firefox.
+/// A text has the same size as another box. Its ratio counts the scrollbar as content (CSS Sizing
+/// 4 §5.1). Sizes from Chromium and Firefox.
 #[test]
 fn a_scrollbar_makes_no_text_larger_than_its_own_size() {
     type Case = (bool, fn(&mut BoxStyle), [i32; 2]);
-    let cases: [Case; 6] = [
+    fn square(s: &mut BoxStyle) {
+        s.aspect_ratio = Some(AspectRatio::new(1., 1.));
+    }
+    let cases: [Case; 13] = [
         (true, |s| s.size[1] = px(6.), [80, 6]),
         (true, |s| s.max_size[1] = px(6.), [80, 6]),
         (true, |s| s.size[1] = px(30.), [80, 30]),
         (true, |_| {}, [80, 28]),
         (false, |s| s.size[0] = px(6.), [6, 32]),
         (false, |s| s.max_size[0] = px(6.), [6, 32]),
+        (
+            true,
+            |s| {
+                s.aspect_ratio = Some(AspectRatio::new(0., 1.));
+                s.size[1] = px(6.);
+            },
+            [80, 6],
+        ),
+        (true, square, [80, 80]),
+        (false, square, [92, 92]),
+        (
+            true,
+            |s| {
+                square(s);
+                s.max_size[1] = px(6.);
+            },
+            [6, 6],
+        ),
+        (
+            false,
+            |s| {
+                square(s);
+                s.size[1] = px(6.);
+            },
+            [6, 6],
+        ),
+        (
+            false,
+            |s| {
+                square(s);
+                s.max_size[0] = px(6.);
+            },
+            [6, 6],
+        ),
+        (
+            true,
+            |s| {
+                square(s);
+                s.box_sizing = BoxSizing::BorderBox;
+                (s.size[0], s.padding[2]) = (px(6.), px(24.));
+            },
+            [6, 24],
+        ),
     ];
     for around in [Display::Block, Display::Grid] {
         for (i, &(bottom, edit, wanted)) in cases.iter().enumerate() {
@@ -173,5 +220,46 @@ fn a_scrollbar_makes_no_text_larger_than_its_own_size() {
                 assert_eq!([size(3), size(2)], [wanted.map(units); 2], "case {i}");
             }
         }
+    }
+}
+
+/// A ratio can give a text less height than its scrollbar takes. Sizes from Chromium and Firefox.
+#[test]
+fn a_ratio_gives_a_text_less_height_than_its_scrollbar() {
+    let wide = |s: &mut BoxStyle| s.aspect_ratio = Some(AspectRatio::new(2., 1.));
+    for padding in [LengthValue::Percent(0.05), px(16.)] {
+        let mut grid = sized(LengthValue::Auto, px(60.));
+        grid.display = Display::Grid;
+        grid.grid.columns = vec![GridTrackSize::Fr(1.), GridTrackSize::Length(px(60.))].into();
+        let mut first = scroller(Display::Block, true, |_| {});
+        first.padding[0] = padding;
+        let mut words = scroller(Display::Block, true, |s| {
+            s.max_size = [px(60.), LengthValue::Percent(0.5)];
+        });
+        wide(&mut words);
+        let mut last = sized(LengthValue::Auto, px(30.));
+        last.margin[0] = px(5.);
+        let items = vec![
+            node(first, vec![]),
+            node(style(Display::Block), vec![]),
+            text(words, 1),
+            node(last, vec![]),
+        ];
+        let page = node(style(Display::Block), vec![node(grid, items)]);
+        let edits = [Edit::Text(4, 3), Edit::Text(4, 1)];
+        assert_fresh(page.clone(), &edits);
+        let boxes = turns(&in_width(320), &page, &[], Lay::Fresh).0.remove(0);
+        assert_eq!(boxes[3].2.height, units(25), "the first row");
+    }
+    for (bottom, width, height) in [(true, 6, 3), (true, 40, 20), (false, 6, 3)] {
+        let mut words = scroller(Display::Block, bottom, |s| {
+            s.writing.mode = WritingMode::VerticalRl;
+        });
+        words.size[1] = px(width as f32);
+        wide(&mut words);
+        let page = node(style(Display::Block), vec![text(words, 1)]);
+        let boxes = turns(&in_width(320), &page, &[], Lay::Fresh).0.remove(0);
+        let size = [boxes[1].2.width, boxes[1].2.height];
+        assert_eq!(size, [width, height].map(units), "a vertical text");
     }
 }
