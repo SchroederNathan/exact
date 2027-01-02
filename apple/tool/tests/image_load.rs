@@ -140,6 +140,10 @@ struct ImageLoadMain {
   static func checkAbandonedDownloads() {
     final class Download: URLSessionDataTask, @unchecked Sendable {
       var finished = false
+      var destination: URL?
+      override var currentRequest: URLRequest? { destination.map { URLRequest(url: $0) } }
+      var bytes: Int64 = 0
+      override var countOfBytesReceived: Int64 { bytes }
       override var state: URLSessionTask.State { finished ? .completed : .running }
       override func cancel() {}
     }
@@ -229,6 +233,39 @@ struct ImageLoadMain {
     abandon(.lookahead, .visible, handoff: true)
     abandon(.visible, .lookahead, handoff: true)
     abandon(.visible, .nearby, separateTurns: true)
+    // Hold the network gate closed so only the loader can choose a victim.
+    let full = ImageLoader()
+    full.activeNetworkFetches = full.maxConcurrentNetworkFetches
+    func insert(_ url: URL, visible: Bool, bytes: Int64, redirect: URL? = nil) -> ImageLoader.Flight {
+      let flight = ImageLoader.Flight()
+      let task = Download()
+      task.destination = redirect ?? url
+      task.bytes = bytes
+      flight.task = task
+      let demand = ImageLoader.Demand(pixels: size, fit: 2, scale: 1,
+        priority: visible ? .visible : .prefetch) { _ in check(false, "unexpected delivery") }
+      if visible { flight.demands[UUID()] = demand } else { flight.detachedDemand = demand }
+      full.flights[url] = flight
+      return flight
+    }
+    let origin = URL(string: "https://example.org")!
+    let other = URL(string: "https://example.org:8443/other")!
+    _ = insert(other, visible: false, bytes: 0)
+    _ = insert(origin.appendingPathComponent("away"), visible: false, bytes: 0, redirect: other)
+    for i in 0..<connections {
+      _ = insert(origin.appendingPathComponent(String(i)), visible: i < 3, bytes: Int64(i))
+    }
+    let next = origin.appendingPathComponent("next")
+    let request = insert(next, visible: true, bytes: 0)
+    request.clearTask()
+    full.enqueueNetworkFetch(next, request, revalidating: nil)
+    var checked = false
+    DispatchQueue.main.async { checked = true }
+    waitFor { checked }
+    check(full.flights[origin.appendingPathComponent("3")] == nil,
+      "departed image held the last connection")
+    check(full.flights.count == connections + 2 && full.flights[other] != nil,
+      "evicted an extra transfer or the wrong origin")
   }
 
   static func checkImageJump() {

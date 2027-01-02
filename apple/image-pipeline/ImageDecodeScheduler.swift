@@ -398,6 +398,10 @@ extension ImageLoader.Flight {
     lock.withLock { cancelled ? nil : task?.state }
   }
 
+  var currentURL: URL? {
+    lock.withLock { task }?.currentRequest?.url
+  }
+
   var detachedDownload: Bool { detached && transferState == .running }
 
   func receivedByteCount() -> Int64 {
@@ -476,16 +480,24 @@ extension ImageLoader {
     decodeNext(url, flight)
   }
 
-  /// Evicts least-progressed detached background flights when a visible row needs a socket slot.
-  func evictDetachedFlightIfNeeded() {
+  private func makeRoomForVisibleImage(_ requested: URL, _ request: Flight) {
+    guard flights[requested] === request, !request.demands.isEmpty,
+      request.livePriority() == .visible, request.transferState != .completed
+    else { return }
+    let origin = request.currentURL ?? requested
     var count = 0
     var victim: (URL, Flight, Int64)?
-    for (url, flight) in flights where flight.detachedDownload {
+    for (key, flight) in flights where flight !== request {
+      guard flight.transferState == .running, let url = flight.currentURL, url.host == origin.host,
+        url.scheme == origin.scheme, url.port == origin.port
+      else { continue }
       count += 1
+      guard flight.detached else { continue }
       let bytes = flight.receivedByteCount()
-      if victim == nil || bytes < victim!.2 { victim = (url, flight, bytes) }
+      if victim == nil || bytes < victim!.2 { victim = (key, flight, bytes) }
     }
-    guard count >= Self.detachedLimit, let (url, flight, _) = victim else { return }
+    guard count >= connectionsPerHost, let (url, flight, _) = victim, flight.detachedDownload
+    else { return }
     discardFlight(url, flight)
   }
 
@@ -537,7 +549,12 @@ extension ImageLoader {
     if !flight.isCancelled() {
       pendingNetworkFetches.append((url, flight, revalidating))
     }
+    let crowded = activeNetworkFetches >= connectionsPerHost
     fetchLock.unlock()
+    // A cache hit needs no socket. On a miss, start the task without waiting for main.
+    if crowded && flight.livePriority() == .visible {
+      DispatchQueue.main.async { [weak self] in self?.makeRoomForVisibleImage(url, flight) }
+    }
     drainNetworkFetches()
   }
 

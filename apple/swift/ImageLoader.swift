@@ -65,6 +65,7 @@ final class ImageLoader {
   var activeNetworkFetches = 0
   var pendingNetworkFetches: [(URL, Flight, ImageDiskCache.CachedEntry?)] = []
   let maxConcurrentNetworkFetches = 24
+  let connectionsPerHost: Int
   let maxConcurrentLookaheadFetches: Int
   private struct AssetFlight {
     let jobId: UUID
@@ -203,7 +204,8 @@ final class ImageLoader {
     config.timeoutIntervalForResource = 60
     config.httpMaximumConnectionsPerHost = 12
     // Reserve a quarter of the connections for visible images.
-    maxConcurrentLookaheadFetches = config.httpMaximumConnectionsPerHost * 3 / 4
+    connectionsPerHost = config.httpMaximumConnectionsPerHost
+    maxConcurrentLookaheadFetches = connectionsPerHost * 3 / 4
     session = URLSession(configuration: config, delegate: del, delegateQueue: nil)
     memoryObserver = NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -248,9 +250,6 @@ final class ImageLoader {
         done(.failure(NSError(domain: "image backoff (\(Int(ceil(wait)))s)", code: 503)))
       }
       return ticket
-    }
-    if priority >= .visible {
-      evictDetachedFlightIfNeeded()
     }
     let flight = Flight()
     flight.trackedPriority = priority
