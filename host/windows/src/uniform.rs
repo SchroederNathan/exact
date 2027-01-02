@@ -88,6 +88,8 @@ pub(crate) struct Uniform {
     looks: Vec<Look>,
     states: BTreeSet<(State, u32)>,
     shown: Vec<(State, u32)>,
+    #[cfg(test)]
+    opacity_walks: usize,
 }
 
 impl Uniform {
@@ -111,6 +113,8 @@ impl Uniform {
             looks: Vec::new(),
             states: BTreeSet::new(),
             shown: Vec::new(),
+            #[cfg(test)]
+            opacity_walks: 0,
         }
     }
 
@@ -403,10 +407,20 @@ impl Uniform {
                 .collect(),
         };
         let again = new || self.made.as_ref() != Some(&made);
-        let faded = faded(scene, host.companion(), palette);
-        let mut looks = self.looks.clone();
-        looks.extend(&self.turned.played);
-        looks.sort_by_key(|look| look.node);
+        // The reader only needs these tables when it builds a sheet. A
+        // posed part can change its scale even when the page stays put.
+        let (faded, looks) = if again || !made.turned.is_empty() {
+            #[cfg(test)]
+            {
+                self.opacity_walks += 1;
+            }
+            let mut looks = self.looks.clone();
+            looks.extend(&self.turned.played);
+            looks.sort_by_key(|look| look.node);
+            (faded(scene, host.companion(), palette), looks)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let known = uniform::Known {
             layers: &made.apart,
             moving: &[],
@@ -836,6 +850,36 @@ component App:
         }
         let labels = display.view.labels.as_ref().unwrap();
         assert!(labels.uniform.as_ref().unwrap().with.is_none());
+    }
+
+    #[test]
+    fn scrolling_a_retained_page_skips_its_opacity_walk() {
+        let source = r#"component App:
+  state dim = true
+  action toggle:
+    dim = !dim
+  view:
+    scroll testId="port" width=200 height=60:
+      button testId="button" press=toggle opacity=(dim ? 0.5 : 1):
+        text "Toggle"
+      box height=400
+"#;
+        let plan = contract::compile(source).unwrap();
+        let program = crate::Program::admit(plan, "/").unwrap().with_directwrite();
+        let mut display = crate::Display::open(&program, (200, 100), 96, || {}).unwrap();
+        let show = |display: &mut crate::Display<()>, input| {
+            display.dispatch(input, |frame, _| Ok(frame)).unwrap();
+            let labels = display.view.labels.as_ref().unwrap();
+            labels.uniform.as_ref().unwrap().opacity_walks
+        };
+        assert_eq!(show(&mut display, crate::Input::Expose), 1);
+        let port = display.host.find("port").unwrap();
+        assert_eq!(show(&mut display, crate::Input::Wheel(20, 20, 8.)), 1);
+        assert!(display.host.scrolled(port)[1] > 0.);
+        let button = display.host.find("button").unwrap();
+        display.host.press(button).unwrap();
+        assert_eq!(show(&mut display, crate::Input::Tick), 2);
+        assert_eq!(display.host.companion().node(button).unwrap().opacity, 1.);
     }
 
     #[test]
