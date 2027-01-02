@@ -18,7 +18,7 @@ notebook-write-stamps = ["projected-order"]
 # The build selects this for an origin whose plan schedules a timer: the wake entries and
 # the live clock they share.
 timer = []
-# The build selects this for a Mac app whose plan sends HTTP requests.
+# The build selects this for an app whose plan sends HTTP requests.
 requests = ["dep:exact-loader"]
 header-secrets = ["requests", "dep:exact-apple-keychain", "exact-engine-origin/local-headers"]
 
@@ -47,6 +47,7 @@ exact-scene = { path = "../../scene" }
 libc = "0.2"
 
 [dev-dependencies]
+exact-kept = { path = "../../engine/kept" }
 exact-core-engine = { path = "../../engine/core-engine" }
 contract = { path = "../../contract/cli" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }

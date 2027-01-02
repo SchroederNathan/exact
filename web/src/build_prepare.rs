@@ -210,8 +210,15 @@ pub(crate) fn prepare_for(
         let outer_fit = census.embed.is_some();
         let jobs = census.jobs.clone();
         let assets = census.asset_cache.clone();
+        // Each pass resolves its own imports. The checked bundle key includes the browser
+        // condition, declarations and exports, so equal requirements need only one build.
+        let (site, bundle) = (&mut census.dev_site, &mut census.app_bundle);
         let mut check = |unpruned, findings: Option<Findings>| {
             let mut census = census::Census::default();
+            census.dev_site = site.take();
+            if census.dev_site.is_some() {
+                census.app_bundle = bundle.take();
+            }
             census.check_only = true;
             census.unpublished = true;
             census.dev_previews = true;
@@ -232,6 +239,10 @@ pub(crate) fn prepare_for(
                 None,
                 &mut lookup,
             );
+            *site = census.dev_site.take();
+            if site.is_some() {
+                *bundle = census.app_bundle.take();
+            }
             (checked.map(drop), census)
         };
         // Only slots and derives owned by an arm can move on a second check.
@@ -341,11 +352,13 @@ fn prepare_plan(
 ) -> Result<Prepared, Vec<Diagnostic>> {
     let check_only = census.check_only;
     let progress = census.jobs.progress;
+    let omitted = census.unpublished;
     let begin = || {
         contract_syntax::progress::phase_for(progress, "web_prepare", || {
             [
                 ("nodes", source.0.nodes.len()),
                 ("check_only", usize::from(check_only)),
+                ("omitted_arms", usize::from(omitted)),
             ]
         })
     };

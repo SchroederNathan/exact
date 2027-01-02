@@ -180,6 +180,12 @@ component App:
                 "{selected} in {product}"
             );
         }
+        assert_eq!(
+            exact_core_link::archive_code(p)
+                .to_string()
+                .contains("+mutation-failures"),
+            enabled
+        );
         // Only an action that receives a failure needs its decoded record.
         assert_eq!(product.contains("FAILURE_RECORDS"), std::ptr::eq(p, &plan));
         assert_eq!(

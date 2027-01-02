@@ -366,6 +366,32 @@ pub(crate) fn install_rules(plan: &Plan) -> String {
     })
 }
 
+/// Whether the menu layer draws this button: each place that draws it is directly in a menu or
+/// its section.
+pub(crate) fn menu_row(plan: &Plan, site: usize) -> bool {
+    let row = plan.node(exact_plan::NodesId(site as u32));
+    row_places(plan, &row, true)
+}
+
+fn row_places(plan: &Plan, node: &exact_plan::NodesRow, sections: bool) -> bool {
+    let places = crate::native_caption::around(plan, node);
+    !places.is_empty()
+        && places.into_iter().all(|place| {
+            let Some(id) = place else {
+                return false;
+            };
+            let at = id as usize;
+            let role = super::direct(plan, at, PropId::AccessibilityRole);
+            if super::has_prop(plan, at, PropId::Popover) {
+                role == Some("menu")
+            } else {
+                sections
+                    && role == Some("group")
+                    && row_places(plan, &plan.node(exact_plan::NodesId(id)), false)
+            }
+        })
+}
+
 /// Whether the page's sheet draws this button as an action of its header.
 pub(crate) fn bar_action(plan: &Plan, site: usize) -> bool {
     crate::expr::dataset::has_key(plan, site, contract_lower::dataset::BAR_ACTION_KEY) == Ok(true)
@@ -384,6 +410,9 @@ pub(crate) fn pressable_reset(plan: &Plan, site: usize) -> String {
             || props::literal(plan, site, id).as_deref() == Some("none")
     });
     if unpainted {
+        if menu_row(plan, site) {
+            return String::new();
+        }
         return RESET.into();
     }
     let tint = "--exact-tint:initial;background:var(--exact-tint,none)";

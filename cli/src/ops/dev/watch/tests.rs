@@ -809,3 +809,37 @@ fn dev_watch_matches_the_report_by_directory_and_file_name() {
     assert!(!report.matches(7, "costs.jsonl"));
     assert!(report.matches(9, "costs.jsonl"));
 }
+
+#[test]
+fn a_save_during_catch_up_has_its_own_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let entry = root.join("app.ts");
+    let helper = root.join(".helper.ts");
+    fs::write(&entry, "first").unwrap();
+    fs::write(&helper, "value").unwrap();
+    let mut watch = InputWatch::new(&root);
+    watch.captured = SystemTime::UNIX_EPOCH;
+    watch.observe(SourceTarget::Web, vec![helper.clone()], true);
+    let mut triggers = Vec::new();
+    watch.rebuild(false, |watch| {
+        triggers.push(watch.trigger().into_owned());
+        if triggers.len() == 1 {
+            fs::write(&entry, "second").unwrap();
+            assert!(watch.superseded());
+        } else {
+            assert!(!watch.superseded());
+        }
+    });
+    assert_eq!(triggers, ["catch-up", "app.ts"]);
+
+    let staged = root.join(".staged");
+    fs::write(&staged, "third").unwrap();
+    fs::rename(staged, entry).unwrap();
+    let mut saves = Vec::new();
+    watch.rebuild(false, |watch| saves.push(watch.trigger().into_owned()));
+    assert_eq!(saves, ["app.ts"]);
+    fs::write(helper, "updated").unwrap();
+    watch.rebuild(false, |watch| saves.push(watch.trigger().into_owned()));
+    assert_eq!(saves, ["app.ts", ".helper.ts"]);
+}

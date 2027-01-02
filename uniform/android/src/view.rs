@@ -1088,7 +1088,7 @@ impl View {
     fn split(&mut self) -> bool {
         let hosts = self.roots.values().flatten().map(|moved| moved.node);
         let mut parts: QuickSet<u32> = movers(&self.scene)
-            .chain(hosts)
+            .chain(hosts.clone())
             .chain(self.views.iter().copied())
             .collect();
         let around =
@@ -1103,8 +1103,11 @@ impl View {
             !self.roots.contains_key(node) && self.scene.window_frame(*node).is_some()
         });
         if parts.len() > MOST {
+            let required = hosts
+                .chain(self.views.iter().copied())
+                .chain(self.faded.iter().copied());
+            parts = first::limited(&self.scene, parts, required, MOST);
             self.say(format!("more than {MOST} boxes that move"));
-            parts = parts.into_iter().take(MOST).collect();
         }
         parts.extend(self.left.iter().map(|part| part.node));
         let shown = |node: &&u32| !self.roots.contains_key(node);

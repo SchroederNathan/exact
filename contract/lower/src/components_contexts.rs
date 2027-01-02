@@ -44,6 +44,8 @@ struct Place<'a> {
     plain: bool,
     /// `near` is a popover.
     popover: bool,
+    /// `near` is a web menu or its section, which lays out a button there as a row.
+    menu: bool,
     /// `near` is a paragraph that can hold a shared call among its runs.
     in_text: bool,
     /// Inside `a11y-merge`.
@@ -204,6 +206,7 @@ pub(super) fn use_contexts<'a>(
                     )
                 })
                 .or_else(|| refuses(at.near, &[], at.in_text && pictures))
+                .or_else(|| refuses(at.near, &["role"], at.menu))
                 .or_else(|| refuses(at.boxed, &[], at.boxed.is_some() && boxed(name)))
                 .or_else(|| refuses(at.cell, WINDOW_ATTRS, !task_frames.contains_key(name)));
                 let sized_scroll = strict
@@ -295,6 +298,12 @@ pub(super) fn use_contexts<'a>(
                     && !reads_rows(tag, attrs)
                     && (PLAIN.contains(&tag.as_str()) || tag == "scroll" && plain_scroller(attrs));
                 at.popover = contract_syntax::inline::is_popover(attrs);
+                let role = crate::menu_rows::literal(attrs, "role");
+                at.menu = if at.popover {
+                    around.web && role == Some("menu")
+                } else {
+                    at.menu && role == Some("group")
+                };
                 at.near = Some(n);
                 let merged = |a: &Attr| matches!(a.value, Expr::Bool(true, _));
                 set(&mut at.merged, n, merges.clone().any(merged));

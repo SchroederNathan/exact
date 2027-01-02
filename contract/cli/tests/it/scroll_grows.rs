@@ -33,6 +33,10 @@ fn app(body: &str) -> String {
 
 fn scroller_height(src: &str) -> f32 {
     let plan = contract::compile(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    height_of(plan)
+}
+
+fn height_of(plan: exact_plan::Plan) -> f32 {
     let mut r = Runner::boot(
         plan,
         NoData,
@@ -400,4 +404,46 @@ fn a_module_view_that_grows_where_nothing_has_a_height_is_named() {
     // A view of its own size asks for none, and one in a row grows sideways.
     assert!(!native_view(&format!("column flex=1:\n      {rows}")).0);
     assert!(!native_view(&format!("row flex=1:\n      {rows} flex=1")).0);
+}
+
+#[test]
+fn section_index_keeps_the_size_of_a_root_list() {
+    for (sizing, height) in [("flex=1 min-height=0", 360.), ("height=150", 150.)] {
+        let source = format!(
+            r#"component App:
+  view:
+    column height=400:
+      text "Heading" height=40
+      Directory()
+
+component Directory:
+  view:
+    list id="s" {sizing} listStyle="plain":
+      section sectionIndexLabel="A":
+        text "A" height=600
+"#
+        );
+        let file = crate::folder::Folder::app(&[("app.contract", &source)]);
+        assert_eq!(height_of(contract::compile_path(&file).unwrap()), height);
+    }
+}
+
+#[test]
+fn section_index_keeps_an_outlet_screen_in_its_insets() {
+    let source = r#"routes nav:
+  home "/" Directory
+
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` height=400:
+      outlet
+
+component Directory:
+  view:
+    list id="s" listStyle="plain" position="absolute" inset=0:
+      section sectionIndexLabel="A":
+        text "A" height=600
+"#;
+    let file = crate::folder::Folder::app(&[("app.contract", source)]);
+    assert_eq!(height_of(contract::compile_path(&file).unwrap()), 400.);
 }

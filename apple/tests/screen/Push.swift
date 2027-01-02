@@ -67,7 +67,9 @@ final class URLCarrier {
   func close() { closed = true }
   func pump() { pumps += 1 }
   func takeKept() -> Data? { nil }
-  func openKept(location: String, kept: Data) -> Bool { true }
+  static func openKept(session: UnsafeMutableRawPointer, location: String, kept: Data) -> Bool {
+    true
+  }
   func preload(exlsURL: URL, planURL: URL?) {}
   func preload(planURL: URL?, location: String) {}
   func preload(planData: Data, location: String) {}

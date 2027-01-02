@@ -1422,3 +1422,47 @@ fn seeded_push_buttons_need_a_push_a_kept_login_and_a_phone() {
         }
     }
 }
+
+#[test]
+fn development_shell_reuses_lowering_warnings_with_their_sites() {
+    let tmp = Folder::new();
+    let path = tmp.join("app.contract");
+    fs::write(
+        tmp.join("app.json"),
+        r#"{"app":{"id":"test.shell","name":"Shell"},"web_routes":{"client_shell":true}}"#,
+    )
+    .unwrap();
+    let source = r#"routes nav:
+  home "/" render=client
+component App:
+  resource label = title() as shape string
+  view:
+    main width="100%" padding=8:
+      text label
+"#;
+    fs::write(&path, source).unwrap();
+    let script = tmp.join("app.ts");
+    fs::write(&script, "export function title() { return 'First' }").unwrap();
+    let mut session = CompileSession::new();
+    session.spaced_views = true;
+    let mut build = || {
+        let mut warnings = Vec::new();
+        let (plan, _) = session
+            .compile_path_mapped_with_omissions_and_warnings(&path, true, &mut warnings)
+            .unwrap();
+        session.trim_for_web_publication();
+        (plan.encode(), warnings, session.cache_stats().plan_hits)
+    };
+    let (plan, warnings, hits) = build();
+    assert_eq!(hits, 0);
+    assert!(warnings.iter().any(|w| w.id == "lower-width-padding"));
+    fs::write(script, "export function title() { return 'Next' }").unwrap();
+    let (edited, replayed, hits) = build();
+    assert_eq!(hits, 1);
+    assert_eq!(replayed, warnings);
+    assert_eq!(edited, plan);
+    fs::write(&path, format!("// moved\n{source}")).unwrap();
+    let (_, moved, hits) = build();
+    assert_eq!(hits, 1);
+    assert_eq!(moved[0].span.line, warnings[0].span.line + 1);
+}

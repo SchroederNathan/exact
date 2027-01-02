@@ -153,6 +153,7 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
     exact_plan::code_links::Archive {
         paged: plan.needs_code_paging(),
         resource_pages: !plan.resource_pages.is_empty(),
+        mutation_failures: !plan.mutation_failures.is_empty(),
         defaults: !plan.declared_defaults().is_empty(),
         functions: plan.populated_tables_mask() & exact_plan::table_id::FUNCTION_MASK != 0,
         live: plan.has_live_sources(),

@@ -153,6 +153,70 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Verdict::Accepted
     }
 
+    /// Move the focus to a control before an edit, as a person does. Gives a verdict if the edit
+    /// cannot follow. A control that takes no edit keeps its own refusal and gets no focus.
+    pub(crate) fn authored_edit_focus(
+        &mut self,
+        event: &Event,
+        writes: &mut Vec<Write>,
+        detail: Option<&mut Detail>,
+    ) -> Option<Verdict> {
+        let (node, paste) = match event {
+            Event::Text { node, .. } | Event::Append { node, .. } => (*node, false),
+            Event::Paste { node, .. } => (*node, true),
+            _ => return None,
+        };
+        let (session, id) = self.mounted_node(node)?;
+        let (kind, _) = self.view.sites.site(session.core(), id)?;
+        // A picker on a phone opens without the keyboard focus.
+        let phone = || {
+            let map = self.source_map();
+            map.is_some_and(|map| matches!(map.tested(), Some("ios" | "android")))
+        };
+        let takes = match kind {
+            Kind::Field => true,
+            Kind::Date | Kind::Time | Kind::DateTimeLocal | Kind::Range | Kind::Select => {
+                !paste && !phone()
+            }
+            _ => false,
+        };
+        if !takes || self.locked_field(id) || self.aria_disabled(&session.reader(), id) {
+            return None;
+        }
+        let target = self.focus_mount(id)?;
+        let before = self.live_focus();
+        if before == Some(target) {
+            return None;
+        }
+        let moved = self.transfer_focus(Some(target), writes);
+        // The handler can move the focus on with `focus` or `blur`, or take the control away.
+        let verdict = self.present_authored(moved, writes);
+        let after = self.live_focus();
+        let held = after == Some(target);
+        let follows = verdict == Verdict::Accepted && held && !self.locked_field(id);
+        if let Some(detail) = detail {
+            detail.focus_changed = before != after;
+            if !follows {
+                detail.skip_action();
+            }
+        }
+        if follows {
+            return None;
+        }
+        if verdict != Verdict::Accepted {
+            return Some(verdict);
+        }
+        let reason = if held {
+            "the field is read-only"
+        } else {
+            "the target did not receive focus"
+        };
+        self.log
+            .refused
+            .push((self.recorded(), refusal::Reason::Named(reason)));
+        Some(Verdict::CommitRefused)
+    }
+
     fn autofocus_candidates(&mut self) -> Vec<Mount> {
         let mut candidates = Vec::new();
         let Some(seen) = self.inspect.dev.as_mut().unwrap().autofocus.as_mut() else {

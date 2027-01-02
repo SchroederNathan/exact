@@ -62,17 +62,6 @@ extension AppDelegate {
   return { [weak wake] in wake?.finish(.failed) }
 }
 
-// Keep the first publication for the scene even when HTTP answers before it connects.
-func finishPushTurn(_ view: SessionView) -> Bool {
-  MainActor.assumeIsolated {
-    guard (UIApplication.shared.delegate as? AppDelegate)?.pendingSession === view else {
-      return false
-    }
-    finishWindowlessTurn(view)
-    return true
-  }
-}
-
 @MainActor private final class PushWake {
   private var completion: ((UIBackgroundFetchResult) -> Void)?
   private var observer: CFRunLoopObserver?

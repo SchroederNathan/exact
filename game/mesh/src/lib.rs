@@ -35,6 +35,18 @@ pub struct Vertex {
     pub colour: [u8; 4],
 }
 
+impl Vertex {
+    fn bytes(self) -> [[u8; 4]; 4] {
+        let p = self.position;
+        [
+            p.x.to_le_bytes(),
+            p.y.to_le_bytes(),
+            p.z.to_le_bytes(),
+            self.colour,
+        ]
+    }
+}
+
 /// One part of a model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -52,6 +64,87 @@ pub struct Model {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub parts: Vec<Part>,
+}
+
+impl Model {
+    // Unlit vertices have no index-dependent attributes. Bound the search and
+    // scratch space to small models, where a repeated corner costs every instance.
+    fn share_corners(&mut self) {
+        let mut remap = [0u8; 64];
+        if self.vertices.len() > remap.len() {
+            return;
+        }
+        let mut unique = 0;
+        for (i, slot) in remap.iter_mut().enumerate().take(self.vertices.len()) {
+            let vertex = self.vertices[i];
+            let bytes = vertex.bytes();
+            if let Some(index) = self.vertices[..unique]
+                .iter()
+                .position(|v| v.bytes() == bytes)
+            {
+                *slot = index as u8;
+            } else {
+                *slot = unique as u8;
+                self.vertices[unique] = vertex;
+                unique += 1;
+            }
+        }
+        if unique < self.vertices.len() {
+            self.vertices.truncate(unique);
+            for index in &mut self.indices {
+                *index = u32::from(remap[*index as usize]);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_corners_preserve_every_indexed_position_and_colour_bit() {
+    let corner = |position, alpha| Vertex {
+        position,
+        colour: [10, 20, 30, alpha],
+    };
+    let a = corner(Vec3::ZERO, 255);
+    let b = corner(Vec3::X, 255);
+    let c = corner(Vec3::Y, 255);
+    let translucent = corner(Vec3::ZERO, 254);
+    let negative = corner(Vec3::new(-0.0, 0.0, 0.0), 255);
+    let mut red = a;
+    red.colour[0] ^= 1;
+    let part = |indices| Part {
+        indices,
+        pose: Pose::IDENTITY,
+        tint: [255; 4],
+    };
+    let mut model = Model {
+        vertices: vec![a, b, c, c, b, a, translucent, negative, red],
+        indices: vec![0, 1, 2, 5, 3, 4, 5, 6, 4, 3, 7, 3, 4, 8, 4, 3],
+        parts: vec![part(0..3), part(4..16)],
+    };
+    model.parts[1].pose.scale.x = -1.0;
+    model.parts[1].tint = [70, 80, 90, 100];
+    let expand = |m: &Model| {
+        m.indices
+            .iter()
+            .map(|&i| {
+                let vertex = m.vertices[i as usize];
+                let p = vertex.position;
+                ([p.x, p.y, p.z].map(f32::to_bits), vertex.colour)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut meshes = Meshes::new();
+    for (n, packed, first, base) in [(64, 6, 0, 0), (65, 65, 16, 6), (9, 6, 32, 71)] {
+        model.vertices.resize(n, a);
+        model.indices[3] = n as u32 - 1;
+        let id = meshes.model(model.clone());
+        let held = meshes.held(id, 0..2);
+        assert_eq!(held.first_index, first);
+        assert_eq!(held.base_vertex, base);
+        assert_eq!(held.model.vertices.len(), packed);
+        assert_eq!(held.model.parts, model.parts);
+        assert_eq!(expand(&held.model), expand(&model));
+    }
 }
 
 /// A model drawn at its owner's pose: on an entity, at the entity's world pose; on
@@ -205,7 +298,7 @@ impl Meshes {
     /// a part that is empty, not whole triangles or past its indices.
     /// Raises E1200 when 65,536 models are held: share a model across instances
     /// or use a second producer.
-    pub fn model(&mut self, model: Model) -> ModelId {
+    pub fn model(&mut self, mut model: Model) -> ModelId {
         let limited = self.models.len() >= 65_536;
         #[cfg(debug_assertions)]
         let limited = limited && !self.faults[MeshFault::ModelLimitIgnored as usize];
@@ -245,19 +338,18 @@ impl Meshes {
             };
             boxes.push((each(f32::min, f32::MAX), each(f32::max, f32::MIN)));
         }
-        let before = self.models.iter();
-        let (indices, vertices) = before.fold((0, 0), |(indices, vertices), held| {
-            let model = &held.model;
+        model.share_corners();
+        let (first_index, base_vertex) = self.models.last().map_or((0, 0), |last| {
             (
-                indices + model.indices.len(),
-                vertices + model.vertices.len(),
+                last.first_index + last.model.indices.len() as u32,
+                last.base_vertex + last.model.vertices.len() as i32,
             )
         });
         self.models.push(Held {
             materials: model.parts.iter().map(|part| (part.tint, None)).collect(),
             model,
-            first_index: indices as u32,
-            base_vertex: vertices as i32,
+            first_index,
+            base_vertex,
             boxes,
         });
         ModelId(id)
@@ -313,9 +405,7 @@ impl Producer for Meshes {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         for held in &self.models {
             for vertex in &held.model.vertices {
-                let at = vertex.position;
-                vertices.extend([at.x, at.y, at.z].iter().flat_map(|f| f.to_le_bytes()));
-                vertices.extend(vertex.colour);
+                vertices.extend_from_slice(vertex.bytes().as_flattened());
             }
             indices.extend(&held.model.indices);
         }

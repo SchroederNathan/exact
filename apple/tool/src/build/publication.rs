@@ -103,12 +103,13 @@ pub(super) fn identifier(
     id
 }
 
-pub(super) fn add_launch_sources(
+pub(super) fn launch_sources(
     sources: &mut Vec<PathBuf>,
     out: &Path,
     options: Options,
     launch_marks: bool,
-    audit_launch: Option<&Path>,
+    hooks: &swift_hooks::SwiftHooks,
+    action: &BuildAction<'_>,
 ) -> Result<()> {
     if options.reference {
         let hooks = swift_hooks::launch_hooks(false, false, false, false, options.simulator)
@@ -119,9 +120,11 @@ pub(super) fn add_launch_sources(
     if launch_marks {
         sources.push(root().join("apple/development/LaunchObservation.swift"));
     }
-    if let Some(audit) = audit_launch {
-        reject_if!(!launch_marks =>
-            "a launch audit requires a development app with transport");
+    if let BuildAction::LinkWithLaunchAudit(audit) = action {
+        // A collection simulator observes the mount through its scene delegate.
+        let scene_audit = hooks.local_collection && options.simulator;
+        reject_if!(!launch_marks && !scene_audit =>
+            "a launch audit requires a development app with transport or a collection simulator");
         sources.push(audit.to_path_buf());
     }
     Ok(())

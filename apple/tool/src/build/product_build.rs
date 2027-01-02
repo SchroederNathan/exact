@@ -191,10 +191,6 @@ pub(super) fn link(
     }];
     let mut launch_marks = false;
     let mut multiple_scenes = false;
-    let audit_launch = match action {
-        BuildAction::LinkWithLaunchAudit(source) => Some(source),
-        _ => None,
-    };
     let default_world = default_world(&app_worlds).unwrap_or("world");
     let hooks = if let Some(((plan, map), bytes, vector_data)) = compiled {
         let vectors = vector_data.is_some();
@@ -330,10 +326,9 @@ pub(super) fn link(
         sources.swift(own.config.uikit.leading_titles, "swift/LeadingTitle");
         let clear_bars = flags.nav_chrome && (reloadable || selection::clear_bars(&plan));
         sources.swift(clear_bars, "scroll-edge/ClearBar");
-        let account_images = origin.as_ref().is_some_and(|o| o.account_images);
         let account = origin.as_ref().is_some_and(|o| o.account.is_some());
         let companion =
-            !canvas && !(own.is_core() || dynamic_core || account) && (images || vectors);
+            !canvas && !(own.is_core() || dynamic_core || origin.is_some()) && (images || vectors);
         let dialogs =
             captured_inputs::DialogEntries::for_plan(&plan, canvas, reloadable, companion);
         (flags.dialog_commands, flags.back_guards) =
@@ -524,8 +519,7 @@ pub(super) fn link(
             || enabled(selection::inline_paragraphs)
             || selection::typography(&plan)
             || native_hints
-            || (own.is_core() && images)
-            || account_images;
+            || (own.is_core() || origin.is_some()) && images;
         let every_row = is_resident || (canvas && hooks.alerts && flags.authored_inert);
         let ((mut header, mut registry), router) = if embedded {
             (
@@ -1194,7 +1188,7 @@ pub(super) fn link(
         hooks.link_images(
             &own.config,
             flags.scene_admission,
-            account_images,
+            origin.as_ref().is_some_and(|o| o.account_images),
             &mut header,
             &mut registry,
         )?;
@@ -1291,6 +1285,7 @@ pub(super) fn link(
         );
         let transport = account_origin::transport(transport, origin.as_ref());
         let launch_transport = transport::should_link(transport, reloadable, &plan);
+        hooks.link_origin_requests(launch_transport, &mut registry);
         let live_reads = reloadable || plan.has_live_sources();
         let account_live = live_reads && account;
         sources.swift(
@@ -1300,13 +1295,13 @@ pub(super) fn link(
         sources.swift(account_live, "transport/ReplyProtocol");
         sources.swift(account_live, "account-origin/swift/AccountOriginProtocol");
         hooks.link_source_pictures(&mut header, &mut registry, account);
-        launch_marks = development && launch_transport;
+        launch_marks = development && launch_transport && !hooks.local_collection;
         if !embedded {
             registry += &swift_hooks::launch_hooks(
                 launch_marks,
-                audit_launch.is_some(),
+                matches!(action, BuildAction::LinkWithLaunchAudit(_)),
                 launch_transport,
-                origin.as_ref().is_some_and(|o| o.account.is_none()) && simulator_checks,
+                hooks.local_collection && simulator_checks,
                 simulator_checks,
             );
         }
@@ -1402,7 +1397,7 @@ pub(super) fn link(
             let carrier_prefix = if worker_engine {
                 Some("exact_worker_")
             } else {
-                selected_inputs.map(captured_inputs::CapturedInputs::prefix)
+                captured_inputs.map(captured_inputs::CapturedInputs::prefix)
             };
             transport::select(
                 cache.as_deref().unwrap_or(&out),
@@ -1421,7 +1416,7 @@ pub(super) fn link(
         sources.push(root().join("apple/swift/Reference.swift"));
         swift_hooks::SwiftHooks::without_a_plan(typography, native_hints, is_resident)
     };
-    publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
+    publication::launch_sources(&mut sources, &out, options, launch_marks, &hooks, &action)?;
     let keeps = action.takes_saves()
         || simulator_dev && matches!(action, BuildAction::LinkPath { core: true, .. });
     let drawing = (&app_worlds, &given);

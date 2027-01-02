@@ -433,11 +433,9 @@ const LATER_ROWS_HOOK: &str = r#"@MainActor final class LaterRows: NSObject {
 "#;
 
 #[derive(Debug)]
-/// Optional Swift host hooks emitted into generated `Links.swift`.
-///
-/// Unselected features and acceptance suites compile to `@inline(__always)` empty
-/// methods so `-Osize -whole-module-optimization` removes their call sites without
-/// scattering `#if` guards through `apple/swift/`.
+/// Generate optional host hooks in `Links.swift`. Empty inline methods for
+/// unselected features and acceptance suites let the optimizer remove their
+/// call sites without adding `#if` guards throughout `apple/swift/`.
 #[derive(Default)]
 pub(super) struct SwiftHooks {
     pub appearance: bool,
@@ -500,6 +498,7 @@ pub(super) struct SwiftHooks {
     /// `host.ios.infoPlist` gives that menu items of its own.
     pub icon_items: bool,
     pub local_collection: bool,
+    pub origin_requests: bool,
     pub button_hints: bool,
     pub pointer_titles: bool,
     pub access_options: bool,

@@ -714,7 +714,8 @@ fn compile_file_as_shared<'a>(
         && !verification
         && holes_out.is_none()
         && !port
-        && warned.is_none()
+        && (warned.is_none()
+            || spaced_views && capture == CaptureSites::Publication { omissions: true })
         && cx.retention.is_none())
     .then(|| crate::cache::LoweredKey {
         strings: held.clone(),
@@ -727,6 +728,7 @@ fn compile_file_as_shared<'a>(
         web_target,
         web_mounted_references,
         spaced_views,
+        warnings: warned.is_some(),
         declared_views: declared_views.clone(),
     });
     if let Some(key) = &cache_key {
@@ -735,6 +737,15 @@ fn compile_file_as_shared<'a>(
             .as_deref_mut()
             .and_then(|c| c.reuse_lowered(authored, key))
         {
+            if let Some(warned) = warned {
+                if progress::asked() {
+                    progress::write(&format!(
+                        r#""boundary":"web_lower","reused_plan":1,"warnings":{}"#,
+                        last.warnings.len()
+                    ));
+                }
+                warned.extend_from_slice(&last.warnings);
+            }
             let (plan, sites) = (last.plan.clone(), last.sites.clone());
             if let Some(paths) = &mut cx.observed_paths {
                 paths.extend(last.icon_paths.iter().cloned());
@@ -975,23 +986,33 @@ fn compile_file_as_shared<'a>(
         error
     };
     let result = result.map_err(|errors| errors.into_iter().map(included).collect());
-    if let Some(warned) = warned {
-        warned.extend(
-            lower_warnings
-                .into_iter()
-                .map(|e| included(CompileError::warning(e))),
-        );
-    }
+    let warnings = lower_warnings
+        .into_iter()
+        .map(|e| included(CompileError::warning(e)));
+    let warnings = match warned {
+        Some(out) => {
+            let start = out.len();
+            out.extend(warnings);
+            &out[start..]
+        }
+        None => &[][..],
+    };
     if let (Some(key), Ok((LoweredPlan::Ordinary(plan), sites))) = (cache_key, &result) {
         if let (Some(cache), Some(reads)) = (cx.cache.as_deref_mut(), captured.reads.take()) {
-            cache.lowered = Some(Arc::new(crate::cache::Lowered {
-                file: authored.clone(),
-                key,
-                reads,
-                plan: plan.clone(),
-                sites: sites.clone(),
-                icon_paths: captured.icon_paths.clone(),
-            }));
+            // Do not copy a large plan just to discard it at publication.
+            let full = sites.as_ref().and_then(|s| s.unpruned.as_ref());
+            let nodes = plan.nodes.len() + full.map_or(0, |p| p.0.nodes.len());
+            cache.lowered = (!key.warnings || nodes <= crate::cache::WEB_VIEW_LIMIT).then(|| {
+                Arc::new(crate::cache::Lowered {
+                    file: authored.clone(),
+                    key,
+                    reads,
+                    plan: plan.clone(),
+                    sites: sites.clone(),
+                    icon_paths: captured.icon_paths.clone(),
+                    warnings: warnings.to_vec(),
+                })
+            });
         }
     }
     if let Some(paths) = &mut cx.observed_paths {

@@ -1,6 +1,5 @@
-//! A `role="menu"` popover on the web and Android: beside its opener, with items that look like
-//! items and a mark on the checked ones, under every row that the app writes. The other hosts
-//! present a menu of their own.
+//! Web and Android place a menu beside its opener. Android draws the rows from the plan.
+//! The web publisher styles the buttons and reads the checked state from the DOM.
 
 use super::button_role::each_target;
 use crate::exact_runner::{DataError, DataSource, Kernel, Runner, Value};
@@ -85,23 +84,22 @@ fn same(host: &str, bare: &str, written: &str) {
 }
 
 #[test]
-fn a_bare_menu_is_placed_and_drawn_where_the_page_draws_it() {
-    let bare = app(
-        "",
-        r#"        button "Date" press=sort
+fn a_bare_menu_is_placed_beside_its_opener() {
+    let rows = |look: &str| {
+        format!(
+            r#"        button "Date" {look} press=sort
         column role="group" aria-label="More":
           for word in ["a", "b"] key=word:
-            button word press=sort"#,
+            button word {look} press=sort"#
+        )
+    };
+    let bare = app("", &rows(""));
+    same(
+        "android",
+        &bare,
+        &app(&format!("{ANDROID} {MENU}"), &rows(ITEM)),
     );
-    for (host, place) in [("web", WEB), ("android", ANDROID)] {
-        let items = format!(
-            r#"        button "Date" {ITEM} press=sort
-        column role="group" aria-label="More":
-          for word in ["a", "b"] key=word:
-            button word {ITEM} press=sort"#
-        );
-        same(host, &bare, &app(&format!("{place} {MENU}"), &items));
-    }
+    same("web", &bare, &app(WEB, &rows("")));
     for (host, plan) in each_target(&bare) {
         let area = exact_kernel_style::StyleId::PositionArea;
         let placed = plan.unwrap().bindings.iter().any(|b| b.is_style(area));
@@ -110,20 +108,27 @@ fn a_bare_menu_is_placed_and_drawn_where_the_page_draws_it() {
 }
 
 #[test]
-fn a_checked_item_has_a_mark() {
+fn only_android_adds_a_mark_to_the_plan() {
     let item =
         r#"        button "Date" role="menuitemradio" aria-checked=(by == "date") press=sort"#;
-    for (host, place) in [("web", WEB), ("android", ANDROID)] {
-        let written = format!(
-            r#"        button display="flex" align-items="center" gap="8px" {ITEM} role="menuitemradio" aria-checked=(by == "date") press=sort:
+    let written = format!(
+        r#"        button display="flex" align-items="center" gap="8px" {ITEM} role="menuitemradio" aria-checked=(by == "date") press=sort:
           text "✓" aria-hidden=true opacity=(by == "date" ? 1 : 0)
           text "Date""#
-        );
-        same(
-            host,
-            &app("", item),
-            &app(&format!("{place} {MENU}"), &written),
-        );
+    );
+    let bare = app("", item);
+    same(
+        "android",
+        &bare,
+        &app(&format!("{ANDROID} {MENU}"), &written),
+    );
+    for (host, plan) in each_target(&bare) {
+        let mark = plan
+            .unwrap()
+            .bindings
+            .iter()
+            .any(|b| b.is_style(exact_kernel_style::StyleId::Opacity));
+        assert_eq!(mark, host == "android", "{host}");
     }
 }
 
@@ -141,7 +146,10 @@ fn symbols_stand_before_the_words_of_an_item() {
         words[0], words[1], words[0]
     );
     let line = format!(r#"display="flex" align-items="center" gap="8px" {ITEM}"#);
-    for (host, place) in [("web", WEB), ("android", ANDROID)] {
+    for (host, place, line) in [
+        ("web", WEB.to_owned(), ""),
+        ("android", format!("{ANDROID} {MENU}"), line.as_str()),
+    ] {
         let written = format!(
             r#"        button {line} press=sort:
           image "symbol:add"
@@ -153,11 +161,14 @@ fn symbols_stand_before_the_words_of_an_item() {
           {}"#,
             words[0], words[1], words[0]
         );
-        same(
-            host,
-            &app("", &bare),
-            &app(&format!("{place} {MENU}"), &written),
-        );
+        same(host, &app("", &bare), &app(&place, &written));
+        if host == "web" {
+            // The same stylesheet lays out the rows of a dialog, which keeps its own place.
+            let dialog = |items: &str| {
+                app("", items).replace("column  id", r#"dialog aria-label="Sort" id"#)
+            };
+            same(host, &dialog(&bare), &dialog(&written));
+        }
     }
 }
 
@@ -172,13 +183,24 @@ fn what_the_app_writes_stays() {
             &app("class=Card", own),
             &app(&format!("{place} class=Card"), own),
         );
-        let high = r#"position-area="top""#;
-        same(host, &app(high, own), &app(&format!("{MENU} {high}"), own));
-        // A menu at a point of the window.
-        let menu = r#"position="fixed" left=x top=x"#;
-        if host == "web" {
-            same(host, &app(menu, own), &app(&format!("{MENU} {menu}"), own));
-        }
+    }
+    let high = r#"position-area="top""#;
+    same(
+        "android",
+        &app(high, own),
+        &app(&format!("{MENU} {high}"), own),
+    );
+    for position in [high, r#"position="fixed" left=x top=x"#] {
+        let web = each_target(&app(position, own))
+            .into_iter()
+            .find(|(host, _)| *host == "web")
+            .unwrap()
+            .1
+            .unwrap();
+        assert!(!web
+            .bindings
+            .iter()
+            .any(|b| b.is_style(exact_kernel_style::StyleId::PositionTryFallbacks)));
     }
     let panel = app("", own).replace(r#" role="menu""#, "");
     for (host, plan) in each_target(&panel) {

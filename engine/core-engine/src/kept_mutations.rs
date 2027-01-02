@@ -451,6 +451,7 @@ pub(crate) struct Local {
     pub time: bool,
     seen: Option<u64>,
     pending: BTreeMap<Key, bool>,
+    pub(super) awaiting_collection: bool,
     tell_retry: Option<f64>,
     pub(super) adopted: bool,
     pub(super) projecting: bool,
@@ -702,10 +703,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     self.cancel_kept(&id);
                 }
                 Effect::Tell { id, outcome } => {
-                    if self
-                        .kept_mutations
-                        .tell_retry
-                        .is_some_and(|at| at > self.kept_mutations.sampled_engine)
+                    if self.kept_mutations.awaiting_collection
+                        || self
+                            .kept_mutations
+                            .tell_retry
+                            .is_some_and(|at| at > self.kept_mutations.sampled_engine)
                     {
                         if let Some(runtime) = app.kept_mutations.0.lock().unwrap().as_mut() {
                             runtime

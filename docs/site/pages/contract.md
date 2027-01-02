@@ -2896,6 +2896,8 @@ component ArticlePage(slug: string):
 - In an action, change records with `write notes.add(...)`, `write notes.put(...)`, `write notes.set(key, ...)` or `write notes.remove(key)`. Use `write result = notes.add(...)` to inspect `pending(result)`, `failed(result)` and `failure(result)`.
 - Read the rows in one `list virtualized=true` with literal `height` and `estimated-item-height`. Write `for row in notes:` without `key=` because the collection already declares its key (`type-collection-window`).
 
+On iOS and macOS, use `origin:` for local rows. To show rows supplied by a server, read a `resource` and list its items instead of declaring a collection with `from`. A local collection can [load pictures for the visible rows](data.md#read-records). To keep a refusal across launches, write the failure code or message to the row in the mutation’s `on failed` handler.
+
 To [keep each account's notes separate](sign-in.md#keep-records-per-account), add `partition account keep-sealed` to the collection, declare `resource account = exactAccount()` in the root component and configure `auth` in `app.json` as in the [Notes example](notes.md).
 
 Use `exact check <host>` to check the collection for a specific host.

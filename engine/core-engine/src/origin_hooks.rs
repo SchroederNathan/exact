@@ -114,6 +114,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map_or((0., 0.), |f| (f.epoch_at_zero, f.utc_offset))
     }
 
+    /// Hold finished sends until the first collection window can accept handler writes.
+    #[inline]
+    pub fn await_collection_for_kept(&mut self, waiting: bool) {
+        #[cfg(exact_kept_mutations)]
+        {
+            self.kept_mutations.awaiting_collection = waiting;
+        }
+        #[cfg(not(exact_kept_mutations))]
+        let _ = waiting;
+    }
+
     /// Install or clear a marked-action hook on the open session (used by `exact-engine-origin`).
     pub fn set_action_hook(&mut self, hook: Option<Rc<RefCell<dyn ActionHook>>>) {
         if let Some(session) = self.session.as_mut() {

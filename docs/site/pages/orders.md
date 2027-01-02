@@ -114,6 +114,8 @@ component Shop:
   mutation left as shape AuthOutcome
   mutation bought as shape string
     keep 5m for account.subject
+    on failed(e):
+      write notes.put(Note(id="last-failure", title=`Order failed: ${e.code}`))
   action signIn:
     send entered = exactSignIn()
   action signOut:
@@ -152,7 +154,7 @@ Use this `app.json`, with the addresses of [your sign-in service](sign-in.md#con
 }
 ```
 
-Run `exact check ios` or `exact check macos`. The compiler refuses `on failed` in an app with a collection, so leave it out.
+Run `exact check ios` or `exact check macos`. The last failure appears in the signed-in person’s notes. Using the same key each time keeps one note even if the handler runs again after a restart.
 
 ## What the server does
 

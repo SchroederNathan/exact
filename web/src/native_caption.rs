@@ -44,6 +44,17 @@ pub(crate) fn place(plan: &Plan, site: usize, id: StyleId, css: String) -> Strin
             format!("{css}paint-order:{order};")
         };
     }
+    // The menu's default stylesheet lays out its rows and starts their text at the leading edge.
+    let menu_default = match css.as_str() {
+        "display:flex;" | "box-sizing:border-box;" | "appearance:auto;" => {
+            node.node_type == NodeType::Control as u8
+        }
+        "text-align:center;" => mode::style(plan, &node, id).is_some_and(|style| !style.written),
+        _ => false,
+    };
+    if menu_default && crate::projection::props::menu_row(plan, site) {
+        return String::new();
+    }
     if !matches!(
         id,
         Display | TextAlign | BoxSizing | Appearance | FlexDirection
@@ -205,7 +216,7 @@ fn blocked(plan: &Plan, node: &NodesRow) -> bool {
 
 /// The boxes around the button, one for each place that draws it. `None` is a place that the
 /// button's own source does not show, such as a slot or the page.
-fn around(plan: &Plan, node: &NodesRow) -> BTreeSet<Option<u32>> {
+pub(crate) fn around(plan: &Plan, node: &NodesRow) -> BTreeSet<Option<u32>> {
     let (mut boxes, mut seen) = (BTreeSet::new(), BTreeSet::new());
     let mut places = vec![(node.parent, node.arm)];
     while let Some((parent, arm)) = places.pop() {

@@ -729,3 +729,40 @@ component App:
     let details = "details open=(seen == \"open\") toggle=toggled:\n          summary \"More\"";
     assert_eq!([silent, details].map(|e| pages("home", e)), [[false; 2]; 2]);
 }
+
+#[test]
+fn only_a_popover_menu_ships_menu_defaults() {
+    let page = |attrs| {
+        crate::expr_tests::build(&format!(
+            r#"component App:
+  view:
+    column {attrs}:
+      button "Save" role="menuitemcheckbox" aria-checked=true
+"#
+        ))
+        .unwrap()
+    };
+    let menu = page(r#"popover="manual" role="menu""#);
+    assert!(menu.contains("@layer exact-host{[popover][role=menu]"));
+    assert!(!menu.contains('✓') && !menu.contains("<script"));
+    for attrs in [r#"role="menu""#, r#"popover="auto""#] {
+        assert!(!page(attrs).contains("[popover][role=menu]"));
+    }
+}
+
+#[test]
+fn a_section_with_a_computed_role_reserves_the_check_column() {
+    let page = crate::expr_tests::build(
+        r#"component App:
+  state kind = "group"
+  action change:
+    kind = "region"
+  view:
+    column popover="auto" role="menu":
+      column role=(kind == "group" ? "group" : "region") aria-label="More":
+        button "Save" role="menuitemcheckbox" aria-checked=true press=change
+"#,
+    )
+    .unwrap();
+    assert!(page.contains(":has(>button[aria-checked]"));
+}

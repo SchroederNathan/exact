@@ -607,3 +607,69 @@ fn a_windows_path_names_the_picture_of_the_plan() {
     let unread = || Err::<Vec<u8>, _>("a literal needs no format check");
     assert_eq!(page_pictures(&plan).selects(&name, unread), Ok(true));
 }
+
+#[test]
+fn local_collection_reads_http_and_images_independently() {
+    let source = r#"source remote() -> Note:
+  url "https://example.org/note"
+component App:
+  resource item = remote()
+"#;
+    for (http, image) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut text = include_str!("../../tests/origin/outbox.contract").to_string();
+        if http {
+            text = text.replace("component App:\n", source);
+        }
+        if image {
+            text = text.replace(
+                "text n.body",
+                r#"image "https://example.org/cover.png" alt=n.body width=22 height=22"#,
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.contract");
+        fs::write(&path, text).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        let archive = crate::selection::OriginArchive::for_envelope(&compiled.envelope).unwrap();
+        let (plan, _) = origin::admit_ios_collection(&path, compiled).unwrap();
+        let mut hooks = swift_hooks::SwiftHooks {
+            local_collection: true,
+            images: images::uses_images(&plan),
+            ..Default::default()
+        };
+        let mut swift = String::new();
+        hooks.link_origin_requests(transport::should_link(true, false, &plan), &mut swift);
+        let mut header = String::new();
+        hooks
+            .link_images(
+                &CoreArchivePlan::default(),
+                false,
+                false,
+                &mut header,
+                &mut swift,
+            )
+            .unwrap();
+        assert_eq!(
+            header.contains("bool exact_origin_view_image_sizes("),
+            image
+        );
+        assert_eq!(
+            swift.contains("let exact_images_sizes = exact_origin_view_image_sizes"),
+            image
+        );
+        assert_eq!(swift.contains("takeEarlyTransport()"), http);
+        assert!(!swift.contains("readLaunchAudit"));
+        let (_, args) = origin_product::command(
+            dir.path(),
+            (catalogue::target(true), false),
+            ("rust-native", "shown"),
+            (false, archive, &hooks),
+        )
+        .unwrap();
+        assert_eq!(swift.contains("installTransport"), http);
+        assert_eq!(args.iter().any(|arg| arg == "requests"), http);
+        let flags = args.join(" ");
+        assert_eq!(flags.contains("exact_canvas_images"), image);
+        assert!(!flags.contains("exact_kept_mutations"));
+    }
+}

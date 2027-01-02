@@ -138,7 +138,7 @@ fn opens_menu(plan: &Plan, site: usize, menus: &BTreeSet<u32>) -> bool {
         && targets(PropId::Popovertarget)
 }
 
-fn values(plan: &Plan, site: usize, prop: PropId) -> BTreeSet<String> {
+pub(crate) fn values(plan: &Plan, site: usize, prop: PropId) -> BTreeSet<String> {
     possible(plan, site, prop).0
 }
 

@@ -31,7 +31,7 @@ pub(super) fn source_readers(
         selectors.push_str(".with_mutation_owners()");
     }
     if !plan.mutation_failures.is_empty() {
-        selectors.push_str(".with_failures()");
+        selectors.push_str(exact_plan::code_links::MUTATION_FAILURES);
     }
     if plan.reads_split() {
         selectors.push_str(".with_split_reads()");

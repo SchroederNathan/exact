@@ -20,43 +20,65 @@ pub(crate) fn has_local_color(plan: &Plan, site: usize) -> bool {
 pub(crate) struct Ink {
     system: bool,
     own: bool,
+    menu: bool,
 }
 
 impl Ink {
     pub(crate) fn include(&mut self, plan: &Plan, site: usize) {
         let own = has_local_color(plan, site);
-        self.own |= own;
-        self.system |= !own;
+        if own {
+            self.own = true;
+        } else if super::menu_row(plan, site) {
+            self.menu = true;
+        } else {
+            self.system = true;
+        }
     }
 
     pub(crate) fn append_css(&self, css: &mut String, scheme: Option<&str>, inherited_alert: bool) {
+        const ROW: &str =
+            ":is([popover][role=menu],[popover][role=menu]>[role=group]:not([popover]))>button";
+        if self.menu {
+            css.push_str("@layer exact-host{");
+            css.push_str(ROW);
+            css.push_str("[data-destructive=true]:enabled:not([aria-disabled=true]){");
+            Self::red(css, scheme);
+            css.push_str("}}");
+        }
         if !self.system {
             return;
         }
-        let id = roles::role("-exact-system-red").expect("the kernel declares the system red role");
-        let selector = if self.own {
-            "button[data-destructive=true]:enabled:not([data-exact-own-ink])"
-        } else {
-            "button[data-destructive=true]:enabled"
-        };
-        css.push_str(selector);
+        let mut selector = String::from("button[data-destructive=true]:enabled");
+        if self.own {
+            selector.push_str(":not([data-exact-own-ink])");
+        }
+        if self.menu {
+            selector.push_str(&format!(":not({ROW})"));
+        }
+        css.push_str(&selector);
         css.push('{');
-        if let Some(scheme) = scheme.filter(|_| !inherited_alert) {
+        Self::red(css, scheme.filter(|_| !inherited_alert));
+        // An ordinary pressable has an inline reset.
+        css.push_str("!important}");
+        if let Some(scheme) = scheme.filter(|_| inherited_alert) {
+            css.push_str(":where(");
+            css.push_str(&selector);
+            css.push_str(":not([data-exact-inherit] *)){color-scheme:");
+            css.push_str(scheme);
+            css.push('}');
+        }
+    }
+
+    fn red(css: &mut String, scheme: Option<&str>) {
+        let id = roles::role("-exact-system-red").expect("the kernel declares the system red role");
+        if let Some(scheme) = scheme {
             css.push_str("color-scheme:");
             css.push_str(scheme);
             css.push(';');
         }
         css.push_str("color:var(--exact-system-red,");
         exact_kernel_style::gradient::color_css(css, roles::role_pair(id, roles::Column::Neutral));
-        // Override the inline reset only when the button has no color of its own.
-        css.push_str(")!important}");
-        if let Some(scheme) = scheme.filter(|_| inherited_alert) {
-            css.push_str(":where(");
-            css.push_str(selector);
-            css.push_str(":not([data-exact-inherit] *)){color-scheme:");
-            css.push_str(scheme);
-            css.push('}');
-        }
+        css.push(')');
     }
 }
 
@@ -101,7 +123,7 @@ pub(crate) fn live(
         };
         if !crate::regions::included(plan, node.parent, node.arm) {
             unreachable.insert(NodesId(site as u32));
-        } else if !(ink.system && ink.own) {
+        } else if !(ink.system && ink.own && ink.menu) {
             let scope = crate::expr::Scope::at_arm(plan, node.arm);
             if !matches!(
                 crate::expr::constant(plan, binding.expr, &scope),

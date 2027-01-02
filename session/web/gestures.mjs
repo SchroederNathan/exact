@@ -80,6 +80,8 @@ function begin(host,watch,{form,target,at,keyboard},type){
   }
   // A pointer that was already there sends no event.
   watch(type,at=>node.contains(at),()=>form==='hover'&&node.matches(':hover'));
+  // A `focus` handler can replace the control with one that has the same test ID.
+  exactGesture.node=node;
   return {x,y};
 }
 // Where a drag ends. Its own element often covers the place, so the place need only be in view.
@@ -125,27 +127,35 @@ function select(host,watch,target){
   node.focus();
   node.select();
 }
+// Why the control takes no edit once its `focus` handler has run.
+function barred(host,watch,{target}){
+  const {node}=exactGesture;
+  if(document.activeElement!==node||host.node(target)!==node)return 'the target did not receive focus';
+  if(node.readOnly)return 'the field is read-only';
+}
 // The browser draws the list of a `select` and the picker of a date outside the page, so the choice
 // is made in the page.
-// Returns why it cannot be made, or `false` for another element.
-function choose(host,watch,{target,text}){
-  const node=host.node(target);
+function focusChoice(){
+  const {node}=exactGesture;
+  if(node.localName!=='select'&&!/^(date|time|datetime-local|range)$/.test(node.type))return false;
+  node.focus();
+  return true;
+}
+function choose(host,watch,{text}){
+  const {node}=exactGesture;
   const send=()=>['input','change'].forEach(type=>node.dispatchEvent(new Event(type,{bubbles:true})));
-  if(/^(date|time|datetime-local|range)$/.test(node.type)){
+  if(node.localName!=='select'){
     const before=node.value;
     node.value=text;
     if(node.value!==text||node.validity.rangeUnderflow||node.validity.rangeOverflow){
       node.value=before;
       return 'a `'+node.type+'` input takes a value that it offers, written as `expect text` reads it';
     }
-    node.focus();
     if(before!==text)send();
     return;
   }
-  if(node.localName!=='select')return false;
   const at=[...node.options].findIndex(option=>option.value===text&&!option.matches(':disabled'));
   if(at<0)return 'a `select` takes the value of an enabled `option`';
-  node.focus();
   if(node.selectedIndex!==at){
     node.selectedIndex=at;
     send();
@@ -195,7 +205,6 @@ export function gestures({cdp,call,evaluate,surface,observe,traverse,inputBox,re
     await keyboard('keyUp',event);
   }
   async function enter(target,command){
-    await inputBox('type',target);
     await requireFocus('type',target);
     await edit(command==='selectAll'?'a':'End',command);
   }
@@ -291,8 +300,8 @@ export function gestures({cdp,call,evaluate,surface,observe,traverse,inputBox,re
     }],
     // A field can cancel the browser's edit and make its own, so its `input` is no proof.
     type:['beforeinput',async(point,{target,text,append,refused})=>{
-      const before=append?await evaluate(`${surface}.node(${JSON.stringify(target)}).value`):'';
       await enter(target,append?'moveToEndOfDocument':'selectAll');
+      const before=append?await evaluate(`${surface}.node(${JSON.stringify(target)}).value`):'';
       await typeText(text);
       if(refused)await evaluate(surface+'.delivery?.finish()');
       else await observe('type',{test_id:target,text:before+text});
@@ -381,16 +390,27 @@ export function gestures({cdp,call,evaluate,surface,observe,traverse,inputBox,re
     }
     if(!('x' in point))fail(point.disabled??point.reason,point.missing);
     if(!step.offer&&step.mouse!==false&&form!=='pinch')await mouse('mouseMoved',point);
-    const chosen=form==='type'?await page(choose,step):false;
-    if(chosen)fail(chosen);
-    if(chosen===false)await perform(point,{...step,fail});
+    const choice=form==='type'&&await page(focusChoice,step);
+    if(form==='type'||form==='paste'){
+      if(!choice)await inputBox('type',target);
+      // Read the value, limits and options from the revision presented after focus.
+      await observe('gesture');
+      const reason=await page(barred,step)??(choice?await page(choose,step):undefined);
+      if(reason){
+        await evaluate(surface+'.delivery?.finish()');
+        const {refusal}=await evaluate('exactGesture()');
+        if(refused)return;
+        fail(refusal?'the app refused the input: '+refusal:reason);
+      }
+    }
+    if(!choice)await perform(point,{...step,fail});
     await observe('gesture');
     const {received,refusal}=await evaluate('exactGesture()');
     if(form==='drop'&&refused){
       if(received)fail('the element took the offer');
       return;
     }
-    if(!received&&chosen===false)fail(form==='drop'?'the element does not take this offer':'the browser sent no `'+type+'` to the element');
+    if(!received&&!choice)fail(form==='drop'?'the element does not take this offer':'the browser sent no `'+type+'` to the element');
     if(refused&&!refusal)fail('the app accepted the input');
     if(refusal&&!refused)fail('the app refused the input: '+refusal);
   };

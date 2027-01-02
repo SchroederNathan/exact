@@ -365,6 +365,9 @@ pub(super) fn resolve_packages(
                 result.call_launch.push_str(
                     r#" { window in
     let startup = connectingOrigin(OriginStartup())
+    let pending = startup.mounted!
+    NSLog("Before adoption, %llu publication attempts", pending.publication.sequence)
+    precondition(pending.publication.sequence == 0, "published before the first window")
     startup.window = window
     window.rootViewController = startup
   }"#,

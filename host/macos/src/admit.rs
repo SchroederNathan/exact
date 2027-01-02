@@ -1155,6 +1155,17 @@ pub fn refusal_guidance<'a>(
             "Apply `text-shadow` to a standalone text label with visible overflow.".into(),
         );
     }
+    if matches!(
+        key,
+        "completion.exactAccount"
+            | "resource.exactAccount"
+            | "completion.exactSignIn"
+            | "completion.exactSignOut"
+            | "send.exactSignIn"
+            | "send.exactSignOut"
+    ) {
+        return Some("On macOS, declare an origin collection with `partition account keep-sealed` and show its rows in a virtualized list, or remove the account calls.".into());
+    }
     if key == "value.style.animation_timeline" {
         return Some("On macOS, use `view()` or `view(x)` to follow the element. For insets, name a `view-timeline`. To follow a scroller or horizontal swipe, use the name from `scroll-timeline` or `-exact-drag-timeline`.".into());
     }

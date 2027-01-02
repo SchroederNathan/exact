@@ -152,6 +152,8 @@ class OriginStartup: UIViewController, UIWindowSceneDelegate {
   // The store is already open while a ready scene waits for a positive layout.
   var collectionSession: UnsafeMutableRawPointer? { mounted?.session ?? pendingReadySession }
   var identity: UInt64 { 1 }
+  var openingIdentity: UInt64 { UInt64(attempt) }
+  var isFirstScene: Bool { true }
 
   func distribute(_ raw: UnsafeMutableRawPointer, viewport: (size: CGSize, font: Float), id: Int)
     -> Bool
@@ -243,12 +245,15 @@ class OriginStartup: UIViewController, UIWindowSceneDelegate {
         transferOriginDelivery(self, to: host)
         host.font = font
         guard prepareOrigin(self, host) else {
+          if host.session != nil { host.dispose() }
           dropStart()
           show("The root could not open.", retry: ExactOriginNever)
           return
         }
+        installOriginTransport(self, host)
         mounted = host
         guard !windowless else {
+          pumpAppTransport(host)
           dropStart()
           if hasPositiveLayout { layout(host, in: view.safeAreaLayoutGuide.layoutFrame) }
           return
@@ -418,6 +423,7 @@ private func closeOriginDelivery(_: some UIViewController) {}
 @MainActor private func prepareOrigin<T>(_: T, _: SessionView) -> Bool { true }
 @MainActor private func refuseOrigin<T>(_: T, _: String) {}
 @MainActor private func finishPendingModuleTurn<T>(_: T) -> Bool { false }
+@MainActor private func installOriginTransport<T>(_: T, _: SessionView) {}
 @MainActor private func installOriginAppCode<T>(_: T, _: SessionView) {}
 
 func originSceneDelegate<T>(_ type: T.Type) -> AnyClass where T: UIViewController { type }

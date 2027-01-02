@@ -197,7 +197,7 @@ impl Lowerer<'_> {
     }
 
     /// Whether `attrs`, or a class they name, write a property `layout` picks.
-    fn lays_out(&self, attrs: &[Attr], layout: fn(&str) -> bool) -> bool {
+    pub(crate) fn lays_out(&self, attrs: &[Attr], layout: fn(&str) -> bool) -> bool {
         let class = self
             .class_rows(attrs)
             .ok()

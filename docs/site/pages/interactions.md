@@ -633,10 +633,11 @@ component Sort:
 
 The Sort menu works on the web, iOS, macOS, Android, Linux and Windows. On iOS and macOS, the Sort button opens a native pull-down in the page body.
 
-The web and Android draw the menu in the page's own style: below its button and inside the window, with padded items. A `role="menuitemradio"` or `role="menuitemcheckbox"` shows a check mark while its `aria-checked` is true. Your own styles replace this look one element at a time:
+On the web and Android, the menu opens below its button and stays inside the window. A `position-area`, `position` or inset on the menu puts it where you specify. Use `role="menuitemradio"` or `role="menuitemcheckbox"` with `aria-checked` to show a check mark while the value is true.
 
-- A menu with a `position-area`, a `position` or an inset of its own stays where you put it.
-- A menu or an item with any other style, a `class` or a `style` gets no look from Exact, so write all of it. An item can have a `color` and a font of its own and keep the look.
+On the web, a menu with a checkable button reserves space for the mark at the start of every row, before any image. The space moves to the right in right-to-left text. Your styles override individual defaults. For example, changing a row’s padding keeps its check mark.
+
+On Android, a menu or item with its own look, `class` or `style` needs all its styling. An item can keep the defaults when you change just its `color` or font.
 
 On iOS and macOS, set `-exact-menu-indicator="visible"` on a native page button that opens a `role="menu"` popover by its literal ID. A chevron follows the title and takes the button's one symbol slot. With `"hidden"` the chevron takes no space. Omit the attribute or use `"automatic"` for the platform default.
 

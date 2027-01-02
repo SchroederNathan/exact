@@ -140,8 +140,12 @@ pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
 impl LowerReads {
     /// A framing census needs a fresh lowering pass for each report.
     pub fn reusable(&self, root: Option<&Path>, manifest: Option<&serde_json::Value>) -> bool {
-        !crate::components_census::env_enabled()
-            && self.targets == crate::icons::targets(root, manifest)
+        !crate::components_census::env_enabled() && self.inputs_match(root, manifest)
+    }
+
+    /// Check every lowering input even when a progress report can describe a cache hit.
+    pub fn inputs_match(&self, root: Option<&Path>, manifest: Option<&serde_json::Value>) -> bool {
+        self.targets == crate::icons::targets(root, manifest)
             && self.assets.iter().all(|asset| match asset {
                 AssetRead::Svg(path, expected) => {
                     std::fs::read(path).ok().as_deref().map(digest) == *expected

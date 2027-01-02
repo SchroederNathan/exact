@@ -242,13 +242,34 @@ fn any_other_change_builds_the_whole_site() {
     app.write("app.ts", &greet("Good day"));
     app.write("app.json", &MANIFEST.replace("\"Edit\"}", "\"Edited\"}"));
     assert!(!app.build().1);
+}
+
+#[test]
+fn a_new_module_requirement_rechecks_both_plans() {
+    let page = PAGE.to_owned()
+        + r#"      Card(busy=false)
+component Card(busy: bool):
+  view:
+    if busy:
+      text "Loading"
+    else:
+      text "Ready"
+"#;
+    let mut app = App::new(BUNDLED, &page, &greet("Hello"));
+    app.built(None);
+    assert_eq!(app.session.publication_work().1, 2);
+    assert_eq!(app.session.bundle_builds(), 1);
+    app.write("app.ts", &greet("Welcome"));
+    assert!(app.build().1);
+    assert_eq!(app.session.publication_work().1, 2);
+    assert_eq!(app.session.bundle_builds(), 2);
+
     // Code that evaluates text needs more of the page's policy.
-    let mut app = App::new(BUNDLED, PAGE, &greet("Hello"));
-    app.build();
     let evaluates =
         "export async function greet(name: string) { return String(eval('1')) + name }\n";
     app.write("app.ts", evaluates);
     assert!(!app.build().1);
+    assert_eq!(app.session.publication_work().1, 4);
 }
 
 #[test]
@@ -573,4 +594,57 @@ fn a_save_of_one_view_keeps_the_files_of_the_others() {
         assert_eq!(changed.len(), 2, "{edited}: {changed:?}");
         last = next;
     }
+}
+
+#[test]
+fn a_resource_edit_keeps_the_check_of_omitted_arms() {
+    let manifest =
+        r#"{"app":{"id":"test.gallery","name":"Gallery"},"web_routes":{"client_shell":true}}"#;
+    let source = shell(12)
+        + r#"      Card(busy=false)
+component Card(busy: bool):
+  view:
+    column width="100%" padding=8:
+      if busy:
+        Hidden()
+      else:
+        text "Ready"
+component Hidden:
+  resource value = detail() as shape string else empty()
+  view:
+    text value
+"#;
+    let detail = "export async function detail() { return 'hidden' }";
+    let mut app = App::new(manifest, &source, &(greet("Hello") + detail));
+    let (first, result) = app.built(None);
+    assert!(result["layout_warnings"]
+        .to_string()
+        .contains("lower-width-padding"));
+    let before = app.session.publication_work().1;
+    assert_eq!(
+        before, 2,
+        "check omitted arms and publish the selected site"
+    );
+
+    app.write("app.ts", &(greet("Welcome") + detail));
+    let (next, reused) = app.build();
+    assert!(reused && next != first);
+    assert_eq!(app.session.publication_work().1, before);
+
+    app.write(
+        "app.ts",
+        &(greet("Welcome") + "export async function detail() { return 42 }"),
+    );
+    let error = app.refusal();
+    assert!(
+        error.contains("TS2322") && error.contains("app.ts"),
+        "{error}"
+    );
+    app.write("app.ts", &(greet("Welcome") + detail));
+    app.write(
+        "app.contract",
+        &source.replace("text value", "text value aria-controls=\"absent\""),
+    );
+    let error = app.refusal();
+    assert!(error.contains("absent"), "{error}");
 }

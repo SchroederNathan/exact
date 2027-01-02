@@ -205,8 +205,8 @@ fn refused_menu_rows(app: &Path, out: &Path, development: bool) -> Vec<Refusal> 
 }
 
 fn live_menu_refusals(source: &str) -> Vec<Refusal> {
-    // Diagnostics identify the attribute name on the trigger, choice or submenu. A choice has two
-    // sites under its own: its check mark and its title.
+    // Diagnostics identify the attribute name on the trigger, choice or submenu. Each choice
+    // has one child site for its title. CSS draws the check mark.
     let spans: Vec<_> = source
         .match_indices("popovertarget=")
         .map(|(start, _)| (start, start + "popovertarget".len()))
@@ -218,16 +218,16 @@ fn live_menu_refusals(source: &str) -> Vec<Refusal> {
     let references: &[(&str, &[u32], (usize, usize))] = &[
         ("layout", &[17], layout),
         ("options", &[19], options),
-        ("layout", &[24, 27, 30, 33, 36], choice),
+        ("layout", &[24, 26, 28, 30, 32], choice),
         (
             "options",
-            &[53, 56, 59, 63, 66, 69, 73, 76, 79, 82, 86, 89, 92],
+            &[52, 54, 56, 59, 61, 63, 66, 68, 70, 72, 75, 77, 79],
             choice,
         ),
-        ("content-scroll", &[40], submenu),
-        ("title-display", &[43], submenu),
-        ("bar-minimization", &[46], submenu),
-        ("safe-area", &[49], submenu),
+        ("content-scroll", &[35], submenu),
+        ("title-display", &[39], submenu),
+        ("bar-minimization", &[43], submenu),
+        ("safe-area", &[47], submenu),
     ];
     let mut expected = Vec::new();
     for visit in [1, 2] {

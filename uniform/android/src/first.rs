@@ -17,15 +17,54 @@ pub fn read(texts: &mut Texts, scene: &Snapshot, part: Part) -> Result<Read, Str
         // A moving box beyond the surface limit stays in the part around it.
         #[cfg(exact_native)]
         if drawing.unread == Some(exact_painted::TRANSFORM)
-            && let Some((row, _)) = scene.row::<exact_scene::Transform>(drawing.node)
-            && scene.plain_translation(drawing.node, [row.tx, row.ty])
+            && let Some([x, y]) = translation(scene, drawing.node)
         {
-            drawing.rectangle.0 += row.tx;
-            drawing.rectangle.1 += row.ty;
+            drawing.rectangle.0 += x;
+            drawing.rectangle.1 += y;
             drawing.unread = None;
         }
     }
     Ok(read)
+}
+
+#[cfg(exact_native)]
+fn translation(scene: &Snapshot, node: u32) -> Option<[f32; 2]> {
+    let (row, _) = scene.row::<exact_scene::Transform>(node)?;
+    let by = [row.tx, row.ty];
+    scene.plain_translation(node, by).then_some(by)
+}
+
+/// A press or a drag lives on the host. The page can take over only a plain translation.
+#[cfg(exact_native)]
+pub fn limited(
+    scene: &Snapshot,
+    mut parts: QuickSet<u32>,
+    required: impl IntoIterator<Item = u32>,
+    limit: usize,
+) -> QuickSet<u32> {
+    let mut ranked = Vec::with_capacity(parts.len());
+    for node in required {
+        if parts.remove(&node) {
+            ranked.push((0, node));
+        }
+    }
+    for node in parts {
+        let rank = if translation(scene, node).is_none() {
+            1
+        } else {
+            2
+        };
+        ranked.push((rank, node));
+    }
+    // Break ties by node number so a different order of host moves cannot swap surfaces.
+    if ranked.len() > limit {
+        ranked.select_nth_unstable(limit);
+    }
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, node)| node)
+        .collect()
 }
 
 /// What a refresh shows a surface as.
@@ -237,9 +276,8 @@ mod tests {
     }
 
     #[cfg(exact_native)]
-    #[test]
-    fn the_page_moves_only_plain_boxes_without_a_surface() {
-        use exact_scene::{Acknowledgement, Paint, Side, Transform};
+    fn moving_boxes() -> Tables {
+        use exact_scene::{Paint, Side, Transform};
 
         let mut page = Tables::default();
         for node in 1..=3 {
@@ -266,6 +304,50 @@ mod tests {
             };
             Transform::of_mut(&mut page.sides).insert(node.into(), (transform, String::new()));
         }
+        page
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn a_host_move_and_a_turn_keep_their_surfaces_at_the_limit() {
+        let revision = Producer::new(1, 1)
+            .unwrap()
+            .next(moving_boxes())
+            .unwrap()
+            .unwrap();
+        let mut texts = Texts::default();
+        let mut scene = Snapshot::default();
+        texts.apply(&mut scene, &revision).unwrap();
+        let parts: QuickSet<_> = exact_painted::movers(&scene).collect();
+        for required in [[3, 2, 1], [1, 3, 2]] {
+            let kept = limited(&scene, parts.clone(), required, 2);
+            assert_eq!(kept, QuickSet::from_iter([1, 2]));
+        }
+        let ordinary = limited(&scene, parts.clone(), [], 2);
+        assert_eq!(ordinary, QuickSet::from_iter([1, 3]));
+        for host in [1, 2] {
+            let kept = limited(&scene, parts.clone(), [0, host, host], 2);
+            assert_eq!(kept.len(), 2);
+            let nodes: Vec<_> = kept.into_iter().collect();
+            let part = Part {
+                apart: &nodes,
+                ..Part::default()
+            };
+            let rows = read(&mut texts, &scene, part).unwrap().display;
+            assert_eq!(rows[host as usize - 1].unread, Some(APART));
+            assert_eq!(rows[2].unread, Some(APART));
+            let moved = &rows[2 - host as usize];
+            assert_eq!(moved.unread, None);
+            assert_eq!(moved.rectangle, (15., 3., 8., 8.));
+        }
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn the_page_moves_only_plain_boxes_without_a_surface() {
+        use exact_scene::Acknowledgement;
+
+        let mut page = moving_boxes();
         let mut producer = Producer::new(1, 1).unwrap();
         let mut scene = Snapshot::default();
         let mut texts = Texts::default();

@@ -239,15 +239,14 @@ fn origin_archive_matches_the_swift_readers() {
             "{paths:?}"
         );
         let args = command(false, false, false, false, false);
-        assert_eq!(args, command(false, true, false, false, false));
         let extended = command(false, false, true, false, false);
         for flag in ["exact_box_edges", "-box-edges"] {
             assert!(!args.iter().any(|arg| arg.contains(flag)));
             assert!(extended.iter().any(|arg| arg.contains(flag)));
         }
-        if native {
+        for selection in [false, true].into_iter().filter(|&on| !on || native) {
             let mut directory = |images| {
-                let args = command(true, images, false, false, false);
+                let args = command(selection, images, false, false, false);
                 assert_eq!(
                     args.iter().any(|arg| arg.contains("exact_canvas_images")),
                     images
@@ -1424,7 +1423,45 @@ component App:
         let app = contract::compile_path_collection_mapped(&entry).unwrap();
         let archive = crate::selection::OriginArchive::for_envelope(&app.envelope)?;
         assert_eq!(archive.request_feature(), feature);
+        if archive.header_secrets {
+            let errors = contract::compile_path_ported_for_target(&entry, "ios")
+                .err()
+                .unwrap();
+            assert!(
+                errors.iter().any(|e| e.id == "target-secret-header"
+                    && e.message.contains("chat.session")
+                    && e.message.contains("Remove the header")),
+                "{errors:?}"
+            );
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn ios_origin_archives_separate_failure_handlers() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let app = contract::compile_path_collection_mapped(
+        &root().join("apps/notes/fixtures/local/app.contract"),
+    )
+    .unwrap();
+    let archive = crate::selection::OriginArchive::for_envelope(&app.envelope)?;
+    let hooks = swift_hooks::SwiftHooks {
+        origin_requests: true,
+        ..Default::default()
+    };
+    let directory = |failures| -> Result<String> {
+        let mut choice = archive;
+        choice.code.mutation_failures = failures;
+        let (_, args) = origin_product::command(
+            out.path(),
+            (catalogue::target(true), false),
+            ("rust-native", "shown"),
+            (false, choice, &hooks),
+        )?;
+        Ok(args.windows(2).find(|a| a[0] == "--target-dir").unwrap()[1].clone())
+    };
+    assert_ne!(directory(false)?, directory(true)?);
     Ok(())
 }
 

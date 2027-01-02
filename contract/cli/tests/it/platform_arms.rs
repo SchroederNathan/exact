@@ -2,6 +2,7 @@
 //! (LLP 1258.003 D4). `cli/tests/table/platform.rs` has the hosts' own findings.
 
 use crate::folder::Folder;
+use exact_core_plan::BindingKey;
 use exact_plan::Plan;
 
 const APP: &str = "app App uses [http(\"https://one.example\"), http(\"https://two.example\")]
@@ -374,5 +375,202 @@ component App:
         let errors = refused(&app(other), Some(other));
         let at = 8 + line.contains("font-size") as u32 * 2;
         assert_eq!((errors.len(), errors[0].0), (1, at), "{line}: {errors:?}");
+    }
+}
+
+const DIRECTORY: &str = r#"component App:
+  state groups: string[2] = ["A", "B"]
+  view:
+    column height=180:
+      list listStyle="plain" virtualized=true height=180 searchSectionIndex=false:
+        for g in groups key=g:
+          section sectionIndexLabel=g:
+            text g height=200
+"#;
+
+#[test]
+fn section_index_is_an_ios_projection() {
+    let dir = Folder::new();
+    let path = dir.join("app.contract");
+    std::fs::write(&path, DIRECTORY).unwrap();
+    for host in HOSTS {
+        let mut session = contract::CompileSession::new();
+        let compiled = session
+            .check_target(&path, Some(host), &mut Default::default())
+            .unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+            panic!("{host}")
+        };
+        assert_eq!(
+            plan.strings.iter().any(|s| s == "Section index"),
+            host == "ios",
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn section_index_keeps_the_route_list_under_its_header() {
+    let app = super::fixed_beside::route(
+        r#"list flex=1 min-height=0 listStyle="plain" searchSectionIndex=true
+  section sectionIndexLabel=""
+    input value=q input=edit aria-label="Search"
+  section
+    text "Favorites"
+  section sectionIndexLabel="A"
+    text "Apple""#,
+    );
+    let large = app.replace("aria-level=2", "aria-level=1").replace(
+        "main navigationKey",
+        r#"main viewport-fit="cover" navigationKey"#,
+    );
+    assert_eq!(refused(&large, Some("ios")), []);
+}
+
+#[test]
+fn a_section_index_preserves_a_single_root() {
+    let app = r#"component App:
+  view:
+    list height=150 listStyle="plain":
+      section sectionIndexLabel="A":
+        text "Apple"
+      section sectionIndexLabel="B":
+        text "Berry"
+"#;
+    for host in HOSTS {
+        assert_eq!(refused(app, Some(host)), []);
+        let repeated = app.replace("Label=\"B\"", "Label=\"A\"");
+        assert!(refused(&repeated, Some(host))[0]
+            .1
+            .contains("different `sectionIndexLabel`"));
+    }
+    let margin = app.replace("list height", "list margin-right=10 height");
+    assert!(refused(&margin, Some("ios"))[0]
+        .1
+        .contains("margin-inline-end"));
+}
+
+#[test]
+fn section_index_reads_the_local_bindings_at_the_list() {
+    let (head, list) = DIRECTORY.split_once("      list").unwrap();
+    let list = format!("list{list}").replace("Label=g", "Label=(first + g)");
+    for (start, spaces, end) in [
+        ("let first = \"Z\"", 6, ""),
+        ("for first in groups key=first:", 8, ""),
+        (
+            "match groups.at(0):\n        case some(first):",
+            10,
+            "        case none:\n          empty\n",
+        ),
+    ] {
+        let mut source = format!("{head}      {start}\n");
+        for line in list.lines() {
+            let line = line.strip_prefix("      ").unwrap_or(line);
+            source.push_str(&format!("{}{line}\n", " ".repeat(spaces)));
+        }
+        source.push_str(end);
+        assert_eq!(refused(&source, Some("ios")), [], "{source}");
+        if start.starts_with("for ") {
+            let shadow = source.replace("first", "g");
+            assert_eq!(refused(&shadow, Some("ios")), [], "{shadow}");
+        }
+    }
+}
+
+#[test]
+fn section_index_checks_the_declarations_even_where_the_index_is_absent() {
+    for (from, to, remedy) in [
+        ("Label=g", "Label=123", "sectionIndexLabel"),
+        ("Index=false", "Index=groups.length", "searchSectionIndex"),
+        (" sectionIndexLabel=g", "", "sectionIndexLabel"),
+        ("listStyle=\"plain\"", "listStyle=\"none\"", "listStyle"),
+        ("listStyle=\"plain\"", "", "listStyle"),
+        (
+            "section sectionIndexLabel=g:\n            text",
+            "if true:\n            section sectionIndexLabel=g:\n              text",
+            "direct",
+        ),
+    ] {
+        let app = DIRECTORY.replace(from, to);
+        for host in HOSTS {
+            let errors = refused(&app, Some(host));
+            assert!(
+                errors.iter().any(|(_, msg)| msg.contains(remedy)),
+                "{host} {app} {errors:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn section_index_keeps_test_ids_and_english_defaults_out_of_authored_content() {
+    let dir = Folder::new();
+    for lang in ["en", "de"] {
+        dir.write(&format!("strings/{lang}.json"), r#"{"save":"A"}"#);
+    }
+    dir.write("app.contract", DIRECTORY);
+    let path = dir.at("app.contract");
+    let mut session = contract::CompileSession::new();
+    let report = session.check_path_source_for_target(&path, DIRECTORY, Some("ios"));
+    assert!(report.ok, "{:?}", report.diagnostics);
+    let compiled = session
+        .check_target(&path, Some("ios"), &mut Default::default())
+        .unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+        panic!()
+    };
+    assert!(!plan
+        .bindings
+        .iter()
+        .any(|b| b.is_prop(exact_kernel_style::PropId::TestId)));
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|d| d.error.id == "lower-text-untranslated"));
+}
+
+#[test]
+fn section_index_checks_the_extra_space_on_each_host() {
+    for host in HOSTS {
+        for margin in [
+            "margin-right=8",
+            "margin-inline-end=\"8px\"",
+            "margin-inline-end=\"auto\"",
+        ] {
+            let app = DIRECTORY.replace("list listStyle", &format!("list {margin} listStyle"));
+            for source in [
+                app,
+                format!(
+                    "style Edge:\n  {margin}\n{}",
+                    DIRECTORY.replace("list listStyle", "list class=Edge listStyle")
+                ),
+            ] {
+                let errors = refused(&source, Some(host));
+                assert!(errors.iter().any(|(_, msg)| msg.contains("margin-inline-end") && msg.contains("points")), "{host} {margin} {errors:?}");
+            }
+        }
+        let dynamic = DIRECTORY.replace(
+            "list listStyle",
+            "list margin-inline-end=groups.length listStyle",
+        );
+        assert_eq!(refused(&dynamic, Some(host)), [], "{host}");
+        let string = dynamic.replace(
+            "margin-inline-end=groups.length",
+            r#"margin-inline-end=(groups.at(0) ?? "")"#,
+        );
+        assert!(
+            refused(&string, Some(host))
+                .iter()
+                .any(|(_, msg)| msg.contains("number")),
+            "{host}"
+        );
+        let conditional = format!(
+            "style Edge:\n  margin-inline-end=8\n{}",
+            DIRECTORY.replace(
+                "list listStyle",
+                "list class=(groups.length > 0 ? Edge : none) listStyle"
+            )
+        );
+        assert_eq!(refused(&conditional, Some(host)), [], "{host}");
     }
 }

@@ -124,6 +124,7 @@ fn display_only(c: &Component, classes: bool) -> bool {
 /// The components that read more of their place than the others, also through a component that
 /// they call.
 struct Around<'a> {
+    web: bool,
     /// Those with an `id` that an element elsewhere may name, or that name one. The web finds
     /// the element for a constant reference in the reference's own tree.
     tied: BTreeSet<&'a str>,
@@ -177,6 +178,7 @@ impl<'a> Around<'a> {
         let scrollers = scrollers(components);
         let has_scroll = |n: &Node| matches!(n, Node::Element { tag, .. } if tag == "scroll");
         Self {
+            web: web.is_some(),
             mounted: web.unwrap_or(false).then(|| {
                 let naming = holding(components, |c| naming.contains(c.name.as_str()));
                 components_empty::names_nothing(file, naming)

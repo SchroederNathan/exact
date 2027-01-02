@@ -145,6 +145,7 @@ import UIKit
 @MainActor final class LocalScene: OriginStartup {
   private var number: UInt64 = 0
   override var identity: UInt64 { number }
+  override var isFirstScene: Bool { OriginScenes.current()?.openingIdentity == number }
   var viewport: (size: CGSize, font: Float) {
     (view.safeAreaLayoutGuide.layoutFrame.size, bodyFont)
   }

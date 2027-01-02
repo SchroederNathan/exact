@@ -1,0 +1,28 @@
+component SectionIndex(sectionIndexLabel: string[], searchSectionIndex: bool, jump: action(number), identifier: string):
+  state selected: string? = none
+  state height = 0
+  derive count = sectionIndexLabel.length
+  derive step = min(18, height / max(1, count))
+  derive current = match selected { case some(label) => max(0, sectionIndexLabel.indexOf(label)), case none => 0 }
+  derive value = searchSectionIndex && current == 0 ? "Search" : (sectionIndexLabel.at(current) ?? "")
+  action size(w: number, h: number):
+    height = h
+  action choose(n: number, repeat: bool):
+    let next = min(max(0, n), count - 1)
+    let label = sectionIndexLabel.at(next)
+    if repeat || selected != label:
+      selected = label
+      jump(next)
+  action touch(began: bool, e: PointerEvent):
+    if step > 0:
+      let index = floor((e.offsetY - (height - step * count) / 2) / step)
+      choose(index, began)
+  action adjust(position: number, key: string):
+    if key == "ArrowUp":
+      choose(position + 1, true)
+    elif key == "ArrowDown":
+      choose(position - 1, true)
+  view:
+    column testId=`${identifier}Index` display=(count > 0 ? "flex" : "none") position="absolute" top=0 bottom=0 inset-inline-end=0 width=24 justify-content="center" resize=size role="spinbutton" tabindex=0 lang="en" aria-label="Section index" aria-valuetext=value keydown=adjust(current) touch-action="none" pointerdown=touch(true) pointermove=touch(false):
+      for label, i in sectionIndexLabel key=i:
+        text (searchSectionIndex && i == 0 ? "🔍" : label) height=step font-size=min(13, step) text-align="center" color="-exact-link" pointer-events="none"

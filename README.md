@@ -51,6 +51,10 @@ iOS and macOS need Xcode. Android needs JDK 17 or newer, the Android SDK with pl
 rustup target add aarch64-apple-ios-sim aarch64-linux-android
 ```
 
+For iOS, [`exact-apple-tool` built Hello for the Simulator with Xcode 27.2](llp/1172.014-delivery-and-updates-at-full-speed.rfc.md#7-how-we-know) on 2026-12-07. That’s a tested example, not a minimum. `exact setup` reports `ios ready` when it finds the iOS SDK in the selected Xcode. It doesn’t check the SDK version or the [Simulator runtime](docs/site/pages/platforms/ios.md#install-the-tools).
+
+Before the first build, run `xcodebuild -version` to see which Xcode is selected. To [choose a different Xcode](docs/site/pages/platforms/macos.md#install-the-tools), prefix that command, `exact setup`, `exact dev ios` and `exact build ios` with the same `DEVELOPER_DIR`.
+
 To update, run `git pull` and the two install commands again.
 
 ## Make and run an app

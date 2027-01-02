@@ -326,7 +326,18 @@ impl DevServer {
         self.generation
     }
 
+    fn report_generation(&self, trigger: &str) {
+        let generation = self.generation + 1;
+        let trigger = serde_json::json!(trigger);
+        contract_syntax::progress::write(&format!(
+            r#""boundary":"web_generation","generation":{generation},"trigger":{trigger}"#
+        ));
+    }
+
     pub fn initial_build(&mut self) -> BuildOutcome {
+        if contract_syntax::progress::asked() {
+            self.report_generation("initial");
+        }
         let mut first = self.refresh();
         self.advance_ios(true);
         first.repeated = false;
@@ -348,6 +359,9 @@ impl DevServer {
     /// Refresh after a save, or rebuild if a person asked for it. The site stays as it is if a
     /// newer save has replaced this one.
     pub fn refresh_inputs(&mut self, inputs: &mut InputWatch) -> BuildOutcome {
+        if contract_syntax::progress::asked() {
+            self.report_generation(&inputs.trigger());
+        }
         let only = inputs
             .changed()
             .filter(|paths| paths.len() == 1)

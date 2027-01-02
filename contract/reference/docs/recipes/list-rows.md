@@ -88,6 +88,38 @@ test "search, open a note, swipe to delete":
   composer), blurred as iOS does. A caption or a filled row there stops the rows in a hard
   line (`lower-list-beside-fixed`): put it in a section's `header` or `footer`.
 
+For a directory, use a grouped list and give each indexed section a short,
+unique string as its `sectionIndexLabel`. Write the sections directly in
+the list or in a single keyed loop. On iPhone and iPad, drag along the
+trailing edge or adjust “Section index” with VoiceOver. The list reserves
+24 points for the index. To add eight more points beside it, write
+`margin-inline-end=8`. Use `margin-inline-start` for the opposite edge.
+Android, macOS, web, Linux and Windows show the list without the index
+or its 24-point margin.
+
+The panel around the list sets the height and trailing edge of the index,
+even when the list is in an `if` or `match` arm. Each mounted copy of a
+directory gets its own jump targets. If you supply your own ids, keep
+them distinct across copies. A list with `testId="port"` gives the index
+`testId="portIndex"` for use in tests.
+
+Keep the list directly below the route header. With `viewport-fit="cover"`
+on the navigation root, iOS follows the list to collapse the large title.
+Otherwise, give the list an `id` and set `navigationScroll` to that id on
+the route’s outer element.
+For a virtualized list, loop over the groups that still have matches. Each
+key identifies a section even before its rows mount. If the first group holds
+a search field, use an empty label for it and add `searchSectionIndex=true`
+to show a magnifier there.
+
+```text
+list listStyle="plain" virtualized=true flex=1 min-height=0:
+  for group in groups key=group.id:
+    section sectionIndexLabel=group.letter:
+      for person in group.people key=person.id:
+        text person.name
+```
+
 ## Add a long-press menu
 
 One menu serves every row. The row notes which one was pressed (`aim`), and each item

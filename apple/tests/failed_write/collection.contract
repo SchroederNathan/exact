@@ -1,0 +1,59 @@
+type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+type Note = { id: string, title: string }
+
+source buy() -> string:
+  url "https://shop.example/refuse/{operation}"
+  method "POST"
+source thumb(id: string) -> Image:
+  url "https://shop.example/thumb/{id}"
+source status() -> string:
+  url "https://shop.example/status"
+
+collection notes: Note key id origin:
+  order (id)
+
+routes nav:
+  home "/"
+
+component App:
+  resource label = status() as shape string else empty() keep
+  resource seen = exactGeometry("shelf") as shape Seen
+  derive shown = seen.scroll?.visibleKeys ?? []
+  resource photos = thumb(id) for id in shown
+  mutation bought as shape string
+    keep 5m
+    on failed(e):
+      write saved = notes.set("one", title=`Failed: ${e.code}`)
+  action reload:
+    refresh label
+  action add:
+    write notes.put(Note(id="one", title="One"))
+  action waitForCover:
+    write notes.put(Note(id="slow", title="Slow"))
+  action remove:
+    write notes.remove("one")
+    write notes.remove("slow")
+  action buy:
+    send bought = buy()
+  action another:
+    openWindow(path("home"), reuse=false)
+  view:
+    column:
+      text label
+      if failed(label):
+        text "Offline"
+        button "Reload" press=reload
+      if pending(saved):
+        text "Saving"
+      if !pending(notes):
+        button "Add" press=add
+      button "Wait" press=waitForCover
+      button "Remove" press=remove
+      button "Buy" press=buy
+      button "Another" press=another
+      list id="shelf" virtualized=true height=200 estimated-item-height=48:
+        for note in notes:
+          column height=48 gap=0:
+            image (shown.includes(note.id) ? photos.at(shown.indexOf(note.id))?.src ?? "" : "") alt=note.title width=40
+            text note.title height=24

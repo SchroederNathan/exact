@@ -1,7 +1,5 @@
-//! How a menu stands and looks where the app's page draws it: on the web and Android. iOS, macOS,
-//! Linux and Windows present a `role="menu"` popover as a menu of their own, so the same source
-//! there needs nothing. A menu or an item with a look of its own gets none of these rows, and a menu
-//! with a place of its own keeps that.
+//! Both hosts place a menu beside its button. Android draws the menu from the plan.
+//! On the web the default stylesheet reads the buttons and their `aria-checked` attributes.
 
 use crate::menu_rows::literal;
 use crate::{Lowerer, IMPLIED};
@@ -95,29 +93,30 @@ impl Lowerer<'_> {
             Some("android") => false,
             _ => return None,
         };
-        // A `dialog` can open as a modal one too.
-        let popover = tag != "dialog" && attrs.iter().any(|a| a.name == "popover");
-        if !popover || literal(attrs, "role") != Some("menu") {
+        // A `dialog` can open as a modal one too, so it keeps its own place.
+        let dialog = tag == "dialog";
+        let popover = attrs.iter().any(|a| a.name == "popover");
+        if !popover || dialog && !web || literal(attrs, "role") != Some("menu") {
             return None;
         }
         // Rows of a class that this pass cannot read are refused where they are lowered.
         let class = self.class_rows(attrs).ok().flatten().map(|(_, rows)| rows);
         let mut said = class.iter().flatten().chain(attrs);
         let mut rows = Vec::new();
-        if !said.any(|a| PLACED.contains(&a.name.as_str())) {
+        if !dialog && !said.any(|a| PLACED.contains(&a.name.as_str())) {
             rows.extend(attrs_of(PLACE, span));
             rows.extend(attrs_of(if web { WEB_PLACE } else { &[] }, span));
         }
-        if !styled(attrs, &[PLACED, &["position-anchor", "margin"]].concat()) {
+        if !web && !styled(attrs, &[PLACED, &["position-anchor", "margin"]].concat()) {
             rows.extend(attrs_of(MENU, span));
         }
         rows.extend(attrs.iter().cloned());
         let mut children = children.to_vec();
-        self.menu_items(&mut children, scope);
+        self.menu_items(&mut children, scope, web);
         Some((rows, children))
     }
 
-    fn menu_items(&self, nodes: &mut [Node], scope: &Scope) {
+    fn menu_items(&self, nodes: &mut [Node], scope: &Scope, web: bool) {
         for node in nodes {
             if let Node::Element {
                 tag,
@@ -128,29 +127,27 @@ impl Lowerer<'_> {
                 ..
             } = node
             {
-                if tag == "button" && !styled(attrs, &["color", "font", "font-weight", "font-size"])
+                let icon = |n: &Node| matches!(n, Node::Element { tag, .. } if tag == "image" || web && tag == "svg");
+                let symbols = children.iter().take_while(|n| icon(n)).count();
+                if tag == "button" && web {
+                    // A trailing picture stays beside the words in the order the author wrote.
+                    if !self.lays_out(attrs, lays_out_row) && !children[symbols..].iter().any(icon)
+                    {
+                        stack_words(children, symbols, *span, *instance);
+                    }
+                } else if tag == "button"
+                    && !styled(attrs, &["color", "font", "font-weight", "font-size"])
                 {
-                    let checked = (attrs.iter().rfind(|a| a.name == "aria-checked"))
+                    let shown = attrs
+                        .iter()
+                        .rfind(|a| a.name == "aria-checked")
                         .and_then(|a| self.menu_mark(&a.value, scope));
                     attrs.splice(0..0, attrs_of(ITEM, *span));
-                    let drawn = |n: &Node| matches!(n, Node::Element { tag, .. } if tag == "image");
-                    let symbols = children.iter().take_while(|n| drawn(n)).count();
-                    if checked.is_some() || symbols > 0 {
+                    if shown.is_some() || symbols > 0 {
                         attrs.splice(0..0, attrs_of(LINE, *span));
-                        // A title over its subtitle.
-                        if children.len() > symbols + 1 {
-                            let words = children.split_off(symbols);
-                            children.push(element(
-                                "column",
-                                Vec::new(),
-                                vec![(crate::system_spacing::WRAPPER, Expr::Bool(true, *span))],
-                                words,
-                                *span,
-                                *instance,
-                            ));
-                        }
+                        stack_words(children, symbols, *span, *instance);
                     }
-                    if let Some(shown) = checked {
+                    if let Some(shown) = shown {
                         children.insert(0, mark(shown, *span, *instance));
                     }
                 }
@@ -161,7 +158,7 @@ impl Lowerer<'_> {
                 }
             }
             for list in node.child_lists_mut() {
-                self.menu_items(list, scope);
+                self.menu_items(list, scope, web);
             }
         }
     }
@@ -172,6 +169,27 @@ impl Lowerer<'_> {
         let ty = contract_types::infer(&shown, scope, &self.types.shapes);
         matches!(ty, Ok(Ty::Bool)).then_some(shown)
     }
+}
+
+/// A property that replaces the row in which the stylesheet puts a button's content.
+fn lays_out_row(name: &str) -> bool {
+    matches!(name, "display" | "flex-direction" | "flex-flow" | "style")
+}
+
+/// Keeps a title over its subtitle in one flex item after the symbols.
+fn stack_words(children: &mut Vec<Node>, symbols: usize, span: Span, instance: u32) {
+    if children.len() <= symbols + 1 {
+        return;
+    }
+    let words = children.split_off(symbols);
+    children.push(element(
+        "column",
+        Vec::new(),
+        vec![(crate::system_spacing::WRAPPER, Expr::Bool(true, span))],
+        words,
+        span,
+        instance,
+    ));
 }
 
 /// `text "✓"`, which keeps its room while it does not show.

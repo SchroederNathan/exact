@@ -331,8 +331,14 @@ pub(crate) fn with_text_styles(
     width::width_padding(&root.view, &styles, &calls, &repeats, &mut out);
     scroll_bound::scroll_grows(&root.view, &checked.file.styles, &repeats, &mut out);
     let hosts = crate::icons::shipped(cx);
-    let ios = !hosts.is_empty() && hosts.iter().all(|t| t.name == "ios");
-    container::flex_on_block(&root.view, &checked.file.styles, ios, &repeats, &mut out);
+    let host = cx.named_host.or_else(|| {
+        let first = hosts.first()?;
+        hosts
+            .iter()
+            .all(|t| t.name == first.name)
+            .then_some(first.name.as_str())
+    });
+    container::flex_on_block(&root.view, &checked.file.styles, host, &repeats, &mut out);
     width::text_px_width(&root.view, &styles, &calls, lowered, &repeats, &mut out);
     svg::use_foreign_object(&root.view, &repeats, &mut out);
     borders::check(&root.view, &checked.file.styles, &repeats, &mut out);

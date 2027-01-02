@@ -24,6 +24,7 @@ impl Reader for OriginEngine {
 /// Reopen the admitted bytes, even if a later installation replaces the file.
 pub(super) struct Factory {
     app: Arc<ExactApp>,
+    opening_id: u64,
     envelope: Vec<u8>,
     links: CollectionLinks,
     rows: Option<RowPairConfig>,
@@ -52,7 +53,7 @@ impl Factory {
         engine
             .0
             .engine_mut()
-            .attach_app(self.app.clone(), id == 1, move || wake());
+            .attach_app(self.app.clone(), id == self.opening_id, move || wake());
         Ok(engine)
     }
 }
@@ -78,6 +79,7 @@ pub(super) fn opener(
         let mut home = Home::new(app.clone(), selection.plan(), launched.epoch)?;
         let peers = Rc::new(Factory {
             app,
+            opening_id: id,
             envelope,
             links,
             rows,
@@ -116,10 +118,15 @@ impl Certified {
         let count = started.pump();
         // A single pump can settle turns in several views, including idle ones.
         started.engine.each(|window| {
-            #[cfg(exact_root_settings)]
-            window.0.take_shared_settings();
+            if cfg!(exact_root_settings) || exact_plan::collection::KEPT_MUTATIONS {
+                window.0.take_shared_settings();
+            }
             window.0.forget_turns(window.0.next_turn_index());
         });
+        // Adopting a kept answer can run a handler that writes to the collection.
+        if exact_plan::collection::KEPT_MUTATIONS {
+            started.post_released();
+        }
         count
     }
 
@@ -133,7 +140,7 @@ impl Certified {
         !self.engine.owner().engine.read_landed(id)
     }
 
-    pub(super) fn app(&self) -> &ExactApp {
+    pub(super) fn app(&self) -> &Arc<ExactApp> {
         &self.engine.1.app
     }
 
