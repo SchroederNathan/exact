@@ -71,18 +71,23 @@ fn position_try_fits_from_the_static_edge_with_two_automatic_insets() {
 }
 
 #[test]
-fn position_try_fits_a_block_ending_at_its_static_point() {
-    let page = r#"<style>@position-try --move { top:12px; height:13px }</style>
-        <div style="position:relative;width:100px;height:60px">
-            <div style="height:10px"></div>
-            <div id="t" style="position:absolute;left:0;align-self:end;width:18px;
-                height:10px;position-try-fallbacks:--move" data-offset-y="0"></div>
-        </div>"#;
-    admit(page, CHECK);
-    let tall = page
-        .replace("10px;position-try", "10.015625px;position-try")
-        .replace("y=\"0\"", "y=\"12\"");
-    admit(&tall, CHECK);
+fn position_try_fits_an_end_aligned_block_and_a_hypothetical_inline() {
+    for (tag, height, y) in [
+        ("div", "10", 0),
+        ("div", "10.015625", 12),
+        ("span", "50", 10),
+        ("span", "50.015625", 12),
+    ] {
+        let page = format!(
+            r#"<style>@position-try --move {{ top:12px; height:13px }}</style>
+            <div style="position:relative;width:100px;height:60px">
+                <div style="height:10px"></div>
+                <{tag} id="t" style="position:absolute;left:0;align-self:end;width:18px;
+                    height:{height}px;position-try-fallbacks:--move" data-offset-y="{y}"></{tag}>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
 }
 
 #[test]

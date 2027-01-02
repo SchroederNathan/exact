@@ -70,10 +70,14 @@ fn static_high_edge(
     axis: usize,
 ) -> Result<bool, &'static str> {
     let writing = parent.writing;
-    if child.hypothetical_inline && axis == usize::from(writing.mode.is_vertical()) {
-        return Err("position try static alignment");
-    }
     let reversed = writing.reversed_physical_axes()[axis];
+    if child.hypothetical_inline {
+        // An inline takes its block position from the line, even with align-self: end.
+        if axis == usize::from(writing.mode.is_vertical()) {
+            return Err("position try static alignment");
+        }
+        return Ok(reversed);
+    }
     match super::flow::static_alignment(child, parent).map(|align| align[axis]) {
         None => Ok(reversed),
         Some(StaticAlignment::Near) => Ok(false),
