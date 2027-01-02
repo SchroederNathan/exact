@@ -405,7 +405,7 @@ impl<'a> NodeContext<'a> {
         if pressable {
             attrs.push("type:\"button\"".into());
             let reset = props::pressable_reset(plan, id);
-            base.push_str(if implied {
+            base.push_str(if implied && !reset.is_empty() {
                 reset.strip_suffix("color:inherit;").unwrap()
             } else {
                 &reset

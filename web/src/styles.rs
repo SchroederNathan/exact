@@ -235,7 +235,7 @@ pub(crate) fn alert_inherits_scheme(plan: &crate::plan::Plan, site: usize) -> Op
 }
 
 impl super::Page {
-    /// Records which rules hide a closed popover or dialog that has a display of its own.
+    /// Collect the defaults and visibility rules for popovers and dialogs this page can show.
     pub(super) fn note_popover(&mut self, plan: &crate::plan::Plan, site: usize) {
         use super::props;
         use exact_kernel_style::PropId::*;
@@ -260,12 +260,54 @@ impl super::Page {
         if !props::has_prop(plan, site, Popover) {
             return;
         }
+        if crate::tab_keys::values(plan, site, AccessibilityRole).contains("menu") {
+            self.sides.system = true;
+            menu_rules(plan, exact_plan::NodesId(site as u32), node.arm);
+        }
         self.dialog_popover |= dialog;
         // Clamped text, windowed rows and preview frames can supply their own display.
         self.popover_display |= display(false)
             || crate::preview::managed(plan, &node)
             || super::nodes::plan_element(plan, &node)
                 .is_ok_and(|(tag, _)| crate::list_window::block_row(plan, site, &tag));
+    }
+}
+
+fn menu_rules(
+    plan: &crate::plan::Plan,
+    menu: exact_plan::NodesId,
+    arm: Option<exact_plan::ArmsId>,
+) {
+    use super::props;
+    use exact_kernel_style::{NodeType, PropId};
+
+    let mut rules = plan.facts.part_rules.borrow_mut();
+    rules.insert("@layer exact-host{[popover][role=menu]{padding:4px;border:1px solid #8885;border-radius:12px;box-shadow:0 4px 16px #0003}}".into());
+
+    // A section, component or conditional arm can supply its own checkable rows.
+    let checkable = match plan.sole_children(Some(menu), arm) {
+        Some((rows, [])) => {
+            if rows.iter().all(|&id| {
+                plan.node(exact_plan::NodesId(id as u32)).node_type == NodeType::Text as u8
+            }) {
+                return;
+            }
+            rows.iter().any(|&id| {
+                props::has_prop(plan, id, PropId::AccessibilityChecked)
+                    || crate::tab_keys::values(plan, id, PropId::AccessibilityRole)
+                        .contains("group")
+            })
+        }
+        _ => true,
+    };
+    rules.insert(include_str!("menu.css").lines().map(str::trim).collect());
+    if checkable {
+        rules.insert(
+            include_str!("menu-check.css")
+                .lines()
+                .map(str::trim)
+                .collect(),
+        );
     }
 }
 
@@ -420,7 +462,10 @@ impl crate::census::Census {
         {
             self.layout_defaults.heading = true;
             Some("h")
-        } else if button && !declared.has(BoxSizing) {
+        } else if button
+            && !declared.has(BoxSizing)
+            && !crate::projection::props::menu_row(plan, site.0 as usize)
+        {
             self.layout_defaults.button = true;
             Some("b")
         } else if tag == "hr" && !declared.has(Width) {

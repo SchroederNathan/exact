@@ -1,0 +1,11 @@
+@layer exact-host{
+  [popover][role=menu]:has(>button[aria-checked],>[role=group]:not([popover])>button[aria-checked]){
+    &>button,&>[role=group]:not([popover])>button{
+      &::after{
+        content:"";order:-1;flex:none;width:.32em;height:.65em;margin-inline:.25em;
+        border:solid;border-width:0 .125em .125em 0;transform:translateY(-.08em) rotate(45deg)
+      }
+      &:not([aria-checked=true])::after{visibility:hidden}
+    }
+  }
+}

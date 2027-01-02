@@ -105,11 +105,11 @@ fn block_tag(tag: &str) -> bool {
         || matches!(tag, "scroll" | "button" | "link")
 }
 
-/// `ios`: the warnings are for iOS alone.
+/// A host is known when the warnings are for that platform alone.
 pub(super) fn flex_on_block(
     view: &[Node],
     styles: &[StyleDecl],
-    ios: bool,
+    host: Option<&str>,
     repeats: &Repeats,
     out: &mut Vec<LowerError>,
 ) {
@@ -119,8 +119,8 @@ pub(super) fn flex_on_block(
     walk(
         view,
         styles,
-        ios,
-        None,
+        host,
+        (None, false),
         &mut once,
         &mut seen,
         &mut aligned,
@@ -140,14 +140,14 @@ type Aligned<'a> = BTreeMap<(u32, u32, u32), (&'a Attr, Option<&'a str>)>;
 fn walk<'a>(
     nodes: &'a [Node],
     styles: &'a [StyleDecl],
-    ios: bool,
-    block: Option<&'a str>,
-    once: &mut Once<Option<&'a str>>,
+    host: Option<&str>,
+    (block, menu): (Option<&'a str>, bool),
+    once: &mut Once<(Option<&'a str>, bool)>,
     seen: &mut BTreeSet<(u32, u32, u32, u32)>,
     aligned: &mut Aligned<'a>,
     out: &mut Vec<LowerError>,
 ) {
-    if !once.first(nodes, || block) {
+    if !once.first(nodes, || (block, menu)) {
         return;
     }
     for node in nodes {
@@ -160,25 +160,47 @@ fn walk<'a>(
                 ..
             } => {
                 let mut inner = None;
+                let mut items = false;
                 if let Some(all) = rows(attrs, styles) {
-                    check(tag, &all, attrs, styles, *span, seen, out);
+                    items = host == Some("web")
+                        && if last(&all, "popover").is_some() {
+                            is(&all, "role", "menu")
+                        } else {
+                            menu && is(&all, "role", "group")
+                        };
+                    // A web menu lays out its buttons as flex rows unless the author chooses a display.
+                    let row = menu && tag == "button" && last(&all, "display").is_none();
+                    if !row {
+                        check(tag, &all, attrs, styles, *span, seen, out);
+                        inner = block_display(tag, &all).map(|_| &**tag);
+                    }
                     if let Some(row) = last(&all, "align-self").filter(|a| a.written) {
                         let at = (row.span.source_id, row.span.line, row.span.col);
                         let parent = block.filter(|_| in_flow(&all));
                         let (_, known) = aligned.entry(at).or_insert((row, parent));
                         *known = known.and(parent);
                     }
-                    inner = block_display(tag, &all).map(|_| &**tag);
-                    let own = !is(&all, "appearance", "auto") && !(ios && is(&all, "role", "tab"));
+                    let own = !row
+                        && !is(&all, "appearance", "auto")
+                        && !(host == Some("ios") && is(&all, "role", "tab"));
                     if tag == "button" && own && stacks(&all, children, styles) {
                         stacked(*span, seen, out);
                     }
                 }
-                walk(children, styles, ios, inner, once, seen, aligned, out);
+                walk(
+                    children,
+                    styles,
+                    host,
+                    (inner, items),
+                    once,
+                    seen,
+                    aligned,
+                    out,
+                );
             }
             node => {
                 for list in node.child_lists() {
-                    walk(list, styles, ios, block, once, seen, aligned, out);
+                    walk(list, styles, host, (block, menu), once, seen, aligned, out);
                 }
             }
         }

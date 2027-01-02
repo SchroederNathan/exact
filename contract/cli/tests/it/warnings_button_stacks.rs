@@ -123,3 +123,22 @@ fn a_button_that_says_its_layout_or_may_be_the_platforms_is_not_named() {
     // `lower-flex-on-block` already says what to write there.
     assert!(messages("button class=Key align-items=\"center\"", &[ICON, LABEL]).is_empty());
 }
+
+#[test]
+fn web_menu_buttons_lay_out_the_picture_beside_the_label() {
+    let view = app("button", &[ICON, LABEL]);
+    for (panel, count) in [
+        (r#"popover="auto" role="menu""#, 0),
+        (r#"popover="auto""#, 1),
+    ] {
+        let source = view.replace("column width=200", &format!("column {panel}"));
+        let path = super::control_roles::app(r#""web": {}"#, "  ink = #000000\n", &source);
+        let (plan, warnings) = contract::compile_path_all_warned(&path, false);
+        plan.unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            warnings.iter().filter(|w| w.id == ID).count(),
+            count,
+            "{panel}"
+        );
+    }
+}
