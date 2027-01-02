@@ -330,6 +330,42 @@ pub(crate) struct TrackFit {
 }
 
 impl AxisSizing {
+    /// Fixed tracks at the start edge depend on neither the available space
+    /// nor the grid items. Reuse their line positions after layout.
+    pub fn fixed(
+        template: &[GridTrackSize],
+        gap: LengthValue,
+        align: ContentAlign,
+        calc: &CalcTable,
+    ) -> Option<Self> {
+        if template.is_empty()
+            || template.len() > crate::MAX_GRID_TRACKS
+            || !gap.is_nonneg_finite_px()
+            || !matches!(align, ContentAlign::Start | ContentAlign::Stretch)
+        {
+            return None;
+        }
+        let gap = crate::geometry::used_gap(gap, None, calc).ok()?;
+        let mut axis = Self::new(
+            0..template.len() as i64,
+            gap,
+            None,
+            [LayoutUnit::ZERO, LayoutUnit::MAX],
+            false,
+            align,
+        );
+        for (i, size) in template.iter().enumerate() {
+            if !matches!(size, GridTrackSize::Length(LengthValue::Px(_))) {
+                return None;
+            }
+            let (track, _) =
+                Track::new(i as i64, (template.len(), Some(size)), &[], None, calc).ok()?;
+            axis.tracks.push(track);
+        }
+        while !axis.fit.step(&mut axis.tracks) {}
+        Some(axis)
+    }
+
     pub fn new(
         bounds: Range<i64>,
         gap: LayoutUnit,

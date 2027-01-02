@@ -1,4 +1,4 @@
-//! Named anchor queries in unfragmented block flow (CSS Anchor Positioning 1 §§2.3, 3.2, 5.1).
+//! Named anchor queries in unfragmented layouts (CSS Anchor Positioning 1 §§2.3, 3.2, 5.1).
 use super::PositionedBox;
 use alloc::{collections::BTreeMap, vec};
 use exact_layout::*;
@@ -71,10 +71,21 @@ impl Block {
 pub struct AnchorSizes<'a> {
     tree: &'a dyn LayoutTree,
     blocks: BTreeMap<NodeKey, Block>,
+    grid_areas: BTreeMap<NodeKey, LayoutRect>,
 }
 
 impl<'a> AnchorSizes<'a> {
     pub fn from_layout<T: LayoutTree>(job: &'a LayoutJob<T>) -> Result<Self, &'static str> {
+        Self::from_layout_with_grids(job, |_, _| None)
+    }
+
+    /// A grid solver can supply positioned areas keyed by absolute child.
+    /// Each rectangle is relative to the grid's border box. Return `None`
+    /// for a grid whose areas cannot be recovered from this layout.
+    pub fn from_layout_with_grids<T: LayoutTree>(
+        job: &'a LayoutJob<T>,
+        areas: impl Fn(&dyn LayoutTree, &Fragment) -> Option<BTreeMap<NodeKey, LayoutRect>>,
+    ) -> Result<Self, &'static str> {
         let root = job.accepted_root().ok_or("anchor layout root")?;
         let tree = job.tree();
         let mut blocks = BTreeMap::new();
@@ -93,7 +104,10 @@ impl<'a> AnchorSizes<'a> {
             let atomic_leaf = style.display == Display::InlineBlock
                 && style.position == Position::Static
                 && tree.children(node).is_empty();
-            if !(matches!(style.display, Display::Block | Display::FlowRoot) || atomic_leaf)
+            if !(matches!(
+                style.display,
+                Display::Block | Display::FlowRoot | Display::Grid
+            ) || atomic_leaf)
                 || !matches!(
                     style.position,
                     Position::Static | Position::Relative | Position::Absolute
@@ -129,6 +143,7 @@ impl<'a> AnchorSizes<'a> {
 
         // Follow relative shifts and hoisted boxes. Keep page origins in
         // LayoutSum and convert only the final inset to LayoutUnit.
+        let mut grid_areas = BTreeMap::new();
         let mut fragments = vec![(root, [LayoutSum::ZERO; 2])];
         while let Some((id, origin)) = fragments.pop() {
             let fragment = job.arena().borrow(id);
@@ -140,6 +155,9 @@ impl<'a> AnchorSizes<'a> {
             }
             if fragment.index != 0 || fragment.break_token.is_some() || block.geometry.is_some() {
                 return Err("fragmented anchor box");
+            }
+            if tree.style(fragment.node).display == Display::Grid {
+                grid_areas.extend(areas(tree, &fragment).ok_or("anchor block flow")?);
             }
             block.geometry = Some(Geometry {
                 origin,
@@ -154,7 +172,11 @@ impl<'a> AnchorSizes<'a> {
         if blocks.values().any(|block| block.geometry.is_none()) {
             return Err("missing anchor fragment");
         }
-        Ok(Self { tree, blocks })
+        Ok(Self {
+            tree,
+            blocks,
+            grid_areas,
+        })
     }
 
     /// Supply only boxes whose complete effect is known to be an identity
@@ -183,6 +205,26 @@ impl<'a> AnchorSizes<'a> {
         Ok((query, container))
     }
 
+    fn containing_rect(
+        &self,
+        target: NodeKey,
+        container: NodeKey,
+    ) -> Result<LayoutRect, &'static str> {
+        let parent = self.tree.style(container);
+        if parent.display == Display::Grid {
+            return self
+                .grid_areas
+                .get(&target)
+                .copied()
+                .ok_or("anchor grid area");
+        }
+        Ok(PositionedBox::padding_box(
+            parent.padding_edge_inset(),
+            parent.absolute_clearance,
+            self.blocks[&container].geometry()?.size,
+        ))
+    }
+
     /// CSS Anchor Positioning 1 §6.5. Test a laid-out option's own margin
     /// box before correcting crossed insets to zero available space.
     /// The caller supplies independent options in order, with no scroll shift.
@@ -195,7 +237,7 @@ impl<'a> AnchorSizes<'a> {
             return Err("position try scroll container");
         }
         let cl = parent.absolute_clearance;
-        let rect = PositionedBox::padding_box(parent.padding_edge_inset(), cl, cb.size);
+        let rect = self.containing_rect(target, container)?;
         let bounds = [rect.width, rect.height];
         let style = self.tree.style(target);
         let calc = self.tree.calc_table();
@@ -293,7 +335,7 @@ impl<'a> AnchorSizes<'a> {
         }))
     }
 
-    /// Resolve `anchor()` from the containing padding edge to a point on
+    /// Resolve `anchor()` from the containing block edge to a point on
     /// the named border box. A missing anchor or a perpendicular side
     /// selects the declaration's fallback. The inset is already inside
     /// any host clearance, so the target must not credit it again.
@@ -328,7 +370,7 @@ impl<'a> AnchorSizes<'a> {
         {
             return Err("anchor clearance");
         }
-        let rect = PositionedBox::padding_box(style.padding_edge_inset(), cl, cb.size);
+        let rect = self.containing_rect(target, container)?;
         let low = cb.origin[axis].add_unit([rect.x, rect.y][axis]);
         let point = i128::from(anchor.origin[axis].raw()) + i128::from(delta.raw());
         let distance = if inset.high() {

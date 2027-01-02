@@ -138,6 +138,47 @@ fn position_try_substitutes_the_targets_own_anchor_queries() {
     );
 }
 
+const GRID: &str = r#"<style>
+    @position-try --wide { inset:auto; left:anchor(right); top:anchor(top); width:124px }
+    @position-try --after { inset:auto; left:anchor(right); top:anchor(top) }
+    </style>
+    <div style="display:grid;position:relative;grid-template-columns:repeat(3,70px);
+        grid-template-rows:35px 65px;gap:4px 6px;padding:3px;border:2px solid">
+        <div></div><div></div><div></div><div></div>
+        <div>
+            <div style="height:11px"></div>
+            <div style="anchor-name:--a;margin-left:9px;width:14px;height:10px"></div>
+        </div>
+        <div id="t" style="position:absolute;grid-column:2/4;grid-row:2/3;
+            position-anchor:--a;right:anchor(left);top:anchor(top);width:36px;height:18px;
+            position-try-fallbacks:--wide,--after"
+            data-offset-x="102" data-offset-y="53" data-expected-width="36"></div>
+    </div>"#;
+
+#[test]
+fn position_try_resolves_and_fits_in_the_positioned_grid_area() {
+    admit(GRID, CHECK);
+    let exact = GRID.replace("124px", "123px");
+    assert!(matches!(
+        fixture(&exact, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "123"
+    ));
+    admit(&exact.replace("width=\"36\"", "width=\"123\""), CHECK);
+    admit(
+        &GRID.replace("2/4", "-3/-1").replace("2/3", "span 1/3"),
+        CHECK,
+    );
+    for (from, to) in [
+        ("2/4", "2/5"),
+        ("2/3", "auto"),
+        ("70px", "1fr"),
+        ("display:grid", "display:grid;justify-content:center"),
+        ("<div></div>", "<div></div><div></div>"),
+    ] {
+        refuse(&GRID.replace(from, to), CHECK, "anchor block flow");
+    }
+}
+
 #[test]
 fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
     for (from, to, reason) in [

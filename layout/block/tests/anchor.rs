@@ -64,6 +64,53 @@ fn position_try_checks_both_insets_before_rounding_the_margin_box() {
 }
 
 #[test]
+fn position_try_uses_the_grid_lines_for_both_insets_and_fit() {
+    use GridLine::Line;
+    use GridTrackSize::Length;
+    use LengthValue::{Auto, Px};
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let grid = tree.insert(
+        Some(root),
+        BoxStyle {
+            display: Display::Grid,
+            position: Position::Relative,
+            grid: GridStyle {
+                columns: vec![Length(Px(40.5)), Length(Px(60.))],
+                rows: vec![Length(Px(50.))],
+            },
+            gap: [Px(3.25), Px(0.)],
+            ..block()
+        },
+    );
+    let anchor = tree.insert(Some(grid), sized(20.75, 15.));
+    let mut child = |width| {
+        let mut style = sized(width, 12.);
+        style.position = Position::Absolute;
+        style.grid_item.placement = [[Line(2), Line(3)], [Line(1), Line(2)]];
+        style.inset = [Px(0.), Auto, Auto, Px(2.25)];
+        tree.insert(Some(grid), style)
+    };
+    let exact = child(57.75);
+    let wide = child(57.765625);
+    let mut job = session(tree);
+    run(&mut job, root, 320, 3);
+    assert_eq!(
+        AnchorSizes::from_layout(&job).err(),
+        Some("anchor block flow")
+    );
+    let scope =
+        AnchorSizes::from_layout_with_grids(&job, exact_layout_grid::fixed_positioned_areas)
+            .unwrap();
+    let inset =
+        |edge| scope.resolve_inset(exact, &[anchor], edge, AnchorSide::Edge(InsetEdge::Right));
+    assert_eq!(inset(InsetEdge::Left), Ok(Some(px(-23))));
+    assert_eq!(inset(InsetEdge::Right), Ok(Some(px(83))));
+    assert_eq!(scope.fits_position_try(exact), Ok(true));
+    assert_eq!(scope.fits_position_try(wide), Ok(false));
+}
+
+#[test]
 fn the_last_available_anchor_follows_tree_order_across_positioned_subtrees() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(

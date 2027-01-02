@@ -237,12 +237,16 @@ pub struct Options {
     pub selected: BTreeMap<usize, String>,
 }
 
+fn scope(laid: &LaidOut) -> Result<AnchorSizes<'_>, &'static str> {
+    AnchorSizes::from_layout_with_grids(&laid.job, exact_layout_grid::fixed_positioned_areas)
+}
+
 impl Options {
     pub fn advance(&mut self, laid: &LaidOut, nodes: &[NodeKey]) -> Result<bool, String> {
         if self.pending.is_empty() {
             return Ok(false);
         }
-        let scope = AnchorSizes::from_layout(&laid.job)?;
+        let scope = scope(laid)?;
         let mut changed = false;
         for (index, mut names) in std::mem::take(&mut self.pending) {
             if scope.fits_position_try(nodes[index])? {
@@ -260,7 +264,11 @@ impl Options {
     }
 }
 
-fn validate_containers(doc: &Document<'_>, computed: &[Computed]) -> Result<(), String> {
+fn validate_containers(
+    doc: &Document<'_>,
+    computed: &[Computed],
+    options: &Options,
+) -> Result<(), String> {
     let body = ElementRef::Body.resolve(doc).ok_or("anchor context")?;
     let deferred = !doc.checks_during_parse();
     if deferred {
@@ -297,6 +305,11 @@ fn validate_containers(doc: &Document<'_>, computed: &[Computed]) -> Result<(), 
             .ancestors(i)
             .find(|&p| computed[p].style.contains_positioned(Position::Absolute))
             .ok_or("anchor containing block")?;
+        if computed[container].style.display == Display::Grid
+            && (doc.elements[i].parent != Some(container) || !options.pending.contains_key(&i))
+        {
+            return Err("anchor grid area".into());
+        }
         if deferred && (container == 0 || container == body) {
             return Err("anchor harness scope".into());
         }
@@ -351,7 +364,7 @@ impl Queries {
         {
             return Err("anchor context".into());
         }
-        validate_containers(doc, computed)?;
+        validate_containers(doc, computed, &self.options)?;
         let changes = |i| self.targets.contains_key(&i) || self.options.pending.contains_key(&i);
         for (&i, options) in &self.options.pending {
             if computed[i].style.position != Position::Absolute
@@ -390,7 +403,7 @@ impl Queries {
         laid: &mut LaidOut,
         nodes: &[NodeKey],
     ) -> Result<Result<(), LayoutRefusal>, String> {
-        let scope = AnchorSizes::from_layout(&laid.job)?
+        let scope = scope(laid)?
             .with_identity_transforms(self.identity_transforms.iter().map(|&i| nodes[i]))?;
         let named: BTreeMap<_, Vec<_>> = self
             .names

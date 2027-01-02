@@ -6,6 +6,69 @@ use crate::no_std_prelude::*;
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
 
+/// Recover the containing blocks of direct absolute children for a later
+/// anchor query (CSS Grid 2 §10). Require definite edges on explicit tracks.
+/// Auto-placed, single-cell items cannot create tracks before the first line.
+pub fn fixed_positioned_areas(
+    tree: &dyn LayoutTree,
+    grid: &Fragment,
+) -> Option<BTreeMap<NodeKey, LayoutRect>> {
+    let style = tree.style(grid.node);
+    if style.display != Display::Grid
+        || style.position != Position::Relative
+        || style.writing != Writing::default()
+        || style.grid_container.auto_repeat != [None, None]
+        || style.grid_container.projected_subgrid
+        || style.overflow != [Overflow::Visible; 2]
+        || style.absolute_clearance != LayoutSides::default()
+    {
+        return None;
+    }
+    let tracks = [&style.grid.columns, &style.grid.rows];
+    let align = [style.justify_content.into(), style.align_content.into()];
+    let axis = |i: usize| AxisSizing::fixed(tracks[i], style.gap[i], align[i], tree.calc_table());
+    let axes = [axis(0)?, axis(1)?];
+    let origin = [
+        grid.border.left + grid.padding.left,
+        grid.border.top + grid.padding.top,
+    ];
+    let mut areas = BTreeMap::new();
+    let mut cells = tracks[0].len() * tracks[1].len();
+    for &child in tree.children(grid.node) {
+        let item = tree.style(child);
+        let lines = item.grid_item.placement;
+        if item.position != Position::Absolute {
+            if lines != [[GridLine::Auto; 2]; 2] {
+                return None;
+            }
+            cells = cells.checked_sub(1)?;
+            continue;
+        }
+        let span = |i: usize| {
+            if lines[i].contains(&GridLine::Auto) {
+                return None;
+            }
+            let (first, count) = placement::placement(lines[i], tracks[i].len() as i64);
+            let first = first?;
+            let low = axes[i].positioned_edge(first, true)? + origin[i];
+            let high = axes[i].positioned_edge(first + count, false)? + origin[i];
+            Some((low, high - low))
+        };
+        let (x, width) = span(0)?;
+        let (y, height) = span(1)?;
+        areas.insert(
+            child,
+            LayoutRect {
+                x,
+                y,
+                width,
+                height,
+            },
+        );
+    }
+    (!areas.is_empty()).then_some(areas)
+}
+
 #[derive(Clone, Copy)]
 struct Axis {
     bounds: U,
