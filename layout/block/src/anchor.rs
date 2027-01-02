@@ -61,9 +61,10 @@ impl Block {
     }
 }
 
-// When both insets are auto, a block's static margin edge can lie
-// outside the containing block (CSS Position 3 §4). A line's bidi level,
-// centering or a safe shift can hide that edge in the final placement.
+/// Whether the static position is the right or bottom margin edge.
+/// With two automatic insets that edge can lie outside the containing
+/// block (CSS Position 3 §4). A line's bidi level, centering or a safe
+/// shift can hide the edge in the final placement.
 fn static_high_edge(
     child: &BoxStyle,
     parent: &BoxStyle,
@@ -232,33 +233,36 @@ impl<'a> AnchorSizes<'a> {
         Ok((query, container))
     }
 
-    fn containing_rect(
+    fn containing_area(
         &self,
         target: NodeKey,
         container: NodeKey,
-    ) -> Result<LayoutRect, &'static str> {
+    ) -> Result<(LayoutRect, Option<&OutOfFlow>), &'static str> {
         let parent = self.tree.style(container);
         if parent.display == Display::Grid {
             let entry = self.grid_areas.get(&target).ok_or("anchor grid area")?;
             let size = entry.static_rect.ok_or("anchor grid area")?.size;
-            return Ok(LayoutRect {
+            let area = LayoutRect {
                 x: entry.static_position.x,
                 y: entry.static_position.y,
                 width: size.width,
                 height: size.height,
-            });
+            };
+            return Ok((area, Some(entry)));
         }
-        Ok(PositionedBox::padding_box(
+        let area = PositionedBox::padding_box(
             parent.padding_edge_inset(),
             parent.absolute_clearance,
             self.blocks[&container].geometry()?.size,
-        ))
+        );
+        Ok((area, None))
     }
 
     /// CSS Anchor Positioning 1 §6.5. Test a laid-out option's own margin
     /// box before correcting crossed insets to zero available space.
-    /// With two automatic insets, require a known static edge or a grid
-    /// area. The caller supplies independent options in order, with no scroll shift.
+    /// With two automatic insets, use the static margin edge in block flow
+    /// or the space left by grid alignment. The caller supplies independent
+    /// options in order, with no scroll shift.
     pub fn fits_position_try(&self, target: NodeKey) -> Result<bool, &'static str> {
         let (query, container) = self.absolute(target)?;
         let cb = self.blocks[&container].geometry()?;
@@ -268,7 +272,7 @@ impl<'a> AnchorSizes<'a> {
             return Err("position try scroll container");
         }
         let cl = parent.absolute_clearance;
-        let rect = self.containing_rect(target, container)?;
+        let (rect, grid) = self.containing_area(target, container)?;
         let bounds = [rect.width, rect.height];
         let style = self.tree.style(target);
         let calc = self.tree.calc_table();
@@ -294,14 +298,13 @@ impl<'a> AnchorSizes<'a> {
             let low = child.origin[axis].sub_unit(margins[lo]);
             let high = child.origin[axis].add_unit(extent).add_unit(margins[hi]);
             let far = origin.add_unit(bounds[axis]);
-            let fits = match (insets[lo], insets[hi]) {
-                (None, None) if parent.display == Display::Grid => {
-                    let (start, space) =
-                        self.grid_areas[&target].static_space(axis, offset, bounds[axis]);
+            let fits = match (insets[lo], insets[hi], grid) {
+                (None, None, Some(entry)) => {
+                    let (start, space) = entry.static_space(axis, offset, bounds[axis]);
                     let edge = cb.origin[axis].add_unit(start);
                     low >= edge && high <= edge.add_unit(space)
                 }
-                (None, None) => {
+                (None, None, None) => {
                     let exporter = self.tree.parent(target).ok_or("anchor containing block")?;
                     if static_high_edge(style, self.tree.style(exporter), axis)? {
                         low >= origin
@@ -309,7 +312,7 @@ impl<'a> AnchorSizes<'a> {
                         high <= far
                     }
                 }
-                (start, end) => {
+                (start, end, _) => {
                     low >= origin.add_unit(start.unwrap_or_default())
                         && high <= far.sub_unit(end.unwrap_or_default())
                 }
@@ -419,7 +422,7 @@ impl<'a> AnchorSizes<'a> {
         {
             return Err("anchor clearance");
         }
-        let rect = self.containing_rect(target, container)?;
+        let (rect, _) = self.containing_area(target, container)?;
         let low = cb.origin[axis].add_unit([rect.x, rect.y][axis]);
         let point = i128::from(anchor.origin[axis].raw()) + i128::from(delta.raw());
         let distance = if inset.high() {
