@@ -198,7 +198,10 @@ Account Notes needs host support before it can use this route.
   set it to `image/png`. Entries with the `monochrome` purpose do not qualify.
   The build fails if any list lacks a matching icon.
 
-Use `ios` for a single app with basic entitlements and no nested code.
+### Prepare an App Store input
+
+On a Mac, use `ios` to build an unsigned device archive for a single app
+with basic entitlements and no nested code.
 In the trusted checkout, set `app` to the app directory. Supply a
 1024 by 1024 PNG without an alpha channel and a privacy manifest reviewed
 for your app and dependencies.
@@ -222,6 +225,19 @@ lists your app for iPhone and iPad, keep both in the setting.
 
 Inspect `App.xcarchive` and the matching dSYM before approving the input.
 Use `--rehearsal` for example IDs. Such an archive can be inspected only.
+
+To check the input offline without signing, set `approval` to the worker's
+`expect` value from your [independent approval record](#prepare-on-a-trusted-checkout),
+not a digest sent with the archive. From the matching app directory, run:
+
+```sh
+exact build ios --release --profile app-store --plan \
+  --store-input "${out:?}/device-input" --expect "$approval" --json
+```
+
+Pass the worker directory, not `App.xcarchive` alone. A successful plan
+checks the input, not App Store acceptance. See `result.store.checked`
+and `result.store.pending` for the details.
 
 A simple archive can include an [iOS call transport](../../modules/AUTHORING.md#bring-a-call-transport-to-ios).
 The publisher checks the linked provider's grants, microphone purpose and

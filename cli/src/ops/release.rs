@@ -1205,7 +1205,7 @@ fn build_mobile(
     let resolve = if plan { !cfg!(windows) } else { mode.is_ok() };
     if !local_apk {
         let missing = match (platform, profile) {
-            (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive from a Mac with --store-input and its approved digest with --expect.",
+            (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply the Mac worker's output directory, including the prepared device archive, with --store-input and the independently approved digest with --expect. See toolchain/guides/store.md#prepare-an-app-store-input.",
             (ReleasePlatform::Ios, DistributionProfile::AppDrop) => "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
             (ReleasePlatform::Ios, _) => "Building an iOS release from source for this profile requires a per-app catalogue link on macOS with Xcode.",
             (_, DistributionProfile::Play) => "Supply a Play module with --store-input and --expect.",

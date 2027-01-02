@@ -739,10 +739,9 @@ fn mobile_plans_admit_the_source_without_running_a_builder() {
                 serde_json::json!(argv)
             );
             if host == "ios" {
-                assert!(finding["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("prepared device archive"));
+                let message = finding["message"].as_str().unwrap();
+                assert!(message.contains("prepared device archive"));
+                assert!(message.contains("toolchain/guides/store.md#prepare-an-app-store-input"));
             }
         }
     }
