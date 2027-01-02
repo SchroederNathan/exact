@@ -41,9 +41,14 @@ func lineFonts(_ line: CTLine) -> (fonts: [CTFont], strut: Bool) {
   var (fonts, strut) = ([CTFont](), false)
   for run in CTLineGetGlyphRuns(line) as! [CTRun] {
     let style = CTRunGetAttributes(run) as NSDictionary
-    if let font = style[editorStrut] { return ([font as! CTFont], true) }
-    if let font = style[kCTFontAttributeName] { fonts.append(font as! CTFont) }
-    if !strut, let font = style[lineStrut] {
+    // Pass the string keys directly to avoid bridging typed keys on every run.
+    if let font = style.object(forKey: editorStrut.rawValue as NSString) {
+      return ([font as! CTFont], true)
+    }
+    if let font = style.object(forKey: kCTFontAttributeName as NSString) {
+      fonts.append(font as! CTFont)
+    }
+    if !strut, let font = style.object(forKey: lineStrut.rawValue as NSString) {
       fonts.append(font as! CTFont)
       strut = true
     }
