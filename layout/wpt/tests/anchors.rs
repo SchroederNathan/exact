@@ -170,6 +170,9 @@ pub fn declaration(property: &str, value: &str) -> Result<String, String> {
             .ok_or_else(|| "position try list".into());
     }
     if property == "transform" {
+        if value == "scale(1)" {
+            return Ok(value.to_owned());
+        }
         let (x, y) = value
             .strip_prefix("translate(")
             .and_then(|s| s.strip_suffix(')'))

@@ -90,7 +90,10 @@ impl<'a> AnchorSizes<'a> {
             if style.display == Display::None {
                 continue;
             }
-            if !matches!(style.display, Display::Block | Display::FlowRoot)
+            let atomic_leaf = style.display == Display::InlineBlock
+                && style.position == Position::Static
+                && tree.children(node).is_empty();
+            if !(matches!(style.display, Display::Block | Display::FlowRoot) || atomic_leaf)
                 || !matches!(
                     style.position,
                     Position::Static | Position::Relative | Position::Absolute

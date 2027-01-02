@@ -59,6 +59,37 @@ fn position_options_share_the_base_cascade_but_choose_independently() {
 }
 
 #[test]
+fn position_try_measures_min_content_against_both_insets() {
+    let page = r#"<style>
+        @position-try --after { left:anchor(--a right); right:0 }
+        @position-try --last { inset:0 }
+        </style>
+        <div id="t" style="transform:scale(1);width:180px;height:60px">
+            <div style="margin-left:40px;width:20px;height:15px;anchor-name:--a"></div>
+            <div style="position:absolute;top:0;left:0;right:anchor(--a left);
+                width:min-content;height:20px;position-try-fallbacks:--after, --last"
+                data-offset-x="60" data-expected-width="70">
+                <span style="display:inline-block;width:70px;height:8px"></span>
+            </div>
+        </div>"#;
+    admit(page, CHECK);
+    for (from, to) in [
+        ("width:180px", "width:109px"),
+        ("margin-left:40px", "margin-left:80px"),
+    ] {
+        admit(
+            &page.replace(from, to).replace("x=\"60\"", "x=\"0\""),
+            CHECK,
+        );
+    }
+    refuse(
+        &page.replace("scale(1)", "scale(1.01)"),
+        CHECK,
+        "property transform",
+    );
+}
+
+#[test]
 fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
     for (from, to, reason) in [
         ("--Before, --corner", "flip-block", "position try list"),
