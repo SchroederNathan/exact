@@ -41,6 +41,55 @@ fn position_try_keeps_the_base_on_an_exact_fit_or_if_every_option_overflows() {
 }
 
 #[test]
+fn position_try_fits_from_the_static_edge_with_two_automatic_insets() {
+    let page = r#"<style>
+        @position-try --move { left:5px; top:12px; width:13px; height:13px }
+        </style>
+        <div style="position:relative;display:flow-root;width:100px;height:60px">
+            <div style="margin-left:-20px;height:60px">
+                <div id="t" style="position:absolute;top:0;width:120px;height:15px;
+                    position-try-fallbacks:--move" data-offset-x="-20"></div>
+            </div>
+        </div>"#;
+    let end = page
+        .replace("margin-left", "margin-right")
+        .replace("x=\"-20\"", "x=\"0\"");
+    for (source, x) in [
+        (page.to_string(), "-20"),
+        (end.replace("top:0", "top:0;justify-self:end"), "0"),
+        (
+            end.replace("margin-right", "direction:rtl;margin-right"),
+            "0",
+        ),
+    ] {
+        admit(&source, CHECK);
+        let wide = source
+            .replace("120px", "120.015625px")
+            .replace(&format!("x=\"{x}\""), "x=\"5\"");
+        admit(&wide, CHECK);
+    }
+}
+
+#[test]
+fn position_try_requires_the_original_point_for_safe_or_centered_static_alignment() {
+    let page = r#"<style>
+        @position-try --move { left:5px; top:12px; height:13px }
+        </style>
+        <div style="position:relative;width:100px;height:60px">
+            <div style="height:10px"></div>
+            <div id="t" style="position:absolute;left:0;align-self:center;width:18px;
+                height:20.015625px;position-try-fallbacks:--move" data-offset-y="12"></div>
+        </div>"#;
+    for align in ["center", "safe center", "safe end"] {
+        refuse(
+            &page.replace("center", align),
+            CHECK,
+            "position try static alignment",
+        );
+    }
+}
+
+#[test]
 fn position_options_share_the_base_cascade_but_choose_independently() {
     let page = r#"<style>
         .tip { position:absolute; left:95px; top:0; height:8px;

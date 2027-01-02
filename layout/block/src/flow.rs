@@ -116,6 +116,16 @@ pub(crate) static ALIGNMENT: Alignment = Alignment {
 /// The inline span is the parent's content box. The block position is a
 /// point. Only the containing block knows the space on either side of it.
 fn static_rectangle(child: &BoxStyle, parent: &BoxStyle, width: U) -> Option<StaticPositionRect> {
+    Some(StaticPositionRect {
+        size: physical_size(parent.writing, [width, Z]),
+        align: static_alignment(child, parent)?,
+    })
+}
+
+pub(super) fn static_alignment(
+    child: &BoxStyle,
+    parent: &BoxStyle,
+) -> Option<[StaticAlignment; 2]> {
     use StaticAlignment as A;
     let writing = parent.writing;
     let inline = usize::from(writing.mode.is_vertical());
@@ -164,10 +174,7 @@ fn static_rectangle(child: &BoxStyle, parent: &BoxStyle, width: U) -> Option<Sta
         Some((SelfPosition::Start, true)) => A::SafeSpaceStart,
         _ => align[block],
     };
-    Some(StaticPositionRect {
-        size: physical_size(writing, [width, Z]),
-        align,
-    })
+    Some(align)
 }
 
 pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U) -> U {

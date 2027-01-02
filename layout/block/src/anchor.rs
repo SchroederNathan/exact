@@ -61,6 +61,28 @@ impl Block {
     }
 }
 
+// When both insets are auto, a block's static margin edge can lie
+// outside the containing block (CSS Position 3 §4). A line's bidi level,
+// centering or a safe shift can hide that edge in the final placement.
+fn static_high_edge(
+    child: &BoxStyle,
+    parent: &BoxStyle,
+    axis: usize,
+) -> Result<bool, &'static str> {
+    let writing = parent.writing;
+    if child.hypothetical_inline && axis == usize::from(writing.mode.is_vertical()) {
+        return Err("position try static alignment");
+    }
+    let reversed = writing.reversed_physical_axes()[axis];
+    match super::flow::static_alignment(child, parent).map(|align| align[axis]) {
+        None => Ok(reversed),
+        Some(StaticAlignment::Near) => Ok(false),
+        Some(StaticAlignment::Far) => Ok(true),
+        Some(StaticAlignment::SpaceEnd) => Ok(!reversed),
+        _ => Err("position try static alignment"),
+    }
+}
+
 /// The scope of one layout. Resolve independent queries together, then lay out
 /// the changed absolute boxes. Rebuild the scope after a change to an anchor.
 ///
@@ -227,7 +249,8 @@ impl<'a> AnchorSizes<'a> {
 
     /// CSS Anchor Positioning 1 §6.5. Test a laid-out option's own margin
     /// box before correcting crossed insets to zero available space.
-    /// The caller supplies independent options in order, with no scroll shift.
+    /// With two automatic insets, require a known static edge or a grid
+    /// area. The caller supplies independent options in order, with no scroll shift.
     pub fn fits_position_try(&self, target: NodeKey) -> Result<bool, &'static str> {
         let (query, container) = self.absolute(target)?;
         let cb = self.blocks[&container].geometry()?;
@@ -258,14 +281,25 @@ impl<'a> AnchorSizes<'a> {
         }
         for (axis, [lo, hi]) in [[3, 1], [0, 2]].into_iter().enumerate() {
             let origin = cb.origin[axis].add_unit([rect.x, rect.y][axis]);
-            let start = origin.add_unit(insets[lo].unwrap_or_default());
-            let end = origin
-                .add_unit(bounds[axis])
-                .sub_unit(insets[hi].unwrap_or_default());
             let extent = [child.size.width, child.size.height][axis];
             let low = child.origin[axis].sub_unit(margins[lo]);
             let high = child.origin[axis].add_unit(extent).add_unit(margins[hi]);
-            if start > end || low < start || high > end {
+            let far = origin.add_unit(bounds[axis]);
+            let fits = if insets[lo].is_none()
+                && insets[hi].is_none()
+                && parent.display != Display::Grid
+            {
+                let exporter = self.tree.parent(target).ok_or("anchor containing block")?;
+                if static_high_edge(style, self.tree.style(exporter), axis)? {
+                    low >= origin
+                } else {
+                    high <= far
+                }
+            } else {
+                low >= origin.add_unit(insets[lo].unwrap_or_default())
+                    && high <= far.sub_unit(insets[hi].unwrap_or_default())
+            };
+            if !fits {
                 return Ok(false);
             }
         }
