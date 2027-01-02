@@ -736,6 +736,112 @@ icons
   }, path => offline && stamp.test(path) ? new Response(null, {status: 503}) : file(choice.out, path));
 }
 
+// A tinted image names its file itself, with no `web_image_templates`. The same file without a
+// tint stays an ordinary image.
+async function tintedFiles(build, visit, engine) {
+  const pixels = ink => {
+    const data = new Uint8Array(48 * 8 * 4);
+    for (let i = 0; i < 48 * 8; i++) data.set([...ink, i % 48 < 24 ? 255 : 0], i * 4);
+    return encodePng({width: 48, height: 8, data});
+  };
+  const files = {
+    'app.json': JSON.stringify({app: {id: 'dev.exact.files', name: 'Files'}}),
+    'assets/a.png': pixels([255, 0, 0]),
+    'assets/b.png': pixels([0, 0, 255]),
+    'assets/mark.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="8"><path d="M0 0H24V8H0Z" fill="red"/></svg>',
+  };
+  // A tinted file takes the box that the same file takes as an `<img>`.
+  const boxes = ['max-height=4', 'min-height=16', 'max-width=24', 'min-width=96', 'aspect-ratio="2 / 1"',
+    'max-width=24 max-height=2', 'width=96 max-height=8', 'height=16 max-width=48'];
+  const pairs = boxes.flatMap((box, i) => [
+    `      image "assets/a.png" ${box} alt="Plain ${i}"`,
+    `      image "assets/a.png" ${box} -exact-tint-color="currentColor" alt="Tinted ${i}"`,
+  ]).join('\n');
+  const {result, out} = build('tinted-files-' + engine, `component App:
+  state on = false
+  state plain = false
+  action flip:
+    on = !on
+  action clear:
+    plain = !plain
+  view:
+    column align-items="start" color="light-dark(#008000, #ffff00)":
+      image "assets/a.png" width=96 height=16 -exact-tint-color="currentColor" alt="Fixed"
+      image "./assets/mark.svg" width=96 height=16 -exact-tint-color="currentColor" alt="Drawing"
+      image (on ? "assets/b.png" : "assets/a.png") width=96 height=16 -exact-tint-color=(plain ? "unset" : "currentColor") alt="Choice"
+      image "assets/a.png" height=16 -exact-tint-color="currentColor" alt="Tall"
+      image "assets/a.png" width=96 -exact-tint-color="currentColor" alt="Wide"
+      image (on ? "assets/b.png" : "assets/a.png") height=16 -exact-tint-color="currentColor" alt="Tall choice"
+      image "assets/a.png" -exact-tint-color="currentColor" alt="Natural"
+      Mark(source="assets/b.png", label="Component")
+      Mark(source=(on ? "assets/b.png" : "assets/a.png"), label="Component choice")
+      for file in ["assets/a.png", "assets/b.png"] key=file:
+        image file width=96 height=16 -exact-tint-color="currentColor" alt=("Row " + file)
+      image "assets/a.png" width=96 height=16 -exact-tint-color="unset" alt="Original unset"
+      image "assets/a.png" width=96 height=16 alt="Original"
+      image (on ? "assets/b.png" : "assets/a.png") width=96 height=16 alt="Original choice"
+      button "Change" press=flip
+      button "Clear" press=clear
+${pairs}
+component Mark(source: string, label: string):
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column:
+      image source width=96 height=16 -exact-tint-color="currentColor" alt=label
+      button (open ? "Close" : "Open") press=toggle
+`, false, files);
+  expect(result.exitCode, result.stdout.toString()).toBe(0);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  // The pages hold the address of a file and none of its bytes.
+  expect(html).not.toContain('iVBORw0');
+  await visit(html, async (page, url) => {
+    const expectInk = async (name, left) => {
+      const {data, width, height} = decodePng(await page.getByRole('img', {name, exact: true}).screenshot());
+      const row = 4 * width * (height >> 1);
+      const at = x => Array.from(data.subarray(row + 4 * x, row + 4 * x + 3));
+      expect(at(width >> 2), name).toEqual(left);
+      expect(at(width - (width >> 2)), `${name}, the clear half`).not.toEqual(left);
+    };
+    const red = [255, 0, 0], blue = [0, 0, 255], green = [0, 128, 0], yellow = [255, 255, 0];
+    await page.emulateMedia({colorScheme: 'light'});
+    await page.goto(url.href, {waitUntil: 'networkidle'});
+    const tinted = ['Fixed', 'Drawing', 'Choice', 'Tall', 'Wide', 'Tall choice', 'Natural', 'Component',
+      'Component choice', 'Row assets/a.png', 'Row assets/b.png'];
+    const expectBoxes = async () => {
+      for (const name of tinted) {
+        const box = await page.getByRole('img', {name, exact: true}).boundingBox();
+        expect([name, box.width, box.height]).toEqual(name === 'Natural' ? [name, 48, 8] : [name, 96, 16]);
+      }
+    };
+    await expectBoxes();
+    for (const [i, box] of boxes.entries()) {
+      const [plain, tint] = await Promise.all(['Plain ', 'Tinted '].map(async name => {
+        const {width, height} = await page.getByRole('img', {name: name + i, exact: true}).boundingBox();
+        return {width, height};
+      }));
+      expect(tint, box).toEqual(plain);
+    }
+    for (const name of tinted) await expectInk(name, green);
+    for (const name of ['Original', 'Original unset', 'Original choice']) {
+      expect(await page.getByRole('img', {name, exact: true}).evaluate(n => n.localName)).toBe('img');
+      await expectInk(name, red);
+    }
+    await page.emulateMedia({colorScheme: 'dark'});
+    for (const name of tinted) await expectInk(name, yellow);
+    await page.emulateMedia({colorScheme: 'light'});
+    await page.getByRole('button', {name: 'Change'}).click();
+    await page.waitForLoadState('networkidle');
+    await expectBoxes();
+    for (const name of tinted) await expectInk(name, green);
+    expect(await page.getByRole('img', {name: 'Original choice'}).evaluate(n => n.localName)).toBe('img');
+    await expectInk('Original choice', blue);
+    await page.getByRole('button', {name: 'Clear'}).click();
+    await expectInk('Choice', blue);
+  }, path => /^\/assets\/(a|b|mark)\.[a-f0-9]{12}\.(png|svg)$/.test(path) ? new Response(Bun.file(join(out, path))) : undefined);
+}
+
 export function templateImageTests(build, visit, suiteBrowser) {
   for (const engine of ['chromium', 'webkit', 'firefox']) {
     test(`a repeated missing symbol clears the drawing in ${engine}`, async () => {
@@ -776,6 +882,14 @@ component App:
       const host = await suiteBrowser(engine);
       try {
         await templateImages(build, (html, run, answer) => visit(html, run, answer, host), engine);
+      } finally {
+        await host.close();
+      }
+    });
+    test(`a tinted image colors the local file it names in ${engine}`, async () => {
+      const host = await suiteBrowser(engine);
+      try {
+        await tintedFiles(build, (html, run, answer) => visit(html, run, answer, host), engine);
       } finally {
         await host.close();
       }

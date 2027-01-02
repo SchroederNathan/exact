@@ -1501,7 +1501,7 @@ mod viewport;
 pub(crate) use artwork::symbol;
 pub(crate) use viewport::{settle_fits, viewport_meta};
 
-pub(crate) const RASTER_TINT: &str = "style tint_color on browser images needs a template image mask; use a symbol or inline SVG with currentColor";
+pub(crate) const RASTER_TINT: &str = "style tint_color on browser images needs a template image mask; name a PNG or a sized SVG under assets/ in the image itself, or use a symbol or inline SVG with currentColor";
 
 #[cfg(test)]
 #[path = "image_hint_tests.rs"]

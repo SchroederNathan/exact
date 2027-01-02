@@ -217,7 +217,7 @@ pub(crate) struct Collected {
     pub warnings: Vec<exact_diag::Diagnostic>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub fingerprints: Cache,
-    pub templates: BTreeMap<String, crate::projection::props::artwork::Symbol>,
+    pub templates: crate::projection::props::artwork::Templates,
     pub reads: usize,
     pub hashed: usize,
     /// Why the site cannot have an image that a view names, by the name.
@@ -1156,14 +1156,18 @@ pub(crate) fn collect(
     faces: &mut Faces,
     resolve: &mut crate::ResolveInput,
 ) -> Result<Collected, String> {
+    use crate::projection::props::artwork;
+
     let mut result = Collected::default();
     let mut sources = Vec::new();
     // An image or atom can read a template name that looks like a path. Image choices are
     // walked apart from those of a video.
     let template = |source: &str| templates.get(source).is_some();
     let mut computed = BTreeSet::new();
+    let mut tinted = BTreeSet::new();
     let mut dynamic_seeds: [Vec<(Code, Option<ArmsId>)>; 2] = Default::default();
     for (_, node) in plan.view_nodes() {
+        tinted.extend(artwork::tinted_files(plan, &node));
         for binding in crate::plan::bindings(plan, &node) {
             let is_media_src = media_source(&node, &binding);
             if binding.kind != BindingKind::Prop
@@ -1198,6 +1202,7 @@ pub(crate) fn collect(
             }
         }
     }
+    tinted.retain(|source: &String| !template(source));
     for (named, seeds) in dynamic_seeds.iter().enumerate() {
         if !seeds.is_empty() {
             // A path can carry a query that the walk leaves out, so a file of that name counts.
@@ -1384,23 +1389,29 @@ pub(crate) fn collect(
     if let Some(m) = manifest {
         head::emit(plan, m, &mut result, &mut add)?;
     }
+    let mut mask = |result: &mut Collected, file: &str| {
+        add(result, file)?;
+        let asset = &result.fingerprints[file];
+        let dims = asset.dims.flatten().ok_or_else(|| {
+            format!("Image template {file} needs a width and height in pixels; use a PNG, or add both to the SVG")
+        })?;
+        let root = crate::embed_build::root(plan);
+        let url = format!("{root}{}", encoded_path(asset.published_path()));
+        Ok::<_, String>((url, dims))
+    };
     for (name, value) in templates.as_object().into_iter().flatten() {
         let file = value
             .as_str()
             .expect("the manifest admits local template paths");
-        add(&mut result, file)?;
-        let asset = &result.fingerprints[file];
-        let dims = asset
-            .dims
-            .flatten()
-            .ok_or_else(|| format!("Image template {file} needs a width and height in pixels"))?;
-        let url = format!(
-            "{}{}",
-            crate::embed_build::root(plan),
-            asset.published_path()
-        );
-        let art = crate::projection::props::artwork::template(&url, dims);
-        result.templates.insert(name.clone(), art);
+        let (url, dims) = mask(&mut result, file)?;
+        let art = artwork::template(&url, dims);
+        result.templates.names.insert(name.clone(), art);
+    }
+    for source in tinted {
+        let (file, _) = local_asset(&source).expect("a tinted file is a local path");
+        let (url, dims) = mask(&mut result, file)?;
+        let art = artwork::tinted_template(&url, dims);
+        result.templates.tinted.insert(source, art);
     }
     for file in icon_files(plan) {
         add(&mut result, &file)?;

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
 
-const VERSION: &str = concat!("exact-request-6/", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("exact-request-7/", env!("CARGO_PKG_VERSION"));
 
 /// Publish a release with a private request server beside the output directory.
 /// Pass the returned `result.request_server.sha256` to [`load_public`] through trusted
@@ -119,7 +119,7 @@ pub(crate) struct Archive {
     frame_sizing: crate::preview::FrameSizing,
     asset_urls: BTreeMap<String, String>,
     asset_dims: BTreeMap<String, (u32, u32)>,
-    templates: BTreeMap<String, projection::props::artwork::Symbol>,
+    templates: projection::props::artwork::Templates,
     data_symbols: bool,
     classes: Vec<(String, String)>,
     control_paint: BTreeMap<usize, String>,

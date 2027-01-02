@@ -135,7 +135,7 @@ pub struct Server {
     options: crate::routes::codec::Options,
     asset_urls: Arc<BTreeMap<String, String>>,
     asset_dims: Arc<BTreeMap<String, (u32, u32)>>,
-    templates: Arc<BTreeMap<String, crate::projection::props::artwork::Symbol>>,
+    templates: Arc<crate::projection::props::artwork::Templates>,
     data_symbols: bool,
     control_paint: BTreeMap<usize, String>,
     control_aliases: BTreeMap<usize, usize>,

@@ -1,7 +1,7 @@
 //! Build-time intrinsic `<img>` dimension decoding and geometry-preserving axis policy.
 use crate::{control_emission::pick, list_window::block_row, plan::Plan};
 use exact_kernel_style::{PropId, StyleId};
-use exact_plan::{BindingKind, NodesId};
+use exact_plan::{BindingKind, NodesId, NodesRow};
 
 const MAX_DIM: u32 = 65_535;
 const SVG_HEADER_SCAN_LIMIT: usize = 8_192;
@@ -240,10 +240,18 @@ pub(crate) fn resolve(plan: &Plan, site: usize, tag: &str) -> Option<ImgPolicy> 
     let (name, _) = crate::assets::local_asset(&source)?;
     let dims = *plan.facts.asset_dims.get(name)?;
 
+    let (auto_css, literal) = auto_axes(plan, &node);
+    literal.then_some(ImgPolicy { dims, auto_css })
+}
+
+/// The axes that keep the proportions of a file, and whether every style that sizes the image is
+/// a literal.
+pub(crate) fn auto_axes(plan: &Plan, node: &NodesRow) -> (&'static str, bool) {
     use StyleId::*;
     let (mut has_w, mut has_h, mut width_bound_or_ratio, mut height_bound) =
         (false, false, false, false);
-    for b in crate::plan::bindings(plan, &node).filter(|b| b.kind == BindingKind::Style) {
+    let mut literal = true;
+    for b in crate::plan::bindings(plan, node).filter(|b| b.kind == BindingKind::Style) {
         match StyleId::from_bit(b.id as u32) {
             Some(Width) => has_w = true,
             Some(Height) => has_h = true,
@@ -251,7 +259,7 @@ pub(crate) fn resolve(plan: &Plan, site: usize, tag: &str) -> Option<ImgPolicy> 
             Some(MinHeight | MaxHeight) => height_bound = true,
             _ => continue,
         }
-        exact_plan::bytecode::is_literal(plan, plan.code(b.expr)).then_some(())?;
+        literal &= exact_plan::bytecode::is_literal(plan, plan.code(b.expr));
     }
     let need_h_auto = (has_w || width_bound_or_ratio) && !has_h;
     let need_w_auto = (has_h || height_bound) && !has_w;
@@ -261,13 +269,17 @@ pub(crate) fn resolve(plan: &Plan, site: usize, tag: &str) -> Option<ImgPolicy> 
         (true, false) => "width:auto;",
         (false, false) => "",
     };
-    Some(ImgPolicy { dims, auto_css })
+    (auto_css, literal)
 }
 
 /// Defaults that make an inline element a row or give its image one automatic side.
 pub(crate) fn auto_css(plan: &Plan, site: usize, tag: &str) -> String {
     let row = block_row(plan, site, tag);
-    pick(row, "display:block;").to_owned() + resolve(plan, site, tag).map_or("", |p| p.auto_css)
+    let image = resolve(plan, site, tag).map_or_else(
+        || crate::projection::props::artwork::auto_css(plan, &plan.node(NodesId(site as u32))),
+        |p| p.auto_css,
+    );
+    pick(row, "display:block;").to_owned() + image
 }
 
 #[cfg(test)]

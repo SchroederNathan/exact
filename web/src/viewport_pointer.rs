@@ -253,7 +253,7 @@ impl Sheet {
                 if exact_plan::bytecode::is_literal(plan, plan.code(binding.expr))
                     || style == StyleId::Direction
                     || (style == StyleId::TextColor && !plan.axes.is_empty())
-                    || style == StyleId::TintColor && templates
+                    || style == StyleId::TintColor && live_tint(&view, &node, templates)
                     || !styles::STYLES.iter().any(|(id, ..)| *id == style)
                     || size && (node.node_type != NodeType::View as u8 || node.arm.is_some())
                 {
@@ -529,7 +529,12 @@ pub(crate) fn literal(plan: &mut exact_plan::Plan, value: &Value) -> Code {
     }
 }
 
-/// `templates` keeps tints live, because a tinted template needs more than a color.
+/// A tinted template needs more than a color.
+fn live_tint(plan: &Plan, node: &exact_plan::NodesRow, templates: bool) -> bool {
+    templates || !crate::projection::props::artwork::tinted_files(plan, node).is_empty()
+}
+
+/// `templates` keeps the tints of all images live.
 pub(crate) fn lower(plan: &mut exact_plan::Plan, templates: bool, embedded: bool) -> Sheet {
     let mut sheet = Sheet::default();
     if !declared(plan) {
@@ -558,7 +563,7 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan, templates: bool, embedded: bool
             };
             if !styles::STYLES.iter().any(|(id, ..)| *id == style)
                 || style == StyleId::TextColor && !plan.axes.is_empty()
-                || style == StyleId::TintColor && templates
+                || style == StyleId::TintColor && live_tint(&view, &node, templates)
             {
                 continue;
             }

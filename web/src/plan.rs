@@ -464,9 +464,9 @@ pub(crate) struct Facts {
     pub(crate) asset_urls: Arc<BTreeMap<String, String>>,
     /// The fonts of an embedded app that has some.
     pub(crate) embedded_faces: Option<Arc<crate::embed_build::Faces>>,
-    pub(crate) templates: Arc<BTreeMap<String, crate::projection::props::artwork::Symbol>>,
+    pub(crate) templates: Arc<crate::projection::props::artwork::Templates>,
     pub(crate) image_sources:
-        RefCell<HashMap<(Option<ArmsId>, Code), crate::projection::props::artwork::Sources>>,
+        RefCell<HashMap<(Option<ArmsId>, Code, bool), crate::projection::props::artwork::Sources>>,
     pub(crate) live_images: RefCell<HashMap<(Option<ArmsId>, Code), bool>>,
     /// Whether the app's data names a symbol.
     pub(crate) data_symbols: bool,

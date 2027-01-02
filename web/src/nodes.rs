@@ -845,7 +845,7 @@ pub(crate) fn plan_element_in(
             if super::props::artwork::dynamic(plan, node) {
                 return Ok(("img".into(), HTML));
             }
-            let symbol = |source: &str| super::props::artwork::is_symbol(plan, source);
+            let symbol = |source: &str| super::props::artwork::is_symbol(plan, node, source);
             if let Some(value) = source {
                 if symbol(&value) {
                     return Ok(("svg".into(), SVG));
@@ -892,9 +892,7 @@ pub(crate) fn plan_element_in(
     {
         return Err(FILE_INPUT.into());
     }
-    if kind == NodeType::Image
-        && crate::plan::first_style(plan, node, exact_kernel_style::StyleId::TintColor).is_some()
-    {
+    if super::props::artwork::tinted(plan, node) {
         return Err(super::props::RASTER_TINT.into());
     }
     if crate::media::jumps(plan, node) {

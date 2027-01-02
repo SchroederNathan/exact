@@ -362,6 +362,162 @@ component App:
     assert!(!options.out.exists());
 }
 
+/// The files that a tinted image names become masks without `web_image_templates`. The same file
+/// stays an ordinary image where no tint applies.
+#[test]
+fn a_tinted_image_masks_the_local_files_it_names() {
+    const TINT: &str = r#"-exact-tint-color="currentColor""#;
+    let (dir, mut options) =
+        crate::regressions_tests::fixture("component App:\n  view: text \"\"\n");
+    let app = options.app.clone();
+    fs::create_dir_all(app.join("assets")).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="8"/>"#;
+    fs::write(app.join("assets/a.svg"), svg).unwrap();
+    fs::write(app.join("assets/b.svg"), svg.replace("48", "40")).unwrap();
+    fs::write(app.join("assets/my mark (1).svg"), svg).unwrap();
+    fs::write(app.join("assets/scale.svg"), svg.replace("width", "x")).unwrap();
+    let mut built = 0;
+    let mut build = |view: &str, development: bool| {
+        let source = format!(
+            r#"type Device = {{pointer: string, width: number}}
+component App:
+  state on = false
+  state name = "assets/a.svg"
+  state icon = "add"
+  resource device = exactViewport() as shape Device
+  action flip:
+    on = !on
+  action edit(value: string):
+    name = value
+  action choose(value: string):
+    icon = value
+  view:
+    column:
+      input value=name input=edit aria-label="Name"
+      input value=icon input=choose aria-label="Icon"
+      button "Change" press=flip
+      {view}
+"#
+        );
+        fs::write(app.join("app.contract"), source).unwrap();
+        options.development = development;
+        options.out = dir.path().join(format!("site-{built}"));
+        built += 1;
+        let result = crate::build(&options);
+        let page = fs::read_to_string(options.out.join("index.html")).unwrap_or_default();
+        (result, page)
+    };
+    for (view, masks, images) in [
+        (format!(r#"image "assets/a.svg" alt="A" {TINT}"#), 1, 0),
+        (format!(r#"image (on ? "assets/a.svg" : "/assets/b.svg") alt="A" {TINT}"#), 1, 0),
+        (format!(r#"image (on ? "assets/a.svg" : "symbol:add") alt="A" {TINT}"#), 0, 0),
+        (format!(r#"image ("assets/" + (on ? "a" : "b") + ".svg") alt="A" {TINT}"#), 1, 0),
+        (
+            r#"image "assets/a.svg" alt="A" -exact-tint-color=(device.pointer == "coarse" ? "red" : "blue")"#.into(),
+            1,
+            0,
+        ),
+        // A file that is never tinted needs no size and keeps the attributes of an image.
+        (
+            r#"image "assets/scale.svg" alt="A" loading="eager" -exact-tint-color="unset""#.into(),
+            0,
+            1,
+        ),
+        (
+            format!(r#"for file in ["assets/a.svg", "assets/b.svg"] key=file:
+        image file alt=file {TINT}"#),
+            2,
+            0,
+        ),
+        (r#"image "assets/a.svg" alt="A""#.into(), 0, 1),
+        (r#"image (on ? "assets/a.svg" : "assets/b.svg") alt="A""#.into(), 0, 1),
+        (
+            format!("image \"assets/a.svg\" alt=\"A\" {TINT}\n      image (on ? \"assets/a.svg\" : \"assets/b.svg\") alt=\"A\""),
+            1,
+            1,
+        ),
+    ] {
+        let (result, page) = build(&view, true);
+        assert_eq!(result.exit_code, 0, "{view}: {:?}", result.findings);
+        assert_eq!(page.matches(r#" mask="url("#).count(), masks, "{view}: {page}");
+        assert_eq!(page.matches("<img ").count(), images, "{view}: {page}");
+        // Only an image that changes its file, or that repeats, needs a row in the page's table.
+        let row = (view.contains("(on") || view.contains("for "))
+            && view.contains(TINT)
+            && images == 0;
+        assert_eq!(page.contains(r#""tint:"#), row, "{view}: {page}");
+    }
+    // The address of a mask has no quotes, so each other character in the name is escaped.
+    let (result, page) = build(
+        &format!(r#"image "assets/my mark (1).svg" alt="A" {TINT}"#),
+        false,
+    );
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    assert!(
+        page.contains(r#" mask="url(/assets/my%20mark%20%281%29."#),
+        "{page}"
+    );
+    // A tinted file changes nothing for an image whose name comes from data.
+    let (result, page) = build(
+        &format!("image \"assets/a.svg\" alt=\"A\" {TINT}\n      image name alt=\"Named\""),
+        true,
+    );
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    assert!(
+        page.contains("<img ") && !page.contains("$symbolSource"),
+        "{page}"
+    );
+    let symbols = format!("image (on ? \"symbol:add\" : \"symbol:\" + icon) alt=\"S\" {TINT}");
+    for view in [
+        symbols.clone(),
+        format!("image \"assets/a.svg\" alt=\"A\" {TINT}\n      {symbols}"),
+    ] {
+        let (result, _) = build(&view, true);
+        assert_eq!(result.exit_code, 0, "{view}: {:?}", result.findings);
+    }
+    for (view, why) in [
+        (
+            format!(r#"image "https://example.com/a.png" alt="A" {TINT}"#),
+            "template image mask",
+        ),
+        (
+            format!(r#"image (on ? "assets/a.svg" : "https://example.com/a.png") alt="A" {TINT}"#),
+            "template image mask",
+        ),
+        (
+            format!(r#"image name alt="A" {TINT}"#),
+            "template image mask",
+        ),
+        (
+            format!(r#"image "assets/a.svg" alt="A" load=flip {TINT}"#),
+            "reports no `load`",
+        ),
+        (
+            format!(r#"image "assets/a.svg" alt="A" error=edit {TINT}"#),
+            "reports no `error`",
+        ),
+        (
+            format!(r#"image "assets/none.png" alt="A" {TINT}"#),
+            "assets/none.png",
+        ),
+        (
+            format!(r#"image "assets/scale.svg" alt="A" {TINT}"#),
+            "assets/scale.svg needs a width and height in pixels",
+        ),
+    ] {
+        // A release leaves out the script of a fixed image, and refuses the same things.
+        for development in [true, false] {
+            let (result, page) = build(&view, development);
+            assert!(
+                result.findings.iter().any(|d| d.message.contains(why)),
+                "{view}: {:?}",
+                result.findings
+            );
+            assert!(page.is_empty());
+        }
+    }
+}
+
 #[test]
 fn seeded_template_names_keep_the_image_checks() {
     let (dir, mut options) =
@@ -429,7 +585,7 @@ component Badge(source: string):
         ),
         (
             format!(r#"image ("assets/" + (on ? "photo.png" : "seal")) alt="Badge" {TINT}"#),
-            "template image mask",
+            "Cannot open local asset assets/photo.png",
         ),
         (
             format!(r#"image name alt="Badge" {TINT}"#),
@@ -734,7 +890,7 @@ icons
 /// so an answer kept for one image must not reach another.
 #[test]
 fn images_keep_their_own_choices() {
-    use crate::projection::props::artwork::{dynamic, template, templated};
+    use crate::projection::props::artwork::{self, dynamic, template, templated};
     let compiled = contract::compile(
         r#"component App:
   view:
@@ -750,7 +906,10 @@ fn images_keep_their_own_choices() {
     plan.facts.data_symbols = true;
     let badge = template("/assets/badge.svg", (8, 8));
     let names = ["stamp", "seal"].map(|name| (name.to_owned(), badge.clone()));
-    plan.facts.templates = std::sync::Arc::new(names.into());
+    plan.facts.templates = std::sync::Arc::new(artwork::Templates {
+        names: names.into(),
+        ..Default::default()
+    });
     let images: Vec<_> = plan
         .view_nodes()
         .filter(|(_, node)| node.node_type == exact_kernel_style::NodeType::Image as u8)

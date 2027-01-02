@@ -15,8 +15,78 @@ pub(crate) enum SymbolControl {
     ByRole(Vec<(NodesId, Code)>),
 }
 
-pub(crate) fn is_symbol(plan: &Plan, source: &str) -> bool {
-    source.starts_with("symbol:") || plan.facts.templates.contains_key(source)
+/// The masks that recolour local images.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Templates {
+    /// Names from `web_image_templates`, which every image can show.
+    pub names: BTreeMap<String, Symbol>,
+    /// Files that a tinted image names itself. An image without a tint shows the same file as an
+    /// ordinary `<img>`.
+    pub tinted: BTreeMap<String, Symbol>,
+}
+
+impl Templates {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.tinted.is_empty()
+    }
+
+    pub fn at(&self, plan: &Plan, node: &NodesRow, source: &str) -> Option<&Symbol> {
+        self.names.get(source).or_else(|| {
+            let file = self.tinted.get(source)?;
+            tinted(plan, node).then_some(file)
+        })
+    }
+}
+
+/// Whether an image has a tint. `"unset"` on a fixed source is none. On a changing source the
+/// compiler adds a choice for symbols, so there it stays a tint.
+pub(crate) fn tinted(plan: &Plan, node: &NodesRow) -> bool {
+    node.node_type == NodeType::Image as u8
+        && crate::mode::style(plan, node, StyleId::TintColor)
+            .is_some_and(|b| tint_unset(plan, b.expr) != Some(true))
+}
+
+/// Whether a tint is unset or a color, when each of its choices is the same one.
+fn tint_unset(plan: &Plan, code: Code) -> Option<bool> {
+    fixed_kind(plan, code, |s| {
+        StyleValue::text_unsets(s, StyleId::TintColor)
+    })
+}
+
+/// The local files that a tinted image names itself.
+pub(crate) fn tinted_files(plan: &Plan, node: &NodesRow) -> BTreeSet<String> {
+    tinted(plan, node)
+        .then(|| crate::plan::first_prop(plan, node, PropId::ImageSource))
+        .flatten()
+        .map(|b| Sources::of(plan, node, b.expr).files)
+        .unwrap_or_default()
+}
+
+/// Refuses a handler for the loading of a tinted file, since no browser reports it for a mask.
+pub(crate) fn check_events(plan: &Plan, census: &mut crate::census::Census) {
+    if plan.facts.templates.tinted.is_empty() {
+        return;
+    }
+    for (_, node) in plan.view_nodes() {
+        if tinted_files(plan, &node).is_empty() {
+            continue;
+        }
+        for id in node.handlers.iter() {
+            let name = match plan.handler(id).event {
+                EventKind::Load => "load",
+                EventKind::Error => "error",
+                _ => continue,
+            };
+            census.refuse(
+                format!("handler:{}", id.0),
+                format!("the web draws a tinted file as a mask, which reports no `{name}`. Remove the handler, or put it on an image without `-exact-tint-color`"),
+            );
+        }
+    }
+}
+
+pub(crate) fn is_symbol(plan: &Plan, node: &NodesRow, source: &str) -> bool {
+    source.starts_with("symbol:") || plan.facts.templates.at(plan, node, source).is_some()
 }
 
 /// The kinds of source an image can select.
@@ -31,18 +101,25 @@ pub(crate) struct Sources {
     /// The refusal for a listed symbol without web artwork.
     missing: Option<String>,
     symbols: BTreeSet<String>,
+    /// Whether the image has a tint, and the local files that it then names.
+    tinted: bool,
+    files: BTreeSet<String>,
 }
 
 impl Sources {
     fn of(plan: &Plan, node: &NodesRow, code: Code) -> Self {
         // Only cache checks made after the template names are known. Each
         // enclosing arm gives a row expression its own scope.
-        let key = (node.arm, code);
+        let tinted = tinted(plan, node);
+        let key = (node.arm, code, tinted);
         let cache = &plan.facts.image_sources;
         if let Some(found) = cache.borrow().get(&key) {
             return found.clone();
         }
-        let mut found = Self::default();
+        let mut found = Self {
+            tinted,
+            ..Self::default()
+        };
         found.read(plan, node.arm, code, &mut BTreeSet::new());
         if !plan.facts.templates.is_empty() {
             cache.borrow_mut().insert(key, found.clone());
@@ -94,7 +171,13 @@ impl Sources {
     }
 
     fn add(&mut self, plan: &Plan, source: &str) {
-        if plan.facts.templates.contains_key(source) {
+        if plan.facts.templates.names.contains_key(source) {
+            self.template = true;
+        } else if self.tinted
+            && crate::assets::local_asset(source)
+                .is_some_and(|(name, suffix)| !name.ends_with('/') && suffix.is_empty())
+        {
+            self.files.insert(source.into());
             self.template = true;
         } else if source.starts_with("symbol:") {
             self.missing = self.missing.take().or(symbol(plan, source).err());
@@ -105,13 +188,14 @@ impl Sources {
     }
 }
 
-/// Whether an image can show a declared template.
+/// Whether an image can show a template.
 pub(crate) fn templated(plan: &Plan, node: &NodesRow) -> bool {
     !plan.facts.templates.is_empty()
         && node.node_type == NodeType::Image as u8
         && crate::plan::first_prop(plan, node, PropId::ImageSource).is_some_and(|b| {
             let sources = Sources::of(plan, node, b.expr);
-            sources.template || sources.open
+            // Only a declared name can come from data.
+            sources.template || sources.open && !plan.facts.templates.names.is_empty()
         })
 }
 
@@ -221,7 +305,7 @@ pub(crate) fn symbol_control(plan: &Plan, site: NodesId) -> SymbolControl {
         return Outside;
     }
     if crate::plan::first_prop(plan, &node, ImageSource)
-        .and_then(|b| fixed_kind(plan, b.expr, |s| is_symbol(plan, s)))
+        .and_then(|b| fixed_kind(plan, b.expr, |s| is_symbol(plan, &node, s)))
         == Some(false)
     {
         return Outside;
@@ -312,6 +396,8 @@ pub(crate) struct Symbol {
     view_box: String,
     pub content: String,
     mask: Option<(Retry, String)>,
+    /// The size of a file in pixels, for an image that leaves out its width or height.
+    size: Option<(u32, u32)>,
 }
 
 /// A template needs both the mask and the original image retried.
@@ -353,6 +439,12 @@ impl Symbol {
         self
     }
 
+    fn axes(&self) -> [String; 2] {
+        self.size.map_or(["1em".into(), "1em".into()], |(w, h)| {
+            [w.to_string(), h.to_string()]
+        })
+    }
+
     pub(crate) fn note_retry(&self, retry: &mut Option<Retry>) {
         *retry = (*retry).max(self.mask.as_ref().map(|(kind, _)| *kind));
     }
@@ -376,13 +468,14 @@ impl Symbol {
             .and_then(|source| crate::grouped::symbol_mark(plan, site, source))
             .map(|(name, value)| format!(" {name}=\"{value}\""))
             .unwrap_or_default();
+        let [width, height] = self.axes();
         let mask = self
             .mask
             .as_ref()
             .map(|(_, m)| super::html_attribute("mask", m))
             .unwrap_or_default();
         format!(
-            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{mask}{}{}{mark}",
+            " viewBox=\"{}\" width=\"{width}\" height=\"{height}\"{mask}{}{}{mark}",
             escape(&self.view_box),
             pick(!role && !decorative, " role=\"img\""),
             pick(empty_label || decorative, " aria-hidden=\"true\"")
@@ -397,9 +490,10 @@ pub(super) fn live(
     scope: &Scope,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
-    let art = symbol(plan, source)?.at_site(plan, NodesId(site as u32));
+    let id = NodesId(site as u32);
+    let art = symbol_at(plan, &plan.node(id), source)?.at_site(plan, id);
     art.note_retry(&mut plan.facts.live_rows.borrow_mut().file_mask);
-    let hidden = symbol_control(plan, NodesId(site as u32)).live(plan, scope)?;
+    let hidden = symbol_control(plan, id).live(plan, scope)?;
     let role = match hidden.as_deref() {
         Some("true") => ",'aria-hidden':true".into(),
         // The keyed writer sets only the listed attributes. Write false as well
@@ -416,8 +510,9 @@ pub(super) fn live(
         .as_ref()
         .map(|(_, m)| format!(",mask:{}", quote(m)))
         .unwrap_or_default();
+    let [width, height] = art.axes();
     let fields = format!(
-        "viewBox:{},width:'1em',height:'1em','data-symbol':{}{mask}",
+        "viewBox:{},width:'{width}',height:'{height}','data-symbol':{}{mask}",
         quote(&art.view_box),
         quote(&art.content)
     );
@@ -474,6 +569,7 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
             Retry::Mask,
             format!("url({root}{url}) center/contain no-repeat"),
         )),
+        size: None,
     })
 }
 
@@ -482,17 +578,15 @@ const TEMPLATE_INK: &str =
 
 // A hidden SVG image still loads. Only omit it when no later turn can clear the tint.
 fn fixed_tint(plan: &Plan, node: &NodesRow) -> bool {
-    crate::mode::style(plan, node, StyleId::TintColor).is_some_and(|b| {
-        fixed_kind(plan, b.expr, |s| {
-            StyleValue::text_unsets(s, StyleId::TintColor)
-        }) == Some(false)
-    })
+    crate::mode::style(plan, node, StyleId::TintColor)
+        .is_some_and(|b| tint_unset(plan, b.expr) == Some(false))
 }
 
 /// WebKit needs the mask on the outer SVG. Without a tint the missing size
 /// resets the mask to none, preserving the original alpha even at soft edges.
 pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
     Symbol {
+        size: None,
         view_box: format!("0 0 {width} {height}"),
         mask: Some((
             Retry::Template,
@@ -502,6 +596,23 @@ pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
             r#"<image href="{url}" crossorigin="" width="100%" height="100%" display="var(--exact-original,inline)"></image>{TEMPLATE_INK}"#
         ),
     }
+}
+
+/// A template for a file that a tinted image names itself. It has the size of the file, as an
+/// `<img>` does.
+pub(crate) fn tinted_template(url: &str, dims: (u32, u32)) -> Symbol {
+    Symbol {
+        size: Some(dims),
+        ..template(url, dims)
+    }
+}
+
+/// Keeps the proportions of a tinted file as an `<img>` of the file does.
+pub(crate) fn auto_css(plan: &Plan, node: &NodesRow) -> &'static str {
+    if plan.facts.templates.tinted.is_empty() || tinted_files(plan, node).is_empty() {
+        return "";
+    }
+    crate::img_dims::auto_axes(plan, node).0
 }
 
 /// Fill a template with its tint. `css` is the tint's own declaration, or empty
@@ -518,7 +629,7 @@ pub(crate) fn tint(css: &str) -> String {
 /// Portable web artwork is declared in the schema under the repository's MIT licence.
 /// Opaque platform names with no web row remain a named build refusal.
 pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
-    if let Some(template) = plan.facts.templates.get(source) {
+    if let Some(template) = plan.facts.templates.names.get(source) {
         return Ok(template.clone());
     }
     let icon = exact_core_plan::icons::resolve_source(plan, source);
@@ -545,12 +656,21 @@ pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
     Ok(Symbol {
         view_box: art.view_box.into(),
         mask: None,
+        size: None,
         content: art
             .d
             .split(';')
             .map(|d| format!("<path d=\"{}\" {paint}></path>", escape(d)))
             .collect(),
     })
+}
+
+/// The artwork of a source at one image, whose tint can turn a local file into a template.
+pub(crate) fn symbol_at(plan: &Plan, node: &NodesRow, source: &str) -> Result<Symbol, String> {
+    match plan.facts.templates.at(plan, node, source) {
+        Some(template) => Ok(template.clone()),
+        None => symbol(plan, source),
+    }
 }
 
 /// Whether live data can give this image a symbol, an icon or a template. Literal sources, and
@@ -644,11 +764,14 @@ pub(super) fn live_source(
     scope: &Scope,
     value: String,
 ) -> Result<String, String> {
-    let src = format!("$symbolSource({value})");
+    let mut src = format!("$symbolSource({value})");
     let id = NodesId(site as u32);
-    if !plan.facts.templates.is_empty() {
-        let node = plan.node(id);
+    let node = plan.node(id);
+    if templated(plan, &node) || !plan.facts.templates.names.is_empty() {
         let sources = Sources::of(plan, &node, code);
+        if !sources.files.is_empty() {
+            src = format!("$symbolSource({value},true)");
+        }
         if sources.template || sources.open {
             let retry = if fixed_tint(plan, &node) {
                 Retry::Mask
@@ -660,9 +783,7 @@ pub(super) fn live_source(
         }
         // The page checks an icon name that is built from live data.
         let listed = plan.icons.is_empty();
-        if crate::plan::first_style(plan, &node, StyleId::TintColor).is_some()
-            && (sources.url || sources.open && listed)
-        {
+        if tinted(plan, &node) && (sources.url || sources.open && listed) {
             return Err(super::RASTER_TINT.into());
         }
         if let Some(why) = sources.missing.filter(|_| listed) {
@@ -676,9 +797,9 @@ pub(super) fn live_source(
         let mut artwork = false;
         let mut mask = false;
         let finite = expr::finite(plan, code, scope, &mut |v| {
-            if let Some(s) = v.as_str().filter(|s| is_symbol(plan, s)) {
+            if let Some(s) = v.as_str().filter(|s| is_symbol(plan, &node, s)) {
                 artwork = true;
-                mask |= files && symbol(plan, s).is_ok_and(|art| art.mask.is_some());
+                mask |= files && symbol_at(plan, &node, s).is_ok_and(|art| art.mask.is_some());
             }
             Ok(String::new())
         });
@@ -845,19 +966,23 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
     let symbols = keys.map(|name| format!("symbol:{name}"));
     // A choice beside a template can build a symbol name that is no literal of the app.
     let mut built = BTreeSet::new();
+    let mut files = BTreeSet::new();
     let mut fixed = false;
     if !plan.facts.templates.is_empty() {
         for (_, node) in plan.view_nodes() {
             if node.node_type == NodeType::Image as u8 {
                 if let Some(b) = crate::plan::first_prop(plan, &node, PropId::ImageSource) {
                     let mut sources = Sources::of(plan, &node, b.expr);
-                    fixed |= (sources.template || sources.open) && fixed_tint(plan, &node);
+                    fixed |= templated(plan, &node) && fixed_tint(plan, &node);
                     built.append(&mut sources.symbols);
+                    if !sources.files.is_empty() && dynamic(plan, &node) {
+                        files.append(&mut sources.files);
+                    }
                 }
             }
         }
     }
-    let templates = plan.facts.templates.keys().cloned();
+    let templates = plan.facts.templates.names.keys().cloned();
     for source in symbols.chain(templates).chain(built) {
         if let Ok(art) = symbol(plan, &source) {
             masks |= art.mask.is_some();
@@ -865,6 +990,20 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
             row.extend(art.mask.map(|(_, mask)| mask));
             sources.insert(source, row);
         }
+    }
+    // The page can show the same file as an ordinary image, so a mask has a key of its own.
+    for file in &files {
+        let Some(art) = plan.facts.templates.tinted.get(file).cloned() else {
+            continue;
+        };
+        let axes = art.axes();
+        let (_, mask) = art.mask.expect("a template has a mask");
+        let row = [art.view_box, art.content, mask];
+        sources.insert(
+            format!("tint:{file}"),
+            row.into_iter().chain(axes).collect(),
+        );
+        masks = true;
     }
     // A row that switches back to a path must clear its previous image mask.
     let mask = if masks { "mask:src[2]||'none'," } else { "" };
@@ -887,6 +1026,18 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
                 )
             )
             .replace("/*mask*/", mask)
+            .replace("/*tint*/", pick(!files.is_empty(), ",tinted"))
+            .replace(
+                "/*file*/",
+                pick(
+                    !files.is_empty(),
+                    "if(tinted&&Object.hasOwn($symbols,'tint:'+value))return $symbols['tint:'+value];",
+                ),
+            )
+            .replace(
+                "/*size*/",
+                pick(!files.is_empty(), "...src[3]&&{width:src[3],height:src[4]},"),
+            )
             .replace("/*methods*/", pick(deferred, "Object.assign(row,$art);"))
     )
 }
