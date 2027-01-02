@@ -86,6 +86,25 @@ impl AuthoredPercentage {
         self.coefficient() as f64 * scale
     }
 
+    // Chromium parses the percentage as a double before narrowing it. Going
+    // through a fraction can move it across a single-precision midpoint.
+    fn anchor_percent(self) -> Option<f32> {
+        let coefficient = self.coefficient();
+        let exponent = self.exponent.saturating_add(2);
+        // Both operands are exact in binary64 through 2^53 and 10^22.
+        let value = if coefficient.unsigned_abs() <= 1 << 53 && exponent.unsigned_abs() <= 22 {
+            let power = 10_u128.pow(exponent.unsigned_abs()) as f64;
+            if exponent < 0 {
+                coefficient as f64 / power
+            } else {
+                coefficient as f64 * power
+            }
+        } else {
+            format!("{coefficient}e{exponent}").parse::<f64>().ok()?
+        };
+        Some(value as f32)
+    }
+
     pub fn is_zero(self) -> bool {
         self.coeff_lo == 0 && self.coeff_hi == 0
     }
@@ -176,7 +195,7 @@ pub fn anchor_offset(
 ) -> Option<LayoutSum> {
     let span = basis.raw() as f32;
     let raw = if let Some(percent) = percentage {
-        let value = (percent.fraction() * 100.) as f32;
+        let value = percent.anchor_percent()?;
         let physical = if reversed { 100. - value } else { value };
         span * physical / 100.
     } else {
