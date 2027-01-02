@@ -49,12 +49,28 @@ fn position_try_checks_both_insets_before_rounding_the_margin_box() {
             ..sized(0., 0.)
         },
     );
+    // With only the right inset set, the left margin meets the padding edge.
+    let mut from_right = |left_margin| {
+        tree.insert(
+            Some(cb),
+            BoxStyle {
+                position: Position::Absolute,
+                inset: [Px(10.), Px(10.), Auto, Auto],
+                margin: [Px(0.), Px(7.), Px(0.), Px(left_margin)],
+                ..sized(20., 20.)
+            },
+        )
+    };
+    let reaches_left = from_right(63.);
+    let passes_left = from_right(63.015625);
     tree.insert(Some(exact), sized(200., 150.));
     let mut job = session(tree);
     run(&mut job, root, 250, 3);
     let scope = AnchorSizes::from_layout(&job).unwrap();
-    assert_eq!(scope.fits_position_try(exact), Ok(true));
-    for target in [wide, tall, crossed] {
+    for target in [exact, reaches_left] {
+        assert_eq!(scope.fits_position_try(target), Ok(true));
+    }
+    for target in [wide, tall, crossed, passes_left] {
         assert_eq!(scope.fits_position_try(target), Ok(false));
     }
     assert_eq!(

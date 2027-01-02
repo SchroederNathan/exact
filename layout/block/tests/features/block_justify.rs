@@ -560,6 +560,40 @@ fn a_scan_of_authored_edges_preserves_block_alignment_when_left_is_definite() {
 }
 
 #[test]
+fn a_box_with_an_inset_on_each_aligned_axis_needs_no_static_alignment() {
+    let parent = BoxStyle {
+        position: Position::Relative,
+        ..sized(100., 60.)
+    };
+    let mut child = BoxStyle {
+        position: Position::Absolute,
+        ..sized(18., 11.)
+    };
+    child.grid_item.justify_self = AlignSelf::End.into();
+    child.grid_item.align_self = AlignSelf::End.into();
+    child.inset[0] = LengthValue::Px(12.);
+    child.inset[3] = LengthValue::Px(5.);
+    let mut unset_top = child.clone();
+    unset_top.inset[0] = LengthValue::Auto;
+    let mut unset_left = child.clone();
+    unset_left.inset[3] = LengthValue::Auto;
+    let requests = |style| exact_layout_block::requests_alignment(style, &parent);
+    assert_eq!(
+        [&child, &unset_top, &unset_left].map(requests),
+        [false, true, true]
+    );
+    for solvers in [registry(), aligned_registry()] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, parent.clone());
+        tree.insert(Some(root), child.clone());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        let id = run(&mut job, root, 100, 1).root;
+        let at = job.arena().get(id).children.get(0).unwrap().offset;
+        assert_eq!((at.x, at.y), (px(5), px(12)));
+    }
+}
+
+#[test]
 fn a_scan_of_authored_edges_ignores_position_on_a_contents_wrapper() {
     let mut parent = aligned(AlignSelf::End);
     parent.position = Position::Relative;
