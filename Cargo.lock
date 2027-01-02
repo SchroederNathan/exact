@@ -2158,6 +2158,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-watch-sync"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-auth-door"
 version = "0.1.0"
 dependencies = [

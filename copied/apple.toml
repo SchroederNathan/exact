@@ -1,0 +1,10 @@
+[[copy]]
+path = "apple/watch-sync"
+from = "exact2 c6d78b588a:host/apple/src/watch_sync"
+oracle = "The tests in import_tests.rs check the phone's reservations and every reachable watch store after a complete or interrupted import (LLP 1126.002 D8)."
+check = "cargo test -p exact-apple-watch-sync"
+gate = true
+budget_ms = 6500
+measured_ms = 3250
+# Processor readings_ms = [3110, 3140, 3180, 3250, 3210]
+package = "exact-apple-watch-sync"

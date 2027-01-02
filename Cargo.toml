@@ -21,6 +21,7 @@ members = [
     "apple/delivery",
     "apple/auth",
     "apple/keychain",
+    "apple/watch-sync",
     "apple/account-origin",
     "apple/development",
     "apple/stamp",
