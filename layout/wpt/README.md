@@ -497,17 +497,17 @@ with `EXACT_WPT_REFRESH=1` and `--ignored --exact`. Both modes reject lost match
   generated boxes, forced breaks or a collapse that depends on layout.
   The browser reading retains the declaration and the computed margins.
   [CSS Box 4 §3.3.1](https://drafts.csswg.org/css-box-4/#margin-trim-block)
-- **[Named anchors](https://drafts.csswg.org/css-anchor-position-1/).** In
-  unfragmented block flow, absolute boxes use `anchor-size()` for sizes,
-  limits, insets and margins. An `anchor()` inset names a physical side,
-  center or percentage of the last eligible border box (LLP 1186.000 S8.2).
-  A missing name or perpendicular side selects the pixel fallback, if any.
-  A zero translation makes a static block a containing block for absolute boxes.
-  Require independent anchors, explicit containing blocks and one static
-  check. Keep queries in the reading. Exclude zoom and boxless queries.
-  After parsing, confine absolute positioning to the body and exclude geometry
-  the harness log can change. Allow one literal `checkLayoutForAnchorPos` call
-  on body load. Refuse scripts or IDs that could mask the pinned helper.
+- **[Named anchors](https://drafts.csswg.org/css-anchor-position-1/).** In unfragmented
+  block flow, absolute boxes use `anchor-size()` for sizes, limits, insets and margins.
+  An `anchor()` inset measures a side, center or percentage of the last eligible border box.
+  Missing names and perpendicular sides use the pixel fallback, if present. A zero
+  translation or unit scale can establish the containing block (LLP 1186.000 S8.2).
+  Keep queries and up to four named `@position-try` options in the reading. Use
+  the first fit, testing the assigned area in fixed grids (LLP 1236.001 D2).
+  Require one static check, independent anchors and explicit containing blocks.
+  Exclude zoom and boxless queries. After parsing, require containing blocks inside
+  the body and geometry independent of the harness log. Allow one literal
+  `checkLayoutForAnchorPos` on body load. Refuse scripts or IDs that mask it.
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a

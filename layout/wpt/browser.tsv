@@ -105,6 +105,13 @@ css/css-anchor-position/anchor-size-001.html	pass	28	1
 css/css-anchor-position/anchor-size-minmax-001.html	pass	4	1
 css/css-anchor-position/anchor-size-replaced-001.html	pass	12	1
 css/css-anchor-position/anchor-size-writing-modes-001.html	pass	24	1
+css/css-anchor-position/position-try-001.html	pass	6	1
+css/css-anchor-position/position-try-002.html	pass	1	1
+css/css-anchor-position/position-try-003.html	pass	3	1
+css/css-anchor-position/position-try-004.html	pass	2	1
+css/css-anchor-position/position-try-custom-property.html	pass	2	1
+css/css-anchor-position/position-try-grid-001.html	pass	1	1
+css/css-anchor-position/position-try-position-anchor.html	pass	1	1
 css/css-box/margin-trim/block-container-block-end-last-child-with-border.html	pass	2	1
 css/css-box/margin-trim/block-container-block-end-nested-last-child-with-border.html	pass	3	1
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html	pass	7	1
