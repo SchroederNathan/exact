@@ -945,11 +945,118 @@ fn tiles() -> [BoxStyle; 2] {
     [fitting_tile(), flex_tile(FlexDirection::Row, |_| {})]
 }
 
+/// Three columns that take no size from their items: `minmax(0, 1fr)`, or a length.
+fn firm_grids() -> [BoxStyle; 3] {
+    let length = |width| GridTrackSize::Length(px(width));
+    let share = GridTrackSize::MinMax(Box::new((length(0.), GridTrackSize::Fr(1.))));
+    [
+        vec![share; 3],
+        vec![length(100.); 3],
+        vec![length(100.), length(60.), length(140.)],
+    ]
+    .map(|columns| {
+        let mut firm = grid(3, 2.);
+        firm.grid.columns = columns;
+        firm
+    })
+}
+
+/// Content makes a tile higher, and leaves the others as they are, unless the row stretches them:
+/// then the height of the row gives them a width. Firefox lays them out likewise.
+#[test]
+fn a_higher_tile_leaves_the_others_as_they_are_in_columns_that_take_no_size_from_it() {
+    // The last column takes the part of a unit that the others leave. In Firefox none does.
+    let shares = [6741. / 64., 6741. / 64., 6742. / 64.];
+    let widths = [shares, [100.; 3], [100., 60., 140.]];
+    for (grid, widths) in firm_grids().into_iter().zip(widths) {
+        for (mut tile, ratio) in tiles().into_iter().flat_map(|t| [(t.clone(), 1.), (t, 2.)]) {
+            tile.aspect_ratio = Some(AspectRatio::new(ratio, 1.));
+            (tile.justify_content, tile.align_items) = Default::default();
+            let page = |align: AlignSelf, sizes: &[[f32; 2]]| {
+                let mut around = grid.clone();
+                around.grid_container.align_items = GridAlignment::Standard(align);
+                let row = sizes.iter().map(|size| size[1]).fold(0., f32::max);
+                let (mut boxes, mut left) = (vec![[0., 0., 320., row]], 0.);
+                let mut tiles = vec![];
+                for (i, [width, height]) in sizes.iter().enumerate() {
+                    let content = if i == 0 { 130. } else { 30. };
+                    tiles.push(node(tile.clone(), vec![given(20., content)]));
+                    boxes.extend([[left, 0., *width, *height], [0., 0., 20., content]]);
+                    left += widths[i] + 2.;
+                }
+                assert_boxes(node(around, tiles), &boxes);
+            };
+            let by_ratio = |width: f32| [width, (width * 64. / ratio).floor() / 64.];
+            let [first, second, third] = widths;
+            let sizes = [[first, 130.], by_ratio(second), by_ratio(third)];
+            page(AlignSelf::Normal, &sizes);
+            page(AlignSelf::Stretch, &[[130. * ratio, 130.]; 2]);
+        }
+    }
+}
+
+/// In flexible columns the height of the row widens them, as it does those of squares. Firefox
+/// leaves the columns as they are.
+#[test]
+fn content_of_a_wide_tile_widens_flexible_columns() {
+    for mut tile in tiles() {
+        tile.aspect_ratio = Some(AspectRatio::new(2., 1.));
+        (tile.justify_content, tile.align_items) = Default::default();
+        let tiles = [130., 30.].map(|height| node(tile.clone(), vec![given(20., height)]));
+        let boxes = [
+            [0., 0., 320., 130.],
+            [0., 0., 260., 130.],
+            [0., 0., 20., 130.],
+            [262., 0., 260., 130.],
+            [0., 0., 20., 30.],
+        ];
+        assert_boxes(node(grid(3, 2.), tiles.into()), &boxes);
+    }
+}
+
+/// A ratio of zero is none (CSS Sizing 4 §5.1): the row gives the box its height, and percentages in
+/// it are of that. Firefox lays them out likewise.
+#[test]
+fn a_ratio_of_zero_makes_no_tile() {
+    let [_, length, _] = firm_grids();
+    let mut item = fitting_tile();
+    item.aspect_ratio = Some(AspectRatio::new(0., 1.));
+    let half = sized(LengthValue::Percent(0.5), LengthValue::Percent(0.5));
+    let kids = vec![node(half, vec![]), given(20., 30.)];
+    let boxes = [
+        [0., 0., 320., 30.],
+        [0., 0., 100., 30.],
+        [0., 0., 50., 15.],
+        [0., 15., 20., 30.],
+    ];
+    assert_boxes(node(length.clone(), vec![node(item, kids)]), &boxes);
+    // Between automatic margins it is as wide as its content.
+    for (w, h) in [(0., 1.), (1., 0.), (0., 0.)] {
+        let mut item = style(Display::Block);
+        item.aspect_ratio = Some(AspectRatio::new(w, h));
+        (item.margin[1], item.margin[3]) = (LengthValue::Auto, LengthValue::Auto);
+        let boxes = [[0., 0., 320., 30.], [40., 0., 20., 30.], [0., 0., 20., 30.]];
+        let item = node(item, vec![given(20., 30.)]);
+        assert_boxes(node(length.clone(), vec![item]), &boxes);
+    }
+}
+
 /// Tiles of automatic width cost what boxes of a given height cost around the same content.
 #[test]
 fn tiles_of_automatic_width_are_laid_out_once() {
     let contents: [fn() -> Node; 2] = [|| given(20., 20.), || part(1., 1.)];
     for (content, tile) in contents.iter().flat_map(|c| tiles().map(|tile| (c, tile))) {
+        for firm in firm_grids() {
+            let work = |item: &BoxStyle| {
+                let tiles = (0..24).map(|_| node(item.clone(), vec![content()]));
+                solve_and_charge(&node(firm.clone(), tiles.collect()), u32::MAX).1
+            };
+            let (mut wide, mut of_height) = (tile.clone(), tile.clone());
+            wide.aspect_ratio = Some(AspectRatio::new(2., 1.));
+            (of_height.aspect_ratio, of_height.size[1]) = (None, px(50.));
+            let (tiles, boxes) = (work(&wide), work(&of_height));
+            assert!(tiles <= boxes + 24, "{tiles} instead of {boxes}");
+        }
         for width in [320., 320.1] {
             let work = |item: BoxStyle| {
                 let mut around = style(Display::Block);
@@ -969,28 +1076,34 @@ fn tiles_of_automatic_width_are_laid_out_once() {
 #[test]
 fn edits_and_resizes_of_tiles_with_content_give_a_fresh_layout() {
     let contents: [fn() -> Node; 2] = [|| given(20., 20.), || part(1., 1.)];
-    for (content, around) in contents.iter().flat_map(|c| tiles().map(|tile| (c, tile))) {
-        let page = || {
-            let tiles = (0..6).map(|_| node(around.clone(), vec![content()]));
-            node(
-                style(Display::Block),
-                vec![node(grid(3, 2.), tiles.collect())],
-            )
-        };
-        for edited in [
-            sized(px(20.), px(130.)),
-            sized(px(150.), px(20.)),
-            of_height(9.),
-        ] {
-            if content().1 == Source::None {
-                assert_edit(page(), &[0, 1, 0], edited);
+    let [share, length, _] = firm_grids();
+    let grids = [(grid(3, 2.), 1.), (share, 1.5), (length, 1.5)];
+    let around = (grids.iter()).flat_map(|grid| tiles().map(|tile| (grid, tile)));
+    for ((grid, ratio), mut around) in around {
+        around.aspect_ratio = Some(AspectRatio::new(*ratio, 1.));
+        for content in contents {
+            let page = || {
+                let tiles = (0..6).map(|_| node(around.clone(), vec![content()]));
+                node(
+                    style(Display::Block),
+                    vec![node(grid.clone(), tiles.collect())],
+                )
+            };
+            for edited in [
+                sized(px(20.), px(130.)),
+                sized(px(150.), px(20.)),
+                of_height(9.),
+            ] {
+                if content().1 == Source::None {
+                    assert_edit(page(), &[0, 1, 0], edited);
+                }
             }
-        }
-        for edited in [tile(1., 1.), of_height(20.), tile(4., 3.)] {
-            assert_edit(page(), &[0, 1], edited);
-        }
-        for width in [200., 267., 390.] {
-            assert_edit(page(), &[], sized(px(width), LengthValue::Auto));
+            for edited in [tile(1., 1.), of_height(20.), tile(4., 3.)] {
+                assert_edit(page(), &[0, 1], edited);
+            }
+            for width in [200., 267., 390.] {
+                assert_edit(page(), &[], sized(px(width), LengthValue::Auto));
+            }
         }
     }
 }

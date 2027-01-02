@@ -4,18 +4,30 @@ use crate::geometry::*;
 use exact_layout::*;
 
 /// Whether an item is a square as wide as its column, with its padding and border and no margin.
-/// Content can make it higher. An image does not stretch to its row, and so takes no width from it.
 #[cold]
 pub(super) fn is_square_tile(style: &BoxStyle, calc: &CalcTable) -> bool {
+    style.aspect_ratio == Some(AspectRatio::new(1., 1.))
+        && fills_column(style)
+        && (has_no_edges(style) || holds_edges(style, calc))
+}
+
+/// Whether an item is as wide as its column, and as high as its ratio says or its content needs. A
+/// ratio with a zero in it is none (CSS Values 4 §5.7).
+#[cold]
+pub(super) fn is_tile(style: &BoxStyle) -> bool {
+    matches!(AspectRatio::preferred(style.aspect_ratio), Ok(Some(_))) && fills_column(style)
+}
+
+/// An image does not stretch to its row, and so takes no width from it.
+#[inline]
+fn fills_column(style: &BoxStyle) -> bool {
     matches!(style.display, Display::Block | Display::Flex)
-        && style.aspect_ratio == Some(AspectRatio::new(1., 1.))
         && !style.leaf_sizing.is_replaced()
         && (style.size[0] == LengthValue::Percent(1.) || style.size[0].is_auto())
         && style.size[1].is_auto()
         && [style.min_size, style.max_size] == [[LengthValue::Auto; 2]; 2]
         && !style.has_gutter()
         && all_zero_edges(&style.margin)
-        && (has_no_edges(style) || holds_edges(style, calc))
 }
 
 #[inline]

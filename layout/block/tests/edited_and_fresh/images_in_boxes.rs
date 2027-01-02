@@ -215,3 +215,44 @@ fn a_tile_with_padding_costs_what_one_without_does() {
         assert_eq!([&work[1], &work[2]], [&work[0]; 2]);
     }
 }
+
+/// In columns that take no size from them, tiles with percentages in them cost what boxes of a given
+/// height do, also where one is higher, or where the rows are higher than their grid.
+#[test]
+fn a_higher_tile_costs_little_in_columns_that_take_no_size_from_it() {
+    let zero = GridTrackSize::Length(px(0.));
+    let share = GridTrackSize::MinMax(Box::new((zero, GridTrackSize::Fr(1.))));
+    let content = |height| sized(px(20.), px(height));
+    let half = || sized(LengthValue::Percent(0.5), LengthValue::Percent(0.5));
+    for tile in [style(Display::Block), flex(FlexDirection::Row)] {
+        for (ratio, first, height) in [
+            (2., 20., LengthValue::Auto),
+            (2., 130., LengthValue::Auto),
+            (1., 130., LengthValue::Auto),
+            (2., 20., px(200.)),
+        ] {
+            let work = |given: bool| {
+                let mut tile = tile.clone();
+                if given {
+                    tile.size[1] = px(100. / ratio);
+                } else {
+                    tile.aspect_ratio = Some(AspectRatio::new(ratio, 1.));
+                }
+                let mut photos = sized(LengthValue::Auto, height);
+                photos.display = Display::Grid;
+                photos.grid.columns = vec![share.clone(); 3];
+                let tiles = (0..24).map(|i| {
+                    let height = if i == 0 { first } else { 20. };
+                    let kids = vec![node(half(), vec![]), node(content(height), vec![])];
+                    node(tile.clone(), kids)
+                });
+                let root = block(vec![node(photos, tiles.collect())]);
+                let [work, _] = assert_fresh(root, &[Edit::Style(4, content(150.))]);
+                work
+            };
+            let (tiles, boxes) = (work(false), work(true));
+            assert!(tiles[0] <= boxes[0] + 24, "{tiles:?} beside {boxes:?}");
+            assert!(tiles[1] <= tiles[0], "{tiles:?}");
+        }
+    }
+}

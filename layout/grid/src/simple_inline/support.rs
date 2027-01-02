@@ -1,6 +1,6 @@
 //! Read-only intrinsic helpers, item sizing helpers, and frame-pool reset for
 //! the simple cold grid fast path.
-use super::tiles::is_square_tile;
+use super::tiles::{is_square_tile, is_tile};
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -962,8 +962,7 @@ pub(super) fn can_reuse_prebuilt(
     (nat_h, proof): (LayoutUnit, HeightProof),
 ) -> bool {
     // Percentages in a tile are of the height that its ratio gives.
-    let independent =
-        row_basis_independent(info.deps) || is_square_tile(info.style, tree.calc_table());
+    let independent = row_basis_independent(info.deps) || is_tile(info.style);
     probe_fixed_x == final_sp.fixed[0]
         && match final_sp.fixed[1] {
             None => independent,
