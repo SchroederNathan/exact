@@ -19,7 +19,7 @@ pub use line_inks::{LineInk, Stroke};
 #[cfg(exact_native)]
 use moves::{curved, moved, plays};
 #[cfg(exact_native)]
-pub use moves::{movers, stays};
+pub use moves::{movers, stays, together};
 use pictures::{ink_of, picture};
 pub use pictures::{is_symbol, shows, sources};
 use run_boxes::runs;

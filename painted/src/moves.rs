@@ -18,6 +18,45 @@ pub fn movers(s: &Snapshot) -> impl Iterator<Item = u32> + '_ {
         .chain(animated.map(|(row, _)| row.node))
 }
 
+/// Let the surrounding part paint many translated siblings in the scene's order.
+/// Keep the platform's layers for mixed content and interactive or named boxes.
+pub fn together(
+    scene: &Snapshot,
+    host: exact_scene::Host,
+    nodes: impl ExactSizeIterator<Item = u32>,
+) -> bool {
+    use exact_scene::{flag, Authored, Effect, Gesture, Host, Kind, Label, Material};
+    if nodes.len() < 100 || !scene.rows::<Gesture>().is_empty() {
+        return false;
+    }
+    let mut nodes = nodes.peekable();
+    let Some(parent) = nodes.peek().and_then(|&node| scene.parent(node)) else {
+        return false;
+    };
+    let plain = |&node: &u32| {
+        scene.item(node).is_some_and(|i| {
+            i.children.is_empty()
+                && i.node.kind == Kind::Box as u32
+                && i.node.flags & (flag::FOCUSABLE | flag::PRESSABLE | flag::EDITABLE) == 0
+        }) && scene.row::<Paint>(node).is_some()
+            && scene.row::<Label>(node).is_none()
+            && scene.row::<Authored>(node).is_none()
+            && scene.row::<Material>(node).is_none()
+            && scene.row::<Effect>(node).is_none()
+    };
+    nodes.all(|node| {
+        scene.parent(node) == Some(parent)
+            && scene
+                .row::<Transform>(node)
+                .is_some_and(|(t, _)| match host {
+                    Host::Painted => scene.plain_translation(node, [t.tx, t.ty]),
+                    _ => scene.plain_leaf(node, host, [t.tx, t.ty]),
+                })
+    }) && scene
+        .item(parent)
+        .is_some_and(|p| p.children.iter().all(plain))
+}
+
 /// Whether an animation moves a box while it is on the page.
 pub(crate) fn plays(row: &KeyframeAnim) -> bool {
     row.flags & anim_flag::HAS_ENTER != 0
