@@ -308,27 +308,29 @@ fn vertical_writes_visit_only_the_affected_ancestor_path() {
 }
 
 #[test]
-fn authored_points_round_from_the_low_edge_even_outside_the_span() {
+fn anchor_percentages_round_from_the_low_edge_even_outside_the_span() {
+    use crate::anchor_offset;
+
     let span = LayoutUnit::from_raw(250);
     for (decimal, forward, reverse) in [
         ("63.8", 160, 91),
         ("-0.2", -1, 251),
-        ("100.2", 251, -1),
+        ("100.2", 251, 0),
         ("1e-50", 0, 250),
     ] {
         let percent = decimal.parse::<AuthoredPercentage>().unwrap();
         assert_eq!(
-            percent.rounded_offset(span, false),
+            anchor_offset(span, Some(percent), false),
             Some(LayoutSum::from_raw(forward))
         );
         assert_eq!(
-            percent.rounded_offset(span, true),
+            anchor_offset(span, Some(percent), true),
             Some(LayoutSum::from_raw(reverse))
         );
     }
     let huge = "1e50".parse::<AuthoredPercentage>().unwrap();
-    assert_eq!(huge.rounded_offset(span, false), None);
-    assert_eq!(huge.rounded_offset(span, true), None);
+    assert_eq!(anchor_offset(span, Some(huge), false), None);
+    assert_eq!(anchor_offset(span, Some(huge), true), None);
 }
 
 #[test]

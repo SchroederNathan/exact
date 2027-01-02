@@ -85,7 +85,7 @@ fn side(word: &str) -> Option<AnchorSide> {
         "right" => AnchorSide::Edge(InsetEdge::Right),
         "top" => AnchorSide::Edge(InsetEdge::Top),
         "bottom" => AnchorSide::Edge(InsetEdge::Bottom),
-        "center" => AnchorSide::Percentage(AuthoredPercentage::from_basis_points(5000)),
+        "center" => AnchorSide::Center,
         _ => {
             let (_, "%") = values::dimension(word)? else {
                 return None;

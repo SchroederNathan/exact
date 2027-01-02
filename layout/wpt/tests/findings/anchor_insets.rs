@@ -40,16 +40,34 @@ fn anchor_percentages_follow_the_containing_block_on_both_axes() {
 }
 
 #[test]
-fn decimal_anchor_percentages_keep_half_units_in_both_directions() {
-    for (direction, percent) in [("ltr", "63.8"), ("rtl", "36.2")] {
+fn decimal_anchor_percentages_round_the_product_in_both_directions() {
+    for (direction, percent, width, left, expected) in [
+        ("ltr", "63.8", "3.90625", "200", 203),
+        ("rtl", "36.2", "3.90625", "200", 203),
+        ("ltr", "2.1", "23.4375", "200", 200),
+        ("rtl", "97.9", "23.4375", "200", 200),
+        ("rtl", "80.9", "7.8125", "200", 201),
+        ("ltr", "-0.2", "3.90625", "200.5", 200),
+        ("rtl", "100.2", "3.90625", "200.5", 201),
+    ] {
         let page = format!(
-            r#"<div id="t" style="position:relative;width:120px;height:60px;direction:{direction}">
-                <div style="position:absolute;anchor-name:--A;left:0;top:0;width:3.90625px;height:10px"></div>
-                <div style="position:absolute;left:anchor(--A {percent}%);width:5px;height:5px" data-offset-x="3"></div>
+            r#"<div id="t" style="position:relative;width:400px;height:60px;direction:{direction}">
+                <div style="position:absolute;anchor-name:--A;left:{left}px;top:0;width:{width}px;height:10px"></div>
+                <div style="position:absolute;left:anchor(--A {percent}%);width:5px;height:5px" data-offset-x="{expected}"></div>
             </div>"#
         );
         admit(&page, CHECK);
     }
+}
+
+#[test]
+fn anchor_center_halves_the_span_directly() {
+    let page = r#"<div id="t" style="position:relative;width:400px;height:60px;overflow:hidden">
+        <div style="position:absolute;anchor-name:--A;left:-5142.390625px;top:0;width:10485.765625px;height:10px"></div>
+        <div style="position:absolute;left:anchor(--A center)" data-offset-x="101"></div>
+        <div style="position:absolute;left:anchor(--A 50%)" data-offset-x="100"></div>
+    </div>"#;
+    admit(page, CHECK);
 }
 
 #[test]

@@ -144,46 +144,50 @@ impl AuthoredPercentage {
         }
     }
 
-    fn ratio_against(self, basis: LayoutUnit) -> (i128, i128) {
-        let raw = i128::from(basis.raw()) * i128::from(self.coefficient());
-        if raw == 0 {
-            (0, 1)
-        } else if self.exponent < 0 {
-            10_i128
-                .checked_pow(self.exponent.unsigned_abs())
-                .map_or((0, 1), |d| (raw, d))
-        } else {
-            let multiplier = 10_i128
-                .checked_pow(self.exponent as u32)
-                .unwrap_or(i128::MAX);
-            (raw.saturating_mul(multiplier), 1)
-        }
-    }
-
-    /// Distance from the low edge to a point on the span, rounded to the
-    /// nearest unit with ties away from zero. Reversing the axis swaps
-    /// the endpoints before rounding, including for points outside the span.
-    pub fn rounded_offset(self, basis: LayoutUnit, reversed: bool) -> Option<LayoutSum> {
-        let (n, d) = self.ratio_against(basis);
-        let (start, n) = if reversed {
-            (i128::from(basis.raw()), n.checked_neg()?)
-        } else {
-            (0, n)
-        };
-        let low = start.checked_add(n.div_euclid(d))?;
-        let rem = n.rem_euclid(d);
-        let round_up = rem > d - rem || (rem == d - rem && low >= 0);
-        let raw = i64::try_from(low + i128::from(round_up)).ok()?;
-        Some(LayoutSum::from_raw(raw))
-    }
-
     pub(crate) fn against(self, basis: LayoutUnit) -> LayoutUnit {
         const WHOLE: AuthoredPercentage = AuthoredPercentage::from_parts(1, 0);
         if self == WHOLE {
             return basis;
         }
-        let (n, d) = self.ratio_against(basis);
-        let raw = n / d;
+        let raw = i128::from(basis.raw()) * i128::from(self.coefficient());
+        let raw = if raw == 0 {
+            0
+        } else if self.exponent < 0 {
+            10_i128
+                .checked_pow(self.exponent.unsigned_abs())
+                .map_or(0, |denominator| raw / denominator)
+        } else {
+            let multiplier = 10_i128
+                .checked_pow(self.exponent as u32)
+                .unwrap_or(i128::MAX);
+            raw.saturating_mul(multiplier)
+        };
         LayoutUnit::from_raw(raw.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
     }
+}
+
+/// Distance from the physical low edge for an `anchor()` percentage or
+/// the `center` keyword (no percentage). Chromium 156 computes the point
+/// in single precision, then rounds to the nearest unit, ties away from zero.
+pub fn anchor_offset(
+    basis: LayoutUnit,
+    percentage: Option<AuthoredPercentage>,
+    reversed: bool,
+) -> Option<LayoutSum> {
+    let span = basis.raw() as f32;
+    let raw = if let Some(percent) = percentage {
+        let value = (percent.fraction() * 100.) as f32;
+        let physical = if reversed { 100. - value } else { value };
+        span * physical / 100.
+    } else {
+        span * 0.5
+    };
+    #[cfg(not(exact_core_no_std))]
+    let rounded = raw.round();
+    #[cfg(exact_core_no_std)]
+    let rounded = libm::roundf(raw);
+    if !rounded.is_finite() {
+        return None;
+    }
+    i64::try_from(rounded as i128).ok().map(LayoutSum::from_raw)
 }

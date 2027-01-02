@@ -268,6 +268,33 @@ fn anchor_insets_use_the_same_cleared_padding_box_as_absolute_placement() {
 }
 
 #[test]
+fn anchor_center_rounds_the_span_to_browser_precision_before_halving() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let mut style = sized(262_144., 10.);
+    style.padding[1] = LengthValue::Px(0.015625);
+    let anchor = tree.insert(Some(root), style);
+    let target = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 200, 1);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    assert_eq!(
+        scope.resolve(target, &[anchor], AnchorAxis::Width),
+        Ok(Some(px(262_144) + LayoutUnit::from_raw(1)))
+    );
+    assert_eq!(
+        scope.resolve_inset(target, &[anchor], InsetEdge::Left, AnchorSide::Center),
+        Ok(Some(px(131_072)))
+    );
+}
+
+#[test]
 fn anchor_percentages_narrow_only_the_final_inset() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(

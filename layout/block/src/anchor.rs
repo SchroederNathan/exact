@@ -36,7 +36,8 @@ impl InsetEdge {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnchorSide {
     Edge(InsetEdge),
-    /// From logical start to end in the containing block. Center is 50%.
+    Center,
+    /// From logical start to end in the containing block.
     Percentage(AuthoredPercentage),
 }
 
@@ -253,16 +254,16 @@ impl<'a> AnchorSizes<'a> {
         let axis = inset.axis();
         let style = self.tree.style(container);
         let length = [anchor.size.width, anchor.size.height][axis];
+        let point_offset = |percentage| {
+            let reversed = style.writing.reversed_physical_axes()[axis];
+            anchor_offset(length, percentage, reversed).ok_or("anchor percentage")
+        };
         let delta = match side {
             AnchorSide::Edge(edge) if edge.axis() != axis => return Ok(None),
             AnchorSide::Edge(edge) if edge.high() => LayoutSum::ZERO.add_unit(length),
             AnchorSide::Edge(_) => LayoutSum::ZERO,
-            AnchorSide::Percentage(percent) => {
-                let reversed = style.writing.reversed_physical_axes()[axis];
-                percent
-                    .rounded_offset(length, reversed)
-                    .ok_or("anchor percentage")?
-            }
+            AnchorSide::Center => point_offset(None)?,
+            AnchorSide::Percentage(percent) => point_offset(Some(percent))?,
         };
         let cl = style.absolute_clearance;
         if self.tree.style(target).positioned_flags & (1 << inset as usize) != 0
