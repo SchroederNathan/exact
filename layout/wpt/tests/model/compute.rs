@@ -357,8 +357,12 @@ pub(super) fn compute(
                         return Err("property transform".into());
                     }
                     anchors.identity_transforms.push(index);
+                } else if name == "position-anchor" {
+                    if hidden || get("position-try-fallbacks").is_none() {
+                        return Err("property position-anchor".into());
+                    }
                 } else if !hidden {
-                    anchors.record(index, name, value, writing)?;
+                    anchors.record(index, name, value, writing, get("position-anchor"))?;
                 } else if name != "anchor-name" {
                     // A boxless element can still expose a query's fallback in getComputedStyle.
                     return Err(crate::anchors::refusal(value).into());

@@ -90,6 +90,27 @@ fn position_try_measures_min_content_against_both_insets() {
 }
 
 #[test]
+fn position_try_rebinds_only_the_default_anchor() {
+    let page = r#"<style>
+        @position-try --swap { position-anchor:--a }
+        </style>
+        <div id="t" style="position:relative;width:120px;height:80px">
+            <div style="anchor-name:--A;margin-left:90px;width:25px;height:11px"></div>
+            <div style="anchor-name:--a;margin-left:8px;width:31px;height:19px"></div>
+            <div style="position:absolute;position-anchor:--A;left:anchor(right);
+                top:anchor(--A bottom);width:anchor-size(width);height:8px;
+                position-try-fallbacks:--swap"
+                data-offset-x="39" data-offset-y="11" data-expected-width="31"></div>
+        </div>"#;
+    admit(page, CHECK);
+    let unchanged = page.replace("position-anchor:--a ", "position-anchor:--A ");
+    assert!(matches!(
+        fixture(&unchanged, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "25"
+    ));
+}
+
+#[test]
 fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
     for (from, to, reason) in [
         ("--Before, --corner", "flip-block", "position try list"),

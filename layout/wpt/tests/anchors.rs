@@ -69,13 +69,14 @@ impl Longhand {
 }
 
 pub fn try_descriptor(name: &str) -> bool {
-    matches!(
-        Longhand::parse(name, Writing::default()),
-        Some((
-            Longhand::Size(_) | Longhand::Inset(_) | Longhand::Margin(_),
-            _
-        ))
-    )
+    name == "position-anchor"
+        || matches!(
+            Longhand::parse(name, Writing::default()),
+            Some((
+                Longhand::Size(_) | Longhand::Inset(_) | Longhand::Margin(_),
+                _
+            ))
+        )
 }
 
 enum Measurement {
@@ -84,7 +85,6 @@ enum Measurement {
 }
 
 struct Query {
-    name: String,
     fallback: Option<f32>,
     measurement: Measurement,
 }
@@ -105,7 +105,7 @@ fn side(word: &str) -> Option<AnchorSide> {
     })
 }
 
-fn query(property: &str, value: &str, writing: Writing) -> Option<Query> {
+fn query<'a>(property: &str, value: &'a str, writing: Writing) -> Option<(Option<&'a str>, Query)> {
     let (property, implicit) = Longhand::parse(property, writing)?;
     let (function, body) = value.strip_suffix(')')?.split_once('(')?;
     let (args, fallback) = if let Some((args, other)) = body.split_once(',') {
@@ -117,8 +117,8 @@ fn query(property: &str, value: &str, writing: Writing) -> Option<Query> {
     } else {
         (body, None)
     };
-    let mut words = args.split(space).filter(|part| !part.is_empty());
-    let name = words.next()?;
+    let mut words = args.split(space).filter(|part| !part.is_empty()).peekable();
+    let name = words.next_if(|word| dashed(word));
     let measurement = match (function, property) {
         ("anchor", Longhand::Inset(edge)) => Measurement::Inset(edge, side(words.next()?)?),
         ("anchor-size", property) => Measurement::Size(
@@ -136,17 +136,19 @@ fn query(property: &str, value: &str, writing: Writing) -> Option<Query> {
         ),
         _ => return None,
     };
-    (dashed(name) && words.next().is_none()).then(|| Query {
-        name: name.into(),
-        measurement,
-        fallback,
-    })
+    words.next().is_none().then_some((
+        name,
+        Query {
+            measurement,
+            fallback,
+        },
+    ))
 }
 
 pub fn handles(property: &str, value: &str) -> bool {
     matches!(
         property,
-        "anchor-name" | "transform" | "position-try-fallbacks"
+        "anchor-name" | "transform" | "position-try-fallbacks" | "position-anchor"
     ) || value.starts_with("anchor-size(")
         || value.starts_with("anchor(")
 }
@@ -162,6 +164,11 @@ pub fn refusal(value: &str) -> &'static str {
 // A dashed identifier is case-sensitive. Validate it before value folding
 // or comparison of declaration priorities.
 pub fn declaration(property: &str, value: &str) -> Result<String, String> {
+    if property == "position-anchor" {
+        return dashed(value)
+            .then(|| value.to_owned())
+            .ok_or_else(|| "position anchor".into());
+    }
     if property == "position-try-fallbacks" {
         // Bound the number of complete layouts, including a return to the
         // base style when no option fits (CSS Anchor Positioning 1 §6.5).
@@ -204,7 +211,7 @@ pub fn declaration(property: &str, value: &str) -> Result<String, String> {
 #[derive(Default)]
 pub struct Queries {
     names: BTreeMap<String, Vec<usize>>,
-    targets: BTreeMap<usize, Vec<Query>>,
+    targets: BTreeMap<usize, Vec<(String, Query)>>,
     pub identity_transforms: Vec<usize>,
     pub options: Options,
 }
@@ -289,6 +296,7 @@ impl Queries {
         property: &str,
         value: &str,
         writing: Writing,
+        default_anchor: Option<&str>,
     ) -> Result<(), String> {
         if property == "position-try-fallbacks" {
             let list: Vec<_> = names(value).map(str::to_owned).collect();
@@ -300,10 +308,12 @@ impl Queries {
                 }
             }
         } else {
+            let (explicit, query) = query(property, value, writing).ok_or(refusal(value))?;
+            let name = explicit.or(default_anchor).ok_or(refusal(value))?;
             self.targets
                 .entry(index)
                 .or_default()
-                .push(query(property, value, writing).ok_or(refusal(value))?);
+                .push((name.to_owned(), query));
         }
         Ok(())
     }
@@ -340,8 +350,8 @@ impl Queries {
             }
         }
         let mut remaining = MAX_VISITS;
-        for query in self.targets.values().flatten() {
-            let candidates = self.names.get(&query.name).map_or(0, Vec::len);
+        for (name, _) in self.targets.values().flatten() {
+            let candidates = self.names.get(name).map_or(0, Vec::len);
             remaining = remaining
                 .checked_sub(candidates.max(1))
                 .ok_or("anchor lookups")?;
@@ -376,8 +386,8 @@ impl Queries {
         for (index, queries) in self.targets {
             let target = nodes[index];
             let mut style = laid.job.tree().style(target).clone();
-            for q in queries {
-                let candidates = named.get(&q.name).map(Vec::as_slice).unwrap_or_default();
+            for (name, q) in queries {
+                let candidates = named.get(&name).map(Vec::as_slice).unwrap_or_default();
                 let (property, measured) = match q.measurement {
                     Measurement::Size(property, axis) => {
                         (property, scope.resolve(target, candidates, axis)?)
