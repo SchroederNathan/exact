@@ -327,6 +327,8 @@ curl -fsSL -H 'Accept: text/markdown' https://exact.expo.dev/docs/start
 
 After [installing the CLI](start.md#install-exact), run `exact help` to list its commands. Use `exact help build` to inspect build options, `exact ops build --json` for schemas and `exact explain` followed by a diagnostic ID to look up an error. Two-word verbs need no quotes. Try `exact help keys renew` or `exact ops studio tick --json`.
 
+For an iOS [build plan](platforms/ios.md#build-the-app), run `exact build ios --sdk simulator --plan --json`. Before reporting that Exact checked a host pack, read `result.host.basis`. Only `explicit` verifies the template supplied with `--host-pack`. The other values describe built-in capabilities (`default`) or a local manifest (`toolchain`). If the field is absent, treat verification as unknown.
+
 ## Feedback
 
 Check `exact feedback status` before recording any notes. Respect the user's settings. Review notes locally with `exact feedback preview` and ask before sending anything. See the [command reference](../../@main/cli/REFERENCE.md#feedback).

@@ -183,6 +183,59 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
 }
 
 #[test]
+fn seeded_default_simulator_plan_asks_for_a_host_pack() {
+    let app = TempDir::new().unwrap();
+    make_app_with_domains(app.path(), &[]);
+    let (env, text) = mobile_with_text(app.path(), "build ios --sdk simulator --plan", false);
+    assert_eq!(env["verdict"], "pass", "{env}");
+    let result = &env["result"];
+    assert_eq!(result["stampable"], true, "{env}");
+    let plan: exact_apple_stamp::classify::PlanClassification =
+        serde_json::from_value(result.clone()).unwrap();
+    assert_eq!(plan.host.unwrap().host_id, "dev-sim");
+    assert_eq!(result["host"]["basis"], "default", "{env}");
+    assert!(
+        text.contains("No host pack was checked") && text.contains("--host-pack"),
+        "{text}"
+    );
+}
+
+#[test]
+fn seeded_installed_plan_separates_defaults_from_toolchain_metadata() {
+    let app = TempDir::new().unwrap();
+    let core = TempDir::new().unwrap();
+    make_app_with_domains(app.path(), &[]);
+    let entry =
+        exact_toolchain::component_entry(exact_toolchain::Component::Core, exact_toolchain::TARGET);
+    let manifest = serde_json::json!({
+        "version": 2, "commit": COMMIT, "target": exact_toolchain::TARGET,
+        "component": "core", "parts": {"ios-sim-host": {"sha256": "e".repeat(64), "archive_bytes": 1}},
+        "files": { (entry): { "sha256": "d".repeat(64), "bytes": 1, "executable": true } }
+    });
+    fs::write(core.path().join("manifest.json"), manifest.to_string()).unwrap();
+    let basis = || {
+        let output = Command::new(exact_bin())
+            .current_dir(app.path())
+            .env("EXACT_TOOLCHAIN_ROOT", core.path())
+            .env("EXACT_TOOLCHAIN_ORIGIN", "http://127.0.0.1:1")
+            .args(["build", "ios", "--sdk", "simulator", "--plan", "--json"])
+            .output()
+            .unwrap();
+        let env: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(env["result"]["stampable"], true, "{env}");
+        assert_eq!(env["result"]["host"]["part_sha256"], "e".repeat(64));
+        env["result"]["host"]["basis"].clone()
+    };
+    assert_eq!(basis(), "default");
+    let hosts = core.path().join("share/host-manifests");
+    fs::create_dir_all(&hosts).unwrap();
+    let sdk = SdkTarget::Simulator;
+    let metadata = serde_json::to_vec(&HostPackManifest::default_for(sdk)).unwrap();
+    fs::write(hosts.join(format!("{}.json", sdk.part_name())), metadata).unwrap();
+    assert_eq!(basis(), "toolchain");
+}
+
+#[test]
 fn seeded_local_plan_requires_a_usable_host_template() {
     let app = TempDir::new().unwrap();
     let pack = TempDir::new().unwrap();
@@ -218,7 +271,9 @@ fn seeded_local_plan_requires_a_usable_host_template() {
     .unwrap();
     manifest.hosts.push(plain);
     fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    assert_eq!(plan()["result"]["host"]["host_id"], "clean");
+    let usable = plan();
+    assert_eq!(usable["result"]["host"]["host_id"], "clean");
+    assert_eq!(usable["result"]["host"]["basis"], "explicit", "{usable}");
     fs::write(bundle.join("hidden"), &bytes).unwrap();
     assert!(plan()["findings"][0]["message"]
         .as_str()
@@ -249,7 +304,6 @@ fn build_ios_plan_identifies_an_invalid_toolchain_root() {
 #[test]
 fn a_simulator_build_without_a_host_pack_names_dev_ios() {
     let app = tempfile::tempdir().unwrap();
-    make_app(app.path());
     let refusal = |args: &[&str]| {
         let output = Command::new(exact_bin())
             .current_dir(app.path())
@@ -264,18 +318,24 @@ fn a_simulator_build_without_a_host_pack_names_dev_ios() {
         finding
     };
     let dev = serde_json::json!(["exact", "dev", "ios"]);
-    let simulator = refusal(&["--sdk", "simulator"]);
-    assert_eq!(simulator["fixes"][0]["action"]["argv"], dev);
-    assert!(simulator["message"]
-        .as_str()
-        .unwrap()
-        .contains("exact dev ios"));
+    let guide = "docs/site/pages/platforms/ios.md#build-the-app";
+    for domains in [&[][..], &["applinks:example.org"]] {
+        make_app_with_domains(app.path(), domains);
+        let simulator = refusal(&["--sdk", "simulator"]);
+        assert_eq!(simulator["fixes"][0]["action"]["argv"], dev);
+        let message = simulator["message"].as_str().unwrap();
+        for said in ["exact dev ios", "`core`", guide] {
+            assert!(message.contains(said), "{message}");
+        }
+    }
     // `exact dev ios` neither builds for a device nor repairs a pack that was named.
     for args in [
         ["--unsigned", "--sdk", "device"].as_slice(),
         &["--sdk", "simulator", "--host-pack", "missing"],
     ] {
-        assert_ne!(refusal(args)["fixes"][0]["action"]["argv"], dev);
+        let other = refusal(args);
+        assert_ne!(other["fixes"][0]["action"]["argv"], dev);
+        assert!(!other.to_string().contains(guide), "{other}");
     }
 }
 
@@ -436,6 +496,7 @@ fn seeded_clipboard_link_requires_the_grant_and_a_supported_plan() {
         let result = plan(sdk);
         assert_eq!(result["stampable"], false);
         assert_eq!(result["module_link"], true, "{result}");
+        assert_eq!(result["host"]["basis"], "default", "{result}");
         assert_eq!(result["grants"], serde_json::json!(["clipboard.write"]));
     }
     let modules = app.path().join("modules");
@@ -449,6 +510,7 @@ fn seeded_clipboard_link_requires_the_grant_and_a_supported_plan() {
     fs::write(manifest, settings.to_string()).unwrap();
     let refused = plan("simulator");
     assert_eq!(refused["module_link"], false);
+    assert!(refused["host"].get("basis").is_none());
     assert!(refused["native_reasons"]
         .as_array()
         .unwrap()

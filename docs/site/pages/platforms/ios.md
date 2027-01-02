@@ -473,6 +473,8 @@ The sentence iOS shows when an app asks for the camera or another protected feat
 
 Run `exact build ios --sdk simulator --plan --json` to see how Exact can build the app. If `stampable` is true, `exact build ios` can stamp the app onto a prebuilt iOS host. If `module_link` is true, Exact can link it with the module SDK. If both are false, `native_reasons` lists what the host lacks. A plan with `state` set to `"prepared"` calls for a build from source and omits `module_link`.
 
+A plan downloads nothing. When `stampable` or `module_link` is true, `result.host.basis` tells you which capabilities Exact used. With `default`, Exact used built-in defaults. With `toolchain`, it read an embedded or cached manifest. Neither confirms that the pack is installed. Add `--host-pack ../ios-host-simulator` to the plan command to check the template executable and resources. The plan then reports `explicit`.
+
 To stamp an app with Exact from a clone, build the host from the clone and pass it with `--host-pack`. The host matches the clone's commit, so build it again after you update the clone. Run this command in the clone to put the Simulator host beside your app's directory.
 
 ```sh

@@ -2716,7 +2716,15 @@ output = '''
     "app_groups": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
     "ipa": { "type": ["string", "null"] },
     "plan_digest": { "type": ["string", "null"] },
-    "host": { "type": ["object", "null"] },
+    "host": {
+      "type": ["object", "null"],
+      "properties": {
+        "basis": {
+          "description": "Source of iOS host capabilities for stamping or module linking. The value 'explicit' means Exact checked the supplied host template.",
+          "enum": ["default", "toolchain", "explicit"]
+        }
+      }
+    },
     "native_reasons": { "type": "array" },
     "grants": { "type": "array" },
     "entitlements": { "type": ["string", "null"] },
