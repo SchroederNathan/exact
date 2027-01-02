@@ -206,6 +206,17 @@ impl MeasureLeaf for FallbackWord {
     }
 }
 
+/// A native view 3 high, with a baseline at 5 that stays in its box.
+struct NativeView;
+impl MeasureLeaf for NativeView {
+    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+        let mut metrics = LeafMetrics::fixed([units(20), units(3)]);
+        metrics.size = [0, 1].map(|axis| known[axis].unwrap_or(metrics.size[axis]));
+        metrics.baseline = Some(units(5).min(metrics.size[1]));
+        Ok(metrics)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     None,
@@ -219,6 +230,8 @@ enum Source {
     Drawing,
     /// An SVG with a `viewBox` so many times as wide as high, which gives it that ratio and no size.
     ViewBox(u8),
+    /// A [`NativeView`].
+    Native,
     /// A text of three words, which the solver of lines breaks.
     Lines,
 }
@@ -255,6 +268,7 @@ fn insert(tree: &mut SimpleTree, parent: Option<NodeKey>, node: &Node) -> NodeKe
     } else if node.1 != Source::None {
         let epoch = tree.epoch(key);
         let source: Rc<dyn MeasureLeaf> = match node.0.leaf_sizing {
+            _ if node.1 == Source::Native => Rc::new(NativeView),
             LeafSizing::Replaced { ratio_from_host } => {
                 let is_loaded = node.1 == Source::Loaded;
                 let size = match node.1 {

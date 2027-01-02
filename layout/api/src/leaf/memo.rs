@@ -180,6 +180,10 @@ pub(super) fn ask_memoized(
             let may_have_ratio = m.baseline.is_none();
             if !m.cacheable(known[0])
                 || may_have_ratio && tree.style(node).own_image_ratio() != Ok(None)
+                // A native view may have cut its baseline, which a higher box would not.
+                || known[1].is_none()
+                    && m.baseline >= Some(m.size[1])
+                    && tree.style(node).leaf_sizing.is_replaced()
             {
                 return None;
             }

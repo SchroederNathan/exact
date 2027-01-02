@@ -117,3 +117,28 @@ fn each_line_of_a_wrapping_row_has_its_own_baseline() {
         ],
     );
 }
+
+/// A box cuts its baseline at the height it gets, as browsers do with a scroll container: stretched
+/// to 40, the view keeps the one at 5 that its own height of 3 would cut.
+#[test]
+fn a_stretched_native_view_keeps_the_baseline_below_its_own_height() {
+    let row = || {
+        let mut view = style(Display::Block);
+        view.leaf_sizing = LeafSizing::Replaced {
+            ratio_from_host: true,
+        };
+        let inner = vec![Node(view, Source::Native, vec![]), box_of(10., 40.)];
+        let items = vec![box_of(10., 15.), node(style(Display::Flex), inner)];
+        baseline_row(|_| {}, items)
+    };
+    assert_boxes(
+        row(),
+        &[
+            [0., 0., 320., 50.],
+            [0., 0., 10., 15.],
+            [10., 10., 30., 40.],
+            [0., 0., 20., 40.],
+            [20., 0., 10., 40.],
+        ],
+    );
+}
