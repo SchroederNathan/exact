@@ -77,7 +77,7 @@ impl AuthoredPercentage {
         Self::from_parts(basis_points as i64, -4)
     }
 
-    /// The nearest binary fraction, for bounds that need no exact units.
+    /// An approximate binary fraction for bounds that need no exact units.
     pub fn fraction(self) -> f64 {
         #[cfg(not(exact_core_no_std))]
         let scale = 10f64.powi(self.exponent);
