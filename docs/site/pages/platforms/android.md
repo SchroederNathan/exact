@@ -194,10 +194,41 @@ Check and build flag invalid width and stacking literals, including those in a c
 - Set `host.android.minSdkVersion` in `app.json` to an integer from 29 through 36 supported by your NDK. The default is Android 10 (API 29). Apps with a game under `worlds` or a canvas under `surfaces` default to API 33 and [require at least Android 11 (API 30)](../../../@main/game/GUIDE.md#android-below-api-33) and Vulkan 1.1. A direct APK with an embedded game can include both Arm ABIs. The standalone `game.apk` requires ARM64 and API 33.
 - Set `host.android.targetSdkVersion` to `37` to opt into [Android 17 behavior](https://developer.android.com/about/versions/17/behavior-changes-17) without raising the minimum. The default is `36`. Keep `36` if the app uses `@exact/local-network`. The package cannot yet request local network access.
 - To open links to your website in the app, list its hosts in `host.android.appLinks`. See [Web links on Android](../../../@main/contract/reference/APP-JSON.md#web-links-on-android).
-- Every app can use the network. Other permissions come from the packages the app uses, and `app.json` names them in two places. For a standard package such as `@exact/location`, write each permission with its usage text in the top-level `permissions`. For a module of the app's own, list the names in `android.permissions`, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
+- Every app can use the network. For a standard package such as `@exact/location`, write each permission with its usage text in the top-level `permissions`. For a module of the app's own, list the names in `android.permissions`, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
 - A local build shows the largest PNG in `icons` of `app.json` as its app icon, taking one with the `maskable` purpose first. Without a PNG, Android shows its default icon, and `exact check android` warns when `icons` lists only other formats, such as SVG.
 - To let a person choose another icon, list it in `alternate_icons` and use [`@exact/app-icon`](../../../@main/modules/PACKAGES.md#exactapp-icon).
 - `app.version` is the version name and `host.android.buildNumber` the version code. When you [export a mobile package](../../../@main/toolchain/guides/store.md), `--version`, `--build-number` and `--icon` set them and the icon instead.
+
+You can declare Android package settings without `app.kt`. For example, this `app.json` requires NFC hardware, declares the NFC permission and makes a reader app visible to package queries. Set `required` to `false` (the default) if the app can also run without NFC.
+
+```json
+{
+  "app": { "id": "dev.exact.manifest", "name": "Manifest" },
+  "android": { "permissions": ["android.permission.NFC"] },
+  "host": {
+    "android": {
+      "features": [{ "name": "android.hardware.nfc", "required": true }],
+      "queries": [{ "package": "dev.example.reader" }]
+    }
+  }
+}
+```
+
+To query by intent, use an entry such as `{ "action": "dev.example.SCAN" }`. Declaring a permission doesn't prompt the user or give a module permission to ask for it.
+
+An app without local modules can supply a partial `android/AndroidManifest.xml`. List each permission in `android.permissions` of `app.json`, also one that this file requests. For example, a library can read this value from the packaged application.
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <meta-data android:name="dev.example.reader.MODE" android:value="scan"/>
+  </application>
+</manifest>
+```
+
+With local modules, this file [approves their library declarations](../../../@main/modules/AUTHORING.md#approve-android-library-declarations). In that case, `android.permissions` approves requests from the manifests, and listing a permission alone leaves it out of the APK. If the app also has compiled code such as `app.kt`, both declare what that code needs: the listed permissions and the values in the file reach the APK without a library that asks for them. You can also approve a component supplied by a standard package in the partial manifest.
+
+Components, signature permissions, device libraries and metadata that references an XML resource need a module or package to verify them in the partial manifest. For app-owned declarations, use the root manifest. Put application attributes such as `android:largeHeap` and `android:networkSecurityConfig` in [`AndroidManifest.xml` beside `app.contract`](../kotlin.md). Run `exact check android --strict` before building. A prepared host pack cannot merge these declarations. Build on macOS or Linux without `--host-pack`.
 
 If your app posts [messaging notifications](https://developer.android.com/training/cars/communication/notification-messaging), add this setting to `app.json` to use the [built-in messaging screen](https://developer.android.com/reference/androidx/car/app/messaging/MessagingServiceConstants) in the Android Auto launcher.
 

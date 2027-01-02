@@ -792,6 +792,34 @@ fn root_manifest_and_dependencies_need_an_android_builder() {
             assert!(text.contains(reason), "{text}");
         }
     };
+    let fragment = app.join("android/AndroidManifest.xml");
+    fs::create_dir(app.join("android")).unwrap();
+    fs::write(&fragment, "<manifest><unknown/></manifest>").unwrap();
+    check(false, false, Some("android/AndroidManifest.xml"));
+    fs::write(&fragment, "<manifest/>").unwrap();
+    check(false, true, Some("android/AndroidManifest.xml"));
+    fs::remove_file(fragment).unwrap();
+    for (setting, input) in [
+        (
+            r#""host":{"android":{"features":[{"name":"android.hardware.nfc"}]}}"#,
+            "host.android.features",
+        ),
+        (
+            r#""host":{"android":{"queries":[{"package":"dev.example.reader"}]}}"#,
+            "host.android.queries",
+        ),
+        (
+            r#""android":{"permissions":["android.permission.NFC"]}"#,
+            "android.permissions",
+        ),
+    ] {
+        let json = format!(r#"{{"app":{{"id":"dev.exact.probe","name":"Probe"}},{setting}}}"#);
+        fs::write(app.join("app.json"), json).unwrap();
+        check(false, false, None);
+        check(false, true, Some(input));
+        check(true, false, Some(input));
+    }
+    fs::remove_file(app.join("app.json")).unwrap();
     let xml = app.join("AndroidManifest.xml");
     fs::write(&xml, "<manifest><unknown/></manifest>").unwrap();
     check(false, false, Some("unknown"));

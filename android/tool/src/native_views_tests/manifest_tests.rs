@@ -655,3 +655,237 @@ fn unused_app_code_keeps_explicit_android_declarations() {
     let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
     assert!(xml.contains("android.hardware.nfc"), "{xml}");
 }
+
+#[test]
+fn android_settings_without_app_code() {
+    let (dir, plan, _) = compile_app(
+        r#"{"app":{"id":"dev.exact.manifest","name":"Manifest"}}"#,
+        "component App:\n  view:\n    text \"Ready\"\n",
+    );
+    let app = dir.path().join("app");
+    let out = dir.path().join("out");
+    let check = || crate::check_manifests(&plan, &app, 29);
+    let stage = || stage_android_native_views(&plan, &app, &out);
+    std::fs::create_dir(app.join("android")).unwrap();
+    let fragment = app.join("android/AndroidManifest.xml");
+    let write_fragment = |body: &str| {
+        let xml = format!(
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">{body}</manifest>"#
+        );
+        std::fs::write(&fragment, xml).unwrap();
+    };
+    for (body, reason) in [
+        (r#"<application android:largeHeap="true"/>"#, "largeHeap"),
+        (
+            r#"<application><service android:name="dev.example.Job" android:exported="false"/></application>"#,
+            "local module",
+        ),
+        (
+            r#"<permission android:name="${applicationId}.PRIVATE" android:protectionLevel="signature"/>"#,
+            "permission",
+        ),
+        (
+            r#"<application><uses-library android:name="sdk.scanner" android:required="false"/></application>"#,
+            "sdk.scanner",
+        ),
+        (
+            r#"<application android:supportsRtl="true"/>"#,
+            "supportsRtl",
+        ),
+        (
+            r#"<application><meta-data android:name="sdk.reader" android:resource="@xml/config"/></application>"#,
+            "sdk.reader",
+        ),
+        (
+            r#"<unknown/><application><service android:name="sdk.Job" android:exported="false"/></application>"#,
+            "unknown",
+        ),
+    ] {
+        write_fragment(body);
+        let error = check().unwrap_err();
+        assert!(
+            error.contains("android/AndroidManifest.xml") && error.contains(reason),
+            "{error}"
+        );
+        if body.contains("<unknown/>") {
+            assert!(error.contains("local module"), "{error}");
+        }
+        assert_eq!(stage().unwrap_err(), error);
+    }
+    write_fragment(
+        r#"<application><meta-data android:name="dev.example.reader.MODE" android:value="scan"/></application>"#,
+    );
+    check().unwrap();
+    stage().unwrap();
+    let xml = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert_eq!(xml.matches("dev.example.reader.MODE").count(), 1);
+}
+
+#[test]
+fn standalone_android_setting_names_are_checked_before_assembly() {
+    let (dir, plan, _) = compile_app(
+        r#"{"app":{"id":"dev.exact.manifest","name":"Manifest"}}"#,
+        "component App:\n  view:\n    text \"Ready\"\n",
+    );
+    let app = dir.path().join("app");
+    for (setting, reason) in [
+        (
+            r#""android":{"permissions":["android.permission.FOREGROUND_SERVICE"]}"#,
+            "FOREGROUND_SERVICE",
+        ),
+        (r#""android":{"permissions":[""]}"#, "android.permissions"),
+        (
+            r#""host":{"android":{"features":[{"name":"a&b"}]}}"#,
+            "features",
+        ),
+        (
+            r#""host":{"android":{"queries":[{"package":"EXACT_PACKAGE"}]}}"#,
+            "queries",
+        ),
+        (
+            r#""host":{"android":{"queries":[{"action":""}]}}"#,
+            "queries",
+        ),
+    ] {
+        let json =
+            format!(r#"{{"app":{{"id":"dev.exact.manifest","name":"Manifest"}},{setting}}}"#);
+        std::fs::write(app.join("app.json"), json).unwrap();
+        let error = crate::check_manifests(&plan, &app, 29).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(
+            stage_android_native_views(&plan, &app, &dir.path().join("out")).unwrap_err(),
+            error
+        );
+    }
+}
+
+#[test]
+fn standalone_package_receiver_approval() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests/timed");
+    let (dir, plan, _) = compile_app(
+        &std::fs::read_to_string(fixture.join("app.json")).unwrap(),
+        &std::fs::read_to_string(fixture.join("app.contract")).unwrap(),
+    );
+    let app = dir.path().join("app");
+    std::fs::create_dir(app.join("android")).unwrap();
+    let xml = exact_pkg_notifications::ANDROID_ALARMS_MANIFEST
+        .lines()
+        .filter(|line| !line.contains("uses-permission"))
+        .collect::<String>();
+    std::fs::write(app.join("android/AndroidManifest.xml"), xml).unwrap();
+    crate::check_manifests(&plan, &app, 29).unwrap();
+}
+
+#[test]
+fn standalone_pack_ignores_a_directory_and_empty_arrays() {
+    let (dir, plan, _) = compile_app(
+        r#"{"app":{"id":"dev.exact.manifest","name":"Manifest"},"android":{"permissions":[]},"host":{"android":{"features":[],"queries":[]}}}"#,
+        "component App:\n  view:\n    text \"Ready\"\n",
+    );
+    let app = dir.path().join("app");
+    crate::app_code_aars::check_inputs(&app, true).unwrap();
+    std::fs::create_dir_all(app.join("android/AndroidManifest.xml")).unwrap();
+    crate::app_code_aars::check_inputs(&app, true).unwrap();
+    crate::check_manifests(&plan, &app, 29).unwrap();
+    stage_android_native_views(&plan, &app, &dir.path().join("out")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_fragment_reports_the_same_symlink_path() {
+    let (dir, plan, _) = compile_app(
+        r#"{"app":{"id":"dev.exact.manifest","name":"Manifest"}}"#,
+        "component App:\n  view:\n    text \"Ready\"\n",
+    );
+    let root = dir.path().join("app");
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    std::os::unix::fs::symlink(&root, root.join("android")).unwrap();
+    std::fs::write(root.join("AndroidManifest.xml"), "<manifest/>").unwrap();
+    let check = crate::check_manifests(&plan, &alias, 29).unwrap_err();
+    let stage = stage_android_native_views(&plan, &alias, &dir.path().join("out")).unwrap_err();
+    assert_eq!(stage, check);
+}
+
+#[test]
+fn standalone_package_provider_removal() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests/alarm");
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    for name in ["app.contract", "app.json", "google-services.json"] {
+        std::fs::copy(fixture.join(name), app.join(name)).unwrap();
+    }
+    let plan = android_plan(app);
+    std::fs::create_dir(app.join("android")).unwrap();
+    std::fs::write(app.join("android/AndroidManifest.xml"),r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+      <application><provider android:name="com.google.firebase.provider.FirebaseInitProvider" tools:node="remove"/></application>
+    </manifest>"#).unwrap();
+    crate::check_manifests(&plan, app, 29).unwrap();
+}
+
+#[test]
+fn standalone_settings_reach_the_manifest_without_app_code() {
+    let (dir, plan, _) = compile_app(
+        r#"{"app":{"id":"dev.exact.manifest","name":"Manifest"},
+        "android":{"permissions":["android.permission.NFC"]},
+        "host":{"android":{"features":[{"name":"android.hardware.nfc","required":true}],
+        "queries":[{"package":"dev.example.reader"},{"action":"dev.example.SCAN"}]}}}"#,
+        "component App:\n  view:\n    text \"Ready\"\n",
+    );
+    let (app, out) = (dir.path().join("app"), dir.path().join("out"));
+    crate::check_manifests(&plan, &app, 29).unwrap();
+    stage_android_native_views(&plan, &app, &out).unwrap();
+    let xml = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    for element in [
+        r#"<uses-permission android:name="android.permission.NFC""#,
+        r#"<uses-feature android:name="android.hardware.nfc" android:required="true"/>"#,
+        r#"<package android:name="dev.example.reader"/>"#,
+        r#"<action android:name="dev.example.SCAN"/>"#,
+    ] {
+        assert_eq!(xml.matches(element).count(), 1, "{element}: {xml}");
+    }
+}
+
+/// An app whose manifest has this element, with its plan.
+fn app_with(json: &str, source: &str, element: &str) -> (tempfile::TempDir, exact_plan::Plan) {
+    let (dir, _, _) = compile_app(json, source);
+    let app = dir.path().join("app");
+    std::fs::create_dir(app.join("android")).unwrap();
+    let xml = format!(
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">{element}</manifest>"#
+    );
+    std::fs::write(app.join("android/AndroidManifest.xml"), xml).unwrap();
+    let plan = android_plan(&app);
+    (dir, plan)
+}
+
+#[test]
+fn a_removal_waits_for_staging_only_if_the_package_links_an_archive() {
+    let reminder = r#"use scheduleLocal from "@exact/notifications"
+
+component App:
+  action remind:
+    scheduleLocal(id="walk", title="Walk", daily="08:30")
+  view:
+    button "Remind" press=remind
+"#;
+    let (dir, plan) = app_with(
+        r#"{"app":{"id":"dev.exact.remind","name":"Remind"},"grants":["notifications.deliver"],"permissions":{"android.permission.POST_NOTIFICATIONS":"Tells you to walk."},"packages":["@exact/notifications"]}"#,
+        reminder,
+        r#"<application><receiver android:name="exact.modules.exact_notifications.ReminderReceiver" tools:node="remove"/></application>"#,
+    );
+    let app = dir.path().join("app");
+    let error = stage_android_native_views(&plan, &app, &dir.path().join("out")).unwrap_err();
+    assert!(error.contains("matched 0 declarations"), "{error}");
+    assert_eq!(crate::check_manifests(&plan, &app, 29).unwrap_err(), error);
+
+    // The package's own marker names the archive that declares the feature.
+    let (dir, plan) = app_with(
+        r#"{"app":{"id":"dev.exact.map","name":"Map"},"config":{"@exact/maps":{"styleUrl":"https://example.com/style.json"}},"packages":["@exact/maps"]}"#,
+        "use Map, MapCenter from \"@exact/maps\"\n\ncomponent App:\n  state center = MapCenter(latitude=37.78, longitude=-122.42)\n  view:\n    map center=center zoom=12 width=\"100%\" height=300\n",
+        r#"<uses-feature android:name="android.hardware.wifi" tools:node="remove"/>"#,
+    );
+    crate::check_manifests(&plan, &dir.path().join("app"), 29).unwrap();
+}

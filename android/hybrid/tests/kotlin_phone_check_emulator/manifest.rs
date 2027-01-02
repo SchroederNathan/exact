@@ -2,7 +2,7 @@ use super::{cargo, repo_root, sdk_root, ts_tools};
 use std::{fs, path::PathBuf, process::Command};
 
 #[test]
-#[ignore = "builds two signed Android APKs with the SDK and Kotlin compiler"]
+#[ignore = "builds three signed Android APKs with the SDK and Kotlin compiler"]
 fn root_manifest_survives_the_last_kotlin_call() {
     let dir = tempfile::tempdir().unwrap();
     let tools = std::env::var_os("EXACT_TS_TOOLS_DIR")
@@ -55,6 +55,11 @@ fn root_manifest_survives_the_last_kotlin_call() {
         app.join("app.json"),
         serde_json::json!({
             "app":{"id":"dev.exact.manifest","name":"Manifest"},
+            "android":{"permissions":["android.permission.NFC"]},
+            "host":{"android":{
+                "features":[{"name":"android.hardware.nfc","required":true}],
+                "queries":[{"package":"dev.example.reader"},{"action":"dev.example.SCAN"}]
+            }},
             "code":{"kotlin":{
                 "dependencies":["dev.test:network:1"],
                 "repositories":[format!("file://{}",repo.display())]
@@ -85,6 +90,14 @@ val exactApp = exactExport(::App, "deviceVersion")
 </manifest>"#,
     )
     .unwrap();
+    fs::create_dir(app.join("android")).unwrap();
+    fs::write(
+        app.join("android/AndroidManifest.xml"),
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application><meta-data android:name="dev.example.reader.MODE" android:value="scan"/></application>
+</manifest>"#,
+    )
+    .unwrap();
     let apk = dir.path().join("app.apk");
     let aapt = fs::read_dir(sdk_root().join("build-tools"))
         .unwrap()
@@ -92,14 +105,18 @@ val exactApp = exactExport(::App, "deviceVersion")
         .filter(|path| path.is_file())
         .max()
         .unwrap();
-    for (binding, text) in [
+    for (binding, text, remove_file) in [
         (
             "  resource label = deviceVersion() as shape string\n",
             "      text label\n",
+            false,
         ),
-        ("", ""),
+        ("", "", false),
+        ("", "", true),
     ] {
-        if binding.is_empty() {
+        if remove_file {
+            fs::remove_file(app.join("app.kt")).unwrap();
+        } else if binding.is_empty() {
             // The build without a Kotlin call must reuse the first build's download.
             fs::rename(&repo, dir.path().join("offline")).unwrap();
         }
@@ -122,6 +139,18 @@ val exactApp = exactExport(::App, "deviceVersion")
             .output()
             .unwrap();
         let xml = String::from_utf8(dump.stdout).unwrap();
+        for name in [
+            "android.permission.NFC",
+            "android.hardware.nfc",
+            "dev.example.reader\"",
+            "dev.example.SCAN",
+            "dev.example.reader.MODE",
+        ] {
+            assert!(
+                xml.contains(name),
+                "{binding:?}, removed={remove_file}: missing {name} in {xml}"
+            );
+        }
         assert!(
             dump.status.success()
                 && xml.contains("networkSecurityConfig(")

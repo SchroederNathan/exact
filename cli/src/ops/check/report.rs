@@ -379,6 +379,15 @@ pub(super) fn check_report(
                     findings.push(finding);
                 }
             }
+        } else if host == "android"
+            && (request.verb == "check" || request.flags.get("plan") == Some(&true))
+            && app_dir.join("android/AndroidManifest.xml").is_file()
+        {
+            let checked = exact_android_tool::minimum_sdk(&serde_json::Value::Null, false)
+                .and_then(|api| exact_android_tool::check_manifests(&plan, app_dir, api));
+            if let Err(message) = checked {
+                findings.push(Diagnostic::new(ids::CHECK_FINDING, message));
+            }
         } else if host == "ios" && request.verb == "check" && !release && !is_origin {
             if let Some((mut warning, bytes)) = map.admitted_manifest().and_then(|(m, bytes)| {
                 fixed_answers(app_dir, &plan, m).map(|warning| (warning, bytes))
@@ -822,7 +831,9 @@ pub(super) fn check_report(
             let pack = request.args.get("host-pack").is_some_and(Option::is_some);
             let has_app_code = exact_android_tool::app_code::present(app_dir);
             let root_manifest = app_dir.join("AndroidManifest.xml").is_file();
+            let uses_pack = android_uses_pack(request);
             if has_app_code
+                || uses_pack
                 || root_manifest
                 || map
                     .admitted_manifest()
@@ -832,7 +843,7 @@ pub(super) fn check_report(
                     app_dir,
                     &plan,
                     map.collection_source().is_some(),
-                    android_uses_pack(request),
+                    uses_pack,
                 ) {
                     let key = if message.contains("AndroidManifest.xml") {
                         "AndroidManifest.xml".into()

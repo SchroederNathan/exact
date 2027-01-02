@@ -32,6 +32,26 @@ fn records_both(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn an_app_that_requires_a_camera_keeps_the_requirement_when_it_records_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let clip = tests().join("clip");
+    std::fs::copy(clip.join("app.contract"), app.join("app.contract")).unwrap();
+    let text = std::fs::read(clip.join("app.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&text).unwrap();
+    json["host"]["android"]["features"] =
+        serde_json::json!([{"name": "android.hardware.camera", "required": true}]);
+    std::fs::write(app.join("app.json"), json.to_string()).unwrap();
+    let out = dir.path().join("out");
+    stage_package(&app, &out);
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains(&FEATURE.replace("false", "true")));
+    // Android reads the last declaration of a feature.
+    assert!(!manifest.contains(FEATURE), "{manifest}");
+}
+
+#[test]
 fn only_an_app_that_records_video_links_the_camera() {
     let dir = tempfile::tempdir().unwrap();
     let stage = |app: &Path, name: &str| {

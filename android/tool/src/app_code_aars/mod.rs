@@ -40,8 +40,20 @@ pub(crate) fn check_inputs(app: &Path, pack: bool) -> Result<()> {
             "AndroidManifest.xml"
         } else if !dependencies.is_empty() {
             "code.kotlin dependencies in app.json"
+        } else if app.join("android/AndroidManifest.xml").is_file() {
+            "android/AndroidManifest.xml"
         } else {
-            return Ok(());
+            let config = crate::hybrid_verify::app_config(app)?;
+            let android = &config["host"]["android"];
+            if android["features"].get(0).is_some() {
+                "host.android.features"
+            } else if android["queries"].get(0).is_some() {
+                "host.android.queries"
+            } else if config["android"]["permissions"].get(0).is_some() {
+                "android.permissions"
+            } else {
+                return Ok(());
+            }
         };
         return Err(format!(
             "Android host packs cannot merge {input}. Build on macOS or Linux without --host-pack."

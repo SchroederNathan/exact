@@ -29,6 +29,8 @@ pub(super) struct Approvals {
     shared: BTreeMap<String, Component>,
     /// Elements that the app has not approved as its libraries declare them, with those libraries.
     unapproved: BTreeMap<String, (Component, BTreeSet<String>)>,
+    /// Entries of an app with compiled code that one of its modules' libraries has to supply.
+    pub(super) unsupplied: BTreeSet<String>,
     pub(super) protocols: BTreeSet<String>,
     /// The hosts of `host.android.appLinks`.
     pub(super) hosts: BTreeSet<String>,
@@ -99,6 +101,109 @@ pub(super) fn playback_permission(item: &BundleContribution) -> bool {
 }
 
 impl Approvals {
+    pub(super) fn has_removals(&self) -> bool {
+        !self.removals.is_empty()
+    }
+
+    pub(super) fn has_declarations(&self) -> bool {
+        !self.selected.is_empty() || !self.unsupplied.is_empty() || self.has_removals()
+    }
+
+    pub(super) fn keys(self) -> impl Iterator<Item = String> {
+        self.allowed
+            .into_keys()
+            .chain(self.removals.into_keys().map(|(key, _)| key))
+    }
+
+    /// Select the entries that stand alone. The others need a supplier, which `check` looks for.
+    pub(super) fn select_app_entries(&mut self, packages: &BTreeSet<String>) {
+        for (key, item) in &self.allowed {
+            if packages.contains(key) {
+                continue;
+            }
+            if matches!(
+                item,
+                AndroidComponent(_)
+                    | AndroidApplication { .. }
+                    | AndroidMetadata {
+                        value: Metadata::File { .. },
+                        ..
+                    }
+            ) {
+                self.unsupplied.insert(key.clone());
+            } else {
+                self.selected.insert(item.clone());
+            }
+        }
+    }
+
+    pub(super) fn app_settings(
+        &mut self,
+        config: &serde_json::Value,
+        has_module: bool,
+        declares: bool,
+    ) -> Result<(), String> {
+        fn name<'a>(value: &'a serde_json::Value, field: &str) -> Result<&'a str, String> {
+            value
+                .as_str()
+                .filter(|s| identifier(s) && literal(s))
+                .ok_or_else(|| {
+                    format!("Use a literal dot-separated Android identifier in {field}.")
+                })
+        }
+        let android = &config["host"]["android"];
+        for permission in config["android"]["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let name = name(permission, "android.permissions")?;
+            if declares {
+                let item = AndroidPermission { name: name.into() };
+                reject_if!(!has_module && playback_permission(&item) =>
+                    "android.permissions: {name} needs a local module or the playback service. Remove it from the list and declare the service that needs it.");
+                self.selected.insert(item);
+            }
+        }
+        for feature in android["features"].as_array().into_iter().flatten() {
+            self.selected.insert(AndroidFeature {
+                name: name(&feature["name"], "host.android.features[].name")?.into(),
+                required: feature["required"].as_bool().unwrap_or(false),
+            });
+        }
+        for query in android["queries"].as_array().into_iter().flatten() {
+            let action = query.get("action");
+            let package = query.get("package");
+            reject_if!(action.is_none() && package.is_none() =>
+                "Give each host.android.queries entry an action or package.");
+            if let Some(value) = action {
+                self.selected.insert(AndroidQueryAction {
+                    name: name(value, "host.android.queries[].action")?.into(),
+                });
+            }
+            if let Some(value) = package {
+                self.selected.insert(AndroidQueryPackage {
+                    name: name(value, "host.android.queries[].package")?.into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Only staging can count declarations in a standard package's resolved archives.
+    pub(super) fn defer_package_removals(&mut self, package: &Self) {
+        self.cover_permissions(package);
+        self.removals.retain(|(key, selector), matches| {
+            !matches.is_empty()
+                // No archive holds a class of the package's own Kotlin.
+                || key.contains(" exact.modules.")
+                || !(package.allowed.contains_key(key)
+                    || package.removals.keys().any(|(name, scope)| {
+                        name == key && (selector.is_none() || selector == scope)
+                    }))
+        });
+    }
+
     /// The app's libraries have already been read. A matching package marker handles the
     /// remaining permission request, including when several archives each drop their own.
     pub(super) fn cover_permissions(&mut self, package: &Self) {
@@ -210,6 +315,14 @@ impl Approvals {
                     "{id} requires geolocation.background-updates, and Android stops the location updates of an app in the background without a foreground service. Declare a <service> with android:foregroundServiceType=\"location\" in modules/{}/android/AndroidManifest.xml and approve it in {APP}.",
                     id.trim_start_matches("local/")
                 ));
+            }
+        }
+        for key in std::mem::take(&mut self.unsupplied) {
+            let supplied = self.shared.contains_key(&key)
+                || self.unapproved.contains_key(&key)
+                || self.selected.contains(&self.allowed[&key]);
+            if !supplied && !self.pending_sdk {
+                errors.push(format!("{APP}: {key} needs a local module or a package that supplies it. For an app library, declare it in AndroidManifest.xml beside app.contract."));
             }
         }
         let shared = std::mem::take(&mut self.shared);

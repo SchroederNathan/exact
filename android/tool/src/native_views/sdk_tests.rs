@@ -444,6 +444,8 @@ fn seeded_the_license_texts_of_libraries_go_into_the_app_once() {
     );
 }
 
+#[path = "app_code_tests.rs"]
+mod app_code;
 #[path = "library_resources_tests.rs"]
 mod library_resources;
 
