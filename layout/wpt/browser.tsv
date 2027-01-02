@@ -587,6 +587,8 @@ css/css-multicol/multicol-fill-balance-010.html	pass	1	1
 css/css-multicol/multicol-fill-balance-011.html	pass	1	1
 css/css-multicol/multicol-fill-balance-012.html	pass	1	1
 css/css-multicol/multicol-fill-balance-013.html	pass	1	1
+css/css-multicol/multicol-gap-percentage-001.html	pass	12	1
+css/css-multicol/multicol-shrink-to-fit-wrappable-content.tentative.html	pass	1	1
 css/css-position/position-absolute-margin-auto-001.html	pass	1	1
 css/css-position/position-absolute-with-negative-sized-imcb.html	pass	30	1
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html	pass	2	1
