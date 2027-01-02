@@ -56,24 +56,21 @@ pub(super) fn compute(
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let mut rules = match overrides {
-            Overrides::Inline(edits) => {
-                cascade.physical_with_overrides(writing, edits.get(&index))?
-            }
-            Overrides::Positions(selected) => {
-                let mut rules = cascade.physical_with_overrides(writing, None)?;
-                if let Some(option) = selected.get(&index) {
-                    for (name, value) in &doc.positions[option] {
-                        let value = match crate::anchors::variable(value) {
-                            Some(key) => rules.get(key).ok_or("position try variable")?,
-                            None => value,
-                        };
-                        rules.insert(name.clone(), value.clone());
-                    }
-                }
-                rules
-            }
+        let (inline_edits, option) = match overrides {
+            Overrides::None => (None, None),
+            Overrides::Inline(edits) => (edits.get(&index), None),
+            Overrides::Positions(selected) => (None, selected.get(&index)),
         };
+        let mut rules = cascade.physical_with_overrides(writing, inline_edits)?;
+        if let Some(option) = option {
+            for (name, value) in &doc.positions[option] {
+                let value = match crate::anchors::variable(value) {
+                    Some(key) => rules.get(key).ok_or("position try variable")?,
+                    None => value,
+                };
+                rules.insert(name.clone(), value.clone());
+            }
+        }
         let nested_grid_box = first_line::NestedGridBox::from_rules(name, &rules);
         let button_item = element
             .parent

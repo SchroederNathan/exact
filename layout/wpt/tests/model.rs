@@ -137,6 +137,7 @@ pub struct Case {
 }
 
 pub enum Overrides<'a> {
+    None,
     Inline(&'a BTreeMap<usize, BTreeMap<String, String>>),
     Positions(&'a BTreeMap<usize, String>),
 }
@@ -152,7 +153,7 @@ pub fn convert(
         doc_path,
         files,
         font,
-        Overrides::Positions(&BTreeMap::new()),
+        Overrides::None,
         &mut FaceSizes::default(),
     )
 }

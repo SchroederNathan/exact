@@ -173,6 +173,8 @@ pub fn refusal(value: &str) -> &'static str {
 // or comparison of declaration priorities.
 pub fn declaration(property: &str, value: &str) -> Result<String, String> {
     if property.starts_with("--") {
+        // All inset sides accept the same anchor() syntax. Substitution
+        // supplies the actual side before the solver checks the axis.
         return (dashed(property)
             && value.starts_with("anchor(")
             && matches!(query("left", value, Writing::default()), Some((Some(_), _))))
