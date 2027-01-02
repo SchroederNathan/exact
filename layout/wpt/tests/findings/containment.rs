@@ -452,6 +452,58 @@ fn contained_scroll_sizes_require_reachable_fixed_content() {
     );
 }
 
+pub(crate) const FIT_COLUMNS: &str = r#"<div style="width:fit-content">
+    <div id="t" style="font:16px/1 Ahem;column-width:40px;column-gap:8px"
+        data-expected-width="112"> xy z uv </div></div>"#;
+
+#[test]
+fn text_columns_contribute_the_wider_of_the_word_run_and_preferred_column() {
+    let page = format!(r#"<link rel="stylesheet" href="/fonts/ahem.css">{FIT_COLUMNS}"#);
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+    admit(&page, ready);
+    for (edit, width) in [
+        (page.replace("40px", "140px"), "140"),
+        (page.replace("xy z uv", "xy z"), "64"),
+    ] {
+        assert!(matches!(fixture(&edit, ready, HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == width));
+    }
+}
+
+#[test]
+fn text_columns_need_plain_words_and_an_independent_width_check() {
+    let page = format!(r#"<link rel="stylesheet" href="/fonts/ahem.css">{FIT_COLUMNS}"#);
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+    refuse(FIT_COLUMNS, ready, "font");
+    refuse(&page, CHECK, "font");
+    refuse(
+        &page.replace("xy z uv", "xy<span>z</span>"),
+        ready,
+        "column contents",
+    );
+    refuse(
+        &page.replace("column-gap", "max-width:80px;column-gap"),
+        ready,
+        "column style",
+    );
+    refuse(
+        &page.replace("fit-content", "max-content"),
+        ready,
+        "column context",
+    );
+    for attr in [
+        "data-expected-height",
+        "data-expected-client-width",
+        "data-offset-x",
+    ] {
+        refuse(
+            &page.replace("data-expected-width", attr),
+            ready,
+            "column geometry",
+        );
+    }
+}
+
 pub(crate) const BALANCED: &str = r#"<p>Balanced columns</p>
     <div id="t" style="columns:3;column-gap:0;width:120px" data-expected-height="45">
       <div style="padding:9px 0 13px">

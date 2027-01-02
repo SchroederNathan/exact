@@ -1,4 +1,4 @@
-//! Balanced block columns with no line or continuation measurements.
+//! Balanced columns with no measurements across continuations.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6,6 +6,7 @@ pub(super) enum Part {
     Container,
     Wrapper,
     Block,
+    Text,
 }
 
 fn pixels(value: &str) -> Option<f32> {
@@ -21,9 +22,16 @@ pub(super) fn part(
 ) -> Result<Option<Part>, String> {
     let get = |name: &str| rules.get(name).map(String::as_str);
     let part = match parent.and_then(|p| p.column_part) {
-        Some(Part::Block) => return Err("column contents".into()),
+        Some(Part::Block | Part::Text) => return Err("column contents".into()),
         Some(Part::Container) if get("height").is_none() => Part::Wrapper,
         Some(Part::Container | Part::Wrapper) => Part::Block,
+        None if get("column-width").is_some_and(|v| v != "auto")
+            && get("column-count").is_none()
+            && get("contain").is_none()
+            && get("font-family").is_some() =>
+        {
+            Part::Text
+        }
         None if get("column-count").is_some()
             && matches!(get("column-width"), None | Some("auto"))
             && get("contain").is_none() =>
@@ -36,6 +44,8 @@ pub(super) fn part(
     if !rules.iter().all(|(key, value)| match (part, key.as_str()) {
         (_, "background" | "background-color" | "color") => true,
         (_, "display") => value == "block",
+        (Part::Text, "font-size" | "font-family" | "font-weight" | "line-height") => true,
+        (Part::Text, "column-width" | "column-gap") => pixels(value).is_some(),
         (Part::Container, "column-count" | "column-width" | "width") => true,
         (Part::Container, "column-gap") => value == "normal" || pixels(value).is_some(),
         (Part::Container, "position") => value == "relative",
@@ -90,6 +100,65 @@ fn children<'a>(doc: &'a Document<'_>, i: usize) -> impl Iterator<Item = usize> 
             Child::Element(i) => Some(*i),
             Child::Text(_) => None,
         })
+}
+
+fn words(children: &[Child]) -> Option<&str> {
+    let [Child::Text(text)] = children else {
+        return None;
+    };
+    let allowed = |c: char| c.is_ascii_alphanumeric() || inline_spacing::collapsible_space(c);
+    (!css_whitespace(text) && text.chars().all(allowed)).then_some(text)
+}
+
+fn text_labels(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+) -> Result<BTreeSet<usize>, String> {
+    let text = |i: usize| styles[i].column_part == Some(Part::Text);
+    for (i, node) in doc.elements.iter().enumerate() {
+        let s = &styles[i];
+        if metadata(&node.name) && s.hidden && s.column_part.is_none() {
+            continue;
+        }
+        if s.writing != Writing::default() {
+            return Err("column context".into());
+        }
+        let direct = node.parent.is_some_and(|p| doc.elements[p].name == "body");
+        let b = &computed[i].style;
+        match node.name.as_str() {
+            "html" | "body" if s.unstyled => (),
+            "div"
+                if direct
+                    && s.normal_flow_path
+                    && b.size[0] == LengthValue::Keyword(SizeKeyword::FitContent)
+                    && b.margin.into_iter().all(LengthValue::is_zero_px)
+                    && flow::only_child(doc, i).is_some_and(text) =>
+            {
+                ()
+            }
+            "div" if text(i) && !direct => {
+                let font = s.font;
+                if !font.ready(doc)
+                    || font.size <= 0.
+                    || font.size.fract() != 0.
+                    || !matches!(font.line_height, LineHeight::Factor(1.))
+                {
+                    return Err("font".into());
+                }
+                if words(&node.children).is_none() {
+                    return Err("column contents".into());
+                }
+            }
+            _ => return Err("column context".into()),
+        }
+    }
+    // A paragraph can split across tracks. Its container's intrinsic width
+    // is independent of the breaks selected during balancing.
+    if !crate::compare::only_subtree_geometry(doc, |i, axis| text(i) && axis == 0, |_| false) {
+        return Err("column geometry".into());
+    }
+    Ok(BTreeSet::new())
 }
 
 fn check_flow(
@@ -149,6 +218,9 @@ pub(super) fn labels(
         || doc.rules.iter().any(crate::css::Rule::styles_first_line)
     {
         return Err("column context".into());
+    }
+    if styles.iter().any(|s| s.column_part == Some(Part::Text)) {
+        return text_labels(doc, styles, computed);
     }
     let mut labels = BTreeSet::new();
     let mut offsets = BTreeSet::new();

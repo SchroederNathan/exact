@@ -90,6 +90,21 @@ change when the harness appends its log.
 [CSS Multi-column Layout 1 §7](https://www.w3.org/TR/css-multicol-1/#filling-columns)
 · [CSS Fragmentation 3 §5.4](https://www.w3.org/TR/css-break-3/#break-decoration)
 
+## Text in columns
+
+With a [preferred column width](https://drafts.csswg.org/css-multicol-1/#cw)
+and an automatic count, the column set contributes at least the
+max-content width of its words to a `fit-content` parent. Four two-letter
+words with three spaces in 20 px Ahem need 220 px even when the preferred
+column width is 60 px. Raising that width to 240 px gives 240 px.
+
+Require one text-only block inside the parent, an unstyled root and body,
+horizontal left-to-right flow and a single static check. Use ASCII letters
+and digits, normal whitespace and verified regular Ahem at a whole-pixel
+size with a one-em line height. The solver lays out the words in an
+anonymous block. Check only the column container's border-box width
+because the paragraph can split across columns.
+
 ## Skipping contents
 
 With `width` and `height` both set to `max-content`, a box that
