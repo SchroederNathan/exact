@@ -163,6 +163,7 @@ pub(crate) fn account_flags(
         send_keys => "send-keys",
         action_calls => "action-calls",
         resource_pages => "resource-pages",
+        mutation_failures => "mutation-failures",
         defaults => "defaults",
         functions => "functions",
         live => "live",

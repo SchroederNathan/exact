@@ -49,15 +49,25 @@ pub(super) fn mounted_with_wakes(
     app: &contract::CompiledCollection,
 ) -> (*mut c_void, tempfile::TempDir, mpsc::Receiver<()>) {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().canonicalize().unwrap().join("timer");
+    let (raw, wakes) = mount_in(app, temp.path(), 1);
+    (raw, temp, wakes)
+}
+
+fn mount_in(
+    app: &contract::CompiledCollection,
+    dir: &std::path::Path,
+    id: u64,
+) -> (*mut c_void, mpsc::Receiver<()>) {
+    let path = dir.canonicalize().unwrap().join("timer");
     let (wake, wakes) = mpsc::channel();
     let plan = app.plan.plan();
-    let requests = !plan.modules.is_empty() || plan.app_sources().next().is_some();
+    let requests =
+        !plan.modules.is_empty() || plan.app_sources().next().is_some() || !plan.fetches.is_empty();
     let router = app.plan.plan().router.is_some();
     let mut starting = crate::start_with_registry(
         app.envelope.clone(),
         path,
-        1,
+        id,
         Box::new(Styled),
         DEFAULT_VIEWPORT,
         Duration::from_secs(10),
@@ -83,7 +93,7 @@ pub(super) fn mounted_with_wakes(
             Progress::Refused(why) => panic!("{}", why.message()),
         }
     };
-    (Presentation::new(live), temp, wakes)
+    (Presentation::new(live), wakes)
 }
 
 pub(super) unsafe fn open(raw: *mut c_void, clocked: bool) {
@@ -1196,4 +1206,51 @@ fn the_first_worker_sample_can_write_to_the_opening_collection() {
         }
         exact_origin_view_free(raw);
     }
+}
+
+#[cfg(feature = "windows")]
+#[path = "kept.rs"]
+mod kept;
+
+#[cfg(feature = "windows")]
+#[test]
+fn the_opening_window_survives_a_guard_reset_after_retry() {
+    let app = clock_fixture(
+        r#"type Note = { id: string, title: string }
+collection notes: Note key id origin:
+  order (id)
+routes nav:
+  home "/" Home:
+    when signedIn else redirect login
+  login "/login" Login
+component App:
+  state signedIn = true
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Login:
+  view:
+    text "Login"
+component Home:
+  view:
+    list virtualized=true height=200 estimated-item-height=48:
+      for note in notes:
+        row height=48:
+          text note.title
+"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (raw, _wakes) = mount_in(&app, dir.path(), 2);
+    extern "C" fn now() -> f64 {
+        50_000.
+    }
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+    }
+    let view = unsafe { &mut *raw.cast::<Presentation>() };
+    view.started.app().broadcast_fence(3, "/login".into());
+    let intent = view.started.engine.0.pop_window_intent();
+    assert!(intent.is_none(), "{intent:?}");
+    unsafe { exact_origin_view_free(raw) };
 }

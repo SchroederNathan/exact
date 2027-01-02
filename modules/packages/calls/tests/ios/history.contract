@@ -9,7 +9,19 @@ type Entry = {
 collection history: Entry key id origin:
   order (id)
 
+source status() -> string:
+  url "https://127.0.0.1:1/status"
+
+source update() -> string:
+  url "http://127.0.0.1:1/fresh"
+
 component App:
+  resource reply = update() as shape string else empty()
+  task received when reply == "Fresh" key=reply:
+    change(report)
+  action report:
+    signalCall(id=reply, kind="fresh")
+  resource label = status() as shape string else empty() keep
   resource event = callEvents() as shape CallEvent
   task follow when event.id != "" key=`${event.id}/${event.kind}`:
     change(forward)
@@ -17,7 +29,10 @@ component App:
     write history.add(Entry(kind=event.kind))
     signalCall(id=event.id, kind=event.kind)
   view:
-    list virtualized=true height=384 estimated-item-height=48:
-      for entry in history:
-        row height=48:
-          text entry.kind
+    column:
+      text label
+      text reply
+      list virtualized=true height=384 estimated-item-height=48:
+        for entry in history:
+          row height=48:
+            text entry.kind

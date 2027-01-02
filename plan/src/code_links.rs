@@ -86,6 +86,8 @@ pub struct Archive {
     pub paged: bool,
     /// Admit cursor resources independently of bytecode storage.
     pub resource_pages: bool,
+    /// Read mutation failure and reply handlers.
+    pub mutation_failures: bool,
     /// Include the field default table.
     pub defaults: bool,
     /// Decode shared function bodies.
@@ -159,9 +161,10 @@ pub struct Archive {
 }
 
 impl Archive {
-    fn markers(&mut self) -> [(&mut bool, &'static str); 36] {
+    fn markers(&mut self) -> [(&mut bool, &'static str); 37] {
         [
             (&mut self.resource_pages, "+resource-pages"),
+            (&mut self.mutation_failures, "+mutation-failures"),
             (&mut self.defaults, "+defaults"),
             (&mut self.functions, FUNCTION_SUFFIX),
             (&mut self.live, LIVE_SUFFIX),
@@ -246,6 +249,7 @@ impl Archive {
             INLINE_FLEX => self.inline_flex,
             SKIPPED_LISTS => self.skipped_lists,
             RESOURCE_PAGES => self.resource_pages,
+            MUTATION_FAILURES => self.mutation_failures,
             CODE_SHAPES => self.code_shapes,
             _ => true,
         }
@@ -284,6 +288,8 @@ impl core::fmt::Display for Archive {
 
 /// The collection body needs the cursor resource reader.
 pub const RESOURCE_PAGES: &str = "// resource pages\n";
+/// A failure handler or an action that receives a mutation reply.
+pub const MUTATION_FAILURES: &str = ".with_failures()";
 
 /// A fixed program can omit the URL binding. A replaceable program keeps it.
 pub const NO_URL: &str = "\n// Ibex prelude without URL\n";

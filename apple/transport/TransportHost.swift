@@ -1,14 +1,14 @@
 import ExactTransport
 import UIKit
 
-private func finishPushTurn<T>(_: T) -> Bool { false }
+@inline(__always) private func finishWindowlessWake<T>(_: T) -> Bool { false }
 
 final class TransportOwner {
   let carrier = URLCarrier(queue: .main)
   var persistKept = false
   private var keptWriteSeq: UInt64 = 0
   fileprivate let keptQueue = DispatchQueue(label: "exact.kept.io", qos: .utility)
-  #if DEVELOPMENT
+  #if LAUNCH_OBSERVATION
     var launch: LaunchObservation?
   #endif
 
@@ -17,7 +17,7 @@ final class TransportOwner {
     linkSourcePictures(host, self)
     carrier.attach(session: session) { [weak host] in
       guard let host else { return }
-      if !finishPushTurn(host) { host.take() }
+      if !finishWindowlessWake(host) { host.take() }
     }
     carrier.pumped = { [weak host, weak self] in
       self?.flushKept(sessionId: host?.identity ?? 0)
@@ -153,37 +153,39 @@ func installAppTransport(_ screen: ScreenController, _ view: SessionView) {
     return
   }
   view.installTransport(owner, persistKept: primarySingle)
-  #if DEVELOPMENT
+  #if LAUNCH_OBSERVATION
     observeLaunchTransport(owner)
   #endif
 }
 func openAppSession(
   _ view: SessionView, _ session: UnsafeMutableRawPointer, _ location: String, launching: Bool
 ) -> Bool {
-  if launching, let owner = view.transport, owner.persistKept,
-    !openedWithoutWindow(view),
-    let kept = TransportOwner.readKeptData()
-  {
-    return owner.carrier.openKept(location: location, kept: kept)
+  let restore = launching && view.transport?.persistKept == true && !openedWithoutWindow(view)
+  return openSession(view, session, location, restore: restore)
+}
+
+func openWindowless(_ view: SessionView, _ raw: UnsafeMutableRawPointer) -> Bool {
+  openSession(view, raw, "/", restore: true)
+}
+
+private func openSession(
+  _ view: SessionView, _ session: UnsafeMutableRawPointer, _ location: String, restore: Bool
+) -> Bool {
+  if restore, let kept = TransportOwner.readKeptData() {
+    let opened = URLCarrier.openKept(session: session, location: location, kept: kept)
+    // A collection stages the saved answers and opens on its own clock.
+    if !stagesKeptAnswers(view) { return opened }
   }
   let bytes = Array(location.utf8)
   return bytes.withUnsafeBufferPointer {
     exact_session_open(session, $0.baseAddress, $0.count)
   }
 }
+@inline(__always) private func stagesKeptAnswers<T>(_: T) -> Bool { false }
 @inline(__always) private func openedWithoutWindow<T>(_: T) -> Bool { false }
 
-func openWindowless(_ view: SessionView, _ raw: UnsafeMutableRawPointer) -> Bool {
-  guard let kept = TransportOwner.readKeptData() else {
-    return openAppSession(view, raw, "/", launching: false)
-  }
-  let owner = TransportOwner()
-  owner.carrier.attach(session: raw, changed: {})
-  return owner.carrier.openKept(location: "/", kept: kept)
-}
-
 func pumpAppTransport(_ view: SessionView) {
-  #if DEVELOPMENT
+  #if LAUNCH_OBSERVATION
     view.transport?.launch?.opened = sinceProcessStart()
   #endif
   view.transport?.carrier.pump()

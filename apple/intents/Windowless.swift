@@ -110,14 +110,13 @@ func openedWithoutWindow(_ view: SessionView) -> Bool {
   saveWidgetValues(host, immediately: true)
 }
 
-#if CLOCK && !RESIDENT
-  func finishWindowlessWake(_ host: SessionView) -> Bool {
-    MainActor.assumeIsolated {
-      guard (UIApplication.shared.delegate as? AppDelegate)?.pendingSession === host else {
-        return false
-      }
-      finishWindowlessTurn(host)
-      return true
+// A timer or HTTP reply can run the app before the first window takes its revision.
+func finishWindowlessWake(_ host: SessionView) -> Bool {
+  MainActor.assumeIsolated {
+    guard (UIApplication.shared.delegate as? AppDelegate)?.pendingSession === host else {
+      return false
     }
+    finishWindowlessTurn(host)
+    return true
   }
-#endif
+}

@@ -523,7 +523,7 @@ fn silent_pushes_finish_once_for_their_own_sends_or_deadline() {
     for (name, guard, fault, failure) in [
         (
             "push-publish",
-            "!finishPushTurn(host)",
+            "!finishWindowlessWake(host)",
             "true",
             "published before adoption",
         ),

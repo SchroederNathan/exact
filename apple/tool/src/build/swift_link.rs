@@ -1,5 +1,4 @@
-//! Swift compiler invocation assembly, linker flags, and executable verification
-//! helpers extracted from `build.rs`.
+//! Compile Swift, link the selected Apple host and verify its executable.
 use super::reader::Reader;
 use super::*;
 use exact_core_plan::{handles, BindingKey, Mounts};
@@ -1334,6 +1333,7 @@ pub(super) fn compile_and_link(
         .selected_inputs
         .filter(|_| per_app && ctx.origin.is_none());
     args.extend(swift_defines([
+        (ctx.launch_marks, "LAUNCH_OBSERVATION"),
         (per_app && ctx.flags.field_change, "FIELD_CHANGE"),
         (per_app && hooks.has_acceptance(), "ACCEPTANCE"),
     ]));

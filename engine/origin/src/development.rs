@@ -59,6 +59,11 @@ impl Collecting {
         self.dispatch(|engine| engine.settle_root_state(writes))
     }
 
+    /// Taking a window intent also checks the shared app for kept replies.
+    pub fn pop_window_intent(&mut self) -> Option<WindowIntent> {
+        self.kept_turn(CoreEngine::pop_window_intent)
+    }
+
     forward_methods! { Collecting;
         /// Update a buffered list between frames without dispatching a scroll turn.
         #[cfg(feature = "intersections")]
@@ -91,8 +96,6 @@ impl Collecting {
             &mut self,
             voices: &mut exact_core_engine::sounds::Voices,
         ) -> Vec<exact_core_engine::sounds::Op>;
-        /// The next window that the app asked for, on a host that opens one.
-        pub fn pop_window_intent(&mut self) -> Option<WindowIntent>;
         pub fn take_clipboard_writes(&mut self, emit: impl FnMut(&str));
         pub fn take_delivery_check(&mut self) -> bool;
         /// Drain committed feedback from the collection's current engine.
@@ -294,9 +297,9 @@ impl Collecting {
     }
 
     /// Report host-decoded natural image sizes to the inner engine (`exact_origin_view_image_sizes`).
-    #[cfg(exact_canvas_images)]
+    #[cfg(any(not(exact_core_product), exact_canvas_images))]
     pub fn image_sizes(&mut self, sizes: &[exact_image_api::ImageSize]) -> Verdict {
-        let verdict = self.engine.image_sizes(sizes);
+        let verdict = self.kept_turn(|engine| engine.image_sizes(sizes));
         if verdict == Verdict::Accepted {
             let _ = self.run();
         }

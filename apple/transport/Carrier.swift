@@ -374,11 +374,16 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
   #if !CARRIER_CHECK
     public func openKept(location: String, kept: Data) -> Bool {
       guard !closed, let engine else { return false }
+      return Self.openKept(session: engine, location: location, kept: kept)
+    }
+    public static func openKept(session: UnsafeMutableRawPointer, location: String, kept: Data)
+      -> Bool
+    {
       let bytes = Array(location.utf8)
       return bytes.withUnsafeBufferPointer { u in
         kept.withUnsafeBytes { k in
           exact_carrier_open_kept(
-            engine, u.baseAddress, u.count, k.bindMemory(to: UInt8.self).baseAddress, k.count)
+            session, u.baseAddress, u.count, k.bindMemory(to: UInt8.self).baseAddress, k.count)
         }
       }
     }

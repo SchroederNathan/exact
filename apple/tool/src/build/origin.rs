@@ -255,10 +255,7 @@ pub(super) fn select_collection(
             .map_err(|why| refusal(source, origin.range.clone(), why))?
             .flatten();
         reject_if!(auth.is_some() || plan.0.account_call().is_some() => origin.account_required(source));
-        let compiled_sources =
-            super::app_code::sources(plan.1.compiled_app_root(), exact_library_build::Host::Ios)
-                .unwrap_or_default();
-        if let Some(feature) = unsupported_local(&plan.0, &origin.archive, &compiled_sources) {
+        if let Some(feature) = unsupported_local(&plan.0, &origin.archive) {
             return Err(refusal(source, origin.range, format!(
                 "A local iOS collection does not support {feature}. Remove the unsupported feature or build without the collection."
             )));
@@ -270,11 +267,7 @@ pub(super) fn select_collection(
     Ok((plan, origin))
 }
 
-fn unsupported_local(
-    plan: &Plan,
-    archive: &OriginArchive,
-    compiled_sources: &[String],
-) -> Option<&'static str> {
+fn unsupported_local(plan: &Plan, archive: &OriginArchive) -> Option<&'static str> {
     if unsupported_dialogs(plan, false) {
         return Some("alerts, dialogs or Back guards");
     }
@@ -307,20 +300,8 @@ fn unsupported_local(
     if archive.page {
         return Some("`exactPage()`");
     }
-    if super::images::uses_images(plan) || crate::selection::native(plan, "Svg") {
-        return Some("images or vector drawings");
-    }
-    let compiled_owns_all = !compiled_sources.is_empty()
-        && exact_core_plan::app_source_names(plan)
-            .all(|name| compiled_sources.iter().any(|own| own == name));
-    if !plan.fetches.is_empty()
-        || (!compiled_owns_all
-            && plan
-                .mutations
-                .iter()
-                .any(|m| plan.str(m.name) != "@local/effects"))
-    {
-        return Some("HTTP requests");
+    if crate::selection::native(plan, "Svg") {
+        return Some("vector drawings");
     }
     super::account_origin::unsupported(plan, true)
         .into_iter()

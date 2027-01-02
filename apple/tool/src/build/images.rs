@@ -635,10 +635,15 @@ impl swift_hooks::SwiftHooks {
         if self.image_events.any() {
             *registry += load_size_swift(config.load_sizes);
         }
-        if account_images {
-            *header += "bool exact_account_view_image_sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n";
+        if account_images || self.local_collection && self.images {
+            let owner = if self.local_collection {
+                "origin"
+            } else {
+                "account"
+            };
+            *header += &format!("bool exact_{owner}_view_image_sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n");
             *registry += core_product::CORE_IMAGE_SHIMS;
-            *registry += "let exact_images_sizes = exact_account_view_image_sizes\n";
+            *registry += &format!("let exact_images_sizes = exact_{owner}_view_image_sizes\n");
         }
         if self.image_companion {
             let (image_header, mut image_swift) = image_api_from(

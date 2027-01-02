@@ -302,12 +302,6 @@ impl Collecting {
         self.dispatch(|engine| engine.stream_input(id, input, now))
     }
 
-    /// Take the persisted values that other windows of the app saved.
-    #[cfg(not(exact_core_product))]
-    pub fn take_shared_settings(&mut self) {
-        self.turn(CoreEngine::sync_auth_fence);
-    }
-
     /// Open an ascending primary-key origin or a flat served collection with
     /// [`CollectionLinks::FLAT`]: a declaration that needs another entry is refused by name,
     /// and [`Collecting::new_selected`] opens it with the links its build emitted.
@@ -473,7 +467,8 @@ impl Collecting {
             }
             _ => None,
         };
-        let engine = inner(plan, opened)?;
+        let mut engine = inner(plan, opened)?;
+        engine.await_collection_for_kept(true);
         if engine.session() != session {
             let built = engine.session();
             return Err(format!(
@@ -821,6 +816,7 @@ impl Collecting {
         if let Some(line) = journal {
             lines.push(line);
         }
+        let before = self.engine.next_turn_index();
         let verdict = self.engine.apply_origin_writes(ticket, owed, lines, || {
             hook_rc
                 .borrow_mut()
@@ -828,10 +824,16 @@ impl Collecting {
                 .conclude_publish(owed_backup.clone(), false, mark_refused)
         });
         if verdict == Verdict::Accepted {
-            let _ = hook_rc
-                .borrow_mut()
-                .state
-                .conclude_publish(owed_backup, true, mark_refused);
+            // Recording this answer can also deliver a kept failure. Admit its
+            // edits before the writer collects the work released by this answer.
+            if self.engine.plan().has_kept_mutations() {
+                self.after_turns(before);
+            }
+            let mut hook = hook_rc.borrow_mut();
+            hook.state.conclude_publish(owed_backup, true, mark_refused);
+            if exact_plan::collection::KEPT_MUTATIONS && hook.state.has_published_window() {
+                self.engine.await_collection_for_kept(false);
+            }
             self.engine.push_log(what.to_owned());
         } else {
             self.engine.push_log(format!("{what} refused"));
@@ -1281,7 +1283,7 @@ impl Engine for Collecting {
 
     fn post(&mut self, event: Event) -> Verdict {
         let scroll = matches!(event, Event::Scroll { .. });
-        let verdict = self.engine.post(event);
+        let verdict = self.kept_turn(|engine| engine.post(event));
         if scroll && matches!(verdict, Verdict::Accepted | Verdict::Queued) {
             if let Some(mut state) = self.state_mut() {
                 state.take_owed_read();
@@ -1318,7 +1320,7 @@ impl Engine for Collecting {
     }
 
     fn take_work(&mut self) -> Vec<Work<Capability>> {
-        let work = self.engine.take_work().into_iter();
+        let work = self.kept_turn(Engine::take_work).into_iter();
         // The handle stays the same when the Keychain value changes. Neither
         // a cached answer nor an in-flight GET may stand in for another lookup.
         #[cfg(any(test, feature = "local-headers"))]

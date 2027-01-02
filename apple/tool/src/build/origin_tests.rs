@@ -330,21 +330,6 @@ fn local_origin_refuses_what_its_archive_lacks_at_the_collection() {
             "`aria-keyshortcuts`",
         ),
         (
-            "remote",
-            ORIGIN
-                .replace(
-                    "component App:",
-                    "source remote() -> Note:\n  url \"https://example.org/note\"\ncomponent App:",
-                )
-                .replace("  view:", "  resource item = remote()\n  view:"),
-            "HTTP requests",
-        ),
-        (
-            "image",
-            child(r#"image "https://example.org/picture.png" alt="Cover" width=22 height=22"#),
-            "images or vector drawings",
-        ),
-        (
             "frames",
             child("text `${frames.late}`").replace(
                 "component App:",

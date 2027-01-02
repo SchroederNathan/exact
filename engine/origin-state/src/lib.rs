@@ -838,6 +838,11 @@ impl OriginState {
         matches!(self.phase, Phase::Opening | Phase::Reading)
     }
 
+    /// A failed first read leaves no window to write against.
+    pub fn has_published_window(&self) -> bool {
+        !self.first_window
+    }
+
     /// How many admitted edits have no outcome.
     #[inline]
     pub fn waiting(&self) -> usize {

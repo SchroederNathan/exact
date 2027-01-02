@@ -154,6 +154,7 @@ final class Engine {
   var fired = 0.0
   var url = ""
   var kept: Data?
+  var transports = 0
   var frames: [CGSize] = []
   var sizes: [CGSize] = []
 }
@@ -162,11 +163,12 @@ let raw = UnsafeMutableRawPointer(bitPattern: 1)!
 let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 let file = folder.appendingPathComponent("exact-kept.bin")
 final class TransportOwner {
+  init() { engine.transports += 1 }
   var persistKept = true
-  var carrier: TransportOwner { self }
   static func readKeptData() -> Data? { try? Data(contentsOf: file) }
-  func attach(session: UnsafeMutableRawPointer, changed: () -> Void) {}
-  func openKept(location: String, kept: Data) -> Bool {
+}
+enum URLCarrier {
+  static func openKept(session: UnsafeMutableRawPointer, location: String, kept: Data) -> Bool {
     guard engine.url.isEmpty else { return false }
     engine.boot = engine.clock()
     engine.kept = kept
@@ -252,6 +254,7 @@ func exact_session_widget_values(
     first.reply()
     check(engine.frames.isEmpty, "pending frame")
     check(engine.kept == data, "cold kept read")
+    check(engine.transports == 0, "created a transport to read the cache")
     for (name, value) in [("note.values", "1"), ("list.rows", "Book")] {
       let saved = try? Data(contentsOf: folder.appendingPathComponent(name))
       check(saved == Data(value.utf8), name)

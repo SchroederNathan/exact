@@ -86,10 +86,7 @@ impl Cell {
             (false, Served) if mac => Some("whose rows a source serves"),
             (false, Served) => Some("served collection"),
             (false, _) if self.pictures == Pictures::Cached => Some("pictureCache"),
-            (false, _) if mac || plain => None,
-            (false, _) if self.pictures == Pictures::Http => Some("images"),
-            (false, _) => Some("HTTP requests"),
-            (true, Without) if mac && plain => Some("exactAccount"),
+            (false, _) => None,
             (true, Served) if mac && plain => Some("whose rows a source serves"),
             (true, Served) if plain => Some("served collection"),
             (true, _) => Some("partition account keep-sealed"),
@@ -137,8 +134,12 @@ impl Cell {
             } else {
                 ""
             };
+            let failure = match self.collection {
+                Local | Account => "    on failed(e):\n      write notes.put(Note(id=\"last-failure\", title=e.code))\n",
+                _ => "",
+            };
             root.push_str(&format!(
-                "  mutation bought as shape string\n    keep 5m{owner}\n  action buy:\n    send bought = order()\n"
+                "  mutation bought as shape string\n    keep 5m{owner}\n{failure}  action buy:\n    send bought = order()\n"
             ));
             view.push_str("      button \"Buy\" press=buy\n      text bought ?? \"Not bought\"\n");
         }

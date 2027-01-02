@@ -320,7 +320,7 @@ A `for` placed directly in a `list virtualized=true` reads the collection, in th
 
 That loop is the only way to read a collection. Reading it anywhere else, such as `books.length`, a `derive` over it or a second loop, is refused with `type-collection-window`, and an `if` around a row is refused with `lower-collection-template`. A collection has no lookup by key, filter or count.
 
-The list can be on the screen of a route, also behind a [guard](sign-in.md#show-screens-only-to-signed-in-people) that waits for an answer. Only one screen can hold it. In this app for macOS and Android, `Checking` shows until the server answers, and then the books or the sign-in screen:
+The list can be on the screen of a route, also behind a [guard](sign-in.md#show-screens-only-to-signed-in-people) that waits for an answer. Only one screen can hold it. In this app for iOS, macOS and Android, `Checking` shows until the server answers, and then the books or the sign-in screen:
 
 ```contract
 type Session = {
@@ -365,7 +365,39 @@ component Shelf:
           text b.title
 ```
 
-Linux and local iOS collections refuse the HTTP source. A guard that reads only the state of the app works there too.
+Linux collections refuse the HTTP source. A guard that reads only the state of the app works there too.
+
+**Load a cover for each visible book.** On iOS and macOS, ask for the [keys of the rows on screen](interactions.md#know-which-rows-show). Use them for a resource that reads one picture per key. Each window asks for its own covers. When a row leaves the view, that window cancels the request or releases the picture.
+
+```contract
+type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+type Book = { id: string, title: string }
+
+source cover(id: string) -> Image:
+  url "https://books.example/covers/{id}"
+
+collection books: Book key id origin:
+  order (title)
+
+component Books:
+  resource seen = exactGeometry("shelf") as shape Seen
+  derive shown = seen.scroll?.visibleKeys ?? []
+  resource covers = cover(id) for id in shown
+  action add:
+    write books.put(Book(id="one", title="One"))
+  view:
+    column:
+      if !pending(books) && !failed(books):
+        button "Add book" press=add
+      list id="shelf" virtualized=true height=200 estimated-item-height=48:
+        for book in books:
+          row height=48:
+            image (shown.includes(book.id) ? covers.at(shown.indexOf(book.id))?.src ?? "" : "") alt=book.title width=40 height=40
+            text book.title
+```
+
+Replace the example URL with your server’s address. The list can prepare rows outside the screen, so check that the key is in `shown` before looking up the cover.
 
 The list shows the first records in the collection's order: as many as fill the window's height at the estimated row height, and 128 more, up to 256.
 
@@ -388,7 +420,8 @@ On hosts that show the app sooner, `pending(books)` is true while the store open
   - An app that uses `@exact/notifications`, for reminders or a badge, has the [limits of Linux reminders](../../@main/modules/PACKAGES.md#exactnotifications) too.
 - **iOS** keeps an `origin` collection on the device without sign-in. Leave out `partition` and build a standalone app with `exact build ios --sdk simulator`. For an app that signs in, add `partition account keep-sealed` after `order` and [configure sign-in](sign-in.md#keep-records-per-account).
   - To open the reading list twice on iPad, declare `routes nav:` with an indented `library "/"` before `component Books:`. Put `link "New" href="/" target="_blank"` in the column. Both windows see each saved book. Keep the selected key in `state selection = "" restore` on `Books` so it returns with its window.
-  - A local collection can use [module streams in `app.ts`](typescript.md#wait-for-a-promise) or [compiled streams](migrate.md#move-app-logic-and-data). Leave out `dataActor`. The app cannot use HTTP requests, images, SVG, dialogs, alerts or `exactPage()`.
+  - A local collection can use HTTP sources declared in Contract, [pictures from a source](contract.md#show-a-picture-that-needs-a-header) and [kept mutations](orders.md). Saving those pictures between launches with `host.ios.pictureCache` requires an account partition.
+  - A local collection can use [module streams in `app.ts`](typescript.md#wait-for-a-promise) or [compiled streams](migrate.md#move-app-logic-and-data). Leave out `dataActor`. The app cannot use SVG, dialogs, alerts or `exactPage()`.
   - To edit a note, bind the field with `value` and one `input` handler that takes a string. Save with a button’s `press` handler. The local host refuses `submit`, `paste`, composition events, `InputEvent` and a field with both `input` and `change`.
   - Tap the field to focus it. The local host lacks `autofocus`, the `focus` and `blur` commands, switches and `aria-keyshortcuts`. For a toggle, use a `button` with `aria-pressed`.
   - Run `exact check ios` to find other unsupported handlers, commands and manifest settings. Examples include keyboard and hover handlers, `scrollMetrics`, `resize`, `intersect`, `truncationchange`, `copyText`, `share`, `openURL`, `showPicker`, `scrollIntoView` with `then=` and `share_target`.

@@ -543,6 +543,8 @@ fn history_app() -> crate::Result<tempfile::TempDir> {
     let history = dir.path();
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(app.join("app.json"))?)?;
     manifest.as_object_mut().unwrap().remove("intents");
+    manifest["host"]["ios"]["appTransportSecurity"] =
+        serde_json::json!({"allowsLocalNetworking": true});
     fs::write(history.join("app.json"), manifest.to_string())?;
     fs::create_dir_all(history.join("modules/transport/ios"))?;
     for file in [
@@ -560,6 +562,12 @@ fn history_app() -> crate::Result<tempfile::TempDir> {
 fn run_incoming(name: &str, entry: &std::path::Path) -> crate::Result<()> {
     use std::io::{BufRead, BufReader, Write};
     use std::time::{Duration, Instant};
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port().to_string();
+    if name == "call-history" {
+        let source = fs::read_to_string(entry)?.replace(":1/fresh", &format!(":{port}/fresh"));
+        fs::write(entry, source)?;
+    }
     let product = crate::build::build_path(
         crate::build::Options {
             simulator: true,
@@ -570,13 +578,11 @@ fn run_incoming(name: &str, entry: &std::path::Path) -> crate::Result<()> {
         entry,
         true,
     )?;
-    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
     server.set_nonblocking(true)?;
-    let mut device = crate::simulator::Simulator::fresh_named("f3-calls-with-account-collection")?;
+    let mut device = crate::simulator::Simulator::fresh_named("f3-ios-collection-http-pictures")?;
     let mut child = None;
     let result = (|| -> crate::Result<()> {
         device.install(&product)?;
-        let port = server.local_addr()?.port().to_string();
         if name == "call-history" {
             // Launch without SpringBoard's foreground scene request. The fixture
             // mounts the window only after the server receives Decline.
@@ -593,25 +599,45 @@ fn run_incoming(name: &str, entry: &std::path::Path) -> crate::Result<()> {
             let executable =
                 std::path::Path::new(bundle.trim()).join(product.executable.file_name().unwrap());
             let home = device.documents(&product)?;
+            use base64::Engine;
+            let plan =
+                &exact_plan::Plan::decode(&fs::read(product.bundle.join("hello.plan"))?).unwrap();
+            let i = plan.resources.iter().position(|r| r.keep).unwrap();
+            let key = exact_core_plan::kept::request_key(plan, i, &[]).unwrap();
+            let mut answers = exact_core_plan::kept::KeptImage::default();
+            assert!(answers.record(plan, i, key, exact_plan::Value::str("Saved")));
+            let saved = base64::engine::general_purpose::STANDARD.encode(answers.encode());
             child = Some(
                 crate::tool_command("xcrun")
                     .args(["simctl", "spawn", &device.id])
                     .arg(executable)
-                    .args(["--call-history", &port])
+                    .args(["--call-history", &saved, &port])
                     .env("SIMCTL_CHILD_HOME", home.parent().unwrap())
                     .spawn()?,
             );
         } else {
             device.start(&product, &[&port])?;
         }
-        let deadline = Instant::now() + Duration::from_secs(20);
-        for (kind, suffix, scenes) in [
+        // On a fresh simulator, UIKit can still be waiting for the device configuration
+        // after bootstatus returns. Allow the boot interval only until the first request.
+        let calls = Duration::from_secs(20);
+        let mut deadline = Instant::now()
+            + if child.is_some() {
+                Duration::from_secs(20 * 60)
+            } else {
+                calls
+            };
+        let mut expected = [
             ("incoming", 29, 0),
             ("answer", 29, 0),
             ("incoming", 30, 0),
             ("decline", 30, 0),
             ("end", 29, usize::from(child.is_none())),
-        ] {
+        ]
+        .into_iter()
+        .peekable();
+        let mut fresh = false;
+        while let Some(&(kind, suffix, scenes)) = expected.peek() {
             let mut socket = loop {
                 match server.accept() {
                     Ok((socket, _)) => break socket,
@@ -619,27 +645,43 @@ fn run_incoming(name: &str, entry: &std::path::Path) -> crate::Result<()> {
                         if e.kind() == std::io::ErrorKind::WouldBlock
                             && Instant::now() < deadline =>
                     {
+                        if let Some(child) = child.as_mut() {
+                            if let Some(status) = child.try_wait()? {
+                                return Err(
+                                    format!("call history exited before {kind}: {status}").into()
+                                );
+                            }
+                        }
                         std::thread::sleep(Duration::from_millis(50))
                     }
                     Err(e) => return Err(format!("waiting for {kind}: {e}").into()),
                 }
             };
+            deadline = deadline.min(Instant::now() + calls);
             socket.set_nonblocking(false)?;
             socket.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut lines = BufReader::new(&socket).lines();
             let request = lines.next().ok_or("missing HTTP request")??;
             eprintln!("{request}");
+            for line in lines {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            if name == "call-history" && !fresh && request == "GET /fresh HTTP/1.1" {
+                fresh = true;
+                socket.write_all(
+                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\n\"Fresh\"",
+                )?;
+                continue;
+            }
+            expected.next();
             if request
                 != format!(
                     "GET /{kind}/04D6934D-E146-488F-B671-5BB609BFDF{suffix}/{scenes} HTTP/1.1"
                 )
             {
                 return Err(request.into());
-            }
-            for line in lines {
-                if line?.is_empty() {
-                    break;
-                }
             }
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;

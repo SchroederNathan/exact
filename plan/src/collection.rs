@@ -79,8 +79,10 @@ use exact_sort::SmallSort;
 
 include!(concat!(env!("OUT_DIR"), "/collection.rs"));
 
-// Collection bodies inline components. The product selects cursor resources separately
-// from these source, default and routing tables.
+/// A poll can run a mutation handler only in an archive with the kept mutation reader.
+pub const KEPT_MUTATIONS: bool = cfg!(exact_kept_mutations);
+
+// Collection bodies inline components. Select cursor resources and mutation handlers by plan.
 const BODY_TABLES: u128 = table_id::BASE_MASK
     | table_id::REFUSAL_MASK
     | table_id::LIVE_MASK
@@ -90,11 +92,17 @@ const BODY_TABLES: u128 = table_id::BASE_MASK
     | (1 << table_id::ROUTE_WINDOWS)
     | (1 << table_id::ROUTE_GUARDS);
 
-const SELECTED_BODY_TABLES: u128 = if cfg!(exact_resource_pages) {
-    BODY_TABLES | table_id::PAGINATED_MASK
-} else {
-    BODY_TABLES
-};
+const SELECTED_BODY_TABLES: u128 = BODY_TABLES
+    | if cfg!(exact_resource_pages) {
+        table_id::PAGINATED_MASK
+    } else {
+        0
+    }
+    | if cfg!(exact_mutation_failures) {
+        table_id::FAILURE_MASK
+    } else {
+        0
+    };
 
 struct OriginOrder {
     field: FieldsId,
