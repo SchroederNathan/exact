@@ -1,7 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::LayoutUnit;
+use crate::{LayoutSum, LayoutUnit};
 use core::str::FromStr;
 
 /// An authored CSS percentage, expressed in decimal. The default is zero.
@@ -144,24 +144,46 @@ impl AuthoredPercentage {
         }
     }
 
+    fn ratio_against(self, basis: LayoutUnit) -> (i128, i128) {
+        let raw = i128::from(basis.raw()) * i128::from(self.coefficient());
+        if raw == 0 {
+            (0, 1)
+        } else if self.exponent < 0 {
+            10_i128
+                .checked_pow(self.exponent.unsigned_abs())
+                .map_or((0, 1), |d| (raw, d))
+        } else {
+            let multiplier = 10_i128
+                .checked_pow(self.exponent as u32)
+                .unwrap_or(i128::MAX);
+            (raw.saturating_mul(multiplier), 1)
+        }
+    }
+
+    /// Distance from the low edge to a point on the span, rounded to the
+    /// nearest unit with ties away from zero. Reversing the axis swaps
+    /// the endpoints before rounding, including for points outside the span.
+    pub fn rounded_offset(self, basis: LayoutUnit, reversed: bool) -> Option<LayoutSum> {
+        let (n, d) = self.ratio_against(basis);
+        let (start, n) = if reversed {
+            (i128::from(basis.raw()), n.checked_neg()?)
+        } else {
+            (0, n)
+        };
+        let low = start.checked_add(n.div_euclid(d))?;
+        let rem = n.rem_euclid(d);
+        let round_up = rem > d - rem || (rem == d - rem && low >= 0);
+        let raw = i64::try_from(low + i128::from(round_up)).ok()?;
+        Some(LayoutSum::from_raw(raw))
+    }
+
     pub(crate) fn against(self, basis: LayoutUnit) -> LayoutUnit {
         const WHOLE: AuthoredPercentage = AuthoredPercentage::from_parts(1, 0);
         if self == WHOLE {
             return basis;
         }
-        let raw = i128::from(basis.raw()) * i128::from(self.coefficient());
-        let raw = if raw == 0 {
-            0
-        } else if self.exponent < 0 {
-            10_i128
-                .checked_pow(self.exponent.unsigned_abs())
-                .map_or(0, |denominator| raw / denominator)
-        } else {
-            let multiplier = 10_i128
-                .checked_pow(self.exponent as u32)
-                .unwrap_or(i128::MAX);
-            raw.saturating_mul(multiplier)
-        };
+        let (n, d) = self.ratio_against(basis);
+        let raw = n / d;
         LayoutUnit::from_raw(raw.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
     }
 }

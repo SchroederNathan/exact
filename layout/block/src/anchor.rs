@@ -32,11 +32,11 @@ impl InsetEdge {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnchorSide {
     Edge(InsetEdge),
     /// From logical start to end in the containing block. Center is 50%.
-    Percentage(f32),
+    Percentage(AuthoredPercentage),
 }
 
 struct Geometry {
@@ -112,8 +112,8 @@ impl<'a> AnchorSizes<'a> {
             pending.extend(tree.children(node).iter().rev().map(|&child| (child, next)));
         }
 
-        // Follow published placement, including relative shifts and hoisted
-        // boxes. Narrow only the distance between two edges, never a page origin.
+        // Follow relative shifts and hoisted boxes. Keep page origins in
+        // LayoutSum and convert only the final inset to LayoutUnit.
         let mut fragments = vec![(root, [LayoutSum::ZERO; 2])];
         while let Some((id, origin)) = fragments.pop() {
             let fragment = job.arena().borrow(id);
@@ -237,30 +237,22 @@ impl<'a> AnchorSizes<'a> {
         let length = anchor.size[axis];
         let delta = match side {
             AnchorSide::Edge(edge) if edge.axis() != axis => return Ok(None),
-            AnchorSide::Edge(edge) if edge.high() => length,
-            AnchorSide::Edge(_) => LayoutUnit::ZERO,
+            AnchorSide::Edge(edge) if edge.high() => LayoutSum::ZERO.add_unit(length),
+            AnchorSide::Edge(_) => LayoutSum::ZERO,
             AnchorSide::Percentage(percent) => {
-                // Reverse before rounding. A half unit at center goes
-                // toward the physical high edge in either direction.
                 let reversed = self.tree.style(container).writing.reversed_physical_axes()[axis];
-                let percent = if reversed { 100. - percent } else { percent };
-                LayoutUnit::from_f64(
-                    length.to_f64() * f64::from(percent) / 100.,
-                    Rounding::NearestAway,
-                )
-                .map_err(|_| "anchor percentage")?
+                percent
+                    .rounded_offset(length, reversed)
+                    .ok_or("anchor percentage")?
             }
         };
-        let point = anchor.origin[axis].add_unit(delta).raw();
+        let point = i128::from(anchor.origin[axis].raw()) + i128::from(delta.raw());
         let border = cb.border[inset as usize];
         let distance = if inset.high() {
-            cb.origin[axis]
-                .add_unit(cb.size[axis])
-                .sub_unit(border)
-                .raw()
-                - point
+            let edge = cb.origin[axis].add_unit(cb.size[axis]).sub_unit(border);
+            i128::from(edge.raw()) - point
         } else {
-            point - cb.origin[axis].add_unit(border).raw()
+            point - i128::from(cb.origin[axis].add_unit(border).raw())
         };
         let raw = i32::try_from(distance).map_err(|_| "anchor distance")?;
         Ok(Some(LayoutUnit::from_raw(raw)))

@@ -308,6 +308,30 @@ fn vertical_writes_visit_only_the_affected_ancestor_path() {
 }
 
 #[test]
+fn authored_points_round_from_the_low_edge_even_outside_the_span() {
+    let span = LayoutUnit::from_raw(250);
+    for (decimal, forward, reverse) in [
+        ("63.8", 160, 91),
+        ("-0.2", -1, 251),
+        ("100.2", 251, -1),
+        ("1e-50", 0, 250),
+    ] {
+        let percent = decimal.parse::<AuthoredPercentage>().unwrap();
+        assert_eq!(
+            percent.rounded_offset(span, false),
+            Some(LayoutSum::from_raw(forward))
+        );
+        assert_eq!(
+            percent.rounded_offset(span, true),
+            Some(LayoutSum::from_raw(reverse))
+        );
+    }
+    let huge = "1e50".parse::<AuthoredPercentage>().unwrap();
+    assert_eq!(huge.rounded_offset(span, false), None);
+    assert_eq!(huge.rounded_offset(span, true), None);
+}
+
+#[test]
 fn authored_lengths_resolve_with_one_rounding_rule() {
     let mut calc = CalcTable::default();
     let pure = calc.insert(CalcExpression {

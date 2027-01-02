@@ -40,6 +40,19 @@ fn anchor_percentages_follow_the_containing_block_on_both_axes() {
 }
 
 #[test]
+fn decimal_anchor_percentages_keep_half_units_in_both_directions() {
+    for (direction, percent) in [("ltr", "63.8"), ("rtl", "36.2")] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;width:120px;height:60px;direction:{direction}">
+                <div style="position:absolute;anchor-name:--A;left:0;top:0;width:3.90625px;height:10px"></div>
+                <div style="position:absolute;left:anchor(--A {percent}%);width:5px;height:5px" data-offset-x="3"></div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn a_zero_translation_keeps_the_anchor_coordinates_but_limits_lookup() {
     let page = r#"<div id="t" style="position:relative;width:160px;height:70px">
         <div style="transform:translate(0, 0);margin-left:20px;border:3px solid;padding:4px">
