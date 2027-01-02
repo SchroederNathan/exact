@@ -16,6 +16,40 @@ fn exact_bin() -> &'static str {
     env!("CARGO_BIN_EXE_exact")
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn ios_setup_distinguishes_the_sdk_from_app_ts_tools() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    fs::create_dir_all(dir.join("Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"))
+        .unwrap();
+    let setup = || {
+        let output = Command::new(exact_bin())
+            .current_dir(dir)
+            .env("DEVELOPER_DIR", dir)
+            .env("EXACT_TS_TOOLS_DIR", dir)
+            .env_remove("EXACT_TS_BUNDLER")
+            .env_remove("EXACT_TS_CHECKER")
+            .args(["setup", "--json"])
+            .output()
+            .unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let ios = &response["result"]["targets"]["ios"];
+        assert_eq!(ios["ready"], true, "{response}");
+        ios["note"].as_str().unwrap_or_default().to_owned()
+    };
+    let note = setup();
+    assert!(
+        note.contains("app.ts") && note.contains("#typescript-tools"),
+        "{note}"
+    );
+    fs::create_dir(dir.join("bin")).unwrap();
+    for tool in ["esbuild", "tsc"] {
+        fs::write(dir.join("bin").join(tool), "").unwrap();
+    }
+    assert!(!setup().contains("#typescript-tools"));
+}
+
 fn make_app(dir: &Path) {
     make_app_with_domains(dir, &["applinks:example.org"]);
 }

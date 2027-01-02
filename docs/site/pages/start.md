@@ -84,28 +84,32 @@ rustup target add aarch64-apple-ios-sim aarch64-linux-android
 
 ### TypeScript tools
 
-Skip this step for Hello and for terminal apps. Install esbuild and the TypeScript compiler if you use `app.ts` on macOS, Windows, Linux, Android or in a standalone iOS build. Android also needs `exact-ts-build` from the clone.
+Skip this step for Hello and for terminal apps. Install esbuild and the TypeScript compiler if you use `app.ts` on macOS, Windows, Linux, Android or iOS. On iOS, both `exact dev ios` and standalone builds need them. Android also needs `exact-ts-build` from the clone.
 
 - The web can build ordinary relative imports such as `./text` without these tools, but reports `web.ts-check-skipped`. You need the tools to import app-owned `local/*` modules or bundle [trusted browser sources](../../@main/web/DATA.md#trusted-browser-sources) from `app.ts`.
 - Install the tools for `exact test` if `app.ts` imports other files or the app declares public settings.
 
 On Windows, follow the [PowerShell setup for x64 and Arm](https://github.com/expo/exact/blob/main/host/windows/README.md#calculate-a-table). Stop before the commands that build and run Sheet.
 
-On macOS or Linux, run these commands from the clone. Set `platform` to `darwin-arm64` on Apple silicon or `linux-x64` on Linux x86-64. The last command is only for Android.
+On macOS or Linux, run these commands from the clone. Set `platform` to `darwin-arm64` on Apple silicon or `linux-x64` on Linux x86-64. To repair a broken installation, run them again.
 
 ```sh
 platform=darwin-arm64
-tools="${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools"
-root="$tools/esbuild-0.28.2-tsc-7.0.2"
-mkdir -p "$root"
+root="${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools/esbuild-0.28.2-tsc-7.0.2"
+mkdir -p "$root/bin" "$root/lib"
 echo '{}' > "$root/package.json"
-bun add --cwd "$root" --exact "@esbuild/$platform@0.28.2" "@typescript/typescript-$platform@7.0.2"
-cp -R "$root/node_modules/@esbuild/$platform/bin" "$root/bin"
-cp -R "$root/node_modules/@typescript/typescript-$platform/lib" "$root/lib"
-cargo install --locked --path js/ts-build --root "$tools"
+bun add --cwd "$root" --force --exact "@esbuild/$platform@0.28.2" "@typescript/typescript-$platform@7.0.2" &&
+cp -Rpf "$root/node_modules/@esbuild/$platform/bin/." "$root/bin" &&
+cp -Rpf "$root/node_modules/@typescript/typescript-$platform/lib/." "$root/lib"
 ```
 
-`exact` finds the tools in the cache. Leave `EXACT_TS_TOOLS_DIR` unset to use it. You can ignore Cargo's warning about `PATH` for `exact-ts-build`. Reinstall it after updating the clone. If `exact check macos` or `exact check linux` reports `contract-ts-tools-missing`, check the installation and the [tool search path](typescript.md#check-your-code).
+For Android, also install `exact-ts-build` from the clone. Run this command again after updating the clone. You can ignore Cargo's warning about `PATH`.
+
+```sh
+cargo install --locked --path js/ts-build --root "${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools"
+```
+
+`exact` finds the tools in the cache. Leave `EXACT_TS_TOOLS_DIR` unset to use it. If Exact still reports `contract-ts-tools-missing`, check the installation and the [tool search path](typescript.md#check-your-code).
 
 ## Create an app
 

@@ -116,6 +116,11 @@ pub fn setup(request: &Request) -> Outcome {
                     }
                 }
                 let mut notes = Vec::new();
+                if platform == ReleasePlatform::Ios {
+                    if let Err(error) = exact_js_ts_build::Tools::resolve() {
+                        notes.push(format!("app.ts — {}", error.message));
+                    }
+                }
                 if platform == ReleasePlatform::Windows {
                     if let Some(w_note) = crate::ops::windows::setup()? {
                         notes.push(w_note);

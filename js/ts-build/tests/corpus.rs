@@ -88,6 +88,10 @@ fn corpus_missing_tools_refusal_names_tool_directory() {
     let msg = err.to_string();
     assert!(msg.contains(TOOLS_DIR_ENV), "{msg}");
     assert!(msg.contains("bin/esbuild"), "{msg}");
+    assert!(
+        msg.contains("https://exact.expo.dev/docs/start#typescript-tools"),
+        "{msg}"
+    );
     assert!(!msg.contains("toolchain install"), "{msg}");
 }
 

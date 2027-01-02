@@ -41,7 +41,9 @@ cargo install --locked --path cli
 exact setup
 ```
 
-`rustup` fetches the pinned compiler the first time. The install takes several minutes and puts `exact` in Cargo's `bin` directory, which `rustup` adds to your `PATH`. Keep the clone: `exact` uses its sources to build apps. `exact setup` reports which platforms this machine can build for.
+`rustup` fetches the pinned compiler the first time. The install takes several minutes and puts `exact` in Cargo's `bin` directory, which `rustup` adds to your `PATH`. Keep the clone: `exact` uses its sources to build apps. `exact setup` checks the main tools for each platform.
+
+If your app uses `app.ts`, install the [TypeScript tools](docs/site/pages/start.md#typescript-tools) before running `exact dev ios` or building a standalone iOS app. When the iOS SDK is ready, `exact setup` reports the first missing TypeScript tool under `ios ready`.
 
 iOS and macOS need Xcode. Android needs JDK 17 or newer, the Android SDK with platform 36, build-tools and the NDK, and the Kotlin compiler (on macOS, the one in Android Studio; otherwise `kotlinc` on `PATH`, or set `KOTLINC`). Windows needs the Visual Studio C++ build tools. For iOS and Android, also add their Rust targets from the clone:
 

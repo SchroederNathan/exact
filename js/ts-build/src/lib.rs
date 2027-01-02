@@ -237,7 +237,9 @@ fn platform_checker() -> PathBuf {
 fn missing_tools(reason: &str) -> BuildError {
     BuildError::new(
         "contract-ts-tools-missing",
-        format!("{reason}; set `{TOOLS_DIR_ENV}` to the folder that holds `{TOOLS_CACHE_SUBDIR}`"),
+        format!(
+            "{reason}. Leave `{TOOLS_DIR_ENV}` unset for the default cache or set it to the folder that holds `{TOOLS_CACHE_SUBDIR}`. Install or repair the TypeScript tools: https://exact.expo.dev/docs/start#typescript-tools"
+        ),
     )
 }
 
