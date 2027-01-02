@@ -42,6 +42,8 @@ mod calls_tests;
 #[cfg(test)]
 mod captured_calls_tests;
 mod carried;
+#[cfg(all(test, unix))]
+mod claim_tests;
 pub mod cli;
 pub mod client;
 #[cfg(test)]
@@ -980,9 +982,22 @@ where
 /// session answers is removed, if it is still the file that did not answer, and tried again.
 #[cfg(unix)]
 fn claim(path: &Path) -> io::Result<Option<UnixListener>> {
-    let nanos = (SystemTime::UNIX_EPOCH.elapsed()).map_or(0, |d| d.subsec_nanos());
-    let own = path.with_extension(format!("{}.{nanos}", std::process::id()));
-    let listener = UnixListener::bind(&own)?;
+    std::os::unix::net::SocketAddr::from_pathname(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            "session socket path too long; set TMPDIR to a shorter private directory for all session commands, including exact close",
+        )
+    })?;
+    let mut retries = 3;
+    let (own, listener) = loop {
+        let nonce = getrandom::u64().map_err(io::Error::other)?;
+        let own = path.with_file_name(format!(".exact-{nonce:016x}"));
+        match UnixListener::bind(&own) {
+            Ok(listener) => break (own, listener),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && retries > 0 => retries -= 1,
+            Err(e) => return Err(e),
+        }
+    };
     let inode = || std::fs::symlink_metadata(path).map(|m| m.ino()).ok();
     let claimed = loop {
         match std::fs::hard_link(&own, path) {
