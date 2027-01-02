@@ -514,7 +514,8 @@ async fn session(
     let mut keyboard = None;
     #[cfg(feature = "commands")]
     let ticket = windows::Ticket::for_port(port.as_ref());
-    let drain_on_close = options.drain_on_close || options.settings.is_some();
+    let saves = options.settings.is_some() || options.record.is_some();
+    let drain_on_close = options.drain_on_close || saves;
     let channels = worker::Channels {
         opening: None,
         open_web: Box::new(|url| {
@@ -526,6 +527,7 @@ async fn session(
         #[cfg(feature = "event-streams")]
         streams: options.streams,
         settings: options.settings,
+        record: options.record,
         seen: appearance::Seen {
             system,
             ..Default::default()

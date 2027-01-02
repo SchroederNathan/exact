@@ -251,7 +251,7 @@ component Books:
             text b.title
 ```
 
-Changing a root `persist` setting updates the app's other windows. On the web, the app's other open tabs take the change too, unless you [scope the setting to a window](../../@main/web/DATA.md#offline-data-on-the-web). To keep a value in one browser tab across reloads without a `web_settings` entry, declare the root state with [`restore`](data.md#keep-a-value-with-its-window) instead of `persist`. `exact check windows` refuses `restore`.
+Changing a root `persist` setting updates the app's other windows. On the web, the app's other open tabs take the change too, unless you [scope the setting to a window](../../@main/web/DATA.md#offline-data-on-the-web). To keep a value in one browser tab across reloads without a `web_settings` entry, declare the root state with [`restore`](data.md#keep-a-value-with-its-window) instead of `persist`.
 
 On the Mac, `exactPage().name` is the window's name: `main` for the first window, the link's `target` for a named one, and empty for the rest. It is empty on iOS. On the web it is the tab's [`window.name`](https://developer.mozilla.org/en-US/docs/Web/API/Window/name), which is empty in a tab that the reader opened.
 
@@ -463,6 +463,8 @@ A Mac app normally relaunches with one window. In a standalone app with [`restor
 When you open a named window again, such as `target="compose"` or Settings, it returns to its [saved position and size](../../@main/contract/reference/APP-JSON.md#macos-window-size), even after a relaunch. Closing a named window as a tab preserves its last separate frame. Settings remembers the last pane only until the app quits.
 
 With [`host.macos.workspace`](platforms/macos.md#lay-out-a-window-with-panes-and-a-table), the main window and each named window also remember their own divider positions and table columns. For example, `link href="/library" target="reading"` opens a window whose pane widths are saved separately from the main window's. Shrinking the window leaves its preferred widths intact. An unnamed window starts with the main window’s pane widths and table visibility. It uses the default table columns and saves no changes.
+
+On Linux and Windows, a built app with `restore` state [opens every window that was open when it ended](data.md#keep-a-value-with-its-window), each with its own route and values. Without `restore` state it opens one window.
 
 A [route split](navigation.md#show-a-list-beside-its-detail) keeps its width only while the window is open.
 

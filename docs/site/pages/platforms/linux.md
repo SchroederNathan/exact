@@ -139,6 +139,8 @@ An app also opens in GTK if it has a field without a background color, a button 
 
 A built or installed app keeps its data, including root state declared with `persist`, in `exact/apps/<app.id>` under `$XDG_DATA_HOME` (or `$HOME/.local/share` when that is unset), and `exact dev linux` keeps a separate directory at `exact/dev/<app.id>`.
 
+A built app with a [`restore` state](../data.md#keep-a-value-with-its-window) opens the windows that were open when it ended, each with its own page and values.
+
 To [save a small value](../data.md#save-a-small-value) with `persist`, set `app.id` in `app.json`. If the window title warns that settings won’t be saved, use the first copy you opened. If only one copy is open, check the error in the terminal. Set `XDG_DATA_HOME` or `HOME` to an absolute path and make sure the app can open its private settings directory.
 
 Collections, canvas drawers, game trials and signed updates use separate runners that start with the declared value on each launch. With a collection, a language chosen with [`setLocale`](../contract.md#translated-text) lasts for the session. Canvas drawers, game trials and signed updates refuse that command.

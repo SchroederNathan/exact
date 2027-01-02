@@ -287,6 +287,12 @@ pub(super) fn engine<C: crate::Sources>(
         let mut needs_icon =
             targets.look.kept.now().0 && !app.shell.as_ref().is_some_and(|s| s.keep);
         let mut caption = String::new();
+        #[cfg(feature = "app-windows")]
+        let mut record = app.shell.as_mut().and_then(|shell| shell.record.take());
+        #[cfg(feature = "app-windows")]
+        if let Some(found) = record.as_mut().and_then(|record| record.take()) {
+            display.host.reopen(&found)?;
+        }
         #[cfg(not(feature = "shell"))]
         let untitled = "Exact".to_owned();
         #[cfg(feature = "shell")]
@@ -427,6 +433,10 @@ pub(super) fn engine<C: crate::Sources>(
                     return Err("The page opened another window, and a test drives one.".into());
                 }
                 _ => {}
+            }
+            #[cfg(feature = "app-windows")]
+            if let Some(record) = &mut record {
+                display.host.save_to(record, false);
             }
             #[cfg(feature = "shell")]
             {
@@ -667,6 +677,10 @@ pub(super) fn engine<C: crate::Sources>(
             // Neither a continuous input stream nor a timer faster than
             // the display should starve the other.
             display.host.wake(now())?;
+        }
+        #[cfg(feature = "app-windows")]
+        if let Some(record) = &mut record {
+            display.host.save_to(record, true);
         }
         Ok(())
     })

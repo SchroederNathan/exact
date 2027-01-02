@@ -1158,6 +1158,13 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     }
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
+    // The person closes none of the windows that end with the session.
+    #[cfg(feature = "app-windows")]
+    if message == WM_ENDSESSION && wparam != 0 {
+        if let Some(windows) = &(*sender).windows {
+            windows.end();
+        }
+    }
     match message {
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,

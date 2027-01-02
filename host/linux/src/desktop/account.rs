@@ -602,6 +602,25 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         self.settle()
     }
 
+    fn keeps(&self) -> worker::Keeps {
+        use exact_auth_oauth::AccountState;
+        if self.born.is_none() {
+            return worker::Keeps::Later;
+        }
+        match (self.door.phase(), self.door.snapshot().state) {
+            (Phase::Inside, _) => worker::Keeps::Page,
+            (Phase::Outside, AccountState::SignedOut) => worker::Keeps::Nothing,
+            _ => worker::Keeps::Later,
+        }
+    }
+
+    fn reopen(&mut self, record: &[u8]) -> Result<(), String> {
+        if let Some(engine) = self.door.engine() {
+            self.view.reopen(engine, record);
+        }
+        self.settle()
+    }
+
     fn settle(&mut self) -> Result<(), String> {
         // Before the window shows an engine, `timed` is not known.
         if self.timed || self.born.is_none() {

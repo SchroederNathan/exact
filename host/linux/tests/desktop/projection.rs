@@ -867,6 +867,7 @@ pub(in crate::desktop) fn worker_frames(
         #[cfg(feature = "event-streams")]
         streams: String::new(),
         settings: options.settings,
+        record: None,
         seen: Default::default(),
         turns: None,
         entry: Default::default(),

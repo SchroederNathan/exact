@@ -90,9 +90,9 @@ What to know:
   the rows of a local collection. Each can restore its own selected key.
   On iPhone the link opens in place. With Exact's sign-in, the
   selection and sidebar return only if the same account is still signed in.
-  Signing out clears both windows. On Linux the values last until the window
-  closes. Windows refuses `restore`. A fresh window starts with the declared
-  values. See [the size limits](../../../../docs/site/pages/data.md#keep-a-value-with-its-window).
+  Signing out clears both windows. On Linux and Windows, a built app opens
+  every window that was open when it ended, with its values. A fresh window
+  starts with the declared values. See [the size limits](../../../../docs/site/pages/data.md#keep-a-value-with-its-window).
 - **Closing.** Closing a window ends its session. `main` holds the app: under
   `keepRunning` or with a status item placed, closing it hides it, and a Dock
   click shows it again.

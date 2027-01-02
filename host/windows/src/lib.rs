@@ -23,6 +23,8 @@ pub use display::place;
 pub use display::providers as modules;
 #[cfg(feature = "picture-cache")]
 pub use display::reads::Reads;
+#[cfg(feature = "app-windows")]
+pub use display::returns;
 /// What an embedding gives a window that writes or keeps values.
 #[cfg(feature = "storage")]
 pub use display::{
@@ -369,9 +371,9 @@ pub struct Program {
     bar: Option<win32::bar::Menus>,
     next: Arc<AtomicU64>,
     url: String,
-    /// Another window of the app opened this one.
+    /// The window opens without the pages that its address would have below it.
     #[cfg(feature = "app-windows")]
-    later: bool,
+    rooted: bool,
     #[cfg(all(windows, feature = "directwrite"))]
     directwrite: bool,
 }
@@ -412,9 +414,9 @@ impl Program {
     pub fn window(&self, seat: &app_windows::Seat) -> Self {
         let mut program = self.clone();
         program.url = seat.url().into();
-        program.later = !seat.first();
+        program.rooted = seat.rooted();
         #[cfg(all(windows, feature = "tray"))]
-        if program.later {
+        if !seat.first() {
             program.tray = None;
         }
         program
@@ -800,7 +802,7 @@ impl Program {
             next: Arc::new(AtomicU64::new(1)),
             url: url.into(),
             #[cfg(feature = "app-windows")]
-            later: false,
+            rooted: false,
             #[cfg(all(windows, feature = "directwrite"))]
             directwrite: false,
         })
@@ -1199,10 +1201,10 @@ impl<C: Sources> Display<C> {
         let prepare = |_: &mut _| ();
         #[cfg(feature = "app-windows")]
         let prepare = {
-            let later = program.later;
+            let rooted = program.rooted;
             move |engine: &mut _| {
                 prepare(engine);
-                if later {
+                if rooted {
                     display::host::siblings::root_alone(engine);
                 }
             }

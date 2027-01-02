@@ -113,6 +113,33 @@ impl<
         })
     }
 
+    /// Show the page and the `restore` states that `record` has, before the first frame. The window
+    /// keeps its own where the app has changed too much to read them.
+    #[cfg(any(feature = "app-windows", all(target_os = "linux", feature = "desktop")))]
+    pub fn reopen(&mut self, record: &[u8]) -> Result<(), String> {
+        // The engine publishes the restored page once the one that it opened with is over.
+        if let Some(revision) = self.unshown.take() {
+            self.engine.acknowledge(self.acknowledgement(revision));
+        }
+        if let Err(why) = self.engine.restore_nav_snapshot(record) {
+            crate::returns::refused(&why);
+        }
+        self.settle()
+    }
+
+    /// Save what the window comes back with. `ends` says that no later turn can change it.
+    #[cfg(feature = "app-windows")]
+    pub fn save_to(&self, record: &mut crate::returns::Record, ends: bool) {
+        let (export, at) = (
+            || self.engine.export_nav_snapshot(),
+            self.snapshot.header.revision,
+        );
+        match ends {
+            true => record.save(at, export()),
+            false => record.follow(at, export),
+        }
+    }
+
     /// Where a development window keeps its place. The other windows open at their URL.
     #[cfg(feature = "app-code")]
     pub(super) fn saved_place<'a>(

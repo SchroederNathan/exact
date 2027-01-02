@@ -387,6 +387,10 @@ pub(super) fn package_protocol(app: &App, plan: &Plan) -> String {
     {
         protocol.push_str("-automatic");
     }
+    // An older presenter would open one window, with the declared values.
+    if plan.has_restoration_state() {
+        protocol.push_str("-returns");
+    }
     protocol
 }
 
@@ -1304,6 +1308,26 @@ fn a_command_that_opens_a_picker_selects_the_window_that_runs_it() {
     let [(runs, protocol), (without, plain)] = windows;
     assert!(runs && protocol.contains("-picker"), "{protocol}");
     assert!(!without && !plain.contains("-picker"), "{plain}");
+}
+
+#[test]
+fn a_restored_state_needs_an_app_id_and_a_presenter_that_reopens_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let [restored, plain] = [" restore", ""].map(|mark| {
+        let source = format!(
+            "component App:\n  state count = 0{mark}\n  action add:\n    count = count + 1\n  view:\n    button \"Add\" press=add\n"
+        );
+        contract::compile(&source).unwrap()
+    });
+    let describe = |plan| crate::describe(root.path(), plan, false);
+    assert!(describe(&plain).is_ok());
+    let refused = describe(&restored).err().unwrap().to_string();
+    assert!(refused.contains("set app.id"), "{refused}");
+
+    let manifest = r#"{"app":{"id":"org.example.count","name":"Count"}}"#;
+    std::fs::write(root.path().join("app.json"), manifest).unwrap();
+    let protocol = |plan| package_protocol(&describe(plan).unwrap(), plan);
+    assert_eq!(protocol(&restored), protocol(&plain) + "-returns");
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! The Windows side of a packaged app.
 use crate::{folder, request, Asked, Package, Request, Standard};
 use exact_plan::Plan;
+#[cfg(feature = "standard")]
+use exact_windows::returns::Returns;
 use exact_windows::{alert, Shell, Sources, Window, WindowKind};
 use exact_windows_api::{App, Runner};
 use std::io::{Read, Write};
@@ -24,6 +26,8 @@ fn shell(app: &App, place: usize, dev: bool) -> Shell {
     };
     Shell {
         place: folder(app).ok().map(|dir| dir.join(file)),
+        #[cfg(feature = "standard")]
+        record: None,
         title: app.name.clone(),
         kind: match app.window.kind {
             exact_windows_api::WindowKind::Overlay => WindowKind::Overlay,
@@ -40,8 +44,21 @@ fn shell(app: &App, place: usize, dev: bool) -> Shell {
     }
 }
 
+/// The records of the app's windows. `exact dev` and a test start afresh.
+#[cfg(feature = "standard")]
+fn returns(app: &App, plan: &Plan, dev: bool) -> Option<std::sync::Arc<Returns>> {
+    let afresh = dev || cfg!(feature = "authored-tests");
+    (!afresh).then(|| Returns::open(plan, || folder(app)))?
+}
+
 fn open<C: Sources>(plan: Plan, app: App, calls: C, dev: bool) -> Result<(), String> {
-    exact_windows::run_app(plan, &app.start, calls, shell(&app, 0, dev))
+    #[cfg_attr(not(feature = "standard"), allow(unused_mut))]
+    let mut shell = shell(&app, 0, dev);
+    #[cfg(feature = "standard")]
+    {
+        shell.record = returns(&app, &plan, dev).map(|returns| returns.only(true));
+    }
+    exact_windows::run_app(plan, &app.start, calls, shell)
 }
 
 /// Run an app that can open more windows. `next` prepares the page of a later one.
@@ -63,9 +80,11 @@ fn open_all(
         let mut shell = shell(&app, seat.place(), dev && seat.first());
         // One window goes on without being seen, and the others close.
         shell.keep &= seat.first();
+        shell.record = seat.record();
         shell
     };
-    exact_windows::run_windows(plan, &app.start, first, next, frame)
+    let returns = returns(&app, &plan, dev);
+    exact_windows::run_windows(plan, &app.start, returns, first, next, frame)
 }
 
 fn run(

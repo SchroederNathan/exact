@@ -338,7 +338,7 @@ pub(super) mod window_tests {
     }
 
     /// Wait for a frame on the screen, from which on the window asks its app.
-    async fn painted(window: &Window) {
+    pub(in crate::desktop) async fn painted(window: &Window) {
         let clock = window.frame_clock().unwrap();
         let (painted, mut after) = unbounded();
         let watch = clock.connect_after_paint(move |_| drop(painted.unbounded_send(())));

@@ -124,6 +124,41 @@ fn seeded_account_packages_bind_the_declared_login() {
     assert!(package::decode(&encode(&wrong, &p).unwrap()).is_err());
 }
 
+/// A second copy, or a start with the browser's answer, must not hold the saved window of the copy
+/// that is opening. Without a session bus no window opens, so nothing may be written.
+#[cfg(feature = "account")]
+#[test]
+fn an_account_app_reads_its_saved_window_only_once_it_opens() {
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::copy(notes.join("app.json"), root.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let kept = source.replacen("state title = \"\"", "state title = \"\" restore", 1);
+    assert_ne!(kept, source);
+    let path = root.join("app.contract");
+    std::fs::write(&path, kept).unwrap();
+    let envelope = contract::compile_path_collection_mapped(&path)
+        .unwrap()
+        .envelope;
+    let (app, plan) = package::describe(root, envelope, login(root), false).unwrap();
+    std::fs::write(root.join("app.exact"), encode(&app, &plan).unwrap()).unwrap();
+    let presenter = match app.provider(&plan) {
+        Provider::Account => env!("CARGO_BIN_EXE_exact-linux-account"),
+        other => panic!("{other:?}"),
+    };
+    std::fs::copy(presenter, root.join("app")).unwrap();
+    let data = root.join("data");
+    let ran = std::process::Command::new(root.join("app"))
+        .env("XDG_DATA_HOME", &data)
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(said.contains("session bus is required"), "{said}");
+    assert!(!data.exists(), "a copy that opens no window wrote a record");
+}
+
 #[test]
 fn seeded_https_account_accepts_only_literal_origins() {
     use package::Transport;

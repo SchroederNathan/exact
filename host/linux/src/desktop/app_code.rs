@@ -390,6 +390,7 @@ pub fn run_origin<const MOTION: bool, const HTTP: bool>(commands: bool) -> Resul
     }
     let mut options = Options::collection(&app.id, commands, plan.plan(), dev);
     options.entry = entry;
+    options = options.returning(plan.plan(), || data_dir(&app));
     options.hint_delays = app.hint_delays;
     if MOTION {
         options.play(plan.plan());

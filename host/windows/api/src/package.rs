@@ -377,6 +377,7 @@ pub fn keeps_state(app: &App, plan: &Plan) -> bool {
         || app.local.is_some()
         || modules
         || plan.root_settings_required()
+        || plan.has_restoration_state()
         || exact_core_plan::show_file_required(plan)
         || exact_core_plan::uses_canvas_capture(plan)
         || plan.fetches.iter().any(|request| {

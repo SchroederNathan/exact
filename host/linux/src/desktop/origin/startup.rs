@@ -245,6 +245,14 @@ impl<'a> Startup<'a> {
         Ok(())
     }
 
+    /// Wait until the last start has left the directory, also after the window was closed.
+    #[cfg(feature = "collection-windows")]
+    pub fn await_release(&mut self) -> Result<(), String> {
+        let until = Instant::now() + LIMIT;
+        while !self.released && self.receive(Some(until))?.is_some() {}
+        Ok(())
+    }
+
     fn recover(&mut self, why: StartRefused, dev: bool) -> Result<bool, String> {
         if dev || why.retry() == Retry::Never {
             return Err(why.message());

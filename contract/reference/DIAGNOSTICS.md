@@ -10637,7 +10637,7 @@ component App:
 ### `lower-window-restore`
 
 ```text
-`restore` requires the web, macOS, iOS, iPadOS, Android or Linux. Use ordinary `state` for local values on this host.
+`restore` requires the web, macOS, iOS, iPadOS, Android, Linux or Windows. Use ordinary `state` for local values on this host.
 ```
 
 ### `lower-zero-size`

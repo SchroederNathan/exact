@@ -71,6 +71,8 @@ struct Options {
     #[cfg(feature = "event-streams")]
     streams: String,
     settings: Option<settings::Store>,
+    /// What the window comes back with.
+    record: Option<crate::returns::Record>,
     #[cfg(feature = "showcase")]
     sample_failure: Option<futures_channel::oneshot::Receiver<()>>,
     #[cfg(feature = "sends")]
@@ -92,6 +94,17 @@ impl Options {
             custom_sidebar: exact_core_link::plan_uses_custom_sidebar(_plan),
             ..Default::default()
         }
+    }
+
+    /// Let the only window of an app come back as it was. A development run starts afresh.
+    fn returning(
+        mut self,
+        plan: &exact_plan::Plan,
+        folder: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    ) -> Self {
+        let returns = (!self.dev).then(|| crate::returns::Returns::open(plan, folder));
+        self.record = returns.flatten().map(|r| r.only(!self.entry.explicit()));
+        self
     }
 
     fn failure_title(&self) -> &'static str {
@@ -170,6 +183,7 @@ impl Options {
                 .then(|| commands::Policy::read(plan)),
             ..Self::of(plan)
         }
+        .returning(plan, || data_dir(app))
     }
 }
 

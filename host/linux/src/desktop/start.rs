@@ -719,6 +719,7 @@ pub(super) fn show_providers(
             options.play(&plan);
         }
         options.entry = entry;
+        options = options.returning(&plan, || data_dir(&app));
         options.size = size;
         options.hint_delays = app.hint_delays;
         #[cfg(feature = "surfaces")]
@@ -787,6 +788,7 @@ pub(super) fn show_providers(
         hint_delays: app.hint_delays,
         ..Options::of(&plan)
     }
+    .returning(&plan, || data_dir(&app))
     .linked_motion(&plan);
     let reorder = options.reorder;
     #[cfg(feature = "queries")]

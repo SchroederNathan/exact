@@ -96,6 +96,7 @@ pub(super) fn run(
         #[cfg(feature = "event-streams")]
         streams: options.streams,
         settings: options.settings,
+        record: options.record,
         seen: appearance::Seen {
             system,
             ..Default::default()

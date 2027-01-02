@@ -153,7 +153,6 @@ impl SharedPackage {
         Package {
             schema: self.schema.clone(),
             open: Box::new(move || Box::new(OfWindow(owner))),
-            library: None,
         }
     }
 }

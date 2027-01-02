@@ -373,6 +373,7 @@ fn seeded_opening_accepts_only_closed_record_rows() {
         ("code=\"s\"", "code=\"n\""),
         ("ink=\"#def\"", "ink=\"transparent\""),
         ("picked = -1", "picked = 1 + 1"),
+        ("picked = -1", "picked = -1 restore"),
         ("color=\"#fff\"", "color=\"#ffda3780\""),
     ] {
         let source = RECORDS.replace(old, new);

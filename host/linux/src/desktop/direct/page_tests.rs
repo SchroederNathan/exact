@@ -49,6 +49,7 @@ impl Window {
             #[cfg(feature = "event-streams")]
             streams: String::new(),
             settings,
+            record: None,
             seen: Default::default(),
             turns: None,
             entry: LaunchUrl::default(),

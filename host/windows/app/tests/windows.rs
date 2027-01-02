@@ -4,12 +4,14 @@
 mod support;
 use exact_windows::{
     app_windows::{run, AppWindows, Reach, Seat},
+    returns::Returns,
     Display, Held, Input, Program, Targets,
 };
 use exact_windows_api::{admit, encode, App, Art, Runner};
 use exact_windows_app::{check, Standard};
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex,
@@ -106,6 +108,49 @@ component Inbox:
       text "1" testId="count"
 "#;
 
+/// Each window has a count of its own, which ends when a person signs out.
+const DRAFTS: &str = r#"routes nav:
+  home "/"
+  note "/note/:id":
+    when signedIn else redirect home
+component App:
+  state signedIn = true
+  state count = 0 restore
+  action add:
+    count = count + 1
+  action another:
+    openWindow(path("note", "1"), reuse=false)
+  action done:
+    close()
+  action leave:
+    signedIn = false
+    nav = reset(nav, path("home"))
+  view:
+    column:
+      button "Add" press=add testId="add"
+      button "New window" press=another testId="another"
+      button "Done" press=done testId="done"
+      button "Sign out" press=leave testId="leave"
+      text `${count}` testId="count"
+"#;
+
+/// The windows of this app come back, and a note can ask for Home.
+const NOTES_KEPT: &str = r#"routes nav:
+  home "/"
+  note "/note/:id"
+component App:
+  state count = 0 restore
+  action add:
+    count = count + 1
+  action home:
+    openWindow(path("home"), reuse=true)
+  view:
+    column:
+      button "Add" press=add
+      button "Home" press=home testId="home"
+      text `${count}`
+"#;
+
 /// What `exact build windows` packs, and the program that the first page admits.
 struct Packed(Vec<u8>, Runner, Program);
 
@@ -189,12 +234,19 @@ fn window(
         Targets::default(),
         wake,
     )?;
+    let mut record = seat.record();
+    if let Some(found) = record.as_mut().and_then(|record| record.take()) {
+        display.host.reopen(&found)?;
+    }
     let mut input = Input::Tick;
     let mut before = None;
     loop {
         seat.follow(&mut display.host);
         let running = display.dispatch(input, |frame, _| Ok(frame))?;
         let stays = seat.report(&mut display.host);
+        if let Some(record) = &mut record {
+            display.host.save_to(record, false);
+        }
         let page = (display.host.url(), display.host.text("count"));
         if before.as_ref() != Some(&page) {
             shown
@@ -225,7 +277,10 @@ fn window(
             }
         };
     }
-    drop(seat);
+    if let Some(record) = &mut record {
+        display.host.save_to(record, true);
+    }
+    drop((record, seat));
     shown.send(Shown::Closed(id)).unwrap();
     Ok(())
 }
@@ -242,7 +297,14 @@ struct Desktop {
 impl Desktop {
     /// The desktop has room for `limit` windows in all.
     fn open(source: &str, limit: u64) -> Self {
+        Self::open_in(None, source, limit)
+    }
+    /// The app keeps its windows in `folder`.
+    fn open_in(folder: Option<&Path>, source: &str, limit: u64) -> Self {
         let packed = Packed::new(source);
+        let returns = folder
+            .and_then(|folder| Returns::open(packed.2.app().plan(), || Ok(folder.to_owned())));
+        let (records, returns) = (returns, folder.is_some());
         let inputs = Inputs::default();
         let (tx, shown) = mpsc::channel();
         let (end, done) = mpsc::channel();
@@ -254,7 +316,13 @@ impl Desktop {
             let opened = AtomicU64::new(0);
             let show = |seat: Seat| {
                 *all.lock().unwrap() = Some(seat.windows().clone());
-                let id = opened.fetch_add(1, Ordering::Relaxed) + 1;
+                let count = opened.fetch_add(1, Ordering::Relaxed) + 1;
+                // Windows that come back start in any order, so their places number them.
+                let id = if returns {
+                    seat.place() as u64 + 1
+                } else {
+                    count
+                };
                 if id > limit {
                     return Err(format!("no room for {}", seat.url()));
                 }
@@ -263,7 +331,7 @@ impl Desktop {
             };
             let tell = Mutex::new(tell);
             let failed = |why| tell.lock().unwrap().send(why).unwrap();
-            let result = run(packed.2.app(), "/", show, failed);
+            let result = run(packed.2.app(), "/", records, show, failed);
             let _ = end.send(result);
         });
         Self {
@@ -294,6 +362,39 @@ impl Desktop {
         let desktop = Self::open(NOTES, limit);
         desktop.see(Shown::Opened(1, 0, "/".into()));
         desktop.page(1, "/", 0);
+        desktop
+    }
+    /// Exit on an icon, the end of the person's session, or the end of `exact dev`.
+    fn quit(self, mut open: Vec<u64>) {
+        let windows = self.windows.lock().unwrap().take();
+        windows.expect("an open app").close();
+        while !open.is_empty() {
+            match self.shown.recv_timeout(WAIT) {
+                Ok(Shown::Closed(window)) => open.retain(|id| *id != window),
+                other => panic!("{other:?}"),
+            }
+        }
+        self.ends();
+    }
+    /// The app opens again with a window for each of `places`, whose first page is the one it had.
+    #[track_caller]
+    fn returned(folder: &Path, source: &str, places: &[(usize, &str, u32)]) -> Self {
+        let desktop = Self::open_in(Some(folder), source, 9);
+        let mut first = BTreeMap::new();
+        let mut opened = BTreeMap::new();
+        while first.len() < places.len() {
+            match desktop.shown.recv_timeout(WAIT).expect("a window") {
+                Shown::Opened(id, place, _) => drop(opened.insert(id, place)),
+                Shown::Page(id, url, count) => {
+                    first.insert(opened[&id], (url, count.unwrap()));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let want = places.iter();
+        let want = want.map(|(place, url, count)| (*place, ((*url).into(), count.to_string())));
+        assert_eq!(first, want.collect());
+        assert_eq!(opened.len(), places.len(), "other windows opened");
         desktop
     }
     fn ends(self) {
@@ -331,6 +432,189 @@ fn two_windows_have_their_own_pages_and_the_last_one_ends_the_app() {
     desktop.press(3, "done");
     desktop.see(Shown::Closed(3));
     desktop.ends();
+}
+
+#[test]
+fn seeded_the_windows_that_were_open_come_back_with_their_states() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let home = |count| [(0, "/", count)];
+    let desktop = Desktop::returned(folder, DRAFTS, &home(0));
+    desktop.press(1, "add");
+    desktop.page(1, "/", 1);
+    desktop.press(1, "another");
+    desktop.see(Shown::Opened(2, 1, "/note/1".into()));
+    desktop.page(2, "/note/1", 0);
+    for count in 1..=2 {
+        desktop.press(2, "add");
+        desktop.page(2, "/note/1", count);
+    }
+    desktop.quit(vec![1, 2]);
+
+    // Both were open when the app ended. A window that the person closes stays closed.
+    let both = [(0, "/", 1), (1, "/note/1", 2)];
+    Desktop::returned(folder, DRAFTS, &both).quit(vec![1, 2]);
+    // The last window is the one that comes back, also where another window had opened it.
+    let desktop = Desktop::returned(folder, DRAFTS, &both);
+    let first = std::fs::read(folder.join("windows/0")).unwrap();
+    desktop.press(1, "done");
+    desktop.see(Shown::Closed(1));
+    desktop.press(2, "done");
+    desktop.see(Shown::Closed(2));
+    desktop.ends();
+    Desktop::returned(folder, DRAFTS, &both[1..]).quit(vec![2]);
+    std::fs::write(folder.join("windows/0"), first).unwrap();
+
+    let desktop = Desktop::returned(folder, DRAFTS, &both);
+    desktop.press(2, "done");
+    desktop.see(Shown::Closed(2));
+    desktop.press(1, "done");
+    desktop.see(Shown::Closed(1));
+    desktop.ends();
+    let desktop = Desktop::returned(folder, DRAFTS, &home(1));
+
+    // A sign-out ends the states and closes the other window, and neither comes back.
+    desktop.press(1, "another");
+    desktop.see(Shown::Opened(2, 1, "/note/1".into()));
+    desktop.page(2, "/note/1", 0);
+    desktop.press(2, "add");
+    desktop.page(2, "/note/1", 1);
+    desktop.press(1, "add");
+    desktop.page(1, "/", 2);
+    desktop.press(1, "leave");
+    // The second window can show the page of nobody before it closes.
+    let signed_out = |id| Shown::Page(id, "/".into(), Some("0".into()));
+    let mut left = vec![signed_out(1), Shown::Closed(2)];
+    while !left.is_empty() {
+        let shown = desktop.shown.recv_timeout(WAIT).unwrap();
+        assert!(left.contains(&shown) || shown == signed_out(2), "{shown:?}");
+        left.retain(|wanted| *wanted != shown);
+    }
+    desktop.press(1, "done");
+    desktop.see(Shown::Closed(1));
+    desktop.ends();
+    Desktop::returned(folder, DRAFTS, &home(0)).quit(vec![1]);
+}
+
+/// Another window can ask for Home while this one still opens, and it comes back with a note.
+#[test]
+fn a_page_asked_of_a_returning_window_goes_before_its_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let packed = Packed::new(NOTES_KEPT);
+    let returns = Returns::open(packed.2.app().plan(), || Ok(folder.path().to_owned())).unwrap();
+    let start = |seat: &Seat| {
+        let (size, targets) = ((400, 300), Targets::default());
+        let program = packed.2.window(seat);
+        Display::start(&program, packed.page(), size, 96, targets, || {}).unwrap()
+    };
+    // Both windows show a note when the app ends.
+    let save = |seat: Seat| {
+        let mut display = start(&seat);
+        display.host.show_address("/note/1").unwrap();
+        let mut record = seat.record().unwrap();
+        display.host.save_to(&mut record, true);
+        Ok(())
+    };
+    let fail = |why| panic!("{why}");
+    run(packed.2.app(), "/", Some(returns.clone()), save, fail).unwrap();
+    let note = folder.path().join("windows/0");
+    std::fs::copy(&note, folder.path().join("windows/1")).unwrap();
+
+    let (asks, asked) = mpsc::channel();
+    let (asks, asked) = (Mutex::new(asks), Mutex::new(asked));
+    let shown = Mutex::new(String::new());
+    let window = |seat: Seat| {
+        let mut display = start(&seat);
+        let found = seat.record().unwrap().take().unwrap();
+        if seat.first() {
+            display.host.reopen(&found).unwrap();
+            seat.report(&mut display.host);
+            display.host.press(display.host.find("home").unwrap())?;
+            seat.report(&mut display.host);
+            asks.lock().unwrap().send(()).unwrap();
+        } else {
+            asked.lock().unwrap().recv_timeout(WAIT).unwrap();
+            display.host.reopen(&found).unwrap();
+            assert_eq!(display.host.url(), "/note/1");
+            seat.follow(&mut display.host);
+            *shown.lock().unwrap() = display.host.url();
+        }
+        Ok(())
+    };
+    run(packed.2.app(), "/", Some(returns), window, fail).unwrap();
+    assert_eq!(*shown.lock().unwrap(), "/");
+}
+
+/// The window reads its record after it has mounted the page that it opens with.
+#[test]
+fn a_field_comes_back_with_its_text_in_the_first_frame() {
+    let packed = Packed::new(
+        r#"routes nav:
+  home "/"
+  note "/note/:id"
+component App:
+  state title = "" restore
+  action edit(text: string):
+    title = text
+  action open:
+    title = "Milk"
+    nav = push(nav, path("note", "1"))
+  view:
+    column:
+      if top(nav).name == "note":
+        input value=title input=edit autofocus=true aria-label="Title"
+      else:
+        input value=title input=edit autofocus=true aria-label="Search"
+        button "Open" press=open testId="open"
+"#,
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let field = |opens: bool| {
+        let folder = || Ok(folder.path().to_owned());
+        let returns = Returns::open(packed.2.app().plan(), folder).unwrap();
+        let mut record = returns.only(true);
+        let (size, targets) = ((400, 300), Targets::default());
+        let mut display =
+            Display::start(&packed.2, packed.page(), size, 96, targets, || {}).unwrap();
+        if let Some(found) = record.take() {
+            display.host.reopen(&found).unwrap();
+        }
+        let turn = |display: &mut Display<_>| {
+            assert!(display
+                .dispatch(Input::Expose, |frame, _| Ok(frame))
+                .unwrap());
+            let active = display.forms().active.expect("a focused field");
+            (active.face.label, active.published.text)
+        };
+        let mut shown = turn(&mut display);
+        if opens {
+            let open = display.host.find("open").unwrap();
+            display.host.press(open).unwrap();
+            shown = turn(&mut display);
+        }
+        display.host.save_to(&mut record, true);
+        shown
+    };
+    let note = ("Title".to_owned(), "Milk".to_owned());
+    assert_eq!(field(true), note);
+    assert_eq!(field(false), note);
+}
+
+#[test]
+fn a_record_outlives_a_new_state_but_not_a_new_route() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let desktop = Desktop::returned(folder, DRAFTS, &[(0, "/", 0)]);
+    desktop.press(1, "add");
+    desktop.page(1, "/", 1);
+    desktop.quit(vec![1]);
+    let more = DRAFTS.replace(
+        "  state count",
+        "  state more = \"\" restore\n  state count",
+    );
+    Desktop::returned(folder, &more, &[(0, "/", 1)]).quit(vec![1]);
+    let routed = more.replacen("  home \"/\"", "  new \"/new\"\n  home \"/\"", 1);
+    Desktop::returned(folder, &routed, &[(0, "/", 0)]).quit(vec![1]);
 }
 
 #[test]

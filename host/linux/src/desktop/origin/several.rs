@@ -35,12 +35,7 @@ pub(in crate::desktop) fn run<const MOTION: bool>(
     let path = directory.join("Origin");
     let windows = ExactApp::new(plan.clone());
     let group = Group::over(windows.clone());
-    let shared = Arc::new(Shared {
-        app: Arc::new(app.clone()),
-        windows,
-        path,
-        store: Mutex::default(),
-    });
+    let shared = Arc::new(Shared::new(app.clone(), windows, path));
     let ran = grouped::<MOTION, _>(&app, plan, entry, dev, Some(group), |options, _, _, _| {
         options.collection = Some(opening::Collection::Device);
         options.drain_on_close = true;
@@ -73,6 +68,26 @@ struct Shared {
     windows: Arc<ExactApp>,
     path: PathBuf,
     store: Mutex<Option<Store>>,
+    /// While a window opens the store: the windows that wait for it.
+    opener: Mutex<Option<Vec<Sender<Action>>>>,
+}
+
+/// The turn of one window to open the store. At its end the windows that wait look again.
+struct Opening<'a>(&'a Shared);
+
+impl Opening<'_> {
+    fn awaited(&self) -> bool {
+        let waiting = self.0.opener.lock().unwrap();
+        waiting.as_ref().is_some_and(|waiting| !waiting.is_empty())
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        for input in self.0.opener.lock().unwrap().take().into_iter().flatten() {
+            let _ = input.send(Action::Wake);
+        }
+    }
 }
 
 /// The thread that has the store.
@@ -84,6 +99,16 @@ struct Store {
 }
 
 impl Shared {
+    fn new(app: api::App, windows: Arc<ExactApp>, path: PathBuf) -> Self {
+        Self {
+            app: Arc::new(app),
+            windows,
+            path,
+            store: Mutex::default(),
+            opener: Mutex::default(),
+        }
+    }
+
     /// Show one window until it closes, on the thread of its engine.
     fn window<const MOTION: bool>(
         &self,
@@ -129,8 +154,12 @@ impl Shared {
         attach(engine.engine_mut());
         let session = self.seat(id, engine)?;
         let entry = LaunchUrl::at(startup.asked.as_deref().unwrap_or(url));
-        let (size, seen) = (startup.size, startup.seen);
+        let (size, seen, asked) = (startup.size, startup.seen, startup.asked.is_some());
         (channels.entry, channels.seen) = (entry, seen);
+        // An address that another window asked for goes before what this one had.
+        if let Some(record) = channels.record.as_mut().filter(|_| asked) {
+            record.take();
+        }
         #[cfg(any(feature = "script", feature = "providers", feature = "app-code"))]
         let calls = calls
             .map(|open| open(session.engine.0.engine().plan(), channels.input.clone()))
@@ -147,19 +176,36 @@ impl Shared {
         )
     }
 
-    /// The store that the first window opened, or none if the user closed that window instead.
+    /// The store, once one of the windows has opened it, or none if the user closed this window
+    /// instead. Windows that come back together all ask for it.
     fn open(
         &self,
         startup: &mut Startup,
         envelope: CollectionPlan,
         dev: bool,
     ) -> Result<Option<Launched>, String> {
-        let store = self.store.lock().unwrap();
-        let launched = store.as_ref().and_then(|store| store.launched.clone());
-        drop(store);
-        if launched.is_some() {
-            return Ok(launched);
-        }
+        let opening = loop {
+            let mut opener = self.opener.lock().unwrap();
+            let store = self.store.lock().unwrap();
+            let launched = store.as_ref().and_then(|store| store.launched.clone());
+            if launched.is_some() {
+                return Ok(launched);
+            }
+            drop(store);
+            let Some(waiting) = &mut *opener else {
+                *opener = Some(Vec::new());
+                break Opening(self);
+            };
+            waiting.push(startup.channels.input.clone());
+            drop(opener);
+            loop {
+                match startup.receive(None)? {
+                    Some(Action::End) => return Ok(None),
+                    Some(Action::Wake) => break,
+                    _ => {}
+                }
+            }
+        };
         let opened = startup.retried(&self.app, envelope, dev, |startup, envelope| {
             let starts = self.start(envelope, startup.channels.input.clone());
             loop {
@@ -176,6 +222,11 @@ impl Shared {
         })?;
         if let (Some(launched), Some(store)) = (&opened, &mut *self.store.lock().unwrap()) {
             store.launched = Some(launched.clone());
+        }
+        // The next window can open the store only once this one has let go of it.
+        if opened.is_none() && opening.awaited() {
+            self.end()?;
+            startup.await_release()?;
         }
         Ok(opened)
     }

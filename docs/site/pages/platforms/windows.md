@@ -220,6 +220,7 @@ Background file transfers from compiled app code belong to the app. Start a down
 
 - Values with `persist`, the unfinished writes and the pictures kept on the computer belong to the app, so every window shares them.
 - Each window opens at the size and place where the person last closed one in its place: the first, the second and so on.
+- In an app with a [`restore` state](../data.md#keep-a-value-with-its-window), the windows that were open when the app ended open again with their own pages and values.
 - `exact test windows` drives one window. A test stops at the step that opens another and does not pass.
 
 ## Show a hint
@@ -1334,7 +1335,7 @@ If the process of a page or a document ends, the place of the `iframe` says that
 
 ## Data
 
-- **Small values.** A root `state` or a run-time dial with `persist` keeps its value between launches.
+- **Small values.** A root `state` or a run-time dial with `persist` keeps its value between launches. A root `state` with `restore` [returns with its window](../data.md#keep-a-value-with-its-window).
 - **HTTP.** A `source` can `GET`, and `POST` or `PATCH` with a JSON body, over HTTPS or to `127.0.0.1` and `[::1]`. A page loads its data with `GET`, or with a [`POST` that only reads](../contract.md#read-a-resource). A request to `127.0.0.1` or `[::1]` can [name the app to a local service](linux.md#name-your-app-to-a-local-service). A page's `GET` can also send `header "Authorization" "Bearer {token}"` with a `token: string` argument. The window supplies `Accept` and follows no redirects. Windows refuses `{secret:…}`, extra headers on `POST` and `PATCH`, and paths relative to the serving origin. Windows never sends a write twice. If the app stops before the answer arrives, the next launch says that the last change may not have been saved.
 - **Sample rows.** `local` under `host.windows` in `app.json` serves an address from a file in the app and keeps the person's edits, as [Notes](https://github.com/expo/exact/blob/main/apps/notes/app.json) does.
 - **Collections.** An app with a `collection` is refused.

@@ -26,6 +26,7 @@ pub fn present<H: crate::Http + Send + 'static>(
         sample_failure: Some(failure),
         ..super::Options::of(&plan)
     }
+    .returning(&plan, || super::data_dir(&app))
     .linked_motion(&plan);
     let reorder = options.reorder;
     let start = super::worker::work::<{ super::LINKED_MOTION }, _, H>(

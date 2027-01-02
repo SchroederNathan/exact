@@ -167,6 +167,14 @@ pub(super) trait Backend {
         Err("Collection plans cannot declare image handlers".into())
     }
     fn settle(&mut self) -> Result<(), String>;
+    fn keeps(&self) -> worker::Keeps {
+        worker::Keeps::Page
+    }
+    /// Show the page that the window had when the app ended. Only an app with a `restore` state
+    /// has such a record, and the presenters of games and drawings keep none.
+    fn reopen(&mut self, _record: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
     #[cfg(feature = "commands")]
     fn pick_files(&mut self, target: Target, wire: Option<&str>) -> Result<bool, String>;
     #[cfg(feature = "commands")]
@@ -271,6 +279,9 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn take_close(&mut self) -> bool {
         self.take_close()
+    }
+    fn reopen(&mut self, record: &[u8]) -> Result<(), String> {
+        self.reopen(record)
     }
     #[cfg(feature = "commands")]
     fn take_unselect(&mut self) -> bool {

@@ -207,6 +207,8 @@ impl Opening {
             || p.handlers.len() != 1
             || !p.timers.is_empty()
             || p.router.is_some()
+            // The window can come back with another value than the declared one.
+            || p.has_restoration_state()
             || !p.resources.is_empty()
             || !p.derives.is_empty()
             || !p.component_defs.is_empty()

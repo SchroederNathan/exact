@@ -28,6 +28,8 @@ mod pictures;
 mod popovers;
 #[path = "account_tests/requests.rs"]
 mod requests;
+#[path = "account_tests/returning.rs"]
+mod returning;
 #[cfg(feature = "sounds")]
 #[path = "account_tests/sound.rs"]
 mod sound;

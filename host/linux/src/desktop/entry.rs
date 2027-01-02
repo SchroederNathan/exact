@@ -57,11 +57,6 @@ impl LaunchUrl {
         Ok((Self::at(path), &[]))
     }
 
-    #[cfg(any(
-        feature = "signed-updates",
-        feature = "notifications",
-        feature = "tray"
-    ))]
     pub fn explicit(&self) -> bool {
         self.path.is_some()
     }

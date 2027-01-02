@@ -752,6 +752,16 @@ fn a_target_names_the_line_that_owns_a_refused_member() {
     assert!(related.file.as_ref().unwrap().ends_with("app.contract"));
 }
 
+#[test]
+fn a_restored_state_builds_for_each_host_that_brings_windows_back() {
+    let app = "component App:\n  state draft = \"\" restore\n  view:\n    text draft\n";
+    let root = Folder::app(&[("app.contract", app)]);
+    for target in ["web", "ios", "macos", "android", "linux", "windows"] {
+        let built = contract::CompileSession::new().compile_path_ported_for_target(&root, target);
+        assert!(built.is_ok(), "{target}");
+    }
+}
+
 /// The state of a store can start from a request above its owner. The error is at the use of the
 /// owner, so its message has the line.
 #[test]

@@ -399,7 +399,9 @@ fn describe_build(
     {
         app.images.cache = PictureCache::read(&json["host"]["linux"])?;
     }
-    let saves = app.provider(plan).submits() || plan.root_settings_required();
+    let saves = app.provider(plan).submits()
+        || plan.root_settings_required()
+        || plan.has_restoration_state();
     if declared.is_none() && (saves || frames::keeps(plan)) {
         return Err("set app.id in app.json so that what this Linux app saves is its own".into());
     }

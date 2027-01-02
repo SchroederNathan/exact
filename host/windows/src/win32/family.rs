@@ -35,11 +35,13 @@ pub(super) fn join(
     }));
 }
 
-/// Launch a packaged app that can open more windows. `first` is the page of the first one. `next`
-/// prepares the page of a later one, and `shell` its frame, both on the thread of that window.
+/// Launch a packaged app that can open more windows, with those that `returns` names. `first` is the
+/// page of the first one. `next` prepares the page of a later one, and `shell` its frame, both on the
+/// thread of that window.
 pub fn run_windows<C: crate::Sources>(
     plan: Plan,
     url: &str,
+    returns: Option<Arc<display::returns::Returns>>,
     first: C,
     next: impl Fn() -> Result<C, String> + Sync,
     shell: impl Fn(&Seat) -> shell::Shell + Sync,
@@ -62,7 +64,7 @@ pub fn run_windows<C: crate::Sources>(
         app.seat = Some(seat);
         unsafe { window(style, |hwnd| pump(hwnd, app)) }
     };
-    app_windows::run(&app, url, window, |why| {
+    app_windows::run(&app, url, returns, window, |why| {
         eprintln!("{why}");
         shell::alert("A window of this app could not go on", &why);
     })

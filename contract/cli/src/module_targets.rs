@@ -407,11 +407,14 @@ pub fn uses_view_prop(plan: &Plan, tag: &str, prop: &str) -> bool {
 }
 
 pub(crate) const RESTORE_REMEDY: &str =
-    "`restore` requires the web, macOS, iOS, iPadOS, Android or Linux. Use ordinary `state` for local values on this host.";
+    "`restore` requires the web, macOS, iOS, iPadOS, Android, Linux or Windows. Use ordinary `state` for local values on this host.";
 
 /// Whether `target` admits a root state that says `restore`.
 pub(crate) fn restores(target: &str) -> bool {
-    matches!(target, "web" | "ios" | "macos" | "android" | "linux")
+    matches!(
+        target,
+        "web" | "ios" | "macos" | "android" | "linux" | "windows"
+    )
 }
 
 fn check_target_with(

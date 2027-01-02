@@ -147,6 +147,7 @@ pub(super) fn run_presenter<const MOTION: bool>(
         options.prepare_direct(plan.plan(), &app.id);
     }
     options.entry = entry;
+    options = options.returning(plan.plan(), || data_dir(&app));
     options.hint_delays = app.hint_delays;
     if MOTION {
         options.play(plan.plan());
@@ -313,6 +314,10 @@ fn serve<const MOTION: bool, D: Store>(
     }
     #[cfg(feature = "collection-windows")]
     if let Some(action) = asked {
+        // That page goes before what the window had.
+        if let Some(record) = &mut channels.record {
+            record.take();
+        }
         host.input(action)?;
     }
     host.follow_hours(channels.seen.system.hours)?;
@@ -410,6 +415,11 @@ struct Device<D> {
 }
 
 impl<D: Store> Backend for Device<D> {
+    fn reopen(&mut self, record: &[u8]) -> Result<(), String> {
+        self.view.reopen(&mut self.session.engine.0, record);
+        self.settle()
+    }
+
     fn surface(&self) -> Surface<'_> {
         self.view.surface(&self.session.engine.0, self.size)
     }
@@ -756,22 +766,36 @@ impl Display {
         }
     }
 
+    /// The engine publishes its next page once the last one that the view took is over.
+    fn acknowledge(&mut self, engine: &mut Collecting) -> Option<Acknowledgement> {
+        let shown = Acknowledgement {
+            session: self.scene.header.session,
+            generation: self.scene.header.generation,
+            revision: self.revision.take()?,
+        };
+        engine.acknowledge(shown);
+        Some(shown)
+    }
+
+    /// Put what `record` has in the page before a frame shows it. The caller settles after it.
+    pub(super) fn reopen(&mut self, engine: &mut Collecting, record: &[u8]) {
+        self.acknowledge(engine);
+        let before = engine.next_turn_index();
+        if let Err(why) = engine.engine_mut().restore_nav_snapshot(record) {
+            crate::returns::refused(&why);
+        }
+        engine.settle(before);
+    }
+
     pub(super) fn present(&mut self, engine: &mut Collecting, painted: Painted) {
         self.presented = Some(painted);
         self.held = false;
-        if let Some(revision) = self.revision.take() {
-            let shown = Acknowledgement {
-                session: self.scene.header.session,
-                generation: self.scene.header.generation,
-                revision,
-            };
-            engine.acknowledge(shown);
-            // A command on something that this scene was the first to show.
-            #[cfg(feature = "commands")]
-            {
-                let commands = engine.take_host_commands(Some(shown));
-                self.obey(engine.engine(), commands);
-            }
+        let _shown = self.acknowledge(engine);
+        // A command on something that this scene was the first to show.
+        #[cfg(feature = "commands")]
+        if let Some(shown) = _shown {
+            let commands = engine.take_host_commands(Some(shown));
+            self.obey(engine.engine(), commands);
         }
     }
     /// Read the status items of the applied revision.

@@ -256,6 +256,7 @@ fn seeded_failed_live_presentation_resends_recovered_background() {
                 #[cfg(feature = "event-streams")]
                 streams: String::new(),
                 settings: None,
+                record: None,
                 seen: Default::default(),
                 turns: None,
                 entry: LaunchUrl::default(),

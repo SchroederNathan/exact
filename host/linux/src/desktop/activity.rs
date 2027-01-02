@@ -590,6 +590,7 @@ pub(super) fn show(
         hint_delays,
         ..super::Options::of(&plan)
     }
+    .returning(&plan, || super::app_dir(&plan.app_id, development))
     .linked_motion(&plan);
     let reorder = options.reorder;
     super::window(name, options, move |font, channels| {

@@ -10,6 +10,7 @@ pub(in crate::desktop) struct Channels {
     #[cfg(feature = "event-streams")]
     pub streams: String,
     pub settings: Option<settings::Store>,
+    pub record: Option<crate::returns::Record>,
     pub seen: appearance::Seen,
     /// Where to ask how the display is turned. A window without GTK takes no app that reads it.
     pub turns: Option<turn::Door>,
@@ -266,6 +267,9 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     for (epoch, url) in early {
         let takes = |port: &windows::Port| port.take(epoch, &url);
         if ticket.accepts(epoch) && channels.port.as_ref().is_none_or(takes) {
+            if let Some(record) = &mut channels.record {
+                record.take();
+            }
             host.input(Action::Open(epoch, url))?;
         }
     }
