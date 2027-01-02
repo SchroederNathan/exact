@@ -143,7 +143,7 @@ iOS, macOS, Android, and Windows and Linux with the [uniform renderer](../../@ma
 
 For a native release, the compiler clips each fixed colour to 8-bit sRGB after folding the expression. The web keeps its CSS colour space. Duration and easing tokens go in a `transition` or `animation`, as in `transition="opacity duration.fast easing.out"`: their names must contain a dot (`forma-motion-name`), and they cannot have `when` lines (`forma-motion-axis`).
 
-A number token can also set the `opacity` and `scale` of an `:active` block on the web, iOS, macOS, Android, Linux and Windows with the [uniform renderer](platforms/windows.md#before-you-ship), and `-exact-press-opacity` on those five native hosts. The `scale` of a child that the block names takes a number only.
+A number token can also set the `opacity` and `scale` of an `:active` block on the web, iOS, macOS, Android, Linux and Windows, and `-exact-press-opacity` on those five native hosts. The `scale` of a child that the block names takes a number only.
 
 On iOS, `border-radius="corner.card"` uses the same scale as `border-radius="radius.lg"` when `corner.card` names `radius.lg`. If the app defines `radius.lg`, both use that definition. Keep the alias free of axes, `when` lines and role overrides. A token such as `card.inset: length = calc(space.xs * 2)` still fails `exact check ios`.
 

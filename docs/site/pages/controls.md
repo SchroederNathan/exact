@@ -1175,7 +1175,7 @@ This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows
 - On the web, Windows and Linux, the radio buttons in a `role="radiogroup"` share one Tab stop. On the web, put the buttons directly inside the group.
   - Tab enters at the checked button if it is enabled. Otherwise Windows and Linux start at the first enabled button. The web starts there too, but remembers the last focused button on return if it is still enabled.
   - The arrow keys focus and press the next or previous enabled button, wrapping at the ends. Left and Right follow the writing direction.
-  - If you handle `keydown`, `keyup` or `keycapture` on the group or a radio button, you supply the navigation. On Windows and Linux this also applies to other elements in the group except text fields. Windows refuses `keyup`.
+  - If you handle `keydown`, `keyup` or `keycapture` on the group or a radio button, you supply the navigation. On Windows and Linux this also applies to other elements in the group except text fields.
 - On Android, the arrow keys move focus between the tabs of a `tablist`, without pressing them. [Toolbars and grids](#toolbars-and-grids) describes these keys.
 - Each activation of a `radio` or `tab` button runs its `press`, even when it is already selected. To scroll the current list back to the top, check for that choice in the action before setting the selection.
 - On iOS, a `row role="radiogroup"` of two or more plain native `radio` buttons is a segmented control.
@@ -1355,7 +1355,7 @@ component App:
 - Left and Right follow the writing direction. Disabled and hidden controls are passed over. If the focused control is removed or disabled, the nearest one takes the focus.
 - A text field, a `select`, a slider, and a group inside with its own role each keep their keys and their own Tab stop.
 
-A `keydown`, `keycapture` or `keyup` action on the group supplies its own navigation. The same holds for an action inside the group, except on a text field or, on Android, a pressable member of the group. A grid with its own action inside a toolbar, for example in a popover, leaves the toolbar its arrows. To hear other keys, such as Page Down for the next month, put the action on an element around the group. It hears the arrows too. On Linux, Windows and Android, that outer action hears an arrow before the focus moves, and `preventDefault()` keeps the focus where it is. Windows refuses `keyup`.
+A `keydown`, `keycapture` or `keyup` action on the group supplies its own navigation. The same holds for an action inside the group, except on a text field or, on Android, a pressable member of the group. A grid with its own action inside a toolbar, for example in a popover, leaves the toolbar its arrows. To hear other keys, such as Page Down for the next month, put the action on an element around the group. It hears the arrows too. On Linux, Windows and Android, an outer `keydown` or `keycapture` action hears an arrow before the focus moves, and `preventDefault()` in it keeps the focus where it is.
 
 On iPad, the Days grid above starts each row on the right. From day 2, Left moves to day 3 and Right returns to day 2. Home reaches day 1. Set `direction="rtl"` on the grid or on a column around it. If your language picker [changes the layout direction](styles.md#spacing-that-follows-text-direction), the next arrow follows the new order.
 

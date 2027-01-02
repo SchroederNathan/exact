@@ -629,7 +629,7 @@ component App:
 - Both pictures have the same box and `object-fit`. Give a small copy the proportions of the picture. On the web, a stand-in with `none` or `scale-down` fits inside the box until the size of the picture is known.
 - A picture in memory shows at once. On iOS and macOS it skips the stand-in request. A picture that arrives within 50 ms skips the fade. So does any picture when the viewer prefers reduced motion.
 - `load` runs for the picture, not for the stand-in. If the picture fails, the stand-in stays and `error` runs.
-- On iOS, macOS and Android, the address of an `image` or its `placeholder` can redirect up to five times, each time to an `https:` address. A sixth redirect, or one to an `http:` address, stops that picture from loading. Linux and Windows follow no redirect for a picture. There, or if the server redirects more often, use the final address.
+- On iOS, macOS, Android, Linux and Windows, the web address of an `image` can redirect up to five times, each time to an `https:` address. On iOS, macOS, Android and Linux, the same limit applies to its `placeholder`. A sixth redirect, or one to an `http:` address, stops that picture from loading. If the server redirects more often, use the final address.
 - An `image` with either attribute takes no `background-image`. Put it on a box around the image.
 - Firefox replaces the stand-in without a fade, and fades in a picture that has none.
 
@@ -911,7 +911,7 @@ A component that you use more than once needs a name that nothing else refers to
 
 The child's `opacity` and `scale` replace the ones it rests at, so a dot with `scale=0` can appear when the row's `:active` says `scale=1`. iOS, Android and Linux play the press without running a line of your app. They show one press on an element, so `exact check` refuses `:active` rows of its own on a child that an element's `:active` names, and a child that two elements name. A child's pressed `scale` is one number from 0 up there.
 
-A press eases `opacity` and `scale` in and out over 120 ms, or changes them at once with reduced motion. On the web, a `transition` on the element replaces that timing. On Linux, and on Windows with the [uniform renderer](platforms/windows.md#before-you-ship), only a `transition` eases a press.
+A press eases `opacity` and `scale` in and out over 120 ms, or changes them at once with reduced motion. On the web, a `transition` on the element replaces that timing. On Linux and Windows, a press changes the style at once unless you set a `transition`.
 
 "Not yet" means that `exact check` accepts the look and the host shows the resting style. A native button, one without its own background, border or corner radius, keeps the platform's states: it takes `:active` only, and other states on it are refused with `lower-state-target`. So is `:checked` on `input type="checkbox"`. The [controls reference](controls.md) says when a button is native.
 

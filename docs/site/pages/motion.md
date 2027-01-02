@@ -1194,14 +1194,16 @@ component Counter:
       text `Added ${n}`
 ```
 
-| Feedback | Web | iOS | macOS | Android | Linux |
-| --- | --- | --- | --- | --- | --- |
-| `:active` with `scale` | Yes | Yes | Yes | Yes | Yes |
-| `-exact-press-haptic` | Yes | Yes | Yes | Refused | Refused |
-| `:hover` with `scale` | Yes | Immediate | Immediate | Yes | Yes |
-| `:focus-visible` with `scale` | Yes | Immediate | Immediate | Not yet | Yes |
+On Android, Linux and Windows, remove `-exact-press-haptic="impact-light"` to run this example.
 
-- iOS, macOS and Android play a press over 120 ms with an ease-out curve in each direction, whatever the `transition` says. Linux, and Windows with the uniform renderer, follow the `transition`, and change at once without one. The control keeps its resting touch area. On a Mac, a press shows while the mouse button is down, not for a key.
+| Feedback | Web | iOS | macOS | Android | Linux | Windows |
+| --- | --- | --- | --- | --- | --- | --- |
+| `:active` with `scale` | Yes | Yes | Yes | Yes | Yes | Yes |
+| `-exact-press-haptic` | Yes | Yes | Yes | Refused | Refused | Refused |
+| `:hover` with `scale` | Yes | Immediate | Immediate | Yes | Yes | [Uniform renderer](styles.md#states) only |
+| `:focus-visible` with `scale` | Yes | Immediate | Immediate | Not yet | Yes | Uniform renderer only |
+
+- iOS, macOS and Android play a press over 120 ms with an ease-out curve in each direction, whatever the `transition` says. On Linux and Windows, `opacity` and `scale` follow the `transition` and change at once without one. The control keeps its resting touch area. On a Mac, a press shows while the mouse button is down, not for a key.
 - On iOS, a link dims while it is held, unless its `:active` block styles the link or [a child it names](styles.md#a-child-in-its-parents-state).
 - A Mac plays cues on a trackpad with haptic feedback, and other hardware does nothing. macOS has three patterns: `selection`, `impact-light` and `impact-soft` play [`alignment`](https://developer.apple.com/documentation/appkit/nshapticfeedbackmanager/feedbackpattern), the other impacts play `generic`, and `success`, `warning` and `error` play `levelChange`. The same holds for the `haptic` action.
 - On Android, a control with `:active` paint, on itself or on [a child that it names](styles.md#a-child-in-its-parents-state), or with `-exact-press-opacity` plays that in place of the default ripple. Inside a `scroll` or `list`, the press waits a moment so that a scroll does not set it off. A quick tap still reaches the full effect. A link inside a paragraph keeps the ripple, and so does a control with glass or an opaque gradient whose `:active` changes only the fill. A native view that draws on its own surface, such as a camera preview, neither scales nor fades with a pressed control around it. A `video` or `iframe` scales with the control and does not fade.
