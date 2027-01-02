@@ -3,7 +3,7 @@ mod carried;
 use super::*;
 use exact_engine_api::{Acknowledgement, Engine, Metrics, StyledPlatform, Verdict, Viewport};
 
-struct Cell;
+pub(super) struct Cell;
 impl StyledPlatform for Cell {
     fn measure(&self, _r: &exact_scene::text::Measurement<'_>) -> Metrics {
         Metrics {

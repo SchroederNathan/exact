@@ -1026,12 +1026,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     ) -> Option<TerminalCompanion> {
         use exact_scene::{Header, Table};
         let allowed = Header::table_bit(Table::Node as u32) | Header::table_bit(Table::Text as u32);
+        #[cfg(exact_tier2_text)]
+        let allowed = allowed | Header::table_bit(Table::GlyphLines as u32);
         if revision.header.base != old.revision
             || revision.header.tables & !allowed != 0
             || !revision.removals.is_empty()
             || revision.texts.len() != labels.len()
             || revision.texts.iter().any(|t| !labels.contains_key(&t.node))
             || revision.nodes.iter().any(|n| !labels.contains_key(&n.node))
+        {
+            return None;
+        }
+        #[cfg(exact_tier2_text)]
+        if revision
+            .glyph_lines
+            .iter()
+            .any(|row| !labels.contains_key(&row.node))
         {
             return None;
         }
@@ -1121,4 +1131,64 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         Ok(Some((rev, companion)))
     }
+}
+
+#[cfg(all(test, exact_tier2_text))]
+#[test]
+fn glyph_lines_must_belong_to_the_edited_labels() {
+    use exact_engine_api::{Acknowledgement, Engine, Verdict, Viewport};
+    use std::{cell::RefCell, rc::Rc};
+
+    let source = r#"component App:
+  state picked = false
+  action pick(key: string):
+    picked = true
+  view:
+    column keydown=pick:
+      for n in range(16) key=n:
+        text `Heading ${n}`
+      button:
+        text (picked ? "changed" : "normal") width=100 height=24
+"#;
+    let mut engine: CoreEngine = CoreEngine::open_terminal(
+        contract::compile(source).unwrap(),
+        1,
+        Box::new(super::tests::Cell),
+        Viewport {
+            width: 640.,
+            height: 384.,
+            font: 16.,
+        },
+        exact_core_link::terminal(),
+    )
+    .unwrap();
+    engine.set_tier2_layout_factory(
+        Box::new(|| {
+            let shaper = exact_layout::DeterministicShaper::default();
+            exact_core_layout::driver_all_with_inline(Rc::new(RefCell::new(shaper)))
+        }),
+        Box::new(()),
+    );
+    engine.open("/").unwrap();
+    let (initial, before) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let h = initial.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
+    let labels = engine.edited_labels(&before).unwrap();
+    let (mut changed, _) = engine
+        .take_revision_with_display(Some(&before))
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.glyph_lines.len(), 1);
+    assert!(engine.kept_labels(&changed, &before, &labels).is_some());
+    let other = initial
+        .glyph_lines
+        .iter()
+        .find(|row| !labels.contains_key(&row.node))
+        .unwrap();
+    changed.glyph_lines.push(*other);
+    assert!(engine.kept_labels(&changed, &before, &labels).is_none());
 }
