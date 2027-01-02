@@ -102,7 +102,7 @@ extension ExactMacAppDelegate {
     let selected = MacParagraph.reader(columns)!.textStorage!
     let held = [0, 4].map { selected.attribute(.font, at: $0, effectiveRange: nil) as! NSFont }
     for fonts in [[drawn.first!, drawn.last!], held] {
-      let own = fonts.map { $0.familyName == "Explain Sans" }
+      let own = fonts.map { $0.familyName == "Explain Flat Narrow" }
       check(own == [false, true], "a column is in \(fonts)")
     }
     window.orderOut(nil)

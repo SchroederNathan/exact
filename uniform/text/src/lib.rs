@@ -24,13 +24,13 @@ use skrifa::{
 const SANS: u32 = 0;
 const MONO: u32 = 2;
 const MONO_FAMILY: u8 = MONO as u8;
-/// Inter, for a word with a character that Explain Sans or Extra does not have.
+/// Inter, for a word with a character that Explain Flat or Extra Flat does not have.
 const BACKUP: u32 = 6;
-/// Extra, for headings and the labels of buttons.
+/// Extra Flat, for headings and the labels of buttons.
 const TITLE: u32 = 7;
 /// The italic of Explain Sans.
 const ITALIC: u32 = 8;
-/// The least weight of a word in another font beside Extra.
+/// The least weight of a word in another font beside Extra Flat.
 const BESIDE_TITLE: u32 = 600;
 
 // Android's engine already carries the files for layout.
@@ -53,20 +53,48 @@ macro_rules! font {
 
 /// Each file with what it is and the heaviest weight that it stands for (CSS Fonts 4 §5.2).
 static FILES: [(u32, u16, &[u8]); 9] = [
-    (SANS, 400, font!("explain-sans/ExplainSans-Regular")),
-    (SANS, 500, font!("explain-sans/ExplainSans-Medium")),
-    (SANS, 600, font!("explain-sans/ExplainSans-SemiBold")),
-    (SANS, 900, font!("explain-sans/ExplainSans-Bold")),
+    (
+        SANS,
+        400,
+        font!("explain-flat/narrow/ExplainFlatNarrow-Regular"),
+    ),
+    (
+        SANS,
+        500,
+        font!("explain-flat/narrow/ExplainFlatNarrow-Medium"),
+    ),
+    (
+        SANS,
+        600,
+        font!("explain-flat/narrow/ExplainFlatNarrow-SemiBold"),
+    ),
+    (
+        SANS,
+        900,
+        font!("explain-flat/narrow/ExplainFlatNarrow-Bold"),
+    ),
     // It has an axis for its weight (400 to 700).
     (
         ITALIC,
         900,
         font!("explain-sans/ExplainSans-VariableItalic"),
     ),
-    (MONO, 500, font!("exchequer-mono/ExchequerMono-Regular")),
-    (MONO, 900, font!("exchequer-mono/ExchequerMono-Bold")),
-    // Extra has one weight, which is as heavy as a heading.
-    (TITLE, 900, font!("extra/Extra-Regular")),
+    (
+        MONO,
+        500,
+        font!("exchequer-mono/narrow/ExchequerMonoNarrow-Regular"),
+    ),
+    (
+        MONO,
+        900,
+        font!("exchequer-mono/narrow/ExchequerMonoNarrow-Bold"),
+    ),
+    // Extra Flat has one weight, which is as heavy as a heading.
+    (
+        TITLE,
+        900,
+        font!("extra-flat/narrow/ExtraFlatNarrow-Regular"),
+    ),
     // Inter 4.1 has axes for its weight (100 to 900) and optical size (14 to 32).
     (BACKUP, 900, font!("Inter")),
 ];
@@ -179,7 +207,7 @@ impl Face {
     }
 
     /// What was asked for that no bundled font has. Without a platform's shaper, layout measures such
-    /// text in Explain Sans, and the renderer refuses to draw it.
+    /// text in Explain Flat, and the renderer refuses to draw it.
     pub fn absent(self) -> Option<&'static str> {
         match self.0 >> 16 {
             _ if self.platform().is_some() => None,

@@ -187,7 +187,7 @@ Set `"renderer": "uniform"` to let Exact draw the app's boxes, text, pictures an
 
 [Widgets](#iphone-widgets) on iOS, macOS and Android, [Live Activities](../../modules/BUILTINS.md#show-a-live-activity) on iOS and Android, and the [Apple Watch app](#an-apple-watch-app) also keep the platform's drawing. They look the same with either value of `renderer`.
 
-Text without a font of its own is set in [Exact's fonts](../../fonts/README.md): headings and button labels in Extra, code in Exchequer Mono, and the rest in Explain Sans.
+Text without a font of its own is set in [Exact's fonts](../../fonts/README.md): headings and button labels in Extra Flat Narrow, code in Exchequer Mono Narrow, and the rest in Explain Flat Narrow, with italics in Explain Sans.
 
 On Android devices with certain graphics drivers, including Huawei's, Exact automatically uses Android's drawing code. Leave `"renderer": "uniform"` in place. On Android 10 and 11, this fallback uses the system font for text without a font of its own.
 

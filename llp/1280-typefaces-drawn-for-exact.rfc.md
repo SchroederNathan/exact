@@ -3,7 +3,7 @@
 **Type:** RFC
 **Status:** Implemented, 2026-12-29
 **Systems:** Fonts
-**Related:** [LLP 1019](1019-fonts.rfc.md), [LLP 1280.000](1280.000-explain-sans.rfc.md), [LLP 1280.001](1280.001-extra.rfc.md), [LLP 1280.002](1280.002-exeter.rfc.md), [LLP 1280.003](1280.003-narrow-and-skinny.rfc.md), [LLP 1280.004](1280.004-exterm.rfc.md)
+**Related:** [LLP 1019](1019-fonts.rfc.md), [LLP 1280.000](1280.000-explain-sans.rfc.md), [LLP 1280.001](1280.001-extra.rfc.md), [LLP 1280.002](1280.002-exeter.rfc.md), [LLP 1280.003](1280.003-narrow-and-skinny.rfc.md), [LLP 1280.004](1280.004-exterm.rfc.md), [LLP 1280.005](1280.005-explain-flat-and-extra-flat.rfc.md)
 **Governs:** `fonts/`
 
 ## Beauty comes first
@@ -27,11 +27,13 @@ There are two ways to fail. A typeface can be **correct and lifeless**, with mat
 |---|---|---|
 | Explain Sans | text | LLP 1280.000 |
 | Extra | menus, titles, buttons and headings | LLP 1280.001 |
+| Explain Flat | text as plain as a system font | LLP 1280.005 |
+| Extra Flat | headings and buttons beside Explain Flat | LLP 1280.005 |
 | Exeter | long reading, in a serif | LLP 1280.002 |
 | Exchequer Mono | code | `fonts/README.md` |
 | Exterm | terminals | LLP 1280.004 |
 
-Every family has two narrower widths (LLP 1280.003).
+Explain Flat and Extra Flat are here in the Narrow width, and every other family also in the normal width and in Skinny (LLP 1280.003).
 
 ## Drawn from scratch
 

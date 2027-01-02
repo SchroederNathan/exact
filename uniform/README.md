@@ -50,7 +50,7 @@ DirectComposition. The app's program links it, by the feature `uniform` of `host
 is `host/windows/src/uniform.rs`, which paints the controls on a clear sheet over the tiles.
 
 `text/` holds the shaper that layout measures with, the rasterizer, and Inter 4.1 (SIL Open Font
-License), which stands behind Explain Sans and Extra. Those two and Exchequer Mono are in the
+License), which stands behind Explain Flat and Extra Flat. Those two and Exchequer Mono are in the
 repository's `fonts/`. The engine publishes glyph lines only when it is built with `--cfg
 exact_tier2_text`, and pictures with `--cfg exact_typography --cfg exact_canvas_images`, vectors with
 `--cfg exact_vectors`, so every build that uses this renderer sets those four. Opacities and gradients come

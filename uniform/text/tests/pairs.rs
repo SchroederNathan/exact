@@ -5,7 +5,7 @@ use exact_layout::{
 use exact_text_tables::Script as Of;
 use exact_uniform_text::BundledShaper;
 
-/// The faces that have pairs: Explain Sans in its four weights, its italic, Exchequer Mono, Extra.
+/// The faces that have pairs: Explain Flat in its four weights, the italic, Exchequer Mono, Extra Flat.
 const FACES: [u32; 9] = [
     400,
     500,

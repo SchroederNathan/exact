@@ -109,7 +109,7 @@ fn texts_are_as_wide_as_in_a_browser() {
 #[test]
 fn seeded_text_in_another_weight_is_refused() {
     let rows = rows(|weight| weight + 150);
-    // Exchequer Mono is as wide in both weights, and Extra has one.
+    // Exchequer Mono is as wide in both weights, and Extra Flat has one.
     for family in ["sans", "italic", "backup"] {
         let mut its = rows.iter().filter(|row| row.family == family);
         assert!(its.any(|row| (row.here[0] - row.there[0]).abs() >= WITHIN));
@@ -223,7 +223,7 @@ fn a_text_cut_where_it_may_be_has_the_same_glyphs() {
 #[test]
 fn a_line_is_as_tall_as_in_a_browser() {
     for row in rows(|weight| weight) {
-        // A word in the backup stands on a line of Explain Sans.
+        // A word in the backup stands on a line of Explain Flat.
         if row.family != "backup" {
             assert_eq!(row.here[1], row.there[1], "{}", row.text);
         }
@@ -354,7 +354,7 @@ fn the_platforms_fonts_stand_in_for_what_the_bundled_one_does_not_have() {
             ("❤\u{fe0f}1\u{fe0f}\u{20e3}", theirs)
         ])
     );
-    // Beside Extra, which is heavy, another font is not light.
+    // Beside Extra Flat, which is heavy, another font is not light.
     let title = FontStyle {
         font: FontId::generic(4, false),
         ..styled(400, 20.)

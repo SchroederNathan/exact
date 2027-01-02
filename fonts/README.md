@@ -5,6 +5,8 @@ Typefaces drawn for Exact. An app that uses one copies its files, because the co
 | Family | For | Weights | Characters |
 |---|---|---|---|
 | Explain Sans | text | 400 to 700, upright and italic | all of the shared set |
+| Explain Flat Narrow | text that should be as plain as a system font, in 88% of the width | 400 to 700 | all of the shared set |
+| Extra Flat Narrow | menus, titles, buttons and headings beside Explain Flat | 400 | all of the shared set |
 | Exeter | news articles and other long reading, in a serif | 400 to 700, upright and italic | the shared set without key signs |
 | Extra | menus, titles, buttons and headings | 400 | all of the shared set |
 | Exchequer Mono | code | 400 and 700, upright and italic | the shared set, line drawing, blocks, braille and prompt signs |
@@ -53,11 +55,13 @@ font "Exeter":
   400 700 italic = "assets/fonts/Exeter-VariableItalic.ttf"
 ```
 
+The [uniform renderer](../contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer) uses Explain Flat Narrow and Extra Flat Narrow for text that names no font. Their files are in `explain-flat/narrow/` and `extra-flat/narrow/`. Other widths and the italics are not here yet.
+
 Extra has no italic. Every character of Exchequer Mono has the same width, in all four styles.
 
 ## Narrower widths
 
-Every family has two narrower versions for the same languages. Skinny fits the most words on a line, as in a list of video titles. Narrow lies halfway between Skinny and the normal width.
+Explain Sans, Extra, Exeter, Exchequer Mono and Exterm have two narrower versions for the same languages. Skinny fits the most words on a line, as in a list of video titles. Narrow lies halfway between Skinny and the normal width.
 
 | Family | Narrow | Skinny | Weights of the narrower fonts |
 |---|---|---|---|
@@ -115,4 +119,4 @@ The build slants the italics once, at the end, so draw them upright.
 
 Narrow is blended from the normal width and Skinny. After a change to a letter of the normal width, build that family first and then the narrower widths.
 
-All five families are under the SIL Open Font License 1.1, which lets an app bundle them. Each family's folder has the text in `OFL.txt`, and every font file carries the notice.
+All the families are under the SIL Open Font License 1.1, which lets an app bundle them. Each family's folder has the text in `OFL.txt`, and every font file carries the notice.
