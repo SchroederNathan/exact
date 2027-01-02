@@ -71,6 +71,21 @@ fn position_try_fits_from_the_static_edge_with_two_automatic_insets() {
 }
 
 #[test]
+fn position_try_fits_a_block_ending_at_its_static_point() {
+    let page = r#"<style>@position-try --move { top:12px; height:13px }</style>
+        <div style="position:relative;width:100px;height:60px">
+            <div style="height:10px"></div>
+            <div id="t" style="position:absolute;left:0;align-self:end;width:18px;
+                height:10px;position-try-fallbacks:--move" data-offset-y="0"></div>
+        </div>"#;
+    admit(page, CHECK);
+    let tall = page
+        .replace("10px;position-try", "10.015625px;position-try")
+        .replace("y=\"0\"", "y=\"12\"");
+    admit(&tall, CHECK);
+}
+
+#[test]
 fn position_try_requires_the_original_point_for_safe_or_centered_static_alignment() {
     let page = r#"<style>
         @position-try --move { left:5px; top:12px; height:13px }

@@ -186,20 +186,31 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
     }
 }
 
-/// A frame without alignment rules refuses a box that requests an inline
-/// position or a positioned box that requests a block-axis position.
+/// A positioned box needs the block's alignment rules only for its static
+/// position. The containing block handles placement between definite insets.
 /// At `display: contents`, link the parent's rule when scanning DOM edges.
 /// The wrapper's `float` and `position` have no effect on its children.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
+    let uses_static = |axis| {
+        !positioned(child)
+            || parent.display == Display::Contents
+            || !parent.contains_positioned(child.position)
+            || parent
+                .writing
+                .axis_sides(axis)
+                .into_iter()
+                .all(|side| child.inset[side].is_auto())
+    };
     child.part != Some(BoxPart::RenderedLegend)
-        && (!plain_align(child.grid_item.justify_self)
-            || !plain_align(parent.grid_container.justify_items)
+        && ((!plain_align(child.grid_item.justify_self)
+            || !plain_align(parent.grid_container.justify_items))
+            && uses_static(0)
             || parent.grid_container.legacy_text_align
                 && (child.display == Display::Contents
                     || in_flow(child)
                         && legacy_alignment(resolved_alignment(child, parent), parent))
-            || positioned(child) && !plain_align(child.grid_item.align_self))
+            || positioned(child) && !plain_align(child.grid_item.align_self) && uses_static(1))
 }
 
 fn in_flow(child: &BoxStyle) -> bool {
