@@ -63,13 +63,13 @@ original document does not pass its own harness checks. The Rust suite checks
 the record against its admission and counts, and the hourly unit requires the
 live replay to reproduce it.
 
-Without the checkout, `cargo test -p exact-layout-wpt` runs the authored
-fixtures. `EXACT_WPT_DETAILS=1` prints each file's first mismatch or refusal.
-The replay prints and checks [`ledger.tsv`](ledger.tsv), listing every
-directory, even empty ones, and every matched path. Each digest covers the
-zero-terminated relative paths of matches in bytewise order. To record gains,
-run `suite::held_out_geometry_ledger` with `EXACT_WPT_REFRESH=1` and
-`--ignored --exact`. Both modes reject lost matches by name.
+Without the checkout, `cargo test -p exact-layout-wpt` runs authored fixtures.
+Replay prints totals for every directory, even empty ones. It checks those
+totals and every matched path against [`ledger.tsv`](ledger.tsv). Digests cover
+zero-terminated relative paths of matches in bytewise order. `EXACT_WPT_DETAILS=1`
+prints a row per selected file with its first mismatch or refusal, if any.
+Replay names new matches. To record them, run `suite::held_out_geometry_ledger`
+with `EXACT_WPT_REFRESH=1` and `--ignored --exact`. Both modes reject lost matches by name.
 
 ## Admission
 
@@ -502,12 +502,12 @@ run `suite::held_out_geometry_ledger` with `EXACT_WPT_REFRESH=1` and
   limits, insets and margins. An `anchor()` inset names a physical side,
   center or percentage of the last eligible border box (LLP 1186.000 S8.2).
   A missing name or perpendicular side selects the pixel fallback, if any.
-  A static block with `transform: translate(0, 0)` contains fixed descendants.
+  A zero translation makes a static block a containing block for absolute boxes.
   Require independent anchors, explicit containing blocks and one static
   check. Keep queries in the reading. Exclude zoom and boxless queries.
   After parsing, confine absolute positioning to the body and exclude geometry
-  the harness log can change. The pinned helper accepts one literal body load
-  call to `checkLayoutForAnchorPos`. Refuse scripts or IDs that could mask it.
+  the harness log can change. Allow one literal `checkLayoutForAnchorPos` call
+  on body load. Refuse scripts or IDs that could mask the pinned helper.
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a
