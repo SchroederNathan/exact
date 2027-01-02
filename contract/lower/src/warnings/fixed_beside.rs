@@ -82,7 +82,7 @@ fn walk(level: &[Node], styles: &[StyleDecl], out: &mut Vec<LowerError>) {
             {
                 out.push(LowerError {
                     id: "lower-list-beside-fixed",
-                    message: "the route's list shares a row with another box, so on iOS its large title never collapses and its rows stop above the bottom bar. Put the list directly after the route's `header`. For a section index, overlay `local/section-index` from `apps/section-index` at the trailing edge and supply the first row key for each label".into(),
+                    message: "the route's list shares a row with another box, so on iOS its large title never collapses and its rows stop above the bottom bar. Put the list directly after the route's `header`. For a section index, give each indexed section a `sectionIndexLabel`".into(),
                     span: *span,
                 });
             }

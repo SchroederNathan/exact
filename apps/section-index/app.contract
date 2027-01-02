@@ -1,5 +1,3 @@
-use section-index, IndexEntry from "local/section-index"
-
 type Word = { id: string, group: string, title: string }
 data words: Word[32] from "./words.json"
 
@@ -8,10 +6,7 @@ component App:
   state archived = true
   state filtered = false
   derive matches = words.filter(w => w.title.includes(query) && (!filtered || (w.id != "k1" && w.id != "s1")))
-  derive starts = matches.filter((w, i) => i == 0 || (matches.at(i - 1)?.group ?? "") != w.group)
-  derive sections = [IndexEntry(label="Search", key="")].concat(starts.map(w => IndexEntry(label=w.group, key=w.id)))
-  derive header = [Word(id="search", group="", title="Search"), Word(id="archived", group="", title="Archived")]
-  derive rows = header.slice(0, archived ? 2 : 1).concat(matches)
+  derive groups = [""].concat(["あ", "か", "さ", "た"].filter(g => matches.some(w => w.group == g)))
 
   action edit(value: string):
     query = value
@@ -19,20 +14,20 @@ component App:
     archived = !archived
   action toggleFilter:
     filtered = !filtered
-  action jump(key: string):
-    scrollIntoView("words", key == "" ? "search" : key, block="start", behavior="instant")
 
   view:
     column padding=16 gap=12:
       row gap=16:
         button "Toggle Archived" press=toggleArchive testId="archive"
         button "Filter" press=toggleFilter testId="filter"
-      row height=240:
-        list id="words" testId="port" flex=1 virtualized=true listStyle="none" height=240 estimated-item-height=48:
-          for word in rows key=word.id:
-            column height=48 testId=word.id:
-              if word.id == "search":
-                input value=query input=edit placeholder="Search" aria-label="Search"
+      column height=240:
+        list id="words" testId="port" virtualized=true listStyle="plain" height=240 searchSectionIndex=true:
+          for g in groups key=g:
+            section sectionIndexLabel=g:
+              if g == "":
+                input value=query input=edit placeholder="Search" aria-label="Search" testId="search"
+                if archived:
+                  text "Archived" testId="archived"
               else:
-                text word.title background-color="-exact-background"
-        section-index entries=sections jump=jump width=24 height=240 testId="index"
+                for word in matches.filter(w => w.group == g) key=word.id:
+                  text word.title height=48 testId=word.id

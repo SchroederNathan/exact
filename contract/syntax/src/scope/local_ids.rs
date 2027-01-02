@@ -158,7 +158,7 @@ pub(super) fn path(root: bool, at: Span, suffix: String) -> Expr {
 pub(crate) fn expand(file: &mut File, whole: bool) -> R {
     let mut needed = view_targets::qualify(file);
     needed.extend(private_ids(file, whole)?);
-    pass_paths(file, needed);
+    pass_paths(file, needed, None, ":u");
     Ok(())
 }
 
@@ -229,8 +229,48 @@ fn private_ids(file: &mut File, whole: bool) -> Result<BTreeSet<String>, SyntaxE
     Ok(needed)
 }
 
+impl File {
+    /// Supply a private mount path to each selected element before it expands
+    /// into a target and the control that names it. Reuse existing paths to
+    /// components with private targets of their own.
+    pub fn element_paths(&mut self, select: fn(&Node) -> bool) {
+        let mut needed = BTreeSet::new();
+        // Every generated target contains this segment, even when its mount
+        // path is dynamic. Keep the segment absent from literal ids.
+        let mut longest = 0;
+        for c in &self.components {
+            let mut selected = false;
+            for node in Node::walk_once(&c.view) {
+                selected |= select(node);
+                let Node::Element { attrs, .. } = node else {
+                    continue;
+                };
+                if let Some(Attr {
+                    value: Expr::Str(id, _),
+                    ..
+                }) = attrs.iter().find(|a| a.name == "id")
+                {
+                    for part in id.split(':').skip(1) {
+                        longest = longest.max(part.bytes().take_while(|b| *b == b'i').count());
+                    }
+                }
+            }
+            if selected {
+                needed.insert(c.name.clone());
+            }
+        }
+        let marker = format!(":{}", "i".repeat(longest + 1));
+        pass_paths(self, needed, Some(select), &marker);
+    }
+}
+
 /// Give each instance of the `needed` components its path from the root.
-fn pass_paths(file: &mut File, mut needed: BTreeSet<String>) {
+fn pass_paths(
+    file: &mut File,
+    mut needed: BTreeSet<String>,
+    select: Option<fn(&Node) -> bool>,
+    marker: &str,
+) {
     if needed.is_empty() {
         return;
     }
@@ -260,22 +300,40 @@ fn pass_paths(file: &mut File, mut needed: BTreeSet<String>) {
         if !needed.contains(&c.name) {
             continue;
         }
-        if i != 0 {
+        if i != 0 && !c.props.iter().any(|p| p.name == LOCAL_ID_PATH) {
             c.props.push(Param {
                 name: LOCAL_ID_PATH.into(),
                 ty: Some(TypeExpr::Named("string".into(), c.span)),
                 span: c.span,
             });
         }
-        calls(&mut c.view, &needed, i == 0, &mut 0, &mut Vec::new());
+        calls(
+            &mut c.view,
+            select,
+            marker,
+            &needed,
+            i == 0,
+            &mut 0,
+            &mut Vec::new(),
+        );
     }
     if let Some(syntax) = file.names.vnext.as_deref_mut() {
         needed.remove(&file.components[0].name);
         for preview in &mut syntax.previews {
-            calls(&mut preview.body, &needed, true, &mut 0, &mut Vec::new());
+            calls(
+                &mut preview.body,
+                select,
+                marker,
+                &needed,
+                true,
+                &mut 0,
+                &mut Vec::new(),
+            );
         }
         for scenario in &mut syntax.assert_scenarios {
-            if needed.contains(&scenario.component) {
+            if needed.contains(&scenario.component)
+                && !scenario.args.iter().any(|a| a.name == LOCAL_ID_PATH)
+            {
                 scenario.args.push(Attr {
                     name: LOCAL_ID_PATH.into(),
                     value: path(true, scenario.span, String::new()),
@@ -289,6 +347,8 @@ fn pass_paths(file: &mut File, mut needed: BTreeSet<String>) {
 
 fn calls(
     nodes: &mut [Node],
+    select: Option<fn(&Node) -> bool>,
+    marker: &str,
     needed: &BTreeSet<String>,
     root: bool,
     site: &mut usize,
@@ -310,7 +370,7 @@ fn calls(
             let old_index = index.clone();
             let (segment, source) = row_key(key, keyed_call, list, var, index, keys.len(), *span);
             let capture = push_key(keys, segment, body, keyed_call, *span);
-            calls(body, needed, root, site, keys);
+            calls(body, select, marker, needed, root, site, keys);
             keys.pop();
             if *site != before {
                 bind_key(body, capture);
@@ -320,23 +380,28 @@ fn calls(
             }
             continue;
         }
-        if let Node::Use {
-            name, args, span, ..
-        } = node
-        {
-            if needed.contains(name) {
-                *site += 1;
-                let value = path(root, *span, format!(":u{site}"));
-                args.push(Attr {
-                    name: LOCAL_ID_PATH.into(),
-                    value: keyed(value, keys, *span),
-                    span: *span,
-                    written: false,
-                });
+        let element = select.is_some_and(|f| f(node));
+        let args = match node {
+            Node::Use {
+                name, args, span, ..
+            } if needed.contains(name) && !args.iter().any(|a| a.name == LOCAL_ID_PATH) => {
+                Some((args, *span))
             }
+            Node::Element { attrs, span, .. } if element => Some((attrs, *span)),
+            _ => None,
+        };
+        if let Some((args, span)) = args {
+            *site += 1;
+            let value = path(root, span, format!("{marker}{site}"));
+            args.push(Attr {
+                name: LOCAL_ID_PATH.into(),
+                value: keyed(value, keys, span),
+                span,
+                written: false,
+            });
         }
         for children in node.child_lists_mut() {
-            calls(children, needed, root, site, keys);
+            calls(children, select, marker, needed, root, site, keys);
         }
     }
 }
@@ -462,7 +527,9 @@ pub(crate) fn push_key(
 pub(crate) fn bind_key(body: &mut Vec<Node>, capture: Option<Binding>) {
     if let Some(Binding { name, expr, span }) = capture {
         let body = match body.as_mut_slice() {
-            [Node::Element { children, .. }] => &mut **children,
+            [Node::Element {
+                attrs, children, ..
+            }] if !attrs.iter().any(|a| a.name == LOCAL_ID_PATH) => &mut **children,
             _ => body,
         };
         *body = vec![Node::Let {

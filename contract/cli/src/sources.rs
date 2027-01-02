@@ -24,6 +24,7 @@ mod platform;
 mod refused;
 #[cfg(feature = "ts-imports")]
 pub(crate) mod scripts;
+mod section_index;
 mod settings;
 pub use settings::environment_settings;
 pub(crate) use settings::resolve_test_addresses;
@@ -143,15 +144,12 @@ pub(crate) struct Import {
     pub(crate) name: String,
 }
 impl Sources {
-    /// Map each source from where it was captured to where it lives: the
-    /// first `(captured, original)` pair whose captured directory holds it
-    /// (a bake's stage, and each package mirrored into the stage's
-    /// `node_modules`, listed first; LLP 1091 D10).
     /// Each source's path, by source id.
     pub(crate) fn paths(&self) -> &[PathBuf] {
         &self.paths
     }
 
+    /// Map staged sources back to their original paths, taking the first matching directory.
     pub(crate) fn relocate(&mut self, moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
         let moves = moves
             .iter()
@@ -417,6 +415,8 @@ impl Loader<'_, '_> {
                 let finish =
                     |file: &mut File, normalized: Result<(), contract_syntax::SyntaxError>| {
                         normalized.map_err(|e| vec![e.into()])?;
+                        section_index::expand(file, target)
+                            .map_err(|e| vec![CompileError::from(e)])?;
                         let escaped = contract_lower::params::escaped(file, &owned);
                         if !escaped.is_empty() {
                             return Err(escaped.into_iter().map(CompileError::from).collect());

@@ -783,7 +783,19 @@ fn refine_params_from_view(
                 refine_element_handlers(tag, attrs, scope, c, names, ct, shapes, errors)?;
                 refine_params_from_view(children, scope, c, names, ct, shapes, errors)?;
             }
-            Node::Use { children, .. } => {
+            Node::Use { args, children, .. } => {
+                // A generated callback may have no other binding to type its
+                // captures. Authored bindings take their types from handlers first.
+                for attr in args.iter().filter(|a| !a.written) {
+                    if let Expr::Call(name, bound, _) = &attr.value {
+                        if let Some(&ai) = names.actions.get(name.as_str()) {
+                            let params = &c.actions[ai].params;
+                            if params.iter().take(bound.len()).any(|p| p.ty.is_none()) {
+                                refine_call_args(ai, bound, scope, c, names, ct, shapes, errors);
+                            }
+                        }
+                    }
+                }
                 refine_params_from_view(children, scope, c, names, ct, shapes, errors)?;
             }
             Node::When {

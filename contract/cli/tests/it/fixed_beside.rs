@@ -65,7 +65,7 @@ fn a_list_in_a_row_beside_another_box_is_named() {
         assert_eq!(warnings(&route(&body)), [(ID.into(), 16)], "{body}");
         let (_, notes) = contract::compile_warned(&route(&body));
         let note = notes.iter().find(|n| n.id == ID).unwrap();
-        for phrase in ["large title never collapses", "local/section-index"] {
+        for phrase in ["large title never collapses", "sectionIndexLabel"] {
             assert!(note.message.contains(phrase), "{phrase}: {}", note.message);
         }
     }

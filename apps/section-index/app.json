@@ -1,5 +1,4 @@
 {
   "app": { "id": "dev.exact.sectionindex", "name": "Words" },
-  "packages": ["local/section-index"],
   "host": { "ios": {} }
 }
