@@ -26,7 +26,7 @@ fn byte_range(value: &str, size: u64) -> Option<std::ops::Range<u64>> {
 impl Request {
     pub(super) fn send(
         &self,
-        stream: &mut TcpStream,
+        stream: &mut Response<impl Write>,
         (revision, policy): (&str, Option<&str>),
         status: u16,
         kind: &str,
@@ -72,19 +72,18 @@ impl Request {
                     .map(str::trim)
                     .any(|s| s == "*" || s.trim_start_matches("W/") == tag)
             });
-            if same {
-                stream.write_all(b"HTTP/1.1 304 Not Modified\r\n")?;
+            let status_line = if same {
+                "HTTP/1.1 304 Not Modified\r\n".to_owned()
             } else {
-                write!(
-                    stream,
+                format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n",
                     words.len()
-                )?;
-            }
-            write!(
-                stream,
-                "Cache-Control: private, no-cache\r\nETag: {tag}\r\nConnection: close\r\n\r\n"
-            )?;
+                )
+            };
+            let headers = format!(
+                "{status_line}Cache-Control: private, no-cache\r\nETag: {tag}\r\nConnection: close\r\n\r\n"
+            );
+            stream.headers(if same { 0 } else { words.len() as u64 }, &headers)?;
             if !self.head && !same {
                 stream.write_all(&words)?;
             }
@@ -126,7 +125,7 @@ impl Request {
 }
 
 fn inject_reload(
-    stream: &mut TcpStream,
+    stream: &mut Response<impl Write>,
     mut body: impl Read,
     size: u64,
     script: &str,
@@ -145,4 +144,201 @@ fn inject_reload(
     stream.write_all(&tail[..at])?;
     stream.write_all(script.as_bytes())?;
     stream.write_all(&tail[at..])
+}
+
+// A proxy can stop reading while its client is busy. Each successful write
+// starts a fresh idle interval, even if it accepted only part of a buffer.
+const WRITE_IDLE: Duration = Duration::from_secs(16);
+
+pub(super) struct Response<W> {
+    output: W,
+    expected: u64,
+    sent: u64,
+}
+
+impl<W: Write> Write for Response<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.write_with_clock(bytes, Instant::now)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
+
+impl<W: Write> Response<W> {
+    pub(super) fn new(output: W) -> Self {
+        Self {
+            output,
+            expected: 0,
+            sent: 0,
+        }
+    }
+
+    fn write_with_clock(
+        &mut self,
+        bytes: &[u8],
+        mut now: impl FnMut() -> Instant,
+    ) -> io::Result<usize> {
+        let start = now();
+        loop {
+            match self.output.write(bytes) {
+                Ok(n) => {
+                    self.sent += n as u64;
+                    return Ok(n);
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    if now().duration_since(start) >= WRITE_IDLE {
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn headers(&mut self, len: u64, headers: &str) -> io::Result<()> {
+        self.expected = len;
+        let result = self.write_all(headers.as_bytes());
+        self.sent = 0;
+        result
+    }
+
+    pub(super) fn failure(
+        &self,
+        target: &str,
+        head: bool,
+        result: io::Result<()>,
+    ) -> Option<String> {
+        let kind = match result {
+            Err(error) => error.kind(),
+            Ok(()) if !head && self.sent != self.expected => ErrorKind::UnexpectedEof,
+            Ok(()) => return None,
+        };
+        let path = target.split(['?', '#']).next().unwrap_or_default();
+        let path = if path.starts_with('/') && !path.starts_with("//") {
+            path
+        } else {
+            "<request>"
+        };
+        Some(format!(
+            "exact dev: incomplete response for {} ({kind:?}, {} of {} body bytes sent)",
+            path.escape_debug(),
+            self.sent,
+            if head { 0 } else { self.expected }
+        ))
+    }
+}
+
+pub(super) fn write_text(
+    stream: &mut Response<impl Write>,
+    status: u16,
+    body: &str,
+    head: bool,
+) -> io::Result<()> {
+    write_headers(stream, status, TEXT, body.len() as u64, "")?;
+    if !head {
+        stream.write_all(body.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_headers(
+    stream: &mut Response<impl Write>,
+    status: u16,
+    kind: &str,
+    len: u64,
+    extra: &str,
+) -> io::Result<()> {
+    let reason = reason_phrase(status);
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n{extra}\r\n"
+    );
+    stream.headers(len, &header)
+}
+
+#[test]
+fn a_short_region_is_an_incomplete_response() {
+    let mut stream = Response::new(Vec::new());
+    let request = Request {
+        host: "localhost".into(),
+        target: "/regions/file.js?key=private".into(),
+        head: false,
+        range: None,
+        if_none_match: None,
+    };
+    let result = request.send(
+        &mut stream,
+        ("", None),
+        200,
+        JAVASCRIPT,
+        Cursor::new(b"abc"),
+        8,
+    );
+    assert_eq!(
+        stream.failure(&request.target, false, result).unwrap(),
+        "exact dev: incomplete response for /regions/file.js (UnexpectedEof, 3 of 8 body bytes sent)"
+    );
+}
+
+#[cfg(test)]
+struct Peer(std::vec::IntoIter<io::Result<usize>>);
+#[cfg(test)]
+impl Write for Peer {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0
+            .next()
+            .expect("unexpected write after the last result")
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn short_writes_resume_after_timeouts_and_count_only_accepted_bytes() {
+    let mut stream = Response::new(Peer(
+        vec![
+            Ok(2),
+            Err(ErrorKind::WouldBlock.into()),
+            Err(ErrorKind::TimedOut.into()),
+            Ok(1),
+            Err(ErrorKind::BrokenPipe.into()),
+        ]
+        .into_iter(),
+    ));
+    stream.expected = 6;
+    let result = stream.write_all(b"abcdef");
+    assert_eq!(
+        stream
+            .failure("https://private/path", false, result)
+            .unwrap(),
+        "exact dev: incomplete response for <request> (BrokenPipe, 3 of 6 body bytes sent)"
+    );
+}
+
+#[test]
+fn a_partial_write_restarts_the_sixteen_second_idle_limit() {
+    let mut stream = Response::new(Peer(
+        vec![
+            Err(ErrorKind::WouldBlock.into()),
+            Ok(1),
+            Err(ErrorKind::TimedOut.into()),
+            Err(ErrorKind::Interrupted.into()),
+        ]
+        .into_iter(),
+    ));
+    let start = Instant::now();
+    // The peer accepts one byte at 15 s, then stalls for another 16 s.
+    let mut seconds = [0, 15, 15, 30, 31].into_iter();
+    let mut now = || start + Duration::from_secs(seconds.next().unwrap());
+    assert_eq!(stream.write_with_clock(b"ab", &mut now).unwrap(), 1);
+    let err = stream.write_with_clock(b"b", now).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    assert_eq!(stream.output.0.len(), 0);
 }
