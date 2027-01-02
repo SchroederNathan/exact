@@ -50,14 +50,54 @@ pub(super) fn sdk_version(sdk: &str) -> Result<(u32, u32)> {
 }
 
 /// Swift files that name declarations of iOS 27, with the first SDK that has them.
-const SDK_SOURCES: [(&str, (u32, u32)); 6] = [
+const SDK_SOURCES: [(&str, (u32, u32)); 9] = [
     ("fold/BarGuide", (27, 2)),
     ("panes/ReservedRegions", (27, 1)),
     ("panes/TabSidebar", (27, 0)),
     ("resource-usage/ResourceUsage", (27, 0)),
     ("swift/ControllerBar", (27, 1)),
+    ("swift/SheetPlacement", (27, 0)),
+    ("tabs/SeparateTab", (27, 0)),
     ("tool/tests/navigation/WalkBars", (27, 1)),
+    ("tool/tests/navigation/WalkSheet", (27, 0)),
 ];
+
+pub(super) fn tab_group_header(sdk: &str) -> PathBuf {
+    Path::new(sdk).join("System/Library/Frameworks/UIKit.framework/Headers/UITabGroup.h")
+}
+
+pub(super) fn sdk_readers(
+    hooks: &mut swift_hooks::SwiftHooks,
+    sources: &mut Vec<PathBuf>,
+    sdk: &str,
+) -> Result<()> {
+    sources.sdk_swift(hooks.tab_placement, "tabs/SeparateTab", sdk)?;
+    sources.sdk_swift(hooks.live_routes(), "swift/SheetPlacement", sdk)?;
+    if !sdk.is_empty()
+        && sources
+            .iter()
+            .any(|p| p.ends_with("tabs/SidebarSections.swift"))
+    {
+        let header = tab_group_header(sdk);
+        let declarations = fs::read_to_string(&header)
+            .map_err(|e| Failure::Environment(format!("{}: {e}", header.display())))?;
+        sources.swift(
+            declarations.contains("isCollapsedByDefault"),
+            "tabs/SidebarCollapse",
+        );
+    }
+    let version = if sdk.is_empty() {
+        (0, 0)
+    } else {
+        sdk_version(sdk)?
+    };
+    hooks.bar_axis &= version >= (27, 1);
+    hooks.bar_priority &= version >= (27, 0);
+    if version < (27, 0) {
+        hooks.sheet_placements.clear();
+    }
+    Ok(())
+}
 
 /// The hatches whose UIKit controllers and settings no SDK before iOS 27.1 declares.
 pub(super) fn admit_hatches(

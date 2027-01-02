@@ -733,7 +733,6 @@ pub(super) fn select_opt_in_hosts(
     sources.swift(compact, "tabs/CompactTabs");
     hooks.tab_placement =
         hooks.native_tab_bar && (reloadable || exact_core_plan::tab_placement(plan));
-    sources.swift(hooks.tab_placement, "tabs/SeparateTab");
     hooks.compact_tabs = compact;
     let inert = hooks.native_tab_bar && (reloadable || super::prebuilt::authored_inert(plan));
     sources.swift(inert, "tabs/InertTabs");
@@ -1360,6 +1359,7 @@ pub(super) fn compile_and_link(
                 &["Walk", "WalkDrive", "WalkFieldReturn"],
             );
             sources.sdk_swift(true, "tool/tests/navigation/WalkBars", ctx.sdk)?;
+            sources.sdk_swift(true, "tool/tests/navigation/WalkSheet", ctx.sdk)?;
         }
         if hooks.native_callback_acceptance {
             sources.push(root().join("apple/tool/tests/navigation/NativeCallbacks.swift"));

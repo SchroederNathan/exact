@@ -1,3 +1,5 @@
+@inline(__always) private func applySheetPlacement(_: some UIPresentationController, _: Int?) {}
+
 // Build the route table once from the loaded plan. A fitted height, unlike its
 // declaration, belongs to one presentation and must follow that visit.
 private final class LoadedRoutes {
@@ -88,14 +90,7 @@ private final class LoadedRoutes {
 
   @MainActor
   func apply(_ route: UInt32, to sheet: UISheetPresentationController) {
-    if #available(iOS 27.0, *), let placement = placements[route] {
-      switch placement {
-      case 1: sheet.preferredPlacement = .leading
-      case 2: sheet.preferredPlacement = .center
-      case 3: sheet.preferredPlacement = .trailing
-      default: sheet.preferredPlacement = .automatic
-      }
-    }
+    applySheetPlacement(sheet, placements[route])
     guard let options = preferences[route] else { return }
     if options.edgeAttached { sheet.prefersEdgeAttachedInCompactHeight = true }
     if let expands = options.scrollExpands {

@@ -819,6 +819,7 @@ const SIDEBAR_PROBE_SWIFT: &str = concat!(
     include_str!("../../../tabs/InertTabs.swift"),
     include_str!("../../../tabs/TabPages.swift"),
     include_str!("../../../tabs/SidebarSections.swift"),
+    include_str!("../../../tabs/SidebarCollapse.swift"),
     include_str!("../../../tabs/SidebarDelegate.swift"),
     include_str!("../../../tabs/SidebarVisibility.swift"),
     include_str!("../../../tabs/SidebarContent.swift"),

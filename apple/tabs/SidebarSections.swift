@@ -1,5 +1,7 @@
 import UIKit
 
+@inline(__always) private func setInitialCollapse(_: some NSObject, _: Bool) {}
+
 @available(iOS 18.0, *)
 @MainActor func sidebarRoots(_ controller: UITabBarController, _ tabs: [UITab]) -> [UITab] {
   tabs + controller.tabs.compactMap { $0 as? UITabGroup }
@@ -45,7 +47,7 @@ import UIKit
           viewControllerProvider: { _ in page })
         group.sidebarAppearance = .rootSection
         group.preferredPlacement = .sidebarOnly
-        if #available(iOS 26.1, *) { group.isCollapsedByDefault = flags & 128 != 0 }
+        setInitialCollapse(group, flags & 128 != 0)
       }
       let retained = Dictionary(uniqueKeysWithValues: group.children.map { ($0.identifier, $0) })
       var links: [UITab] = []

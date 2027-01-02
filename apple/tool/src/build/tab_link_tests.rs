@@ -26,7 +26,7 @@ fn check(source: &str, dynamic_core: bool, sidebar_content: Option<bool>) -> (bo
     let mut sources = Vec::new();
     let plan = contract::compile(source).unwrap();
     let mut own = Selected::of(&BuildAction::Link);
-    let hooks = select_opt_in_hosts(
+    let mut hooks = select_opt_in_hosts(
         &plan,
         &crate::root().join("apps/hello"),
         false,
@@ -39,6 +39,15 @@ fn check(source: &str, dynamic_core: bool, sidebar_content: Option<bool>) -> (bo
     own.config.select_controls(&hooks);
     let core = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
     let args = core_archive_recipe("out", &core, Some("links.rs")).unwrap();
+    let sdk = tempfile::tempdir().unwrap();
+    let headers = sdk
+        .path()
+        .join("System/Library/Frameworks/UIKit.framework/Headers");
+    std::fs::create_dir_all(&headers).unwrap();
+    std::fs::write(headers.join("UITabGroup.h"), "isCollapsedByDefault").unwrap();
+    std::fs::write(sdk.path().join("SDKSettings.json"), r#"{"Version":"27.0"}"#).unwrap();
+    crate::build::paths::sdk_readers(&mut hooks, &mut sources, sdk.path().to_str().unwrap())
+        .unwrap();
     let linked = |name: &str| sources.iter().any(|s| s.ends_with(name));
     assert_eq!(
         linked("tabs/TabBarLayout.swift"),
@@ -53,6 +62,7 @@ fn check(source: &str, dynamic_core: bool, sidebar_content: Option<bool>) -> (bo
         dynamic_core || source.contains("tabBarPlacement")
     );
     assert_eq!(linked("tabs/SidebarSections.swift"), sections);
+    assert_eq!(linked("tabs/SidebarCollapse.swift"), sections);
     let supplements = dynamic_core || sidebar_content == Some(true);
     if supplements && !dynamic_core {
         assert!(crate::selection::accessibility(&plan));

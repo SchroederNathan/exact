@@ -242,7 +242,8 @@ impl EmbeddedSwift {
 
 /// Select UIKit presenters without an SDK. This skips SDK-specific sources and
 /// version checks. If FoldHost.swift is selected, add [super::fold_sdk_source]
-/// at link time. Prefer [embedded_swift_for_sdk] when the SDK path is known.
+/// at link time. Use [embedded_swift_for_sdk] to include the SDK's tab, bar
+/// and sheet settings in the generated Swift.
 pub fn embedded_swift(
     app_dir: &Path,
     compiled: (exact_plan::Plan, contract::SourceMap),
@@ -347,6 +348,36 @@ component App:
     assert!(out.join("Links.h").is_file());
     let bridge = fs::read_to_string(out.join("EmbeddedBridge.h")).unwrap();
     assert!(bridge.contains("#define IMAGES 1"));
+}
+
+#[test]
+fn embedded_bar_axis_uses_the_sdk_that_will_compile_the_hooks() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        &entry,
+        include_str!("../../tests/duo_panes/axis/app.contract"),
+    )
+    .unwrap();
+    let sdk = tempfile::tempdir().unwrap();
+    for (version, axis) in [("27.0", false), ("27.1", true)] {
+        fs::write(
+            sdk.path().join("SDKSettings.json"),
+            format!(r#"{{"Version":"{version}"}}"#),
+        )
+        .unwrap();
+        let out = app.path().join(version);
+        let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
+        embedded_swift_for_sdk(
+            app.path(),
+            (plan, map.unwrap()),
+            &out,
+            sdk.path().to_str().unwrap(),
+        )
+        .unwrap();
+        let links = fs::read_to_string(out.join("Links.swift")).unwrap();
+        assert_eq!(links.contains("item.axisBehavior ="), axis, "{version}");
+    }
 }
 
 #[test]

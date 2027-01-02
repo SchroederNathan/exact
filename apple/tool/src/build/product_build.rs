@@ -548,8 +548,7 @@ pub(super) fn link(
         sources.swift(owner.samples_bands(), "swift/SessionChain");
         let reserved = owner.insets.reserved || owner.reloadable;
         sources.sdk_swift(reserved, "panes/ReservedRegions", &sdk)?;
-        let bar_guide = owner.bar_guide || owner.reloadable;
-        sources.sdk_swift(bar_guide, "fold/BarGuide", &sdk)?;
+        sources.sdk_swift(owner.bar_guide || owner.reloadable, "fold/BarGuide", &sdk)?;
         if owner.reports_owners() && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
             sources.swift(owner.bar_width, "panes/AdjacentBar");
@@ -1235,6 +1234,7 @@ pub(super) fn link(
             registry += &app_code::delivery_sources(hooks.app_code, app_dir, app_code::Host::Ios)?;
         }
         hooks.link_control_focus(&mut sources, &mut header, &mut registry);
+        paths::sdk_readers(&mut hooks, &mut sources, &sdk)?;
         hooks.emit(&mut registry);
         if origin.as_ref().is_some_and(|o| o.archive.widget_values) {
             header.push_str("int32_t exact_origin_view_widget_values(void *, const uint8_t *, size_t, const uint8_t **, size_t *);\n");

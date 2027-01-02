@@ -228,6 +228,7 @@ fn prebuilt_key_uses_resolved_tools_and_compiler_flags() {
 fn resident_key_tracks_layout_and_device_recipe_files() {
     let control = key().unwrap();
     for input in [
+        "UIKit.framework/Headers/UITabGroup.h",
         "layout/api/src/lib.rs",
         "toolchain/device/release.toml",
         "toolchain/device/remap-rustc",
