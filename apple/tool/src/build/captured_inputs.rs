@@ -368,6 +368,20 @@ pub(super) fn add_event_sources(
 }
 
 impl super::swift_hooks::SwiftHooks {
+    pub(super) fn reads_input_rows(&self) -> bool {
+        self.press_detail
+            || self.window_choices
+            || self.control_events
+            || self.alerts
+            || self.hrefs
+            || self.file_drops
+            || self.hover
+            || self.pointer_events
+            || self.context_events
+            || self.refresh
+            || self.input_controls()
+    }
+
     pub(super) fn needs_native_input(&self) -> bool {
         self.reads_input_rows()
             || self.gesture_commits

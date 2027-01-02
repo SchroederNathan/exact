@@ -239,6 +239,8 @@ fn only_choices_on_the_windowed_list_need_reveal_and_focus() {
         ("listbox", true, true),
         ("tree", true, true),
         ("listbox", false, false),
+        ("menu", true, false),
+        ("tablist", true, false),
         ("list", true, false),
     ] {
         let flags = features(&format!(

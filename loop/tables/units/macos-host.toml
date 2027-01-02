@@ -36,6 +36,8 @@ paths = [
     "modules/schema/src/local/install/fit-actions/row.contract",
     "host/linux/tests/popover-buttons",
     "host/macos",
+    "engine/core-engine/tests/contract/window-keys.contract",
+    "engine/core-engine/tests/contract/window-keys.txt",
     "docs/site/pages/platforms/macos.md",
     "web/tests/fixtures/video-part/assets/numbers.mp4",
     "apple/account-origin/swift",

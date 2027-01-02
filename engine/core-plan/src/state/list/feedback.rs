@@ -117,6 +117,12 @@ impl<'a> WindowReader<'a> {
             .map(|(list, _)| u32::try_from(list.len()).unwrap_or(u32::MAX))
     }
 
+    #[cfg(exact_choice_keys)]
+    pub(crate) fn indexes_items(self, id: SlotId) -> bool {
+        self.get(id)
+            .is_some_and(|(list, _)| !list.sections.grouped())
+    }
+
     pub(crate) fn generation(self, core: &CoreSession, id: SlotId) -> Option<u32> {
         match self {
             Self::Single(_, list, _) => list.mounts.live.get(&id).copied(),
@@ -425,9 +431,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.edges_at(slot, pos, inside)
     }
 
-    /// The same for the row that holds an item of a listbox or a tree.
+    /// The same for the row containing a keyboard choice.
     pub fn choice_edges(&self, item: SlotId) -> Option<(SlotId, [f64; 2], [f64; 2])> {
-        let (slot, pos) = self.choice_row(item)?;
+        let (slot, pos) =
+            core::iter::successors(Some(item), |&node| self.core.layout_output(node)?.parent)
+                .find_map(|node| self.choice_row(node))?;
         self.edges_at(slot, pos, None)
     }
 

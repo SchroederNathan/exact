@@ -1,32 +1,8 @@
 import UIKit
 
-private final class RightArrow: UIKey {
-  override var keyCode: UIKeyboardHIDUsage { .keyboardRightArrow }
-  override var characters: String { UIKeyCommand.inputRightArrow }
-  override var charactersIgnoringModifiers: String { characters }
-  override var modifierFlags: UIKeyModifierFlags { [] }
-}
-
-private final class Letter: UIKey {
-  var text = ""
-  var code: UIKeyboardHIDUsage = .keyboardA
-  override var keyCode: UIKeyboardHIDUsage { code }
-  override var characters: String { text }
-  override var charactersIgnoringModifiers: String { text }
-  override var modifierFlags: UIKeyModifierFlags { [] }
-}
-
-private final class GridPress: UIPress {
-  var letter: Letter?
-  var origin: UIResponder?
-  override var phase: UIPress.Phase { .began }
-  override var key: UIKey? { letter ?? RightArrow() }
-  override var responder: UIResponder? { origin }
-}
-
 extension AccessibilityChecks {
   func checkKeyboardFocus(_ host: SessionView, _ scene: Snapshot) {
-    if step == 43 {
+    if step == 44 {
       guard let titles = MainActor.assumeIsolated({ OpenMenu.of(host)?.items.map(\.title) })
       else { return poll() }
       if titles != ["Add"] { failures.append("Expected the Add menu") }
@@ -190,18 +166,7 @@ extension AccessibilityChecks {
     switch step {
     case 0:
       guard control("Underline") != nil else { return poll() }
-      // Simulate keyboard focus already in use on a headless iPad without a preceding Tab.
-      if #available(iOS 18, *) {
-        let mode: @convention(block) (UIView) -> Int = { _ in
-          UIFocusItemDeferralMode.never.rawValue
-        }
-        let implementation = imp_implementationWithBlock(mode)
-        for case let view as UIControl in host.views.values {
-          class_addMethod(
-            type(of: view), NSSelectorFromString("focusItemDeferralMode"),
-            implementation, "q@:")
-        }
-      }
+      enableKeyboardFocus(host)
       // The delegate may first report the end of an already active edit.
       if let field = control("Search") as? TextInputView {
         host.textInputFocus(field, focused: false)
@@ -758,8 +723,15 @@ extension AccessibilityChecks {
         failures.append("Focus selected Zebra")
       }
       press("Zebra", key: " ")
-    default:
+    case 42:
       guard scene.all.contains(where: { scene.text($0) == "File 402" }) else { return poll() }
+      guard focus("Move 0") else {
+        failures.append("Could not focus the controlled menu item")
+        return finish()
+      }
+      press("Keep")
+    default:
+      expect("Move 1")
       if control("Child")?.focusGroupIdentifier?.hasPrefix("exact.") != true
         || !individualStop("Tea")
       {

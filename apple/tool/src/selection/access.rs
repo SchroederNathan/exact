@@ -153,9 +153,10 @@ fn accessibility_rows(plan: &Plan, flag: Option<&str>) -> bool {
             .any(|b| may_name_role(plan, &b, &names))
 }
 
-/// A mounted listbox or tree can share one Tab stop among its controls.
+/// Controls that share a Tab stop and use the scene’s choice keys.
 pub fn choice_keys(plan: &Plan) -> bool {
-    may_have_role(plan, &["listbox", "tree"]) && super::keyboard_controls(plan, false)
+    (may_have_role(plan, &["listbox", "tree"]) || exact_core_link::window_choices(plan))
+        && super::keyboard_controls(plan, false)
 }
 
 /// UIKit takes a bottom toolbar only at the end of a navigation page.

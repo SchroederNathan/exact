@@ -1224,13 +1224,13 @@ component App:
 
 On the web, in a [virtualized listbox](../../@main/web/ELEMENTS-AND-STYLES.md#text-dates-images-and-lists), put `role="option"` on the root of each row. End and typing can reach options outside the visible window.
 
-For a native listbox, put `role="listbox"` on a `list` with `virtualized=true`. Give the loop one root element, a focusable button or pressable box with `role="option"`. For a tree, use `role="tree"` and `role="treeitem"`. On macOS, iPad and Android, a choice nested inside another box participates only while mounted.
+For a native listbox, put `role="listbox"` on a `list` with `virtualized=true`. Give the loop one root element, a focusable button or pressable box with `role="option"`. For a tree, use `role="tree"` and `role="treeitem"`. On Android, a choice nested inside another box participates only while mounted.
 
 With this row structure, Home and End reach the first and last available choices. On macOS and iPad, an arrow can cross a run of disabled rows even when the next available item is outside the window. Where supported, Page Up and Page Down move by one viewport with a row of overlap. These keys and typing skip disabled rows and rows with a different role, even outside the window. The list scrolls the destination into view and gives it keyboard focus.
 
 For choices at the row root, typing starts at the next row and wraps once. The next letter of a longer prefix checks the current match first. The search by row index checks at most 4,096 rows per letter and stops at the first match. Use `aria-label`, a plain title or a single unconditional text child. Give conditional or compound titles an explicit label. The search skips a name it cannot read without mounting the row.
 
-On Linux and Windows, arrows, Home, End and typing can also reach nested items outside the window. Use one virtualized list in the group, without sections. The search for nested items can check the whole list. It also handles a second letter that arrives before the window shows the first match.
+On macOS, iPad, Linux and Windows, arrows, Home, End and typing can also reach nested items outside the window. For example, put options inside a column with `role="group"`, or put a `list` with `role="group"` inside a tree. Use one virtualized list in the group. In a list with sections, the keys reach only the mounted items. Put the item at the same depth in every row: when some rows have it at the root and others inside a column, End can miss the nested ones. The search for nested items can check the whole list. It also handles a second letter that arrives before the window shows the first match.
 
 ```contract
 component App:
@@ -1241,7 +1241,8 @@ component App:
   view:
     list role="listbox" aria-label="Towns" virtualized=true height=240 estimated-item-height=32:
       for name, n in towns key=n:
-        button name role="option" tabindex=0 height=32 disabled=(n > 700 && n < 999) aria-selected=(town == name) press=pick(name)
+        column role="group" height=32:
+          button name role="option" tabindex=0 height=32 disabled=(n > 700 && n < 999) aria-selected=(town == name) press=pick(name)
 ```
 
 On macOS or iPad, press End to focus Town 999. Up skips the disabled rows and focuses Zurich. Typing Z from Town 999 reaches Zurich too. Press Space to select it.
@@ -1264,6 +1265,23 @@ component App:
 ```
 
 To handle a key before the group does, put a `keydown` action on an element around the group and call `preventDefault()`. The action runs before the focus moves. An action on the group or an item replaces the group's keys.
+
+On macOS and iPad, a virtualized menu uses Up and Down. A virtualized tab list uses Left and Right in the writing direction, or Up and Down with `aria-orientation="vertical"`. The arrows wrap at both ends and skip disabled buttons. Space and Return activate the focused button. For example, press Up on Section 0 to focus Section 499, then Return to select it.
+
+```contract
+component App:
+  state section = 0
+  action show(n: number):
+    section = n
+  view:
+    column:
+      list role="tablist" aria-label="Sections" aria-orientation="vertical" virtualized=true height=160 estimated-item-height=32:
+        for n in range(500) key=n:
+          button `Section ${n}` role="tab" tabindex=0 height=32 aria-selected=(section == n) press=show(n)
+      text `Showing section ${section}`
+```
+
+For a menu, use `role="menu"` on the list and `role="menuitem"` on each row’s button. On iOS, that `button` must be the root of the row: `exact check` refuses a menu item inside a column or on another element. On macOS and iPad, type the start of a menu item’s name to focus it. On the web, letters move no focus in a menu.
 
 Write the keys yourself for virtualized trees on the web and for a flat tree that uses `aria-level` to describe its branches. A field that controls a popup keeps its own keys. Other roles, including `treegrid` and `menubar`, still need app keys. To avoid the `lower-role-keys` warning, handle the keys with `keydown` on the group or a member. If another element names the listbox or tree in `aria-controls`, handle the keys on that element. If the group uses `aria-activedescendant`, handle the keys on the group and update the active item’s id.
 
@@ -1618,7 +1636,7 @@ A `role` must be an ARIA role: `exact check` refuses a misspelt one, such as `ro
 | --- | --- |
 | `banner`, `contentinfo`, `figure`, `form`, `region`, `slider`, `timer`, and `spinbutton` unless it [takes the arrow keys](accessibility.md#build-a-stepper) | iOS and macOS |
 | `article`, `columnheader`, `complementary`, `main`, `meter`, `navigation`, `note`, `rowheader`, `table` and `tooltip` | iOS |
-| `menu` and `menuitem`, except in a [menu](interactions.md#dialogs-menus-and-sheets) | iOS |
+| `menu` and `menuitem`, except in a [menu](interactions.md#dialogs-menus-and-sheets) or a virtualized list of menu buttons | iOS |
 | `combobox`, except on a `select` or a single-line `input` with `type="text"` or no `type` | iOS and macOS |
 | `img` and `image`, except on a button, a link, an `image` or a box that does not scroll | macOS |
 

@@ -275,6 +275,9 @@ fn choice_readers_have_matching_session_and_collection_archives() {
     let target = catalogue::target(true);
     for (view, needs_keys) in [
         ("button \"Tea\"", false),
+        ("row role=\"tablist\":\n      button \"Tea\" role=\"tab\"", false),
+        ("list virtualized=true height=96 role=\"tablist\":\n      for i in range(500) key=i:\n        button i.toString() role=\"tab\"", true),
+        ("list virtualized=true height=96 role=\"menu\":\n      for i in range(500) key=i:\n        button i.toString() role=\"menuitem\"", true),
         ("column role=\"listbox\":\n      text \"Tea\"", false),
         (
             "column role=\"listbox\":\n      text \"Tea\" role=\"option\"",
@@ -289,6 +292,12 @@ fn choice_readers_have_matching_session_and_collection_archives() {
         let mut hooks = swift_hooks::SwiftHooks::default();
         hooks.select_event_fields(&plan, false);
         let archive = SessionArchive::for_plan(&plan, false, None).unwrap_or_default();
+        let mut files = Vec::new();
+        hooks.link_control_focus(&mut files, &mut String::new(), &mut String::new());
+        let window = view.contains("virtualized=true");
+        assert_eq!(files.iter().any(|file| file.ends_with("WindowChoices.swift")), window, "{view}");
+        assert_eq!(hooks.needs_native_input(), window, "{view}");
+        assert_eq!(hooks.needs_shown_input(false), window, "{view}");
         assert_eq!(hooks.choice_keys, needs_keys, "Swift reader for {view}");
         assert_eq!(archive.choice_keys, needs_keys, "session reader for {view}");
         let (_, _, session) = archive.recipe("out", target, "rust-native", "session");

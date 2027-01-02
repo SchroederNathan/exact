@@ -847,6 +847,7 @@ impl Host {
         let composition =
             hooks.field && captured_inputs::add_composition_sources(files, plan, false);
         let native = hooks.hrefs
+            || hooks.window_choices
             || exact_core_plan::atom_press(plan)
             || hooks.press_detail
             || hooks.control_events

@@ -385,6 +385,10 @@ fn only_page_toolbars_link_toolbar_keys() {
             hooks.link_control_focus(&mut files, &mut String::new(), &mut links);
             let linked = |name: &str| files.iter().any(|path| path.ends_with(name));
             assert_eq!(linked("GridKeys.swift"), groups, "{attributes}");
+            for file in &files {
+                let source = std::fs::read_to_string(file).unwrap();
+                assert!(!source.contains("func unavailableChoice("), "{file:?}");
+            }
             assert_eq!(linked("ToolbarKeys.swift"), toolbar, "{attributes}");
             assert_eq!(
                 linked("ToolbarGates.swift"),

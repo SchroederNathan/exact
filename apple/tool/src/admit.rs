@@ -1101,7 +1101,28 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                 }
                 Role::Combobox | Role::Slider | Role::Spinbutton => native_role == Some(role),
                 Role::Menu | Role::Menuitem | Role::Menuitemradio | Role::Menuitemcheckbox => {
-                    role.presented(Host::Uikit) && popovers.menus.contains(&node_id)
+                    let window_menu = |id: NodesId| {
+                        exact_core_plan::lists::enabled(plan, id)
+                            && last_prop(plan, &plan.node(id), PropId::AccessibilityRole)
+                                .is_some_and(|b| {
+                                    single_constant_word(plan, &b).as_deref() == Some("menu")
+                                })
+                    };
+                    let row = || {
+                        exact_core_plan::button(plan, &node)
+                            && exact_core_plan::ancestor_nodes(plan, node.parent, node.arm)
+                                .into_iter()
+                                .next()
+                                .is_some_and(window_menu)
+                    };
+                    role.presented(Host::Uikit)
+                        && (popovers.menus.contains(&node_id)
+                            || !canvas
+                                && if role == Role::Menu {
+                                    window_menu(node_id)
+                                } else {
+                                    row()
+                                })
                 }
                 _ => role.presented(Host::Uikit),
             };

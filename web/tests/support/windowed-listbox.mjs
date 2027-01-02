@@ -1,4 +1,5 @@
 import {expect} from 'bun:test';
+import {readFileSync} from 'node:fs';
 
 const windowedChoices = (row, list = 'height=96 ') => `component App:
   state picked = 1
@@ -61,4 +62,21 @@ export function registerWindowedListbox(published) {
       expect(await page.locator(':focus').getAttribute('aria-label')).toBe('After');
     }, [], {}, engine);
   }
+
+  // Use the complete DOM order as the reference for the native windows.
+  const windowKeys = suffix => readFileSync(new URL(`../../../engine/core-engine/tests/contract/window-keys.${suffix}`, import.meta.url), 'utf8');
+  published('chromium logical window keys', 'window-keys',
+    windowKeys('contract').replaceAll('virtualized=true', 'virtualized=false').replaceAll(' estimated-item-height=32', ''), '/', async page => {
+      let picked = 'None';
+      for (const line of windowKeys('txt').trim().split('\n')) {
+        const [key, label, selection] = line.split(' ');
+        // On the web, a letter moves no focus in a menu.
+        if (key === 'Focus' || key === 'q') await page.getByText(label, {exact:true}).first().evaluate(n => n.closest('button').focus());
+        else if (key === 'ze') await page.keyboard.type(key);
+        else await page.keyboard.press(key);
+        expect(await page.locator(':focus').textContent(), line).toBe(label);
+        picked = selection ?? picked;
+        expect(await page.locator('[data-testid=picked]').textContent(), line).toBe(picked);
+      }
+    }, [], {}, 'chromium');
 }

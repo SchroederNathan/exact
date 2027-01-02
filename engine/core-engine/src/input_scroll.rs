@@ -25,7 +25,7 @@ enum Along {
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
-    /// Mount the destination of a key on the root of a virtual list row.
+    /// Mount the destination of a key in a virtualized list.
     /// The display reveals and focuses this node after applying the revision.
     pub fn seek_choice(
         &mut self,
@@ -38,6 +38,30 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return None;
         }
         let (session, slot) = self.mounted_node(focused)?;
+        #[cfg(all(exact_choice_keys, not(exact_android_canvas)))]
+        if !matches!(key, "PageUp" | "PageDown") || typing {
+            use exact_scene::Role;
+            let scene = self.view.scene.snapshot();
+            // An item of a dialog or a grid in the list does not belong to the list.
+            let owner = core::iter::successors(scene.parent(focused), |&id| scene.parent(id))
+                .find_map(|id| match scene.role(id) {
+                    Some(Role::Tree | Role::Listbox | Role::Menu | Role::Tablist) => Some(Some(id)),
+                    Some(Role::Dialog | Role::Grid | Role::Toolbar | Role::Radiogroup) => {
+                        Some(None)
+                    }
+                    _ => None,
+                })??;
+            if matches!(scene.role(owner), Some(Role::Menu | Role::Tablist))
+                || scene.parent(focused).and_then(|row| scene.parent(row)) != Some(owner)
+                || !scene
+                    .row::<exact_scene::Authored>(owner)
+                    .is_some_and(|(row, _)| row.value & 2 != 0)
+            {
+                #[cfg(not(exact_native))]
+                drop(scene);
+                return self.seek_group_item(owner, focused, key, typing);
+            }
+        }
         let skip_disabled = !cfg!(exact_android_canvas);
         let (list, at) =
             session.choice_position(slot, key, typing, skip_disabled, starts, |node| {

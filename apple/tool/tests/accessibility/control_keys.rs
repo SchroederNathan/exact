@@ -40,3 +40,34 @@ fn control_commands_wait_for_their_own_decision() -> Result<()> {
     run(bin.to_str().unwrap(), &[])?;
     Ok(())
 }
+
+#[test]
+#[ignore = "sends the browser's keys to virtual lists on a dedicated iPad"]
+fn window_keys_on_ipad() -> Result<()> {
+    let cases = root().join("engine/core-engine/tests/contract/window-keys");
+    let keys = fs::read_to_string(cases.with_extension("txt"))?;
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "window-keys",
+        &cases.with_extension("contract"),
+    )?;
+    let mut device = Simulator::pad("f3-keyed-widgets-nested")?;
+    device.install(&product)?;
+    let report = device.launch_once(
+        &product,
+        "accessibility.json",
+        &["--accessibility-suite", "--keyboard-focus", &keys],
+    )?;
+    device.delete()?;
+    eprintln!("{report}");
+    assert_eq!(report["failures"], serde_json::json!([]));
+    assert_eq!(
+        report["steps"].as_array().unwrap().len(),
+        keys.lines().count()
+    );
+    Ok(())
+}

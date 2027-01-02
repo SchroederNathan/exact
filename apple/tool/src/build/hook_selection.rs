@@ -544,6 +544,14 @@ impl SwiftHooks {
             simulator && matches!(app, "combobox-palette" | "combobox-probe"),
             "tool/tests/accessibility/ComboWitness",
         );
+        sources.swift(
+            simulator && development && matches!(app, "keyboard-focus" | "window-keys"),
+            "tool/tests/accessibility/GridPress",
+        );
+        sources.swift(
+            simulator && development && app == "window-keys",
+            "tool/tests/accessibility/WindowKeys",
+        );
         let accessibility_fixture = matches!(
             app,
             "product-tabs"
@@ -554,6 +562,7 @@ impl SwiftHooks {
                 | "disclosure-access"
                 | "sidebar-disclosure"
                 | "keyboard-focus"
+                | "window-keys"
                 | "collection-items"
                 | "radio-size"
                 | "system-actions"

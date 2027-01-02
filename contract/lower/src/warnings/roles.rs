@@ -227,6 +227,7 @@ pub(super) fn keys(
     };
     let roots = on_native
         && virtualized
+        && !matches!(host, Some("ios" | "macos"))
         && !(written == "listbox" && matches!(host, Some("linux" | "windows")));
     if (on_web || on_native) && may_hold(children, member, takes, roots) {
         return None;

@@ -1,0 +1,35 @@
+component App:
+  state picked = "None"
+  action pick(name: string):
+    picked = name
+  view:
+    column width=320:
+      text picked testId="picked"
+      list virtualized=true role="listbox" aria-label="Towns" height=96 estimated-item-height=32:
+        for n in range(1000) key=n:
+          column role="group" height=32 aria-disabled=(n > 0 && n < 400):
+            button (n == 400 ? "Zoom" : n == 800 ? "Zebra" : `Town${n}`) role="option" height=32 tabindex=0 disabled=(n == 999) press=pick(`Town${n}`)
+      column role="tree" aria-label="Files":
+        button "Folder" role="treeitem" aria-expanded=true height=32 tabindex=0 press=pick("Folder")
+        list virtualized=true role="group" height=96 estimated-item-height=32:
+          for n in range(1000) key=n:
+            column height=32:
+              button `File${n}` role="treeitem" height=32 tabindex=0 disabled=(n > 0 && n < 999) press=pick(`File${n}`)
+      column role="tree" aria-label="Archives":
+        button "Recent" role="treeitem" aria-expanded=true height=32 tabindex=0 press=pick("Recent")
+        list virtualized=true role="group" aria-disabled=true height=96 estimated-item-height=32:
+          for n in range(1000) key=n:
+            button `Archive${n}` role="treeitem" height=32 tabindex=0 press=pick("Archive")
+        button "Older" role="treeitem" height=32 tabindex=0 press=pick("Older")
+      list virtualized=true role="menu" aria-label="Actions" height=96 estimated-item-height=32:
+        for n in range(500) key=n:
+          button (n == 250 ? "Quit" : `Action${n}`) role="menuitem" height=32 tabindex=0 disabled=(n == 498) press=pick(`Run${n}`)
+      list virtualized=true role="tablist" aria-orientation="vertical" aria-label="Sections" height=96 estimated-item-height=32:
+        for n in range(500) key=n:
+          button `Tab${n}` role="tab" height=32 tabindex=0 aria-selected=(picked == `Page${n}`) press=pick(`Page${n}`)
+      list virtualized=true listStyle="plain" role="listbox" aria-label="Countries" height=96 estimated-item-height=32:
+        for n in range(2) key=n:
+          section:
+            for m in range(2) key=m:
+              column role="group" height=32:
+                button `Country${n * 2 + m}` role="option" height=32 tabindex=0 press=pick("Country")

@@ -21,7 +21,8 @@ impl SwiftHooks {
         self.control_focus = reloadable || selection::keyboard_controls(plan, false);
         self.control_events = reloadable || selection::control_events(plan);
         self.choice_keys = reloadable || selection::choice_keys(plan);
-        self.window_choices = reloadable || exact_core_link::window_choices(plan);
+        self.window_choices =
+            reloadable || self.choice_keys && exact_core_link::window_choices(plan);
         self.toolbar_keys = self.control_focus && (reloadable || selection::page_toolbars(plan));
         self.grid_keys =
             self.choice_keys || self.control_focus && selection::may_have_role(plan, &["grid"]);
@@ -139,6 +140,15 @@ extension FocusGroup {
             writeln!(swift, "let windowChoices = {}", self.window_choices).unwrap();
             files.swift(true, "scene/ChoiceKeys");
             files.swift(true, "keyboard/ChoiceCommands");
+            if self.window_choices {
+                files.swift(true, "keyboard/WindowChoices");
+            } else {
+                swift.push_str(
+                    r#"
+@MainActor func seekChoice(_: SessionView, _: Snapshot, _: FocusStop, _: String) -> Bool { false }
+"#,
+                );
+            }
         }
         if !(self.shortcuts || self.accessibility_actions || self.paragraph_selection) {
             files.swift(true, "keyboard/CommandTarget");

@@ -148,12 +148,21 @@ pub fn plan_uses_choice_keys(p: &Plan) -> bool {
             .any(|n| has_role(p, &n, &["listbox", "tree"]))
 }
 
-/// A virtual list with keyboard choices can issue a reveal and a focus without an action.
+/// Apple also reads choices inside a group and wraps menus and tab lists.
 pub fn window_choices(p: &Plan) -> bool {
+    indexed_choices(p, true)
+}
+
+fn indexed_choices(p: &Plan, apple: bool) -> bool {
     exact_core_plan::lists::uses_window(p)
         && p.nodes.iter().enumerate().any(|(i, n)| {
             exact_core_plan::lists::enabled(p, NodesId(i as u32))
-                && has_role(p, &n, &["listbox", "tree"])
+                && (has_role(p, &n, &["listbox", "tree"])
+                    || apple
+                        && (has_role(p, &n, &["menu", "tablist"])
+                            || exact_core_plan::ancestor_nodes(p, n.parent, n.arm)
+                                .into_iter()
+                                .any(|id| has_role(p, &p.node(id), &["listbox", "tree"]))))
         })
         && exact_core_plan::has_focus_stops(p)
 }
@@ -396,9 +405,13 @@ pub fn plan_uses_page_scroll(plan: &Plan) -> bool {
 
 /// A list seek also needs the native scroll view to reveal the mounted row.
 pub fn plan_uses_element_scroll(p: &Plan) -> bool {
+    element_scroll(p, false)
+}
+
+pub fn element_scroll(p: &Plan, apple: bool) -> bool {
     exact_core_plan::any_command(p, |name, n| {
         matches!((name, n), ("scrollIntoView", 4 | 7) | ("scrollBy", 2 | 3))
-    }) || window_choices(p)
+    }) || indexed_choices(p, apple)
 }
 
 /// A swipe can expose children outside an unclipped row even without a reveal command.
@@ -419,7 +432,13 @@ pub fn plan_uses_set_range_text(p: &Plan) -> bool {
 
 /// UIKit can install field commands independently of app appearance.
 pub fn plan_uses_field_commands(p: &Plan) -> bool {
-    p.uses_text_ranges() || exact_core_plan::any_command(p, field_command) || window_choices(p)
+    field_commands(p, false)
+}
+
+pub fn field_commands(p: &Plan, apple: bool) -> bool {
+    p.uses_text_ranges()
+        || exact_core_plan::any_command(p, field_command)
+        || indexed_choices(p, apple)
 }
 
 fn window_command(name: &str, argc: u64) -> bool {

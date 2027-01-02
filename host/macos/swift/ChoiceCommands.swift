@@ -28,8 +28,9 @@ extension MacKeyGroups {
   static func choiceCommand(
     _ event: NSEvent, _ host: SessionView, _ scene: Snapshot, _ group: FocusGroup, _ stop: FocusStop
   ) -> Bool {
-    guard let input = choiceInput(event) else { return false }
-    if input == "PageUp" || input == "PageDown", !choiceList(scene, group.id, stop) {
+    guard let input = choiceInput(event), input.count != 1 || scene.role(group.id) != .tablist
+    else { return false }
+    if input == "PageUp" || input == "PageDown", !scene.choicePage(group.id, stop) {
       return false
     }
     guard
@@ -37,7 +38,7 @@ extension MacKeyGroups {
         host, scene, group, stop, input, event.timestamp, repeating: event.isARepeat,
         focus: { focus($0, host) }, press: { _ = host.performAccessiblePress(stop.id) })
     else { return false }
-    if macOrderedKeys && windowChoices && choiceList(scene, group.id, stop),
+    if macOrderedKeys && windowChoices && choiceList(scene, group.id),
       host.shortcutInput.holdListener(host, { _ = $0.dispatchMacKeyEvent(event, toWorld: false) })
     {
       return true

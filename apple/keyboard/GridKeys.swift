@@ -1,9 +1,5 @@
 import UIKit
 
-extension SceneRole {
-  var choiceGroup: Bool { self == .listbox || self == .tree }
-}
-
 private func boundary(_ role: SceneRole) -> Bool {
   switch role {
   case .grid, .tree, .listbox, .toolbar, .tablist, .radiogroup, .menu, .dialog: return true
@@ -12,10 +8,10 @@ private func boundary(_ role: SceneRole) -> Bool {
 }
 
 extension Snapshot {
-  fileprivate func keyGroupOwner(_ id: UInt32) -> UInt32? {
+  func keyGroupOwner(_ id: UInt32) -> UInt32? {
     guard let root = focusPath(id).first(where: { boundary(role($0)) }) else { return nil }
     let kind = role(root)
-    return kind == .grid || kind.pageToolbar || kind.choiceGroup ? root : nil
+    return kind == .grid || kind.pageToolbar || choiceGroup(root) ? root : nil
   }
 }
 
@@ -30,7 +26,7 @@ private func members(_ scene: Snapshot, _ root: UInt32) -> (controls: [Member], 
   let toolbar = scene.role(root).pageToolbar
   var controls: [Member] = []
   let owner = scene.role(root)
-  let choice = owner.choiceGroup
+  let choice = scene.choiceGroup(root)
   var supplied = choice && choiceControlled(scene, root)
   func visit(_ id: UInt32, row: UInt32?, cell: UInt32?, selected: Bool) {
     guard let node = scene.node(id) else { return }
@@ -43,7 +39,7 @@ private func members(_ scene: Snapshot, _ root: UInt32) -> (controls: [Member], 
     }
     var (row, cell) = (row, cell)
     if choice {
-      let matches = role == (owner == .tree ? .treeitem : .option)
+      let matches = owner.acceptsChoice(role)
       (row, cell) = matches ? (root, id) : (nil, nil)
     } else {
       switch role {
@@ -76,15 +72,18 @@ struct GroupChanges {
   var roots = Set<UInt32>()
   // A controller can change its target without publishing either group again.
   if revision.header.whole == 0 && choiceReferencesChanged(revision) {
-    for id in scene.all where scene.role(id).choiceGroup {
+    for id in scene.all where scene.choiceGroup(id) {
       roots.insert(id)
     }
   }
   func retire(_ id: UInt32, _ next: SceneRole?) {
     let old = scene.role(id)
     guard old != next,
-      old.pageToolbar || old.choiceGroup
-        || [.grid, .row, .gridcell, .option, .treeitem].contains(old),
+      old.pageToolbar || scene.choiceGroup(id)
+        || [
+          .grid, .row, .gridcell, .option, .treeitem, .tab, .menuitem, .menuitemcheckbox,
+          .menuitemradio,
+        ].contains(old),
       let root = scene.keyGroupOwner(id)
     else { return }
     roots.insert(root)
@@ -123,7 +122,7 @@ struct GroupChanges {
     roots.formUnion(previous.retired)
   }
   for root in roots
-  where scene.role(root) == .grid || scene.role(root).pageToolbar || scene.role(root).choiceGroup {
+  where scene.role(root) == .grid || scene.role(root).pageToolbar || scene.choiceGroup(root) {
     let (controls, supplied) = members(scene, root)
     let identifier = supplied ? nil : "exact.\(ObjectIdentifier(host)).\(root)"
     var entering = !supplied && scene.role(root).pageToolbar
@@ -138,7 +137,7 @@ struct GroupChanges {
       } else {
         view.focusGroupPriority =
           member.selected && !supplied
-            && (!scene.role(root).choiceGroup || !choiceHidden(scene, member.stop.id, root))
+            && (!scene.choiceGroup(root) || !choiceHidden(scene, member.stop.id, root))
           ? .prioritized : .ignored
       }
     }
@@ -151,7 +150,7 @@ struct GroupChanges {
 ) -> FocusGroup? {
   guard let root = scene.keyGroupOwner(id) else { return nil }
   let (controls, supplied) = members(scene, root)
-  guard !supplied || releasing && scene.role(root).choiceGroup && choiceControlled(scene, root),
+  guard !supplied || releasing && scene.choiceGroup(root) && choiceControlled(scene, root),
     controls.contains(where: { $0.stop.id == id })
   else { return nil }
   if scene.role(root) != .grid {
@@ -195,7 +194,7 @@ struct GroupChanges {
   guard let host = session(), let scene = host.snapshot, let stop = host.focusedControl(scene)
   else { return false }
   if key.keyCode == .keyboardPageUp || key.keyCode == .keyboardPageDown {
-    guard let root = scene.keyGroupOwner(stop.id), choiceList(scene, root, stop) else {
+    guard let root = scene.keyGroupOwner(stop.id), scene.choicePage(root, stop) else {
       return false
     }
   }
@@ -217,14 +216,14 @@ extension SessionView {
       let key = UIKeyCommand(input: input, modifierFlags: modifiers, action: #selector(moveGrid))
       key.wantsPriorityOverSystemBehavior = true
       key.allowsAutomaticMirroring = false
-      if #available(iOS 26, *), role.choiceGroup, input == " " || input == "\r" {
+      if #available(iOS 26, *), scene.choiceGroup(root), input == " " || input == "\r" {
         key.repeatBehavior = .nonRepeatable
       }
       return key
     }
     var keys = (arrows + ends).map { command($0, []) }
-    if role.choiceGroup {
-      if choiceList(scene, root, stop) {
+    if scene.choiceGroup(root) {
+      if scene.choicePage(root, stop) {
         keys += [UIKeyCommand.inputPageUp, UIKeyCommand.inputPageDown].map { command($0, []) }
       }
       keys += [" ", "\r"].map { command($0, []) }
@@ -239,7 +238,7 @@ extension SessionView {
     guard let scene = snapshot, let stop = focusedControl(scene),
       let group = focusGrid(self, scene, stop.id)
     else { return }
-    if scene.role(group.id).choiceGroup {
+    if scene.choiceGroup(group.id) {
       if choiceCommand(self, scene, group, stop, key) { showKeyboardLook(self) }
       return
     }
@@ -272,7 +271,6 @@ extension SessionView {
 
 @MainActor private func showKeyboardLook<T>(_: T) {}
 
-private func choiceList<T>(_: T, _: UInt32, _: FocusStop) -> Bool { false }
 private func choiceHidden<T>(_: T, _: UInt32, _: UInt32) -> Bool { false }
 private func choiceCommand<T>(_: T, _: Snapshot, _: FocusGroup, _: FocusStop, _: UIKeyCommand)
   -> Bool
@@ -280,10 +278,3 @@ private func choiceCommand<T>(_: T, _: Snapshot, _: FocusGroup, _: FocusStop, _:
 
 private func choiceControlled<T>(_: T, _: UInt32) -> Bool { false }
 private func choiceReferencesChanged<T>(_: T) -> Bool { false }
-
-func unavailableChoice(_ scene: Snapshot, _ id: UInt32) -> Bool {
-  guard [.option, .treeitem].contains(scene.role(id)), let root = scene.keyGroupOwner(id),
-    scene.role(root).choiceGroup
-  else { return false }
-  return choiceHidden(scene, id, root) && !choiceControlled(scene, root)
-}

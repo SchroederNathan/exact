@@ -141,10 +141,10 @@ pub use host_commands::{
 mod content_box;
 #[cfg(exact_live_reads)]
 mod feeds;
-#[cfg(feature = "choice-rows")]
+#[cfg(any(feature = "choice-rows", exact_choice_keys))]
 mod group_rows;
 mod input;
-#[cfg(feature = "choice-rows")]
+#[cfg(any(feature = "choice-rows", exact_choice_keys))]
 pub use group_rows::{GroupRows, Reach, RowPlace, Stop};
 #[cfg(feature = "intersections")]
 mod intersections;

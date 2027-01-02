@@ -188,8 +188,7 @@ private func focusGrid(_: some UIView, _: Snapshot, _: UInt32, releasing: Bool) 
   init(_ host: SessionView, _ revision: Revision) {
     guard let scene = host.snapshot, let stop = host.focusedControl(scene) else { return }
     // A separate controller can release a group without changing the focused item's path.
-    let releasing =
-      choiceReferencesChanged(revision) && [.option, .treeitem].contains(scene.role(stop.id))
+    let releasing = choiceReferencesChanged(revision) && scene.role(stop.id).choiceOwner != nil
     if !releasing && revision.header.whole == 0 && revision.removals.isEmpty {
       let path = Set(scene.focusPath(stop.id))
       guard

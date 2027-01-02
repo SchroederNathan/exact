@@ -22,7 +22,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if let Some(key) = value.strip_prefix("choice ") {
                     use exact_scene::Role;
                     let role = self.view.scene.snapshot().role(target.node);
-                    if matches!(role, Some(Role::Treeitem | Role::Option)) {
+                    if matches!(
+                        role,
+                        Some(
+                            Role::Treeitem
+                                | Role::Option
+                                | Role::Tab
+                                | Role::Menuitem
+                                | Role::Menuitemradio
+                                | Role::Menuitemcheckbox
+                        )
+                    ) {
                         return self.move_choice(target.node, key);
                     }
                 }

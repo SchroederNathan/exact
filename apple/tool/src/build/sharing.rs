@@ -109,7 +109,7 @@ pub(super) fn select(
         "command.setSelectionRange.then",
         "setSelectionRange with then= needs an `input` or a `textarea` in the app",
     ));
-    let field_drain = field && (reloadable || exact_core_link::plan_uses_field_commands(plan));
+    let field_drain = field && (reloadable || exact_core_link::field_commands(plan, true));
     reject_if!(limited && exact_core_plan::snap_changes(plan) => (
         "handlers.event.scrollsnapchange",
         SNAP_CHANGE_REFUSAL,
@@ -212,7 +212,7 @@ pub(super) fn select(
             name == "fastSeek" || name.ends_with("PictureInPicture")
         }),
         documents: super::reader::document_commands(plan),
-        key_surface: exact_core_link::plan_uses_field_commands(plan)
+        key_surface: exact_core_link::field_commands(plan, true)
             && (crate::selection::key_box(plan)
                 || crate::selection::key_canvas(plan)
                 || crate::selection::keyboard_controls(plan, true)),

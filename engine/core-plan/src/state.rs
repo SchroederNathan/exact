@@ -29,7 +29,7 @@ use list::forest::Payload;
 #[cfg(exact_list_text)]
 pub use list::{HeldRows, RowText};
 pub use list::{ListName, WindowFeedback};
-#[cfg(feature = "choice-rows")]
+#[cfg(any(feature = "choice-rows", exact_choice_keys))]
 pub use list::{RowItem, BOUNDARIES, OFF};
 pub(crate) use list::{WindowReader, Windows};
 pub use list::{PLACEMENT_PIXEL, PLACES};

@@ -301,3 +301,25 @@ fn only_a_virtualized_tree_on_the_web_needs_app_keys_for_focusable_row_roots() {
         }
     }
 }
+
+#[test]
+fn nested_virtual_items_have_keys_on_apple_hosts() {
+    for (group, item) in [("listbox", "option"), ("tree", "treeitem")] {
+        let src = source(&format!(
+            "list virtualized=true role=\"{group}\" height=96\n  for i in range(200) key=i\n    column role=\"group\"\n      button i.toString() role=\"{item}\""
+        ));
+        for host in ["ios", "macos", "android"] {
+            let report = contract::CompileSession::new().check_path_source_for_target(
+                std::path::Path::new("app.contract"),
+                &src,
+                Some(host),
+            );
+            assert!(report.ok, "{:?}", report.diagnostics);
+            let warned = report
+                .diagnostics
+                .iter()
+                .any(|d| d.error.id == "lower-role-keys");
+            assert_eq!(warned, host == "android", "{group} on {host}");
+        }
+    }
+}

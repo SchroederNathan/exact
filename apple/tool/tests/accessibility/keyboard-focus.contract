@@ -203,6 +203,9 @@ component Deck(visitId: string):
   state claimed = true
   action release:
     claimed = false
+  state kept = true
+  action letGo:
+    kept = false
   state unavailable = false
   action lock:
     unavailable = true
@@ -281,6 +284,10 @@ component Deck(visitId: string):
           button "Apple" role="option" id="apple" press=add
       row:
         button "Claim" aria-controls=(claimed ? "claimed" : "results") press=release
+        button "Keep" aria-controls=(kept ? "moves" : "results") press=letGo
+        list virtualized=true id="moves" role="menu" width=100 height=44 estimated-item-height=44:
+          for n in range(100) key=n:
+            button `Move ${n}` role="menuitem" height=44 aria-disabled=(n == 0) press=add
         row role="tree" id="claimed":
           column role="group" aria-disabled=true:
             button "Stale" role="treeitem" press=release

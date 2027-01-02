@@ -2,6 +2,13 @@ import UIKit
 
 let choiceUnavailable = SceneState.ariaDisabled | SceneState.hidden
 
+func unavailableChoice(_ scene: Snapshot, _ id: UInt32) -> Bool {
+  guard let owner = scene.role(id).choiceOwner, let root = scene.keyGroupOwner(id),
+    scene.role(root) == owner, scene.choiceGroup(root)
+  else { return false }
+  return choiceHidden(scene, id, root) && !choiceControlled(scene, root)
+}
+
 @MainActor func choiceCommand(
   _ host: SessionView, _ scene: Snapshot, _ group: FocusGroup, _ stop: FocusStop,
   _ key: UIKeyCommand
@@ -37,7 +44,8 @@ extension SessionView {
       guard let key = press.key,
         key.modifierFlags.isDisjoint(with: [.command, .control, .alternate]),
         choiceLetter(key.characters), let scene = snapshot, let stop = focusedControl(scene),
-        let group = focusGrid(self, scene, stop.id), scene.role(group.id).choiceGroup
+        let group = focusGrid(self, scene, stop.id), scene.choiceGroup(group.id),
+        scene.role(group.id) != .tablist
       else { return true }
       if choiceMove(
         self, scene, group, stop, key.characters, ProcessInfo.processInfo.systemUptime,
@@ -51,17 +59,6 @@ extension SessionView {
 }
 
 @MainActor private func showKeyboardLook<T>(_: T) {}
-
-@MainActor func seekChoice(
-  _ host: SessionView, _ scene: Snapshot, _ stop: FocusStop, _ value: String
-) -> Bool {
-  guard let target = scene.nativeTarget(stop.id) else { return false }
-  guard host.postNativeInput(target, .controlchange, value: value) else { return false }
-  // Finish mounting before UIKit routes the key to a surrounding listener.
-  host.runPosted(shown: true, activation: true, immediately: true)
-  // The keyboard look belongs to the focus command in the posted revision.
-  return false
-}
 
 @MainActor func focusChoiceCommand(_ host: SessionView, _ id: UInt32) -> Bool {
   guard windowChoices, let next = host.snapshot?.controlStop(id), host.focusControl(next)

@@ -1,0 +1,37 @@
+Focus Town0
+ArrowDown Zoom
+ArrowUp Town0
+End Town998
+Home Town0
+ze Zebra
+Space Zebra Town800
+Focus File0
+End File999
+ArrowUp File0
+ArrowDown File999
+Home Folder
+End File999
+Home Folder
+ArrowDown File0
+End File999
+Home Folder
+ArrowRight File0
+Focus Recent
+ArrowDown Older
+ArrowUp Recent
+Focus Action0
+ArrowUp Action499
+ArrowDown Action0
+End Action499
+ArrowUp Action497
+Enter Action497 Run497
+q Quit
+Focus Tab0
+ArrowUp Tab499
+ArrowDown Tab0
+ArrowDown Tab1
+Space Tab1 Page1
+Focus Country0
+End Country3
+ArrowUp Country2
+Home Country0

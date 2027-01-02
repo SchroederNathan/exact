@@ -397,6 +397,7 @@ pub(super) fn switch_hooks(colour_scopes: bool) -> String {
 impl swift_hooks::SwiftHooks {
     pub(super) fn needs_shown_input(&self, dialogs: bool) -> bool {
         dialogs
+            || self.window_choices
             || self.canvas_capture
             || self.file_drops
             || self.native_views
@@ -404,19 +405,6 @@ impl swift_hooks::SwiftHooks {
             || self.playback.reports()
             || self.pointer_events
             || self.context_events
-    }
-
-    pub(super) fn reads_input_rows(&self) -> bool {
-        self.press_detail
-            || self.control_events
-            || self.alerts
-            || self.hrefs
-            || self.file_drops
-            || self.hover
-            || self.pointer_events
-            || self.context_events
-            || self.refresh
-            || self.input_controls()
     }
 
     /// Presenters on the main thread read rows of the native scene catalogue.

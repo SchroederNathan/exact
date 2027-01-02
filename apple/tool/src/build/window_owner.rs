@@ -127,7 +127,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         });
     let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
     let scroll_drag_start = exact_core_plan::scroll_drags(plan);
-    let element_scroll = exact_core_link::plan_uses_element_scroll(plan);
+    let element_scroll = exact_core_link::element_scroll(plan, true);
     // A drag listener must recognize the app's animation even without a scrollend handler.
     let track_requests = scroll_drag_start
         && (element_scroll

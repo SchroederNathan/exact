@@ -11,6 +11,8 @@ gate = false
 package = "exact-static-web"
 
 paths = [
+    "engine/core-engine/tests/contract/window-keys.contract",
+    "engine/core-engine/tests/contract/window-keys.txt",
     "apps/hello",
     "apps/web-fixture/dialog-command",
     "cli",

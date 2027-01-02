@@ -316,3 +316,18 @@ fn capture_in_a_window() {
         include_str!("CaptureWindow.swift"),
     );
 }
+
+#[test]
+#[ignore = "sends the browser's keys to a virtual list in an AppKit window"]
+fn window_keys_on_appkit() {
+    let keys = include_str!("../../../../engine/core-engine/tests/contract/window-keys.txt");
+    let test = include_str!("WindowKeys.swift");
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "WindowKeys",
+            include_str!("../../../../engine/core-engine/tests/contract/window-keys.contract"),
+            &format!("private let windowKeys = {keys:?}\n{test}"),
+        );
+    }
+}

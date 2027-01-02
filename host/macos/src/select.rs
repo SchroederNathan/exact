@@ -735,7 +735,7 @@ selection_flags! {
         url_queries: true from exact_core_plan::calls_command(plan, "canOpenURL"),
         url_replies: true from url_replies(plan),
         indicator_flash: true from exact_core_plan::calls_command(plan, "flashScrollIndicators"),
-        reveal: true from exact_core_link::plan_uses_element_scroll(plan)
+        reveal: true from exact_core_link::element_scroll(plan, true)
             || exact_core_plan::lists::uses_selection(plan),
         cancel_close: false => "macDefersQuit" from exact_core_plan::calls_command(plan, "cancelClose"),
         window_commands: true from exact_core_link::plan_uses_window_commands(plan),

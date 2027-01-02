@@ -1321,6 +1321,13 @@ impl<'a> Reader<'a> {
     pub fn list_total_count(&self, id: SlotId) -> Option<u32> {
         self.windows?.total_count(id)
     }
+
+    /// Whether a list finds the items of a row that is not mounted. Sections mount a part of one.
+    #[cfg(exact_choice_keys)]
+    pub fn list_indexes_items(&self, id: SlotId) -> bool {
+        self.windows.is_some_and(|w| w.indexes_items(id))
+    }
+
     pub fn paint(
         &self,
         declaration: u32,
