@@ -269,6 +269,7 @@ mod seeds {
         let lists = scripted(crate::findings::containment::LISTS);
         let padded_columns = simple("", crate::findings::containment::BALANCED);
         let fit_columns = page("", AHEM, crate::findings::containment::FIT_COLUMNS, READY);
+        let gapped_columns = scripted(crate::findings::containment::GAPPED_COLUMNS);
         let single_block = simple("", crate::findings::containment::SINGLE);
         let forced_columns = simple("", crate::findings::containment::FORCED);
         let copies = scripted(crate::findings::containment_copies::COPIES);
@@ -559,6 +560,11 @@ mod seeds {
             },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             same("fit-text-columns", fit_columns.clone(), "pass"),
+            same("gapped-text-columns", gapped_columns.clone(), "pass"),
+            Seed {
+                edit: Some(("column-gap:25%;", "column-gap:0%;")),
+                ..same("missing-percentage-gap", gapped_columns, "reading-differs")
+            },
             Seed {
                 edit: Some(("column-width:40px;", "column-width:140px;")),
                 ..same("oversized-text-column", fit_columns, "reading-differs")

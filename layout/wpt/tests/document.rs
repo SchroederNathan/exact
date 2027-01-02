@@ -1,7 +1,7 @@
 use crate::{
     css::{self, Cascade, Rule, Selectors},
     input::{related, Files},
-    model_names::{font_face, Family},
+    model_names::{auto_width_columns, font_face, Family},
     mutations::{self, ScriptAction},
 };
 use exact_layout::Display;
@@ -295,6 +295,7 @@ pub enum AhemLoad {
     FontsReady,
     SubgridAtLoad,
     FlexAtLoad,
+    ColumnsAtLoad,
 }
 
 pub struct Document<'a> {
@@ -1309,9 +1310,9 @@ impl<'a> Document<'a> {
             {
                 return Ok(AhemLoad::SubgridAtLoad);
             }
-            let (hidden, flex, inherited) = node
+            let (hidden, flex, column_parent, inherited) = node
                 .parent
-                .map_or((false, false, (Family::Serif, 400)), |p| scopes[p]);
+                .map_or((false, false, false, (Family::Serif, 400)), |p| scopes[p]);
             let hidden = hidden
                 || metadata(&node.name)
                 || crate::replaced::is_replaced_tag(&node.name)
@@ -1323,17 +1324,23 @@ impl<'a> Document<'a> {
                 rule.get("font-weight"),
                 inherited,
             );
-            scopes.push((hidden, flex, face));
+            let columns = rule.get("font-family").is_some() && auto_width_columns(|k| rule.get(k));
+            scopes.push((hidden, flex, columns, face));
             // Only the regular face supplies measured glyphs. Unchecked
             // text cannot justify requiring a font load on a sibling.
-            text |= visited[index]
+            if visited[index]
                 && !hidden
-                && flex
                 && face == (Family::Ahem, 400)
                 && node
                     .children
                     .iter()
-                    .any(|child| matches!(child, Child::Text(t) if !t.trim().is_empty()));
+                    .any(|child| matches!(child, Child::Text(t) if !t.trim().is_empty()))
+            {
+                if column_parent && self.single_static_check() {
+                    return Ok(AhemLoad::ColumnsAtLoad);
+                }
+                text |= flex;
+            }
         }
         if text && self.single_static_check() && self.stable_when_logging() {
             Ok(AhemLoad::FlexAtLoad)

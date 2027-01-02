@@ -67,6 +67,12 @@ pub fn inline(display: Display) -> bool {
     )
 }
 
+pub fn auto_width_columns<'a>(get: impl Fn(&str) -> Option<&'a str>) -> bool {
+    get("column-count").is_some()
+        && get("column-width").is_none_or(|v| v == "auto")
+        && get("contain").is_none()
+}
+
 /// Fill only sides left unset after mapping author declarations to physical edges.
 pub fn element_defaults(
     name: &str,

@@ -504,6 +504,125 @@ fn text_columns_need_plain_words_and_an_independent_width_check() {
     }
 }
 
+pub(crate) const GAPPED_COLUMNS: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">
+    <body onload="checkLayout('#t')"><div id="log"></div><h3>Columns</h3>
+    <div id="t" style="display:inline-block;position:relative;margin:8px;
+        column-count:2;column-gap:25%;font:16px/1 Ahem"
+        data-expected-width="192" data-expected-height="32">
+      <div data-expected-width="72" data-expected-height="32">AB C D</div>
+      <div data-offset-x="120" data-offset-y="0">AB C D</div>
+    </div>"#;
+
+#[test]
+fn text_columns_require_auto_column_width_for_ahem_at_load() {
+    use crate::{document::AhemLoad, seeds::fixture_files, Document};
+    let files = fixture_files();
+    for (sizing, eligible) in [
+        ("columns:2", true),
+        ("columns:42px 2", false),
+        ("column-count:2;column-width:auto", true),
+        ("column-count:2;column-width:42px", false),
+    ] {
+        let page = GAPPED_COLUMNS.replace("column-count:2", sizing);
+        let source = format!("<!doctype html>{HARNESS}{page}");
+        let html = scraper::Html::parse_document(&source);
+        let doc = Document::parse(&html, &source, "seed.html", &files).unwrap();
+        assert_eq!(doc.ahem == AhemLoad::ColumnsAtLoad, eligible, "{sizing}");
+    }
+}
+
+#[test]
+fn text_columns_resolve_a_percentage_gap_after_intrinsic_sizing() {
+    let run = fixture(GAPPED_COLUMNS, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert!(run.check_ahem_at_load);
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 6));
+    admit(&GAPPED_COLUMNS.replace("column-count:2", "columns:2"), "");
+    let narrower_gap = GAPPED_COLUMNS.replace("25%", "0%");
+    assert!(matches!(fixture(&narrower_gap, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "16"));
+}
+
+#[test]
+fn text_columns_keep_unbreakable_words_in_narrow_tracks() {
+    let narrow = r#"<link rel="stylesheet" href="/fonts/ahem.css">
+        <div style="width:8px"><div id="t" style="position:relative;
+            column-count:2;column-gap:25%;font:12px/1 Ahem"
+            data-expected-width="8" data-expected-height="36">
+          <div data-expected-width="3">ab c d</div>
+          <div data-offset-x="5" data-expected-height="36">xy z w</div>
+        </div></div>"#;
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+    admit(narrow, ready);
+    let fixed = narrow.replace("position:", "width:8px;position:");
+    admit(&fixed, ready);
+    let wider_gap = fixed.replace("25%", "50%");
+    assert!(matches!(fixture(&wider_gap, ready, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "2"));
+}
+
+#[test]
+fn text_columns_round_the_track_offset_before_cssom_rounding() {
+    let page = r#"<link rel="stylesheet" href="/fonts/ahem.css">
+        <div id="t" style="width:57px;column-count:2;column-gap:7%;
+            position:relative;font:16px/1 Ahem">
+          <div data-expected-bounding-client-rect-width="26.5">A</div>
+          <div data-offset-x="31">B</div>
+        </div>"#;
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+    admit(page, ready);
+    // Rounding the ideal offset of 30.495 px directly would give 30.
+    let early = page.replace("31", "30");
+    assert!(matches!(fixture(&early, ready, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "31"));
+}
+
+#[test]
+fn text_columns_require_whole_paragraphs_and_local_checks() {
+    for page in [
+        GAPPED_COLUMNS.replacen("AB C D", "A B C D", 1),
+        GAPPED_COLUMNS.replace("AB C D", "AB&nbsp;C D"),
+        GAPPED_COLUMNS.replace("AB C D", "AB<span>C</span>D"),
+        GAPPED_COLUMNS.replace("count:2", "count:3"),
+        GAPPED_COLUMNS.replace("<div data-", "outside<div data-"),
+    ] {
+        refuse(&page, "", "column contents");
+    }
+    for page in [
+        GAPPED_COLUMNS.replace("position:relative;", ""),
+        GAPPED_COLUMNS.replace("data-offset-y", "data-expected-client-height"),
+        GAPPED_COLUMNS.replace("<h3>", r#"<h3 data-expected-height="12">"#),
+        GAPPED_COLUMNS.replace("data-expected-width=\"192\"", "data-offset-x=\"0\""),
+    ] {
+        refuse(&page, "", "column geometry");
+    }
+    for page in [
+        GAPPED_COLUMNS.replace("16px/1", "bold 16px/1"),
+        GAPPED_COLUMNS.replace("16px/1", "16px/1.5"),
+        GAPPED_COLUMNS.replace("16px/1", "16.5px/1"),
+        GAPPED_COLUMNS.replace("/1 Ahem", "/1 serif"),
+        GAPPED_COLUMNS.replace("checkLayout('#t')", "checkLayout('h3')"),
+    ] {
+        refuse(&page, "", "font");
+    }
+    refuse(&GAPPED_COLUMNS.replace("25%", "100%"), "", "column sizing");
+    refuse(
+        &GAPPED_COLUMNS.replace("25%", "25%;padding:1px"),
+        "",
+        "column style",
+    );
+    refuse(
+        &GAPPED_COLUMNS.replace("log\"></div>", "log\">old</div>"),
+        "",
+        "harness log",
+    );
+    refuse(
+        &GAPPED_COLUMNS.replace("<body", "<style>div:last-child {color:red}</style><body"),
+        "",
+        "column context",
+    );
+}
+
 pub(crate) const BALANCED: &str = r#"<p>Balanced columns</p>
     <div id="t" style="columns:3;column-gap:0;width:120px" data-expected-height="45">
       <div style="padding:9px 0 13px">
