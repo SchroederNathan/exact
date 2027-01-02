@@ -204,6 +204,117 @@ fn ios_radio_custom_sibling_excludes_the_whole_group() {
     }
 }
 
+fn grouped_radio_layout(host: Option<&'static str>, group: &str, button: &str) -> [String; 3] {
+    use exact_kernel_style::{PropId, StyleId};
+    use exact_plan::{BindingKind, Opcode, StrId};
+    let style = if group.contains("class=") {
+        "style Spaced:\n  gap=12\n"
+    } else {
+        ""
+    };
+    let source = format!(
+        r#"{style}component App:
+  state mode = "Read"
+  action choose(value: string):
+    mode = value
+  view:
+    list listStyle="inset-grouped":
+      section:
+        row testId="mode" {group} role="radiogroup" aria-label="Mode":
+          button "Read" role="radio" aria-checked=(mode == "Read") press=choose("Read") flex=1
+          button "Write" role="radio" aria-checked=(mode == "Write") press=choose("Write") flex=1{button}
+"#
+    );
+    let options = crate::LowerOptions {
+        shortcut_platform: host,
+        named_host: host,
+        android_target: host == Some("android"),
+        ios_target: host == Some("ios"),
+        web_target: host == Some("web"),
+        ..Default::default()
+    };
+    let plan = super::lower_with_options(&source, None, crate::ComponentTier::Inline, options).0;
+    let literal = |code| {
+        let mut reader = exact_plan::bytes::Reader::new(plan.code(code));
+        match Opcode::from_wire(reader.u8().unwrap()) {
+            Some(Opcode::Str) => plan.str(StrId(reader.u32().unwrap())).to_owned(),
+            Some(Opcode::Number) => reader.f64().unwrap().to_string(),
+            op => panic!("{op:?}"),
+        }
+    };
+    let row = plan
+        .nodes
+        .iter()
+        .find(|node| {
+            node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+                b.kind == BindingKind::Prop
+                    && b.id == PropId::TestId as u16
+                    && literal(b.expr) == "mode"
+            })
+        })
+        .expect("the radio row");
+    [
+        (StyleId::RowGap, "0"),
+        (StyleId::ColumnGap, "0"),
+        (StyleId::AlignItems, "stretch"),
+    ]
+    .map(|(style, initial)| {
+        row.bindings
+            .iter()
+            .map(|id| plan.binding(id))
+            .filter(|b| b.kind == BindingKind::Style && b.id == style as u16)
+            .last()
+            .map_or_else(|| initial.to_owned(), |b| literal(b.expr))
+    })
+}
+
+const CELL_GAP: &str = "-exact-grouped-row-gap";
+
+#[test]
+fn grouped_radio_row_has_no_cell_gap_or_centering_on_apple() {
+    for host in ["ios", "macos"] {
+        for (group, expected) in [
+            ("", ["0", "0", "stretch"]),
+            (r#"direction="rtl""#, ["0", "0", "stretch"]),
+            ("gap=0", ["0", "0", "stretch"]),
+            (r#"align-items="flex-end""#, ["0", "0", "flex-end"]),
+        ] {
+            let layout = grouped_radio_layout(Some(host), group, "");
+            assert_eq!(layout, expected, "{host} {group}");
+        }
+    }
+}
+
+#[test]
+fn grouped_radio_row_keeps_the_cell_layout_where_no_segments_join() {
+    let cell = [CELL_GAP, CELL_GAP, "center"];
+    for host in ["ios", "macos"] {
+        for (group, button, expected) in [
+            ("gap=12", "", ["12", "12", "center"]),
+            ("class=Spaced", "", ["12", "12", "center"]),
+            ("column-gap=12", "", [CELL_GAP, "12", "center"]),
+            (r#"appearance="none""#, "", cell),
+            (r#"appearance=(mode == "Read" ? "none" : "auto")"#, "", cell),
+            (r#"aria-orientation="vertical""#, "", cell),
+            ("", r#" -exact-control-size="large""#, cell),
+            ("", r##" background-color="#eeeeee""##, cell),
+            ("", "\n          text \"Hint\"", cell),
+        ] {
+            let layout = grouped_radio_layout(Some(host), group, button);
+            assert_eq!(layout, expected, "{host} {group} {button}");
+        }
+    }
+    for host in [
+        None,
+        Some("web"),
+        Some("android"),
+        Some("linux"),
+        Some("windows"),
+    ] {
+        assert_eq!(grouped_radio_layout(host, "", ""), cell, "{host:?}");
+    }
+}
+
 #[test]
 fn row_sizes_both_toggles_and_menu() {
     let source = r#"component App:

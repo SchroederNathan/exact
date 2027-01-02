@@ -410,6 +410,12 @@ impl Lowerer<'_> {
         )?;
         let control_size =
             self.apply_control_size(tag, native_button, &mut expanded, &mut class_len)?;
+        if tag == "row"
+            && sheet_len > 0
+            && menu_rows::literal(&expanded, "role") == Some("radiogroup")
+        {
+            self.grouped_segments(n, &mut expanded, sheet_len, control_size.as_deref());
+        }
         let expanded = &*expanded;
         if matches!(self.cx.shortcut_platform, Some("ios" | "macos")) {
             if let Some(dir) = expanded.iter().rev().find(|a| a.name == "direction") {

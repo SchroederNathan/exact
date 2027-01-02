@@ -432,6 +432,40 @@ impl ClassRows<'_> {
     }
 }
 
+impl crate::Lowerer<'_> {
+    pub(crate) fn grouped_segments(
+        &self,
+        row: &Node,
+        rows: &mut std::borrow::Cow<'_, [Attr]>,
+        sheet_len: usize,
+        size: Option<&Attr>,
+    ) {
+        let (sheet, authored) = rows.split_at(sheet_len);
+        if !matches!(self.cx.shortcut_platform, Some("ios" | "macos"))
+            || self.cx.every_arm
+            || !sheet.iter().any(|a| {
+                a.name == "gap"
+                    && matches!(&a.value, Expr::Str(name, _) if *name == metric("row-gap"))
+            })
+            || authored
+                .iter()
+                .any(|a| a.name == "appearance" && !matches!(a.value, Expr::Str(..)))
+            || self
+                .require_segments(row, authored, size, row.span())
+                .is_err()
+        {
+            return;
+        }
+        for a in &mut rows.to_mut()[..sheet_len] {
+            match a.name.as_str() {
+                "gap" => a.value = Expr::Number(0., a.span),
+                "align-items" => a.value = Expr::Str("stretch".into(), a.span),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// A cleared class or inline margin reveals the section's own spacing.
 pub(crate) fn section_margin(sheet: &mut [Attr], authored: &mut [Attr]) {
     let Some(top) = sheet.iter().find(|a| a.name == "margin-top") else {
