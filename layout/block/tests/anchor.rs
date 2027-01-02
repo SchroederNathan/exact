@@ -166,6 +166,52 @@ fn anchor_insets_round_from_the_low_edge_before_measuring_from_either_side() {
 }
 
 #[test]
+fn hoisted_anchors_follow_the_shifted_container_and_the_query_axes() {
+    use InsetEdge::{Left, Top};
+    use LengthValue::{Auto, Px};
+
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let shifted = tree.insert(
+        Some(root),
+        BoxStyle {
+            position: Position::Relative,
+            inset: [Px(3.), Auto, Auto, Px(5.)],
+            writing: Writing {
+                mode: WritingMode::VerticalRl,
+                direction: Direction::Rtl,
+            },
+            ..sized(160., 200.)
+        },
+    );
+    let wrapper = tree.insert(Some(shifted), sized(30., 20.));
+    let anchor = tree.insert(
+        Some(wrapper),
+        BoxStyle {
+            position: Position::Absolute,
+            inset: [Px(20.), Auto, Auto, Px(40.)],
+            ..sized(80., 100.)
+        },
+    );
+    let inner = tree.insert(Some(shifted), absolute());
+    let outer = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 250, 1);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    let inset = |target, edge| scope.resolve_inset(target, &[anchor], edge, percentage("25"));
+    assert_eq!(inset(inner, Left), Ok(Some(px(100))));
+    assert_eq!(inset(inner, Top), Ok(Some(px(95))));
+    assert_eq!(inset(outer, Left), Ok(Some(px(65))));
+    assert_eq!(inset(outer, Top), Ok(Some(px(48))));
+}
+
+#[test]
 fn anchor_insets_use_the_same_cleared_padding_box_as_absolute_placement() {
     use AnchorSide::Edge;
     use InsetEdge::{Bottom, Left, Right, Top};

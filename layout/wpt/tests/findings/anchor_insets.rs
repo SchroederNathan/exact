@@ -76,7 +76,7 @@ fn an_identity_transform_contains_fixed_descendants_without_positioning_the_bloc
 fn a_zero_translation_keeps_the_anchor_coordinates_but_limits_lookup() {
     let page = r#"<div id="t" style="position:relative;width:160px;height:70px">
         <div style="transform:translate(0, 0);margin-left:20px;border:3px solid;padding:4px">
-            <div style="anchor-name:--a;width:35px;height:20px"></div>
+            <div style="anchor-name:--a;width:35px;height:20px" data-offset-x="4"></div>
             <div style="position:absolute;left:anchor(--a right)" data-offset-x="39"></div>
         </div>
         <div style="position:absolute;left:anchor(--a right)" data-offset-x="62"></div>
