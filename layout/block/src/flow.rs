@@ -195,11 +195,12 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     if child.part == Some(BoxPart::RenderedLegend) {
         return false;
     }
+    let contained = positioned(child)
+        && child.display != Display::Contents
+        && parent.display != Display::Contents
+        && parent.contains_positioned(child.position);
     let uses_static = |axis| {
-        !positioned(child)
-            || child.display == Display::Contents
-            || parent.display == Display::Contents
-            || !parent.contains_positioned(child.position)
+        !contained
             || parent
                 .writing
                 .axis_sides(axis)
