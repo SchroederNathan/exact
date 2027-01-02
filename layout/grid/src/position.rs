@@ -6,7 +6,7 @@ use crate::no_std_prelude::*;
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
 
-/// Recover the containing blocks of direct absolute children for a later
+/// Recover the containing blocks of absolute grid items for a later
 /// anchor query (CSS Grid 2 §10). Keep every item on explicit tracks.
 /// An implicit row can take its height from a label and change the size
 /// of an anchor stretched across that row.
@@ -35,8 +35,12 @@ pub fn fixed_positioned_areas(
     ];
     let mut areas = BTreeMap::new();
     let mut cells = tracks[0].len() * tracks[1].len();
-    for &child in tree.children(grid.node) {
+    let mut children = BoxChildren::new(grid.node);
+    for child in core::iter::from_fn(|| children.step(tree)).flatten() {
         let item = tree.style(child);
+        if item.position == Position::Fixed {
+            continue;
+        }
         let lines = item.grid_item.placement;
         if item.position != Position::Absolute {
             if lines != [[GridLine::Auto; 2]; 2] {

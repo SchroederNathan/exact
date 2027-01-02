@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn fixed_positioned_areas_follow_the_box_children_used_for_grid_placement() {
+    use GridLine::Line;
+    let mut grid = source(vec![length(70.); 2], vec![length(35.)]);
+    grid.position = Position::Relative;
+    grid.grid_container.auto_tracks[0] = vec![length(20.)];
+    for (display, count) in [(Display::Contents, 1), (Display::None, 3)] {
+        let (mut tree, root, children) = fixture(grid.clone(), count);
+        let wrapper = children[0];
+        tree.set_style(
+            wrapper,
+            BoxStyle {
+                display,
+                ..Default::default()
+            },
+        );
+        let mut leading = BoxStyle::default();
+        leading.grid_item.placement[0] = [Line(-4), Line(1)];
+        tree.insert(Some(wrapper), leading);
+        let mut item = absolute_leaf();
+        item.grid_item.placement = [[Line(1), Line(2)]; 2];
+        let target = tree.insert(Some(root), item);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let (id, _, _) = run(&mut job, root, 1);
+        let x = geometry(&job, id).last().unwrap().0.x;
+        let areas = fixed_positioned_areas(job.tree(), &job.arena().borrow(id));
+        if display == Display::Contents {
+            assert_eq!(x, px(20));
+            assert_eq!(areas, None);
+        } else {
+            assert_eq!(x, px(0));
+            assert_eq!(areas.unwrap()[&target].x, x);
+        }
+    }
+}
+
+#[test]
+fn fixed_positioned_areas_count_anonymous_text_that_occupies_a_cell() {
+    use GridLine::Line;
+    let mut grid = source(vec![length(70.)], vec![length(35.)]);
+    grid.position = Position::Relative;
+    for (text, boxes, explicit) in [("x", 4, false), (" ", 3, true)] {
+        let (mut tree, root, _) = fixture(grid.clone(), 1);
+        tree.set_text(root, text.into());
+        tree.insert(
+            Some(root),
+            BoxStyle {
+                position: Position::Fixed,
+                ..absolute_leaf()
+            },
+        );
+        let mut item = absolute_leaf();
+        item.grid_item.placement = [[Line(1), Line(2)]; 2];
+        tree.insert(Some(root), item);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let (id, _, _) = run(&mut job, root, 1);
+        let fragment = job.arena().borrow(id);
+        let areas = fixed_positioned_areas(job.tree(), &fragment);
+        assert_eq!(fragment.children.len(), boxes);
+        assert_eq!(areas.is_some(), explicit);
+    }
+}
+
+#[test]
 fn coincident_absolute_lines_span_one_track_before_clipping_to_the_grid() {
     use GridLine::{Auto, Line};
     let mut grid = source(vec![length(60.), length(32.)], vec![length(26.)]);
