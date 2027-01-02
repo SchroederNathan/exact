@@ -430,7 +430,10 @@ struct Rules {
     in_media: bool,
 }
 
-pub type PositionRules = BTreeMap<String, BTreeMap<String, String>>;
+// CSS Variables 1 §3.2. Even an overridden edge can carry a missing
+// variable that invalidates the rest of its shorthand. Keep source order
+// until the target supplies the bindings for every component.
+pub type PositionRules = BTreeMap<String, Vec<(String, String)>>;
 
 enum AtRule {
     Media(bool),
@@ -472,7 +475,7 @@ impl<'i> AtRuleParser<'i> for Rules {
         let matches = match rule {
             AtRule::Media(matches) => matches,
             AtRule::PositionTry(name) => {
-                let mut option = BTreeMap::new();
+                let mut option = Vec::new();
                 for declaration in
                     declarations(input, Declarations::PositionTry).map_err(ParseError::custom)?
                 {
@@ -480,7 +483,7 @@ impl<'i> AtRuleParser<'i> for Rules {
                         if declaration.important || !crate::anchors::try_descriptor(&property) {
                             return Err(ParseError::custom("position try descriptor"));
                         }
-                        option.insert(property, value);
+                        option.push((property, value));
                     }
                 }
                 self.positions.insert(name, option);

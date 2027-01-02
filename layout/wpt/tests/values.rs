@@ -206,8 +206,8 @@ fn side_name(property: &str, side: &str) -> String {
     }
 }
 
-// Each variable stands for exactly one anchor function. Substitution
-// cannot change the number or order of the shorthand's components.
+// Accept only whole-component variables. Each binding must supply one
+// anchor function so substitution cannot change the number of sides.
 pub fn try_insets(name: &str, value: &str) -> Option<Declarations> {
     if SIDES.contains(&name) && crate::anchors::variable(value).is_some() {
         return Some(vec![(name.into(), value.into())]);

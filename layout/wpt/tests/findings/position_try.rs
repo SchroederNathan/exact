@@ -126,6 +126,12 @@ fn position_try_substitutes_the_targets_own_anchor_queries() {
     admit(page, CHECK);
     let longhands = page.replace("inset:var(--x) 0 0 var(--X)", "top:var(--x);left:var(--X)");
     admit(&longhands, CHECK);
+    let overridden = page.replace(
+        "inset:var(--x) 0 0 var(--X)",
+        "inset:var(--missing) 0 0 var(--X);top:var(--x)",
+    );
+    refuse(&overridden, CHECK, "position try variable");
+    admit(&overridden.replace("--missing", "--x"), CHECK);
     refuse(
         &page.replace("var(--x)", "var(--missing)"),
         CHECK,
