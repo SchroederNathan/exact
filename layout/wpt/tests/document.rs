@@ -301,6 +301,7 @@ pub enum AhemLoad {
 pub struct Document<'a> {
     pub quirks: bool,
     pub rules: Vec<Rule>,
+    pub positions: css::PositionRules,
     pub elements: Vec<DomNode>,
     /// One visit list per selected element of each call: its parent, then its subtree in preorder.
     pub checked: Vec<Vec<usize>>,
@@ -606,6 +607,7 @@ fn load_stylesheet(
     path: &str,
     files: &Files,
     rules: &mut Vec<Rule>,
+    positions: &mut css::PositionRules,
 ) -> Result<bool, String> {
     let name = element.value().name();
     if name == "link" {
@@ -646,7 +648,7 @@ fn load_stylesheet(
         }
         std::str::from_utf8(bytes).map_err(|_| "stylesheet encoding")?
     };
-    let (ahem, sheet) = css::sheet(text)?;
+    let (ahem, sheet) = css::sheet(text, positions)?;
     if ahem && related(files, path, AHEM).is_none() {
         return Err("external stylesheet".into());
     }
@@ -809,6 +811,7 @@ impl<'a> Document<'a> {
         Self {
             quirks,
             rules: vec![],
+            positions: Default::default(),
             elements: vec![],
             checked: vec![],
             actions: vec![],
@@ -938,7 +941,13 @@ impl<'a> Document<'a> {
             }
             match name {
                 "style" | "link" => {
-                    font_sheet |= load_stylesheet(element, path, files, &mut result.rules)?;
+                    font_sheet |= load_stylesheet(
+                        element,
+                        path,
+                        files,
+                        &mut result.rules,
+                        &mut result.positions,
+                    )?;
                 }
                 "script" if element.attr("src").is_some() => {
                     let src = element.attr("src").unwrap();

@@ -114,26 +114,46 @@ fn evaluate(
             None
         };
         let mut checks = Checks::new(&doc, &case, &writes)?;
-        let anchors = std::mem::take(&mut case.anchors);
+        let anchored = !case.anchors.is_empty();
+        let mut options = std::mem::take(&mut case.anchors.options);
         let progress = case.flex_progress;
         area = Some(case.area);
         html_reading = Some(measured.unwrap_or_else(|| reading::html(&doc, &case.reading)));
         let nodes = case.nodes.clone();
         let hidden = case.hidden.clone();
         let rtl = case.rtl;
-        let mut laid = match case.run() {
-            Ok(laid) => laid,
-            Err(exact_layout::LayoutRefusal::InvalidLength(_)) => {
-                return Err("length out of range".into())
+        let laid = loop {
+            let anchors = std::mem::take(&mut case.anchors);
+            let mut laid = match case.run() {
+                Ok(laid) => laid,
+                Err(exact_layout::LayoutRefusal::InvalidLength(_)) => {
+                    return Err("length out of range".into())
+                }
+                Err(reason) => {
+                    return Ok((Outcome::Refused(format!("{reason:?}")), Reading::default()));
+                }
+            };
+            if anchored {
+                if let Err(reason) = anchors.apply(&mut laid, &nodes)? {
+                    return Ok((Outcome::Refused(format!("{reason:?}")), Reading::default()));
+                }
             }
-            Err(reason) => {
-                return Ok((Outcome::Refused(format!("{reason:?}")), Reading::default()));
+            if !options.advance(&laid, &nodes)? {
+                break laid;
+            }
+            case = model::convert_with_overrides(
+                &doc,
+                path,
+                files,
+                font,
+                model::Overrides::Positions(&options.selected),
+                &mut ahem::FaceSizes::default(),
+            )?;
+            if case.nodes != nodes || case.hidden != hidden {
+                return Err("position try boxes".into());
             }
         };
-        if !anchors.is_empty() {
-            if let Err(reason) = anchors.apply(&mut laid, &nodes)? {
-                return Ok((Outcome::Refused(format!("{reason:?}")), Reading::default()));
-            }
+        if anchored {
             checks = Checks::from_visits_with_overrides(
                 &doc,
                 laid.job.tree(),

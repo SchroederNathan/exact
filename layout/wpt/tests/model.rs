@@ -136,6 +136,11 @@ pub struct Case {
     pub area: &'static str,
 }
 
+pub enum Overrides<'a> {
+    Inline(&'a BTreeMap<usize, BTreeMap<String, String>>),
+    Positions(&'a BTreeMap<usize, String>),
+}
+
 pub fn convert(
     doc: &Document<'_>,
     doc_path: &str,
@@ -147,7 +152,7 @@ pub fn convert(
         doc_path,
         files,
         font,
-        &BTreeMap::new(),
+        Overrides::Positions(&BTreeMap::new()),
         &mut FaceSizes::default(),
     )
 }
@@ -157,7 +162,7 @@ pub fn convert_with_overrides(
     doc_path: &str,
     files: &Files,
     font: &Font<'_>,
-    overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+    overrides: Overrides<'_>,
     faces: &mut FaceSizes,
 ) -> Result<Case, String> {
     let mut anchors = crate::anchors::Queries::default();

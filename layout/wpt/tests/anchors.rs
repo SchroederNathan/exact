@@ -11,7 +11,7 @@ use exact_layout::*;
 use exact_layout_block::anchor::{AnchorAxis, AnchorSide, AnchorSizes, InsetEdge};
 use std::collections::BTreeMap;
 
-fn dashed(name: &str) -> bool {
+pub fn dashed(name: &str) -> bool {
     name.strip_prefix("--").is_some_and(|tail| {
         !tail.is_empty()
             && tail
@@ -66,6 +66,16 @@ impl Longhand {
         };
         *slot = LengthValue::Px(px);
     }
+}
+
+pub fn try_descriptor(name: &str) -> bool {
+    matches!(
+        Longhand::parse(name, Writing::default()),
+        Some((
+            Longhand::Size(_) | Longhand::Inset(_) | Longhand::Margin(_),
+            _
+        ))
+    )
 }
 
 enum Measurement {
@@ -134,8 +144,10 @@ fn query(property: &str, value: &str, writing: Writing) -> Option<Query> {
 }
 
 pub fn handles(property: &str, value: &str) -> bool {
-    matches!(property, "anchor-name" | "transform")
-        || value.starts_with("anchor-size(")
+    matches!(
+        property,
+        "anchor-name" | "transform" | "position-try-fallbacks"
+    ) || value.starts_with("anchor-size(")
         || value.starts_with("anchor(")
 }
 
@@ -150,6 +162,13 @@ pub fn refusal(value: &str) -> &'static str {
 // A dashed identifier is case-sensitive. Validate it before value folding
 // or comparison of declaration priorities.
 pub fn declaration(property: &str, value: &str) -> Result<String, String> {
+    if property == "position-try-fallbacks" {
+        // Bound the number of complete layouts, including a return to the
+        // base style when no option fits (CSS Anchor Positioning 1 §6.5).
+        return (names(value).count() <= 4 && names(value).all(dashed))
+            .then(|| value.to_owned())
+            .ok_or_else(|| "position try list".into());
+    }
     if property == "transform" {
         let (x, y) = value
             .strip_prefix("translate(")
@@ -184,6 +203,36 @@ pub struct Queries {
     names: BTreeMap<String, Vec<usize>>,
     targets: BTreeMap<usize, Vec<Query>>,
     pub identity_transforms: Vec<usize>,
+    pub options: Options,
+}
+
+#[derive(Default)]
+pub struct Options {
+    pending: BTreeMap<usize, std::vec::IntoIter<String>>,
+    pub selected: BTreeMap<usize, String>,
+}
+
+impl Options {
+    pub fn advance(&mut self, laid: &LaidOut, nodes: &[NodeKey]) -> Result<bool, String> {
+        if self.pending.is_empty() {
+            return Ok(false);
+        }
+        let scope = AnchorSizes::from_layout(&laid.job)?;
+        let mut changed = false;
+        for (index, mut names) in std::mem::take(&mut self.pending) {
+            if scope.fits_position_try(nodes[index])? {
+                continue;
+            }
+            if let Some(next) = names.next() {
+                self.selected.insert(index, next);
+                self.pending.insert(index, names);
+                changed = true;
+            } else {
+                changed |= self.selected.remove(&index).is_some();
+            }
+        }
+        Ok(changed)
+    }
 }
 
 fn validate_containers(doc: &Document<'_>, computed: &[Computed]) -> Result<(), String> {
@@ -238,7 +287,10 @@ impl Queries {
         value: &str,
         writing: Writing,
     ) -> Result<(), String> {
-        if property == "anchor-name" {
+        if property == "position-try-fallbacks" {
+            let list: Vec<_> = names(value).map(str::to_owned).collect();
+            self.options.pending.insert(index, list.into_iter());
+        } else if property == "anchor-name" {
             if value != "none" {
                 for name in names(value) {
                     self.names.entry(name.into()).or_default().push(index);
@@ -259,19 +311,31 @@ impl Queries {
         computed: &[Computed],
         generated: bool,
     ) -> Result<(), String> {
-        if self.targets.is_empty() && self.names.is_empty() {
+        if self.is_empty() && self.names.is_empty() {
             return Ok(());
         }
         if !doc.single_static_check()
             || !doc.constructed.range.is_empty()
             || generated
             || doc.quirks
-            || self.targets.is_empty()
+            || self.is_empty()
             || !doc.stable_when_logging()
         {
             return Err("anchor context".into());
         }
         validate_containers(doc, computed)?;
+        let changes = |i| self.targets.contains_key(&i) || self.options.pending.contains_key(&i);
+        for (&i, options) in &self.options.pending {
+            if computed[i].style.position != Position::Absolute
+                || doc.ancestors(i).any(changes)
+                || options
+                    .as_slice()
+                    .iter()
+                    .any(|name| !doc.positions.contains_key(name))
+            {
+                return Err("position try context".into());
+            }
+        }
         let mut remaining = MAX_VISITS;
         for query in self.targets.values().flatten() {
             let candidates = self.names.get(&query.name).map_or(0, Vec::len);
@@ -282,9 +346,7 @@ impl Queries {
         // Each named border box must be independent of the styles about
         // to change, including when the anchor is a descendant of a query.
         for &i in self.names.values().flatten() {
-            if self.targets.contains_key(&i)
-                || doc.ancestors(i).any(|p| self.targets.contains_key(&p))
-            {
+            if changes(i) || doc.ancestors(i).any(changes) {
                 return Err("anchor dependency".into());
             }
         }
@@ -292,7 +354,7 @@ impl Queries {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.targets.is_empty()
+        self.targets.is_empty() && self.options.pending.is_empty()
     }
 
     pub fn apply(

@@ -5,7 +5,7 @@ pub(super) fn compute(
     doc: &Document<'_>,
     doc_path: &str,
     files: &Files,
-    overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+    overrides: Overrides<'_>,
     anchors: &mut crate::anchors::Queries,
 ) -> Result<Vec<Resolved>, String> {
     let mut styles: Vec<Resolved> = vec![];
@@ -56,7 +56,18 @@ pub(super) fn compute(
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let mut rules = cascade.physical_with_overrides(writing, overrides.get(&index))?;
+        let mut rules = match overrides {
+            Overrides::Inline(edits) => {
+                cascade.physical_with_overrides(writing, edits.get(&index))?
+            }
+            Overrides::Positions(selected) => {
+                let mut rules = cascade.physical_with_overrides(writing, None)?;
+                if let Some(option) = selected.get(&index) {
+                    rules.extend(doc.positions[option].clone());
+                }
+                rules
+            }
+        };
         let nested_grid_box = first_line::NestedGridBox::from_rules(name, &rules);
         let button_item = element
             .parent

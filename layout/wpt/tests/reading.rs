@@ -183,6 +183,13 @@ impl crate::mutations::construct::Measurements {
 pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
     let mut out = String::from(if doc.quirks { "" } else { "<!DOCTYPE html>" });
     let mut extra_style = String::new();
+    for (name, option) in &doc.positions {
+        write!(extra_style, "@position-try {name}{{").unwrap();
+        for (property, value) in option {
+            write!(extra_style, "{property}:{value};").unwrap();
+        }
+        extra_style.push('}');
+    }
     styles.positional_rules(doc, &mut extra_style);
     for (idx, bs) in styles.before.iter().enumerate() {
         if let Some(css) = bs {
@@ -271,7 +278,8 @@ fn element(doc: &Document<'_>, styles: &Styles, extra_style: &str, index: usize,
     match name {
         "style" => {
             // The converter's admission refuses every other import.
-            if css::sheet(&text_of(doc, index)).is_ok_and(|(ahem, _)| ahem) {
+            if css::sheet(&text_of(doc, index), &mut Default::default()).is_ok_and(|(ahem, _)| ahem)
+            {
                 write!(out, "@import url({AHEM});").unwrap();
             }
         }

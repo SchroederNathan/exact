@@ -1,0 +1,105 @@
+use super::*;
+
+pub(crate) const FALLBACK: &str = r#"<style>
+    .badge { position:absolute; left:anchor(--A right); top:12px;
+        width:20px; height:8px; margin:1px 4px 0 5px;
+        position-try-fallbacks:--Before, --corner }
+    @position-try --Before {
+        inset:auto; right:anchor(--A left); top:anchor(--A bottom);
+        width:28px; margin:0 6px 0 0
+    }
+    @position-try --corner { inset:auto; left:2px; top:3px; margin:0 }
+    </style>
+    <div id="t" style="position:relative;width:116px;height:60px;border:3px solid">
+        <div style="position:absolute;anchor-name:--A;left:70px;top:10px;width:18px;height:12px"></div>
+        <div class="badge" data-offset-x="36" data-offset-y="22"
+             data-expected-width="28" data-expected-margin-right="6"></div>
+    </div>"#;
+
+#[test]
+fn position_try_uses_the_first_fitting_margin_box() {
+    admit(FALLBACK, CHECK);
+    let reordered = FALLBACK.replace("--Before, --corner", "--corner, --Before");
+    assert!(matches!(
+        fixture(&reordered, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "20"
+    ));
+}
+
+#[test]
+fn position_try_keeps_the_base_on_an_exact_fit_or_if_every_option_overflows() {
+    let base = FALLBACK
+        .replace("x=\"36\"", "x=\"93\"")
+        .replace("y=\"22\"", "y=\"13\"")
+        .replace("width=\"28\"", "width=\"20\"")
+        .replace("right=\"6\"", "right=\"4\"");
+    admit(&base.replace("116px", "117px"), CHECK);
+    admit(
+        &base.replace(", --corner", "").replace("28px", "128px"),
+        CHECK,
+    );
+}
+
+#[test]
+fn position_options_share_the_base_cascade_but_choose_independently() {
+    let page = r#"<style>
+        .tip { position:absolute; left:95px; top:0; height:8px;
+            position-try-fallbacks:--restore, --Restore }
+        @position-try --restore { left:0; height:90px }
+        @position-try --Restore { top:10px }
+        </style>
+        <style>@position-try --Restore { left:30px; left:4px }</style>
+        <div id="t" style="position:relative;width:100px;height:40px">
+            <div class="tip" style="width:5px" data-offset-x="95"></div>
+            <div class="tip" style="width:8px" data-offset-x="4" data-offset-y="0"
+                data-expected-height="8"></div>
+            <div class="tip" style="width:100px" data-offset-x="95"></div>
+        </div>"#;
+    admit(page, CHECK);
+}
+
+#[test]
+fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
+    for (from, to, reason) in [
+        ("--Before, --corner", "flip-block", "position try list"),
+        (
+            "--Before, --corner",
+            "--a,--b,--c,--d,--e",
+            "position try list",
+        ),
+        ("--Before, --corner", "--before", "position try context"),
+        (
+            "right:anchor",
+            "padding:0;right:anchor",
+            "position try descriptor",
+        ),
+        (
+            "width:28px",
+            "width:28px!important",
+            "position try descriptor",
+        ),
+        (
+            "width:20px",
+            "width:20px!important",
+            "position try priority",
+        ),
+        (
+            "width:20px",
+            "anchor-name:--X;width:20px",
+            "anchor dependency",
+        ),
+        (
+            "width:116px",
+            "overflow:auto;width:116px",
+            "position try scroll container",
+        ),
+    ] {
+        assert!(FALLBACK.contains(from));
+        refuse(&FALLBACK.replace(from, to), CHECK, reason);
+    }
+    refuse(
+        FALLBACK,
+        "<script>checkLayout('#t',false);checkLayout('#t')</script>",
+        "anchor context",
+    );
+}

@@ -346,6 +346,7 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         let anchor = anchor_page();
         let stretch = simple("", crate::findings::anchor_insets::STRETCH);
+        let fallback = simple("", crate::findings::position_try::FALLBACK);
         vec![
             same("control", control.clone(), "pass"),
             same("anchor-border-box", anchor.clone(), "pass"),
@@ -369,6 +370,11 @@ mod seeds {
                 status: "reading-differs",
             },
             same("anchor-insets", stretch.clone(), "pass"),
+            same("position-try", fallback.clone(), "pass"),
+            Seed {
+                edit: Some(("--Before, --corner", "--corner, --Before")),
+                ..same("position-try-order", fallback, "reading-differs")
+            },
             Seed {
                 edit: Some(("anchor(--A right)", "anchor(--A left)")),
                 ..same("anchor-wrong-edge", stretch, "reading-differs")

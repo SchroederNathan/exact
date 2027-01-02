@@ -150,8 +150,14 @@ pub fn evaluate_scripted(
 
     // Build initial model and start a persistent `LayoutSession`.
     let mut faces = FaceSizes::default();
-    let mut initial_case =
-        model::convert_with_overrides(doc, path, files, font, &inline_overrides, &mut faces)?;
+    let mut initial_case = model::convert_with_overrides(
+        doc,
+        path,
+        files,
+        font,
+        model::Overrides::Inline(&inline_overrides),
+        &mut faces,
+    )?;
     let area = initial_case.area;
     let mut grids = staged_grids(doc, &initial_case);
     let mut after_first = false;
@@ -221,7 +227,14 @@ pub fn evaluate_scripted(
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
         removed: &BTreeSet<usize>,
     ) -> Result<(), String> {
-        let updated = model::convert_with_overrides(doc, path, files, font, overrides, faces)?;
+        let updated = model::convert_with_overrides(
+            doc,
+            path,
+            files,
+            font,
+            model::Overrides::Inline(overrides),
+            faces,
+        )?;
         let resize_only = overrides
             .values()
             .all(|props| props.keys().all(|p| p == "font-size"));

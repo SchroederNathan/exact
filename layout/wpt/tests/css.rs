@@ -412,11 +412,19 @@ fn viewport_query(input: &mut Parser<'_>) -> Result<bool, ParseError<String>> {
 #[derive(Default)]
 struct Rules {
     styles: Vec<Rule>,
+    positions: PositionRules,
     in_media: bool,
 }
 
+pub type PositionRules = BTreeMap<String, BTreeMap<String, String>>;
+
+enum AtRule {
+    Media(bool),
+    PositionTry(String),
+}
+
 impl<'i> AtRuleParser<'i> for Rules {
-    type Prelude = bool;
+    type Prelude = AtRule;
     type AtRule = ();
     type Error = String;
 
@@ -424,20 +432,45 @@ impl<'i> AtRuleParser<'i> for Rules {
         &mut self,
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
-    ) -> Result<bool, ParseError<String>> {
-        if self.in_media || !name.eq_ignore_ascii_case("media") {
+    ) -> Result<AtRule, ParseError<String>> {
+        if self.in_media {
             return Err(ParseError::unexpected_token());
         }
-        input.expect_parenthesis_block()?;
-        input.parse_nested_block(viewport_query)
+        if name.eq_ignore_ascii_case("media") {
+            input.expect_parenthesis_block()?;
+            return input.parse_nested_block(viewport_query).map(AtRule::Media);
+        }
+        if name.eq_ignore_ascii_case("position-try") {
+            let ident = input.expect_ident()?;
+            if crate::anchors::dashed(ident) {
+                return Ok(AtRule::PositionTry(ident.to_string()));
+            }
+        }
+        Err(ParseError::unexpected_token())
     }
 
     fn parse_block(
         &mut self,
-        matches: bool,
+        rule: AtRule,
         _: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<(), ParseError<String>> {
+        let matches = match rule {
+            AtRule::Media(matches) => matches,
+            AtRule::PositionTry(name) => {
+                let mut option = BTreeMap::new();
+                for declaration in declarations(input).map_err(ParseError::custom)? {
+                    for (property, value) in declaration.expanded {
+                        if declaration.important || !crate::anchors::try_descriptor(&property) {
+                            return Err(ParseError::custom("position try descriptor"));
+                        }
+                        option.insert(property, value);
+                    }
+                }
+                self.positions.insert(name, option);
+                return Ok(());
+            }
+        };
         let mut group = Rules {
             in_media: true,
             ..Rules::default()
@@ -489,7 +522,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
     }
 }
 
-pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
+pub fn sheet(source: &str, positions: &mut PositionRules) -> Result<(bool, Vec<Rule>), String> {
     let mut parser = Parser::new(source);
     let mut ahem = false;
     while parser
@@ -524,6 +557,7 @@ pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
             ),
         })?;
     }
+    positions.extend(rules.positions);
     Ok((ahem, rules.styles))
 }
 
@@ -576,6 +610,17 @@ impl Cascade {
         writing: exact_layout::Writing,
         overrides: Option<&BTreeMap<String, String>>,
     ) -> Result<BTreeMap<String, String>, String> {
+        // Position options override normal author declarations. The reading
+        // inlines the cascade without priorities, so a protected edge could
+        // otherwise change in just one of the two browser documents.
+        if self.get("position-try-fallbacks").is_some()
+            && self
+                .winners
+                .values()
+                .any(|(priority, _)| priority.important)
+        {
+            return Err("position try priority".into());
+        }
         let Some(overrides) = overrides else {
             return Ok(self.physical(writing));
         };
