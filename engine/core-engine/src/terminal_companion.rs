@@ -120,6 +120,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// The pixel painter reads plain, passive boxes directly from the scene.
     /// Their missing companion entry means opaque, with no extra properties.
+    /// Pass the unmodified companion from this display's last revision, or
+    /// `None` if the host no longer has it.
     pub fn take_revision_with_display(
         &mut self,
         previous: Option<&TerminalCompanion>,
@@ -1046,6 +1048,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         revision: u64,
         previous: Option<&TerminalCompanion>,
     ) -> TerminalCompanion {
+        self.read_companion::<SPARSE>(revision, previous, None)
+    }
+
+    fn read_companion<const SPARSE: bool>(
+        &self,
+        revision: u64,
+        previous: Option<&TerminalCompanion>,
+        labels: Option<&BTreeMap<u32, usize>>,
+    ) -> TerminalCompanion {
         let mut companion = TerminalCompanion {
             revision,
             open_modals: self.open_modals(),
@@ -1313,7 +1324,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             companion.nodes.insert(node_num, shared);
             handle
         };
-        for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
+        let mut visit = |item: &exact_scene::Item| {
             // Finding a height owner opens its own reader after the row borrow ends.
             if let Some(owner) = raw_reader
                 .with_resolved(item.node.node, |row| append(item, row))
@@ -1322,6 +1333,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .and_then(|s| self.view.numbers.held(s))
             {
                 sheets.push(owner);
+            }
+        };
+        if let Some(last) = &self.view.last {
+            if let Some(labels) = labels {
+                for &i in labels.values() {
+                    visit(&last.tables.items[i]);
+                }
+            } else {
+                last.tables.items.iter().for_each(visit);
             }
         }
         let named = named.iter().map(|(node, slot, names)| {

@@ -754,7 +754,7 @@ impl TerminalCompanion {
             match role {
                 AccentColor | LinkText | Link | Symbol | ButtonText => return Some(accent),
                 Highlight => {
-                    return Some((accent & !255) | ((accent & 255) * (neutral & 255) + 127) / 255)
+                    return Some((accent & !255) | ((accent & 255) * (neutral & 255) + 127) / 255);
                 }
                 AccentColorText => return Some(crate::border::contrast_ink(accent, dark)),
                 _ => {}
@@ -966,6 +966,114 @@ pub(super) fn carried_metadata(
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    // Take the pending edits before the scene walk consumes them. A paragraph
+    // needs the context of its parent, and a scroller can gain overflow.
+    fn edited_labels(&self, previous: &TerminalCompanion) -> Option<BTreeMap<u32, usize>> {
+        let session = self.session.as_ref()?;
+        let core = session.core();
+        let old = self.view.last.as_ref()?;
+        let count = core.pending_edit_count() as usize;
+        if count == 0
+            || count > old.tables.items.len() / 8
+            || self.view.moves
+            || previous.presentation.is_some()
+        {
+            return None;
+        }
+        #[cfg(exact_translate_math)]
+        if self.view.sites.has_offsets() {
+            return None;
+        }
+        if !old.tables.sides.scroll_extents.is_empty() {
+            return None;
+        }
+        let mut labels = BTreeMap::new();
+        for row in core.pending_updates()? {
+            let index = old.rows.index(row.id)?;
+            let item = old.tables.items.get(index)?;
+            if item.node.kind != exact_scene::Kind::Text as u32
+                || !item.children.is_empty()
+                || core.pending_property_change(row.id)
+                || row.properties.carried().is_some()
+            {
+                return None;
+            }
+            let parent = row.layout?.parent?;
+            if self.view.sites.site(core, parent)?.0 == exact_scene::Kind::Text
+                || row.text == ""
+                || old
+                    .tables
+                    .sides
+                    .texts
+                    .get(&u64::from(item.node.node))?
+                    .1
+                    .is_empty()
+            {
+                return None;
+            }
+            labels.insert(item.node.node, index);
+        }
+        Some(labels)
+    }
+
+    // Only the edited labels may have changed size. Read their complete
+    // facts through the ordinary extractor before keeping any of the page.
+    fn kept_labels(
+        &self,
+        revision: &Revision,
+        old: &TerminalCompanion,
+        labels: &BTreeMap<u32, usize>,
+    ) -> Option<TerminalCompanion> {
+        use exact_scene::{Header, Table};
+        let allowed = Header::table_bit(Table::Node as u32) | Header::table_bit(Table::Text as u32);
+        if revision.header.base != old.revision
+            || revision.header.tables & !allowed != 0
+            || !revision.removals.is_empty()
+            || revision.texts.len() != labels.len()
+            || revision.texts.iter().any(|t| !labels.contains_key(&t.node))
+            || revision.nodes.iter().any(|n| !labels.contains_key(&n.node))
+        {
+            return None;
+        }
+        let items = &self.view.last.as_ref()?.tables.items;
+        for (&node, &i) in labels {
+            let item = items.get(i)?;
+            if item.node.node != node
+                || item.node.kind != exact_scene::Kind::Text as u32
+                || !item.children.is_empty()
+            {
+                return None;
+            }
+        }
+        let update = self.read_companion::<true>(revision.header.revision, Some(old), Some(labels));
+        if update.presentation.is_some() || update.open_modals != old.open_modals {
+            return None;
+        }
+        for &node in labels.keys() {
+            if old.node(node)? != update.node(node)?
+                || old.insets.get(&node) != update.insets.get(&node)
+            {
+                return None;
+            }
+            #[cfg(any(windows, test))]
+            if old.caption(node) != update.caption(node) {
+                return None;
+            }
+            #[cfg(feature = "markdown-pieces")]
+            if old.markdown.contains_key(&node) || update.markdown.contains_key(&node) {
+                return None;
+            }
+        }
+        let mut kept = old.clone();
+        kept.revision = revision.header.revision;
+        #[cfg(test)]
+        assert_eq!(
+            kept,
+            self.extract_terminal_companion::<true>(revision.header.revision, None)
+        );
+        Some(kept)
+    }
+
     pub(super) fn take_companion<const SPARSE: bool>(
         &mut self,
         previous: Option<&TerminalCompanion>,
@@ -982,7 +1090,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .is_empty()
         });
         let mut walked = false;
-        let rev = match self.take_revision_observing_edits(|_| walked = true)? {
+        let mut labels = None;
+        let rev = match self.take_revision_observing_edits(|e| {
+            labels = if SPARSE && !walked {
+                previous.and_then(|old| e.edited_labels(old))
+            } else {
+                None
+            };
+            walked = true;
+        })? {
             Some(rev) => rev,
             None if walked
                 && previous.is_some_and(|p| self.has_terminal_metadata_change::<SPARSE>(p)) =>
@@ -991,8 +1107,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             None => return Ok(None),
         };
-        let mut companion =
-            self.extract_terminal_companion::<SPARSE>(rev.header.revision, previous);
+        let mut companion = previous
+            .zip(labels.as_ref())
+            .and_then(|(old, edits)| self.kept_labels(&rev, old, edits))
+            .unwrap_or_else(|| {
+                self.extract_terminal_companion::<SPARSE>(rev.header.revision, previous)
+            });
         if still {
             companion
                 .presentation

@@ -25,7 +25,9 @@ fn a_hint_is_measured_in_the_language_of_its_field() {
         }
     }
     for (language, expected) in [("en", "Search by title"), ("ja", "Find")] {
-        let source = format!("component App\n  state note = \"\"\n  view\n    input bind=note lang=\"{language}\" placeholder=[\"Search by title\", \"Find\"] aria-label=\"Note\" width=120\n");
+        let source = format!(
+            "component App\n  state note = \"\"\n  view\n    input bind=note lang=\"{language}\" placeholder=[\"Search by title\", \"Find\"] aria-label=\"Note\" width=120\n"
+        );
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("app.contract");
         std::fs::write(&path, source).unwrap();
@@ -46,11 +48,15 @@ fn a_hint_is_measured_in_the_language_of_its_field() {
 }
 
 fn open_terminal(source: &str) -> CoreEngine {
+    open_measured(source, Cell)
+}
+
+fn open_measured(source: &str, platform: impl StyledPlatform + 'static) -> CoreEngine {
     let plan = contract::compile(source).unwrap();
     let mut engine: CoreEngine = CoreEngine::open_terminal(
         plan,
         1,
-        Box::new(Cell),
+        Box::new(platform),
         Viewport {
             width: 640.,
             height: 384.,
@@ -848,4 +854,144 @@ fn a_caption_follows_a_change_of_inherited_direction() {
         .unwrap();
     assert_eq!(aligned(&after), [Some(3), Some(1)]);
     assert_eq!(after.caption(id("outside")), CaptionFacts::default());
+}
+
+#[test]
+fn changing_a_label_keeps_the_other_display_facts() {
+    let label = r#"text (chosen ? "picked" : "normal") width=100 height=24"#;
+    let examples = [
+        (format!("button:\n        {label}"), true),
+        (format!("text:\n        {label}"), false),
+        (format!("scroll height=8:\n        {label}"), false),
+        (format!("{label} opacity=(chosen ? 0.5 : 1)"), false),
+        (r#"text (chosen ? "" : "normal")"#.to_string(), false),
+        (format!("{label} testId=(chosen ? \"a\" : \"b\")"), false),
+        (
+            format!("column opacity=(chosen ? 0.4 : 1):\n        {label}"),
+            false,
+        ),
+    ];
+    for (body, reuse) in examples {
+        let mut engine = open_terminal(&format!(
+            r#"component App:
+  state chosen = false
+  action choose(k: string):
+    chosen = !chosen
+  view:
+    column keydown=choose:
+      text "Heading" testId="heading"
+      for n in range(16) key=n:
+        text `Heading ${{n}}`
+      {body}
+"#,
+        ));
+        let (rev, mut display) = engine.take_revision_with_display(None).unwrap().unwrap();
+        let heading = *display
+            .nodes
+            .iter()
+            .find(|(_, m)| m.test_id.as_deref() == Some("heading"))
+            .unwrap()
+            .0;
+        let mut h = rev.header;
+        // Exercise both directions before a stale display and a switch to the terminal.
+        for (stale, terminal) in [(false, false), (false, false), (true, false), (false, true)] {
+            if !reuse && (stale || terminal) {
+                break;
+            }
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+            assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
+            if stale {
+                display.revision -= 1;
+            }
+            let (rev, next) = if terminal {
+                engine.take_revision_with_terminal(Some(&display))
+            } else {
+                engine.take_revision_with_display(Some(&display))
+            }
+            .unwrap()
+            .unwrap();
+            let fresh = if terminal {
+                engine.extract_terminal_companion::<false>(rev.header.revision, None)
+            } else {
+                engine.extract_terminal_companion::<true>(rev.header.revision, None)
+            };
+            assert_eq!(next, fresh);
+            assert_eq!(
+                Arc::ptr_eq(&display.nodes[&heading], &next.nodes[&heading]),
+                reuse && !stale && !terminal,
+                "{body}, stale={stale}, terminal={terminal}"
+            );
+            display = next;
+            h = rev.header;
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_caption_moves_the_next_label() {
+    struct Lines;
+    impl StyledPlatform for Lines {
+        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+            let wraps = r.runs.iter().any(|run| run.text.contains("two"));
+            Metrics::new(24., if wraps { 32. } else { 16. }, 12.)
+        }
+    }
+    let mut engine = open_measured(
+        r#"component App:
+  state wrap = false
+  action choose(k: string):
+    wrap = true
+  view:
+    column keydown=choose:
+      button width=24:
+        text (wrap ? "two lines" : "one") testId="caption" text-align="end"
+      text "Following" testId="next"
+      for n in range(32) key=n:
+        text `Label ${n}`
+"#,
+        Lines,
+    );
+    let (rev, shown) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let id = |name: &str| {
+        *shown
+            .nodes
+            .iter()
+            .find(|(_, m)| m.test_id.as_deref() == Some(name))
+            .unwrap()
+            .0
+    };
+    let y = |engine: &CoreEngine| {
+        engine
+            .view
+            .last
+            .as_ref()
+            .unwrap()
+            .tables
+            .items
+            .iter()
+            .find(|i| i.node.node == id("next"))
+            .unwrap()
+            .node
+            .y
+    };
+    let before = y(&engine);
+    let h = rev.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
+    let (rev, next) = engine
+        .take_revision_with_display(Some(&shown))
+        .unwrap()
+        .unwrap();
+    assert!(y(&engine) > before);
+    assert_eq!(next.caption(id("caption")).alignment, Some(3));
+    assert_eq!(
+        next,
+        engine.extract_terminal_companion::<true>(rev.header.revision, None)
+    );
 }
