@@ -7,8 +7,9 @@ type U = LayoutUnit;
 const ZERO: U = U::ZERO;
 
 /// Recover the containing blocks of direct absolute children for a later
-/// anchor query (CSS Grid 2 §10). Require definite edges on explicit tracks.
-/// Auto-placed, single-cell items cannot create tracks before the first line.
+/// anchor query (CSS Grid 2 §10). Keep every item on explicit tracks.
+/// An implicit row can take its height from a label and change the size
+/// of an anchor stretched across that row.
 pub fn fixed_positioned_areas(
     tree: &dyn LayoutTree,
     grid: &Fragment,

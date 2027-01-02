@@ -233,6 +233,26 @@ fn position_try_keeps_unmeasured_grid_labels_out_of_the_checks() {
 }
 
 #[test]
+fn a_position_option_can_read_the_height_of_a_stretched_label() {
+    let page = r#"<style>
+        @position-try --move { left:0; width:anchor-size(--a height) }
+        </style>
+        <div style="display:grid;position:relative;grid-template-columns:70px 70px;
+                    grid-template-rows:35px">
+            <div></div>
+            <div style="anchor-name:--a">label</div>
+            <div id="t" style="position:absolute;grid-column:1/3;grid-row:1/2;left:150px;
+                top:0;width:45px;height:12px;position-try-fallbacks:--move"
+                data-expected-width="35"></div>
+        </div>"#;
+    admit(page, CHECK);
+    let implicit = page
+        .replace("<div></div>", "<div></div><div></div>")
+        .replace(r#"width="35""#, r#"width="18""#);
+    refuse(&implicit, CHECK, "anchor block flow");
+}
+
+#[test]
 fn position_try_requires_a_static_bounded_list_and_independent_boxes() {
     for (from, to, reason) in [
         ("--Before, --corner", "flip-block", "position try list"),

@@ -330,8 +330,8 @@ pub(crate) struct TrackFit {
 }
 
 impl AxisSizing {
-    /// Fixed tracks at the start edge depend on neither the available space
-    /// nor the grid items. Reuse their line positions after layout.
+    /// Recompute line positions from the style for fixed tracks at the
+    /// start edge. Neither available space nor item sizes affect them.
     pub fn fixed(
         template: &[GridTrackSize],
         gap: LengthValue,
