@@ -55,3 +55,19 @@ final class ReaderModule: ExactModule {
         );
     }
 }
+
+#[test]
+#[ignore = "releases local drags over links, buttons, text and pictures in an AppKit window"]
+fn a_drop_on_a_link_reaches_its_target_on_appkit() {
+    for worker in [false, true] {
+        super::exercise::exercise_list_fixture(
+            worker,
+            "DropLinks",
+            include_str!("drop-links.contract"),
+            concat!(
+                include_str!("../FileDrag.swift"),
+                include_str!("DropLinksWindow.swift")
+            ),
+        );
+    }
+}

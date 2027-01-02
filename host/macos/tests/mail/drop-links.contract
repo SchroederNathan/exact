@@ -1,0 +1,64 @@
+component App:
+  state log = ""
+  state numbers = [1, 2, 3, 4, 5, 6, 7, 8]
+  state cards = range(120)
+  state held = -1
+  state slot = -1
+  state lane = -1
+  state trail = ""
+  action took(list: string, n: number):
+    log = log + `${list}:${n} `
+  action lift(n: number):
+    held = n
+  action over(column: number, n: number):
+    lane = column
+    slot = n
+  action enter(column: number):
+    trail = trail + `E${column}`
+  action leave(column: number):
+    trail = trail + `L${column}`
+  action place(column: number, e: DragEvent):
+    trail = trail + `D${column}/${slot}/${e.items.map((it) => it.data).join(",")}`
+  action rolled(scrollLeft: number, scrollTop: number):
+    trail = trail + "S"
+  view:
+    column padding=8 gap=8 height="100%":
+      text `drops: ${log}` testId="log"
+      text trail testId="trail"
+      row gap=8 height=44:
+        column dropAccept="x-exact/card" drop=took("button", 0) padding=4 width=120:
+          button press=took("press", 0) testId="button":
+            text "Button"
+        column dropAccept="x-exact/card" drop=took("text", 0) padding=4 width=120:
+          text "Words" testId="text"
+        column dropAccept="x-exact/card" drop=took("picture", 0) padding=4 width=60:
+          image "symbol:star" alt="Star" font-size=22 testId="picture"
+        column dropAccept="x-exact/card" drop=took("outer", 0) padding=4 width=160 testId="outer":
+          column dropAccept="x-exact/card" drop=took("inner", 0) width=120 margin-left=30:
+            link href="/" testId="inner":
+              text "Inner"
+      row flex=1 min-height=0 gap=8:
+        column dropAccept="x-exact/card" dragenter=enter(9) drop=took("late", 0) width=40 height=40 testId="late":
+          text "Late"
+        scroll width=180 height=300 scroll=rolled testId="plain-list":
+          for n in numbers key=n:
+            column padding="4px 8px" dropAccept="x-exact/card" drop=took("plain", n) testId=`plain-target-${n}`:
+              link href="/" draggable=true dataTransfer=DataTransfer(type="x-exact/card", data=`${n}`) padding=16 border="1px solid" testId=`plain-${n}`:
+                text `plain card ${n}`
+        list virtualized=true width=180 flex-shrink=0 height=500 estimated-item-height=68:
+          for n in numbers key=n:
+            column padding="4px 8px" dropAccept="x-exact/card" drop=took("virtual", n) testId=`virtual-target-${n}`:
+              link href="/" draggable=true dataTransfer=DataTransfer(type="x-exact/card", data=`${n}`) padding=16 border="1px solid" testId=`virtual-${n}`:
+                text `virtual card ${n}`
+        for column in [0, 1, 2] key=column:
+          column dropAccept="x-exact/tile" dragenter=enter(column) dragleave=leave(column) drop=place(column) width=150 height=500:
+            list virtualized=true id=`lane-${column}` testId=`lane-${column}` width=150 height=500 estimated-item-height=40:
+              for n in cards key=n:
+                column:
+                  if lane == column && slot == n:
+                    row height=40 testId="placeholder":
+                      text "Here"
+                  if held != n || column != 0:
+                    column dragover=over(column, n):
+                      link href="/" draggable=true dataTransfer=DataTransfer(type="x-exact/tile", data=`${n}`) dragstart=lift(n) height=40 testId=`tile-${column}-${n}`:
+                        text `Tile ${n}`

@@ -26,6 +26,7 @@ extension TabBarHost {
       let node = scene.node(item.node)
     else { return path }
     let point = session.location(in: window)
+    if !drops { transfer.point = point }
     var drag = objc_getAssociatedObject(self, TabDrag.key) as? TabDrag
     if !drops, drag?.session !== session || drag?.frame.contains(point) != true {
       drag = TabDrag(session, frame ?? CGRect(origin: point, size: .zero), node)

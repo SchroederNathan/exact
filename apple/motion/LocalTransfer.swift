@@ -1,3 +1,5 @@
+import Foundation
+
 @MainActor
 protocol LocalPreview: AnyObject {
   func finish()
@@ -12,6 +14,8 @@ final class LocalLinkTransfer {
   @MainActor var ticket: UInt64 = 0
   @MainActor var reports = false
   @MainActor var proposed: (node: UInt32, generation: UInt32)?
+  /// Where the pointer was at the last proposal.
+  @MainActor var point: CGPoint?
   @MainActor var preview: LocalPreview?
   @MainActor private(set) var ended = false
 

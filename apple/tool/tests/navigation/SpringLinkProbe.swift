@@ -1,6 +1,8 @@
 import UIKit
 import UniformTypeIdentifiers
 
+func liftPreview(_: some UIView, _: UInt32, _: NSObject) {}
+
 struct ExactSceneDragOffer {
   var moves: UInt32 = 0
   var drag_start: UInt32 = 0
@@ -21,7 +23,7 @@ typealias ExactSceneHeader = (session: UInt64, generation: UInt32, revision: UIn
 struct ExactSceneDropTarget {
   let node: UInt32
   var type_end: UInt32 = 12
-  let drag_enter = 0
+  var drag_enter = 0
   var drag_leave = 0
   var drag_over = 0
 }
@@ -42,7 +44,7 @@ func exact_snapshot_side_text(_ scene: Snapshot, _ table: UInt32, _ id: UInt64, 
 enum SceneFlag { static let disabled: UInt32 = 2 }
 enum Table { case href }
 struct ExactSceneNode {
-  let node: UInt32 = 9
+  var node: UInt32 = 9
   var generation: UInt32 = 1
   var flags: UInt32 = 0
 }
@@ -70,6 +72,7 @@ final class Snapshot {
   var dropBytes = Data("x-exact/test".utf8) as NSData
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneDropTarget? {
     dropTargetReads += 1
+    if id == 10 { return ExactSceneDropTarget(node: id, drag_enter: 1, drag_over: 1) }
     return id == 9
       ? ExactSceneDropTarget(
         node: id, drag_leave: observeDrops ? 1 : 0,
@@ -82,7 +85,7 @@ final class Snapshot {
   var covered = false
   var pressable = true
   func row(_ id: UInt32, _ table: Table) -> ExactSceneHref? { link }
-  func node(_ id: UInt32) -> ExactSceneNode? { published }
+  func node(_ id: UInt32) -> ExactSceneNode? { id == 10 ? ExactSceneNode(node: 10) : published }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
     pressable && id == published.node && generation == published.generation
   }
@@ -107,7 +110,7 @@ final class SessionView: UIView {
   func nativeInput(_ id: UInt32, _ kind: SceneNativeEvent, request: UInt64 = 0, value: String = "")
     -> Bool
   {
-    precondition(id == 9)
+    precondition(id == 9 || id == 10)
     if refuseDrop && kind == .localdroppreviewed { return false }
     if refuseStart && kind == .dragstart { return false }
     lastRequest = request
@@ -138,7 +141,7 @@ final class HeldDrop: NSObject, UIDropSession, UIDragSession {
   var locations = 0
   func location(in view: UIView) -> CGPoint {
     locations += 1
-    return point
+    return view.window == nil ? point : view.convert(point, from: nil)
   }
   func hasItemsConforming(toTypeIdentifiers: [String]) -> Bool { false }
   func canLoadObjects(ofClass: NSItemProviderReading.Type) -> Bool { false }
@@ -561,6 +564,19 @@ enum Probe {
     host.dropInteraction(destination, performDrop: drop)
     check(CGPoint(x: 43, y: 79), .localdroppreviewed)
 
+    // The sheet moves under a still pointer while another card replaces the target.
+    host.actions.removeAll()
+    let still = LocalLinkTransfer(type: "x-exact/test", data: "42", origin: (2, 3), confined: true)
+    still.owner = host
+    drop.items[0].localObject = still
+    preview(CGPoint(x: 43, y: 79))
+    content.frame.origin.y += 5
+    scene.published.generation += 1
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover], "a still release took a replacement")
+    scene.published.generation -= 1
+    content.frame.origin.y -= 5
+
     // A scroll can publish a new exclusion list before the sheet receives the drop.
     let original = scene.dropBytes
     defer { scene.dropBytes = original }
@@ -735,12 +751,43 @@ enum Probe {
       host.actions.removeAll()
     }
     scene.observeDrops = true
+    let second = UIView(frame: CGRect(x: 230, y: 100, width: 90, height: 80))
+    second.tag = 10
+    host.views[10] = second
+    host.addSubview(second)
+    let target = CGPoint(x: 250, y: 140)
+    let crossing = beginDrag()
+    precondition(host.dropInteraction(destination, sessionDidUpdate: crossing).operation == .move)
+    crossing.point = target
+    host.dropInteraction(destination, performDrop: crossing)
+    precondition(
+      host.actions == [.localover, .localleave, .localenter, .localover, .localdroppreviewed],
+      "crossing to another view: \(host.actions)")
+    host.actions.removeAll()
     if #available(iOS 18, *) {
       let tabs = TabBarHost(host)
       let controller = tabs.tabController!
       defer { controller.view.removeFromSuperview() }
       let tab = UITab(title: "Deck", image: nil, identifier: "deck") { _ in UIViewController() }
       controller.tabs = [tab]
+      for moved in [false, true] {
+        let returning = beginDrag()
+        if !moved {
+          precondition(
+            host.dropInteraction(destination, sessionDidUpdate: returning).operation == .move)
+        }
+        returning.point = moved ? CGPoint(x: 75, y: 565) : target
+        precondition(
+          tabs.tabBarController(controller, tab: tab, operationForAcceptingItemsFrom: returning)
+            == .move)
+        host.actions.removeAll()
+        returning.point = target
+        host.dropInteraction(destination, performDrop: returning)
+        let expected: [SceneNativeEvent] =
+          moved ? [.localleave, .localenter, .localover, .localdroppreviewed] : [.localleave]
+        precondition(host.actions == expected, "from a tab, moved=\(moved): \(host.actions)")
+        host.actions.removeAll()
+      }
       let drag = beginDrag()
       func operation() -> UIDropOperation {
         tabs.tabBarController(controller, tab: tab, operationForAcceptingItemsFrom: drag)
@@ -751,6 +798,8 @@ enum Probe {
       precondition(host.actions == [.localover, .localleave])
       host.actions.removeAll()
     }
+    second.removeFromSuperview()
+    host.views[10] = nil
     enum Refusal { case update, exit, end, release }
     for event in [Refusal.update, .exit, .end, .release] {
       let drag = beginDrag()
@@ -791,6 +840,29 @@ enum Probe {
     host.dropInteraction(destination, performDrop: staleDeck)
     precondition(host.actions.isEmpty, "a replacement deck inherited the move")
     scene.published.generation -= 1
+    scene.observeDrops = true
+    let moved = beginDrag()
+    precondition(host.dropInteraction(destination, sessionDidUpdate: moved).operation == .move)
+    host.pendingScroll = { scene.published.generation += 1 }
+    moved.point.x += 1
+    host.dropInteraction(destination, performDrop: moved)
+    precondition(
+      host.actions == [.localover, .localover, .localdroppreviewed],
+      "the deck that a scroll brought to a new release point got \(host.actions)")
+    scene.published.generation -= 1
+    host.actions.removeAll()
+    let redirected = beginDrag()
+    precondition(
+      host.dropInteraction(destination, sessionDidUpdate: redirected).operation == .move)
+    host.tabs = TabBarHost(host)
+    redirected.point.x += 1
+    host.dropInteraction(destination, performDrop: redirected)
+    precondition(
+      host.actions == [.localover, .localleave], "a release alone chose a tab: \(host.actions)")
+    host.tabs?.tabController?.view.removeFromSuperview()
+    host.tabs = nil
+    host.actions.removeAll()
+    scene.observeDrops = false
     scene.offer?.moves = 0
     let cancelled = beginDrag()
     host.dragInteraction(lift, sessionDidMove: cancelled)

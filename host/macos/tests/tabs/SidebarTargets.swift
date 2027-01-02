@@ -5,7 +5,7 @@ private final class TabDrag: NSObject, NSDraggingInfo {
   var draggingLocation: NSPoint
   let draggingPasteboard = NSPasteboard.withUniqueName()
   let draggingSequenceNumber: Int
-  let draggingSourceOperationMask: NSDragOperation = .copy
+  var draggingSourceOperationMask: NSDragOperation = .copy
   let springLoadingHighlight: NSSpringLoadingHighlight = .none
   let draggingSource: Any?
   let draggedImageLocation = NSPoint.zero
@@ -93,6 +93,26 @@ extension ExactMacAppDelegate {
     func drop(_ drag: TabDrag) -> Bool {
       list.prepareForDragOperation(drag) && list.performDragOperation(drag)
     }
+
+    let card = test.view("private")!
+    let start = card.convert(NSPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil)
+    let source = card.gestureRecognizers.compactMap { $0 as? LinkDrag }.first!
+    func fromPage() -> TabDrag {
+      number += 1
+      let drag = TabDrag(window, source.source(at: start)!, number)
+      drag.draggingLocation = grip
+      precondition(host.draggingUpdated(drag) == .copy, "no page proposal")
+      return drag
+    }
+    let masked = fromPage()
+    masked.draggingLocation = center(1)
+    masked.draggingSourceOperationMask = []
+    precondition(!host.performDragOperation(masked), "a refused operation dropped")
+    let page = fromPage()
+    page.draggingLocation = center(1)
+    precondition(host.prepareForDragOperation(page), "page refused preparation")
+    precondition(!host.performDragOperation(page), "a release alone chose a sidebar tab")
+    hears("", "library", "a release alone entered a tab")
 
     let (first, taken) = drag(over: 1)
     expect(taken, "a tab refuses a card")

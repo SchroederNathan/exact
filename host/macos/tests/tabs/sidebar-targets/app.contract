@@ -39,8 +39,11 @@ component Targets:
               column navigationKey=`${e.id}` testId=`page-${e.name}` position="absolute" inset=0:
                 text e.name
                 if e.name == "library":
-                  link href="/card/1" draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1") testId="rain":
-                    text "Rain"
+                  column dropAccept="x-exact/card" drop=receive:
+                    link href="/card/1" draggable=true dataTransfer=DataTransfer(type="x-exact/card", data="c2") testId="private":
+                      text "Private"
+                    link href="/card/1" draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1") testId="rain":
+                      text "Rain"
       column id="options" popover="auto" role="menu":
         button "Settings" press=settings popovertarget="options" popovertargetaction="hide"
       row role="tablist" toolbarPlacement="sidebar-adaptable":

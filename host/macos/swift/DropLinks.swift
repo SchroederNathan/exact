@@ -28,15 +28,30 @@ extension SessionView {
     // The last clip movement can still be waiting for the run loop. Its action
     // chooses the insertion slot and can replace the scene under the pointer.
     let operation: NSDragOperation = item.moves ? .move : .copy
-    guard session != nil, sender.draggingSourceOperationMask.contains(operation),
-      !commit || flushAppScrollReports(self, beforeDrop: true),
-      !item.ended, activePointerRoot(in: sender.draggingDestinationWindow) === root,
-      session != nil, let scene = snapshot, item.belongs(to: self, scene)
-    else {
-      leave()
-      return []
+    func checkedScene() -> Snapshot? {
+      guard session != nil, sender.draggingSourceOperationMask.contains(operation),
+        !commit || flushAppScrollReports(self, beforeDrop: true),
+        !item.ended, activePointerRoot(in: sender.draggingDestinationWindow) === root,
+        session != nil, let scene = snapshot, item.belongs(to: self, scene)
+      else {
+        leave()
+        return nil
+      }
+      return scene
     }
-    guard let path = dropPath(sender.draggingLocation, root, scene, item, commit: commit) else {
+    guard var scene = checkedScene() else { return [] }
+    let point = sender.draggingLocation
+    // AppKit can skip the last update. Only a real hover can highlight a sidebar row.
+    if commit, let last = item.point, last != point,
+      macSidebarDropPath(self, point, root, scene, item, commit: true) == nil,
+      let path = pageDropPath(point, root, scene, item)
+    {
+      item.point = point
+      item.propose(path, on: self, root: root, scene: scene)
+      guard let current = checkedScene() else { return [] }
+      scene = current
+    }
+    guard let path = dropPath(point, root, scene, item, commit: commit) else {
       leave()
       return item.confined ? [] : nil
     }
@@ -44,6 +59,7 @@ extension SessionView {
     if commit {
       accepted = item.commit(path, on: self, scene: scene)
     } else {
+      item.point = point
       item.propose(path, on: self, root: root, scene: scene)
       accepted = path.receiver != nil
     }
@@ -54,7 +70,13 @@ extension SessionView {
   func dropPath(
     _ point: NSPoint, _ root: NSView, _ scene: Snapshot, _ item: LocalLinkTransfer, commit: Bool
   ) -> DropPath? {
-    if let path = macSidebarDropPath(self, point, root, scene, item, commit: commit) { return path }
+    macSidebarDropPath(self, point, root, scene, item, commit: commit)
+      ?? pageDropPath(point, root, scene, item)
+  }
+
+  private func pageDropPath(
+    _ point: NSPoint, _ root: NSView, _ scene: Snapshot, _ item: LocalLinkTransfer
+  ) -> DropPath? {
     let client = root.convert(point, from: nil)
     var hit = LocalLinkTransfer.hitOwner.withValue(ObjectIdentifier(self)) {
       contentHit(at: point)
