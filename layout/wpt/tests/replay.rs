@@ -268,6 +268,14 @@ mod seeds {
         let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let lists = scripted(crate::findings::containment::LISTS);
         let padded_columns = simple("", crate::findings::containment::BALANCED);
+        let fit_columns = page("", AHEM, crate::findings::containment::FIT_COLUMNS, READY);
+        let gapped_at_load = scripted(&crate::findings::containment::gapped_columns_at_load());
+        let gapped_columns = page(
+            "",
+            AHEM,
+            crate::findings::containment::GAPPED_COLUMNS,
+            READY,
+        );
         let single_block = simple("", crate::findings::containment::SINGLE);
         let forced_columns = simple("", crate::findings::containment::FORCED);
         let copies = scripted(crate::findings::containment_copies::COPIES);
@@ -557,6 +565,18 @@ mod seeds {
                 ..same("stale-select-rows", lists, "reading-differs")
             },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
+            same("fit-text-columns", fit_columns.clone(), "pass"),
+            same("gapped-text-columns", gapped_at_load, "pass"),
+            // An unloaded face at the load event can also cause a reading difference.
+            same("gapped-columns-ready", gapped_columns.clone(), "pass"),
+            Seed {
+                edit: Some(("column-gap:25%;", "column-gap:0%;")),
+                ..same("missing-percentage-gap", gapped_columns, "reading-differs")
+            },
+            Seed {
+                edit: Some(("column-width:40px;", "column-width:140px;")),
+                ..same("oversized-text-column", fit_columns, "reading-differs")
+            },
             same("balanced-columns", padded_columns.clone(), "pass"),
             Seed {
                 edit: Some(("padding-top:9px;", "padding-top:0px;")),

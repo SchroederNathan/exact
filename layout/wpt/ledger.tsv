@@ -6,7 +6,7 @@ css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	173	0	62	0	0	de6ea7fd050a45ca1a93031db3634a2448084e1db63cdbba5fddd83a73877bca
 css/css-grid	574	289	0	285	0	0	f30a05c477c80bbafe7801ca7950e0ff22dadca6bcd08f517af5335a6f2f6faf
-css/css-multicol	14	7	0	7	0	0	f7b046427ed406499dc4442749ad9d9d481317c1d350362fc865ecb74dc3664a
+css/css-multicol	14	9	0	5	0	0	b5a5f0c0b19239438e7f002d991659bc9b88c2531e959864e994950c7f77e395
 css/css-position	4	2	0	2	0	0	5e9eec89eb8762d17e74a38feecf97d82c31a01c9591a5c12cbdeecd328aeb3c
 css/css-sizing	100	73	0	27	0	0	bd1ff748abbd19dbed4ec6b168a7f41220e4083da37ab75391da8162cfd56bac
 css/css-text	7	3	0	4	0	0	5bf372b46a5567dfffdabf48d1e25ca435db4b26541a2db6e5a898acdd510fb6
@@ -588,6 +588,8 @@ css/css-multicol/multicol-fill-balance-010.html
 css/css-multicol/multicol-fill-balance-011.html
 css/css-multicol/multicol-fill-balance-012.html
 css/css-multicol/multicol-fill-balance-013.html
+css/css-multicol/multicol-gap-percentage-001.html
+css/css-multicol/multicol-shrink-to-fit-wrappable-content.tentative.html
 css/css-position/position-absolute-margin-auto-001.html
 css/css-position/position-absolute-with-negative-sized-imcb.html
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html

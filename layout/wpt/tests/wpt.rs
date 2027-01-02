@@ -98,7 +98,9 @@ fn evaluate(
         let mut case = model::convert(&doc, path, files, font)?;
         check_ahem_at_load = matches!(
             doc.ahem,
-            document::AhemLoad::SubgridAtLoad | document::AhemLoad::FlexAtLoad
+            document::AhemLoad::SubgridAtLoad
+                | document::AhemLoad::FlexAtLoad
+                | document::AhemLoad::ColumnsAtLoad
         );
         let mut writes = compare::AttributeWrites::new();
         let measured = if let Some(plan) = &doc.constructed.measurements {

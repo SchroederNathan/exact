@@ -90,6 +90,47 @@ change when the harness appends its log.
 [CSS Multi-column Layout 1 §7](https://www.w3.org/TR/css-multicol-1/#filling-columns)
 · [CSS Fragmentation 3 §5.4](https://www.w3.org/TR/css-break-3/#break-decoration)
 
+## Text in columns
+
+Require an unstyled root and body, horizontal left-to-right flow and
+one static check. Use ASCII letters and digits, normal whitespace and
+verified regular Ahem at a whole-pixel size with a one-em line height.
+
+For a single text-only column set under a `fit-content` parent, specify
+the [preferred width](https://drafts.csswg.org/css-multicol-1/#cw) with
+`column-width` and omit `column-count`. The count defaults to `auto`.
+The set's max-content contribution is the greater of the preferred
+width and the width of the words on one line. Four two-letter words with
+three spaces in 20 px Ahem contribute 220 px at a preferred width of
+60 px and 240 px at a preferred width of 240 px. The solver lays out
+the words in an anonymous block. Check only the column set's border-box
+width because the paragraph can split across columns.
+
+With a fixed count and automatic column width, the pinned browser
+treats a [percentage gap](https://drafts.csswg.org/css-gaps-1/#gap-percent)
+as zero during intrinsic sizing. It then resolves the gap against the
+used content width. Two copies of `AB C D` in 16 px Ahem give an inline block
+a preferred width of 192 px. A 25% gap leaves two 72 px tracks, with
+the second starting at 120 px. In an 8 px block the same percentage gives
+3 px tracks at 0 and 5 px. Each word takes its own line, even when wider
+than the track.
+
+Use one direct block per column with the same sequence of word lengths.
+The paragraphs then wrap alike and each stays whole. Require a whole
+percentage with total gaps below 100%. Use a block with a fixed or
+automatic width, or an inline block directly under the body. Check their
+border-box sizes and those of the paragraphs. Check paragraph offsets
+only from a relatively positioned column set. Unstyled headings and body
+whitespace can move the set without changing any of these measurements.
+
+A load handler must visit visible text in a column set with a fixed count
+and automatic column width. A `fit-content` sibling can use the same face
+in that call. With only direct text, wait for `document.fonts.ready`.
+Both browser documents must report the regular Ahem face loaded when the
+load handler checks geometry.
+Reserve any existing log for an empty, unstyled `div` directly under the
+body. Exclude generated boxes and selectors that depend on later siblings.
+
 ## Skipping contents
 
 With `width` and `height` both set to `max-content`, a box that

@@ -728,7 +728,10 @@ impl Build<'_, '_, '_> {
                         };
                         self.glyphs.insert(ch, glyph);
                     }
-                    let owner = if rendered_children || atomic(style.display) {
+                    let owner = if style.column_part == Some(columns::Part::Text) {
+                        // The column solver cuts the lines of block children.
+                        boxes::insert_anonymous(self.tree, key, Display::Block)
+                    } else if rendered_children || atomic(style.display) {
                         // Only collapsible whitespace needs an inline owner to
                         // survive the contents walk. An extra box edge changes
                         // where a preserved space or a positioned child wraps.

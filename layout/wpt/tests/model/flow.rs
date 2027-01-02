@@ -201,7 +201,7 @@ pub(super) fn flex_body_labels(
     .then_some(labels)
 }
 
-fn empty_log(doc: &Document<'_>, styles: &[Resolved], body: usize, i: usize) -> bool {
+pub(super) fn empty_log(doc: &Document<'_>, styles: &[Resolved], body: usize, i: usize) -> bool {
     let log = &doc.elements[i];
     log.parent == Some(body)
         && log.name == "div"
