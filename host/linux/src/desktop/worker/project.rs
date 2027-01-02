@@ -90,9 +90,10 @@ impl Control {
         }
     }
 
-    /// A box or a text that takes a press itself, such as an `option` of the app.
+    /// A box or a text that takes a press itself, such as an `option` of the app or a link.
     pub fn presses_itself(&self) -> bool {
-        matches!(self.kind, Kind::Box | Kind::Text) && self.meta.has_press
+        matches!(self.kind, Kind::Box | Kind::Text)
+            && (self.meta.has_press || self.meta.href.is_some())
     }
 }
 
@@ -208,6 +209,11 @@ pub(super) fn project<const MOTION: bool>(
     let skip = MOTION && crate::skip_transitions(companion, previous);
     #[cfg(all(feature = "commands", feature = "origin"))]
     let addresses = std::cell::OnceCell::new();
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    let link_of = |meta: &exact_core_engine::TerminalNodeMeta| {
+        host.collection_modal?;
+        origin::links::Link::read(meta, scene.header.revision)
+    };
     for meta in companion.nodes.values() {
         if let Some(data) = &meta.dataset {
             api::check_dataset_for::<MOTION>(data, meta.has_gesture)?;
@@ -310,7 +316,7 @@ pub(super) fn project<const MOTION: bool>(
             .cloned()
             .unwrap_or_else(exact_core_engine::TerminalNodeMeta::plain);
         let button = matches!(kind, Kind::Button | Kind::Pressable);
-        if button || matches!(kind, Kind::Box | Kind::Text) && meta.has_press {
+        if button || paint::text_action(kind, Some(&meta)) {
             meta.retain_focus = companion.retains_focus(scene, node);
         }
         if button {
@@ -966,10 +972,25 @@ pub(super) fn project<const MOTION: bool>(
                 rect.h += amount;
             }
         }
-        if let Some(inner) = inner.as_mut().filter(|_| hidden) {
-            let words = inner.parts.spans.iter_mut();
-            let words = words.filter_map(|span| span.word.as_mut());
-            words.for_each(|word| word.hide());
+        let words = inner.iter_mut().flat_map(|inner| &mut inner.parts.spans);
+        for (target, word) in words.filter_map(|s| Some((s.target, s.word.as_mut()?))) {
+            if hidden {
+                word.hide();
+            }
+            let Some(meta) = companion.node(target.node) else {
+                continue;
+            };
+            if let Some(ids) = &meta.described_by {
+                word.describe(describe(target.node, ids));
+            }
+            if let Some(address) = &meta.href {
+                let open = routed || meta.has_press || api::web_link(address);
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                let open = word
+                    .follow(link_of(meta))
+                    .map_or(open, |link| link.enabled(host.engine.plan(), &addresses));
+                word.goes(open, apart);
+            }
         }
         // The text of a button cannot be selected and has no links and no words with a press, so a
         // press on it reaches the button. In a box with a press, a text with any keeps them.
@@ -983,6 +1004,7 @@ pub(super) fn project<const MOTION: bool>(
                 in_button = inside == Within::Button && !meta.pointer_ignored;
                 meta.pointer_ignored = true;
                 meta.has_press = false;
+                meta.href = None;
                 if let Some(inner) = &mut inner {
                     inner.parts.links.clear();
                     inner.parts.drop_words();
@@ -1027,9 +1049,7 @@ pub(super) fn project<const MOTION: bool>(
         #[cfg(feature = "transfers")]
         let routed = routed || transfer.as_ref().is_some_and(|s| s.source.is_some());
         #[cfg(all(feature = "commands", feature = "origin"))]
-        let link = host
-            .collection_modal
-            .and_then(|_| origin::links::Link::read(&meta, scene.header.revision));
+        let link = link_of(&meta);
         #[cfg(all(feature = "commands", feature = "origin"))]
         let resolved = resolved
             && link

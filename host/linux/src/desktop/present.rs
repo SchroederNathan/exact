@@ -120,7 +120,11 @@ impl WindowState {
         old.extend(self.parked.drain());
         let focused = old
             .iter()
-            .find_map(|(t, n)| native::front(&n.widget).has_focus().then_some(*t));
+            .find_map(|(t, n)| native::front(&n.widget).has_focus().then_some(*t))
+            .or_else(|| {
+                let focus = gtk4::prelude::GtkWindowExt::focus(&self.window);
+                native::target(&focus.filter(native::is_word)?)
+            });
         let mut focus = None;
         let mut held = None;
         let mut autofocus = Vec::new();
@@ -308,6 +312,26 @@ impl WindowState {
             if !popup || panel() {
                 spots.insert(target.node, spot);
             }
+            let text = || native.widget.downcast_ref::<inline::Paragraph>();
+            let text = inline::words(&c).next().and_then(|_| text());
+            for word in text.map(|text| text.words()).unwrap_or_default() {
+                let Some(target) = native::target(&word) else {
+                    continue;
+                };
+                // A word gets a new widget with its text, and also alone, as when its link changes.
+                let kept = focused.is_some_and(|old| groups::node(old) == groups::node(target));
+                if kept && !modal_changed && !word.has_focus() && word.is_sensitive() {
+                    focus = Some(word.clone());
+                }
+                let spot = places::Spot {
+                    at: groups::node(target),
+                    span: Default::default(),
+                    stops: !native::skipped(&word),
+                    widget: word,
+                    holds: true,
+                };
+                spots.insert(target.node, spot);
+            }
             if popup {
                 if let Some(motion) = &self.motion {
                     motion.place(&c, &native.widget);
@@ -454,7 +478,7 @@ impl WindowState {
         // A list has taken the focus of its own row by now.
         let still = || gtk4::prelude::GtkWindowExt::focus(&self.window) == had;
         if vacant && still()
-            || focused.is_some_and(|t| !self.widgets.contains_key(&t))
+            || focused.is_some_and(|t| native::aim::shown(&self.widgets, t).is_none())
                 && native::aim::focuses(&aim, &self.widgets)
         {
             // GTK would give the focus to another control, and scroll to it. Tab goes on from
@@ -557,14 +581,14 @@ impl WindowState {
             }
         } else {
             let recovered = replacements.into_iter().flatten().any(|target| {
-                self.widgets.get(&target).is_some_and(|n| {
-                    !n.hidden() && n.widget.is_sensitive() && n.widget.grab_focus()
-                })
+                let hidden = self.widgets.get(&target).is_some_and(|n| n.hidden());
+                let widget = native::aim::shown(&self.widgets, target).filter(|_| !hidden);
+                widget.is_some_and(|w| w.is_sensitive() && w.grab_focus())
             });
             if !recovered
                 && !vacant
                 && frame.dialog.is_none()
-                && focused.is_some_and(|old| !self.widgets.contains_key(&old))
+                && focused.is_some_and(|old| native::aim::shown(&self.widgets, old).is_none())
             {
                 if let Some(back) = self.back.as_ref().filter(|b| b.is_visible()) {
                     back.grab_focus();

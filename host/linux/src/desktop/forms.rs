@@ -623,7 +623,7 @@ pub(super) fn contact(widget: &Widget, event: &gdk::Event) -> Option<Contact> {
         pointer,
         pressure: pressure.map_or(0.5, |p| p.clamp(0., 1.) as f32),
         moved: [0.; 2],
-        aim: at.border,
+        aim: native::aim::over(widget, event, &at),
     })
 }
 

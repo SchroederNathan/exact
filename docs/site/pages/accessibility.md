@@ -383,7 +383,7 @@ The hosts move the screen reader themselves when a screen changes:
 
 On Linux, write a literal `tabindex=0` on a box, as in `column tabindex=0 role="group" aria-label="Board" keydown=move`. Tab then stops at the box, and a click on it gives it the focus. A click on a button or field inside the box focuses that control instead. [Keyboard](interactions.md#keyboard) describes the keys that the box hears.
 
-`exact check linux` refuses any other value there, a computed value, and `tabindex` on a `dialog`, a popover or an element that is not a box, such as an `input`, `text`, `scroll` or `canvas`. Buttons and text fields take the focus without it. On a `button` or a box with `press`, `tabindex=-1` makes Tab pass over it, and `tabindex=0` keeps the stop. The value can be a condition between the two.
+`exact check linux` refuses any other value there, a computed value, and `tabindex` on a `dialog`, a popover or an element that is not a box, such as an `input`, `scroll`, `canvas` or a `text` without `press` and `href`. Buttons and text fields take the focus without it. On a `button`, a link, or a box or text with `press`, `tabindex=-1` makes Tab pass over it, and `tabindex=0` keeps the stop. A click and `focus("id")` still give it the focus. The value can be a condition between the two. A [word inside a text](controls.md#press-one-control-inside-another) follows the same rules.
 
 On Linux, a [box with `press`](controls.md#press-a-widget-on-linux-and-windows) takes the focus without `tabindex` too.
 

@@ -1476,6 +1476,44 @@ component App:
 
 In a GTK window on Linux, Tab stops at the word, also when it wraps over two lines, and the focus ring goes around each part. Enter runs its action, and Space does too if its role is `button`. Orca finds the word by its role and its name, which is its `aria-label` or else its text. With `aria-hidden=true` on the word or on an element around it, Tab and a screen reader pass over the word, and a click still presses it. A word inside a `button` is part of that button and has no press of its own there.
 
+A word with an `href` goes to its address and is a link without a `role`. Here Tab stops at "rules" and passes over "chess", which a click still opens. A right click on "rules" opens a menu, and so does Shift+F10 while the word has the focus:
+
+```contract
+routes nav:
+  home "/" Home
+  rules "/rules" Rules
+  chess "/chess" Chess
+
+component App:
+  view:
+    column:
+      outlet
+
+component Home:
+  action copy:
+    copyText("The rules of chess")
+  view:
+    column gap=12 padding=16:
+      text:
+        text "Read the "
+        text "rules" href="/rules" aria-describedby="about" contextPopover="word-menu"
+        text " of "
+        text "chess" href="/chess" tabindex=-1
+      text "Opens the rule book" id="about"
+      column id="word-menu" popover="auto" role="menu":
+        button "Copy title" role="menuitem" press=copy popovertarget="word-menu" popovertargetaction="hide"
+
+component Rules:
+  view:
+    text "The rules"
+
+component Chess:
+  view:
+    text "About chess"
+```
+
+On Linux, a word also hears `contextmenu` and the [pointer actions](interactions.md#gestures-and-pointer-events), such as `pointerdown`, with or without a `press`. The arrow keys of a [toolbar](#toolbars-and-grids) move to the words of its texts that have a `press` or an `href`. `popovertarget` belongs on a `button`, as in HTML, and the compiler refuses it on a `text`. To open a [panel](platforms/linux.md#open-a-panel-from-an-action) from a word, give the word an `id` and call `showPopover("panel", source="word")` in its `press`.
+
 ## Sliders and progress
 
 `input type="range"` follows HTML's rules. `min` is 0 and `max` is 100 by default, and a `max` below `min` becomes `min`. `step` is 1 by default, and `step="any"` removes it. A value is held between `min` and `max` and moved to the nearest step from `min`. A range with no `value` shows the midpoint.

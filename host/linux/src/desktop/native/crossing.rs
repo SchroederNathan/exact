@@ -205,11 +205,13 @@ impl<T: Default> Shared<T> {
     }
 }
 
-/// The pointer over the elements of a window.
+/// The pointer over the elements of a window, once one of them hears it.
+pub(in crate::desktop) type Pointers = Rc<std::cell::OnceCell<Box<Pointer>>>;
+
 #[derive(Default)]
-pub(super) struct Pointer {
-    pub hovers: Shared<Crossing>,
+pub(in crate::desktop) struct Pointer {
+    pub(super) hovers: Shared<Crossing>,
     pub queue: Rc<Queue>,
     #[cfg(feature = "commands")]
-    pub trails: Shared<contacts::Trail>,
+    pub(super) trails: Shared<contacts::Trail>,
 }

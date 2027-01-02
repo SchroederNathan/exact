@@ -21,24 +21,47 @@ pub(in crate::desktop) fn takes_focus(c: &Control) -> bool {
     c.kind == Kind::Box && c.meta.tab_index == Some(0) || stops(c)
 }
 
+/// What a press sends: the action of the element, or the address that it follows.
+pub(super) struct Sends {
+    pub target: Target,
+    pub input: Sender<Action>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub link: Option<std::sync::Arc<origin::links::Link>>,
+}
+
+impl Sends {
+    fn of(c: &Control, input: &Sender<Action>) -> Rc<Self> {
+        Rc::new(Self {
+            target: c.target,
+            input: input.clone(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: c.link.clone(),
+        })
+    }
+
+    fn send(&self, _widget: &Widget, release: Option<exact_engine_api::MouseRelease>) {
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        if let Some(link) = &self.link {
+            return link.activate(_widget, self.target, release, &self.input);
+        }
+        let press = Action::Press(self.target);
+        let action = release.map_or(press, |r| Action::Click(self.target, r));
+        let _ = self.input.send(action);
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Press(std::cell::OnceCell<Box<dyn Fn()>>);
+pub(super) struct Press(std::cell::OnceCell<Rc<Sends>>);
 
 impl Press {
-    pub fn sends(&self, target: Target, input: &Sender<Action>) {
-        let input = input.clone();
-        let send = move || drop(input.send(Action::Press(target)));
-        let _ = self.0.set(Box::new(send));
+    pub fn sends(&self, sends: Rc<Sends>) {
+        let _ = self.0.set(sends);
     }
 
     pub fn run(&self, widget: &Widget) {
-        if let Some(press) = self
-            .0
-            .get()
-            .filter(|_| widget.is_sensitive() && !concealed(widget))
-        {
-            press();
-        }
+        let sends = self.0.get();
+        let sends = sends.filter(|_| widget.is_sensitive() && !concealed(widget));
+        sends.inspect(|sends| sends.send(widget, None));
     }
 }
 
@@ -147,10 +170,10 @@ pub(super) fn mark(w: &Widget) -> Option<&active::Mark> {
 }
 
 macro_rules! mount {
-    ($box:ty, $c:expr, $tx:expr) => {{
+    ($box:ty, $sends:expr) => {{
         let made: $box = glib::Object::new();
         let press: &Press = made.imp().as_ref();
-        press.sends($c.target, $tx);
+        press.sends($sends.clone());
         made.upcast()
     }};
 }
@@ -164,20 +187,22 @@ pub(super) fn text(
     motion: Sender<Action>,
 ) -> Widget {
     label.set_accessible_role(Ar::Presentation);
-    let paragraph: inline::Paragraph = mount!(PressedText, c, tx);
+    let sends = Sends::of(c, tx);
+    let paragraph: inline::Paragraph = mount!(PressedText, sends);
     let widget = paragraph.reading(label, motion).upcast();
-    listen_as(&widget, c, tx);
+    listen_as(&widget, c, sends);
     widget
 }
 
 pub(super) fn new(c: &Control, tx: &Sender<Action>) -> Widget {
+    let sends = Sends::of(c, tx);
     let widget: Widget = match (c.row.is_some(), c.fades) {
-        (false, false) => mount!(Pressed, c, tx),
-        (false, true) => mount!(FadingPressed, c, tx),
-        (true, false) => mount!(RowPressed, c, tx),
-        (true, true) => mount!(FadingRowPressed, c, tx),
+        (false, false) => mount!(Pressed, sends),
+        (false, true) => mount!(FadingPressed, sends),
+        (true, false) => mount!(RowPressed, sends),
+        (true, true) => mount!(FadingRowPressed, sends),
     };
-    listen_as(&widget, c, tx);
+    listen_as(&widget, c, sends);
     widget
 }
 
@@ -195,27 +220,20 @@ impl Keys {
     }
 }
 
-fn listen_as(widget: &Widget, c: &Control, tx: &Sender<Action>) {
+fn listen_as(widget: &Widget, c: &Control, sends: Rc<Sends>) {
     let keys = stops(c).then(|| Keys::of(c.role));
-    listen(widget, c.target, aim::hears_mouse(c), keys, tx);
     #[cfg(feature = "commands")]
     if c.apart {
-        middle(widget, c.target, tx);
+        middle(widget, c.target, &sends.input);
     }
+    listen(widget, aim::hears_mouse(c), keys, sends);
 }
 
 /// Send the presses of the pointer and the `keys`. An action can take the `mouse`.
-pub(super) fn listen(
-    widget: &Widget,
-    target: Target,
-    mouse: bool,
-    keys: Option<Keys>,
-    tx: &Sender<Action>,
-) {
+pub(super) fn listen(widget: &Widget, mouse: bool, keys: Option<Keys>, sends: Rc<Sends>) {
     let gesture = gtk4::GestureClick::new();
     let clicks = Rc::<aim::Clicks>::default();
     clicks.follow(&gesture);
-    let input = tx.clone();
     gesture.connect_released(move |gesture, _, x, y| {
         let widget = gesture.widget().filter(|w| w.contains(x, y));
         let Some(widget) = widget.filter(|w| !concealed(w)) else {
@@ -224,8 +242,7 @@ pub(super) fn listen(
         // A box with a press around this one does not take the same click.
         gesture.set_state(gtk4::EventSequenceState::Claimed);
         let release = mouse.then(|| clicks.release(gesture, &widget)).flatten();
-        let action = release.map_or(Action::Press(target), |r| Action::Click(target, r));
-        let _ = input.send(action);
+        sends.send(&widget, release);
     });
     widget.add_controller(gesture);
     if let Some(keys) = keys {

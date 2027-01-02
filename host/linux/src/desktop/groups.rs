@@ -65,7 +65,12 @@ impl Facts {
         let selected = |c: &&Control| recovery::selected(c);
         let selected = match owners.is_empty() {
             true => HashSet::new(),
-            false => controls.iter().filter(selected).map(|c| c.target).collect(),
+            false => {
+                let words = controls.iter().flat_map(inline::words);
+                let words = words.filter(|(_, word)| word.selected()).map(|(t, _)| t);
+                let own = controls.iter().filter(selected).map(|c| c.target);
+                own.chain(words).collect()
+            }
         };
         let items = controls.iter();
         let items = items.filter_map(|c| Some((c.target, c.items.clone()?)));
@@ -74,7 +79,10 @@ impl Facts {
             for c in controls {
                 let around = c.parent.and_then(|p| sides.get(&p));
                 let left = around.map_or(0, |&(_, inside)| inside) + c.rect.x;
-                sides.insert(c.target, ((left, left + c.rect.w), c.content_left(left)));
+                let own = ((left, left + c.rect.w), c.content_left(left));
+                // A word has no place before the lines of its text are laid out.
+                sides.extend(inline::words(c).map(|(word, _)| (word, own)));
+                sides.insert(c.target, own);
             }
         }
         Self {
@@ -114,21 +122,25 @@ impl Shown {
         order.find(stays)
     }
 
-    /// Where Tab enters the group.
-    fn stop(&self, focus: Option<&Widget>) -> Option<usize> {
+    /// Where Tab enters the group. The first time, one that `skips` names comes after the others.
+    fn stop(&self, focus: Option<&Widget>, skips: impl Fn(&Widget) -> bool) -> Option<usize> {
         let focused = focus.and_then(|f| self.stops.iter().position(|w| w == f));
         let last = || self.last.and_then(|at| self.position(at));
         let stop = focused.or(self.group.entry()).or_else(last);
         // A member can hide after the frame that showed it.
         let shows = |i: &usize| !native::concealed(&self.stops[*i]);
-        let first = || (0..self.stops.len()).find(shows);
+        let first = || {
+            let mut shown = (0..self.stops.len()).filter(shows);
+            let any = shown.clone().next();
+            shown.find(|i| !skips(&self.stops[*i])).or(any)
+        };
         stop.filter(shows).or_else(first)
     }
 
     /// Whether only a row that is not mounted can have an item for Tab.
     fn elsewhere(&self) -> bool {
         let more = self.items.as_ref().is_some_and(|items| items.more());
-        more && !self.behind && self.stop(None).is_none()
+        more && !self.behind && self.stop(None, |_| false).is_none()
     }
 }
 
@@ -170,8 +182,7 @@ impl Groups {
         if shown.is_empty() {
             return;
         }
-        let live = controls.iter().filter(|c| !recovery::passed(c));
-        let mut live: HashSet<_> = live.map(|c| node(c.target)).collect();
+        let mut live: HashSet<_> = recovery::reached(controls).map(node).collect();
         for off in recovery::passed_items(controls) {
             live.remove(&off);
         }
@@ -222,7 +233,10 @@ impl Groups {
             if let Some(items) = &items {
                 group.choose(items, |&t| node(t));
             }
-            let widget = |t: &Target| native::front(&widgets[t].widget).clone();
+            let widget = |t: &Target| match widgets.get(t) {
+                Some(n) => native::front(&n.widget).clone(),
+                None => native::aim::shown_word(widgets, *t).expect("the tree has this word"),
+            };
             let before = old.iter().position(|g| node(g.owner) == node(owner));
             let before = before.map(|at| old.swap_remove(at));
             let last = before.as_ref().and_then(|g| g.last);
@@ -449,12 +463,14 @@ impl Groups {
         self.going_on.set(false);
     }
 
-    /// The members that Tab passes over.
-    pub(super) fn passed(&self, window: &Window) -> Vec<Widget> {
+    /// The members that Tab passes over, and the one of each group where it stops, also when its
+    /// own `tabindex` is negative.
+    pub(super) fn passed(&self, window: &Window) -> (Vec<Widget>, Vec<Widget>) {
         let focus = GtkWindowExt::focus(window);
-        let mut passed = Vec::new();
+        let (mut passed, mut entries) = (Vec::new(), Vec::new());
         for group in self.shown.borrow().iter() {
-            let stop = group.stop(focus.as_ref());
+            let stop = group.stop(focus.as_ref(), |w| self.places.skips(w));
+            entries.extend(stop.map(|i| group.stops[i].clone()));
             let others = group
                 .stops
                 .iter()
@@ -462,7 +478,7 @@ impl Groups {
                 .filter(|(i, _)| Some(*i) != stop);
             passed.extend(others.map(|(_, w)| w).chain(&group.hidden).cloned());
         }
-        passed
+        (passed, entries)
     }
 
     /// GTK moves the focus past the members that are no Tab stop. They keep `can-focus` otherwise,
@@ -485,7 +501,7 @@ impl Groups {
         if self.tab(window, page, direction) {
             return true;
         }
-        let mut passed = self.passed(window);
+        let (mut passed, _) = self.passed(window);
         passed.retain(|w| w.can_focus() && Some(w) != focus.as_ref());
         if passed.is_empty() {
             return false;

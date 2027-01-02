@@ -4,6 +4,19 @@ use super::*;
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// Whether an element has an `href` with something in it.
+    #[cfg(all(exact_dynamic_host, not(exact_native)))]
+    pub(super) fn has_address(&self, node: u32) -> bool {
+        self.mounted_node(node).is_some_and(|(session, id)| {
+            let reader = session.reader();
+            let row = reader.get(id);
+            row.is_some_and(|row| {
+                let href = row.properties.string(StringProperty::Href);
+                href.is_some_and(|href| !href.with_str(str::is_empty))
+            })
+        })
+    }
+
     #[cfg(any(feature = "contact-input", feature = "pointer-events"))]
     /// The innermost element under a point of the border box of `node`, also outside `node`.
     pub(crate) fn under(&self, node: u32, aim: [f32; 2]) -> Option<SlotId> {
@@ -23,14 +36,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         node: u32,
         request: &exact_engine_api::MenuRequest,
     ) -> Option<Value> {
-        let (session, _) = self.mounted_node(node)?;
+        let (session, id) = self.mounted_node(node)?;
         let at = request.at;
         let offset = Self::release_offset(&self.view, session, node, at);
         let edge = Self::padding_edge(&self.view, session, node);
         let aim = || [0, 1].map(|i| (offset[i] + edge[i]) as f32);
         let target = || match request.focus {
             Some(focus) => self.view.numbers.resolve(&session.reader(), focus),
-            None => self.under(node, aim()),
+            None => {
+                // The layout has no box for a word of a text, and finds the text around it.
+                let inside = |found: &SlotId| {
+                    let reader = session.reader();
+                    reader.ancestor(*found, |slot| slot == id).is_some()
+                };
+                Some(self.under(node, aim()).filter(inside).unwrap_or(id))
+            }
         };
         Some(self.menu_event(request, offset, target))
     }

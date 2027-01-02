@@ -22,7 +22,7 @@ For one choice among several, use a [`select`](../controls.md#switches-pickers-a
 - The mouse pointer is the desktop's own. `cursor` can be `auto`, `default` or `pointer`, and none of them changes it. A button keeps the arrow.
 - In an app without a split route, `navigationSplit` can only be `"none"`.
 
-The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time, color and file inputs. See [forms and events](../interactions.md) for examples.
+The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time, color and file inputs. See [forms and events](../interactions.md) for examples. A [word inside a text](../controls.md#press-one-control-inside-another) can take a press, follow an address, hear the pointer and open a context menu.
 
 In a `textarea` with `markup="markdown"`, the marks that begin a block, such as `#`, `>` and `- [ ]`, stay visible in gray, and so do code fences. The marks inside a line, such as `**`, show only while the caret or the selection is in that paragraph.
 

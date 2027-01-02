@@ -53,7 +53,7 @@ impl Link {
 
     pub fn activate(
         self: &Arc<Self>,
-        button: &gtk4::Button,
+        shown: &Widget,
         target: Target,
         release: Option<MouseRelease>,
         tx: &Sender<Action>,
@@ -63,12 +63,12 @@ impl Link {
         {
             return;
         }
-        let button = button.downgrade();
+        let shown = shown.downgrade();
         glib::spawn_future_local(async move {
             let Ok(grant) = reply.await else { return };
-            if button
+            if shown
                 .upgrade()
-                .is_some_and(|b| b.is_mapped() && b.is_sensitive())
+                .is_some_and(|w| w.is_mapped() && w.is_sensitive())
             {
                 grant.submit(entry::launch);
             }

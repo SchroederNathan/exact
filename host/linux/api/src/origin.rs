@@ -129,10 +129,12 @@ pub(super) fn presentation(envelope: &CollectionPlan, part: &str) -> Result<(), 
             if !cfg!(feature = "commands") {
                 return Err("Use a collection command presenter for links.".into());
             }
-            if NodeType::from_wire(node.node_type) != Some(NodeType::Pressable)
-                || prop(PropId::Command).is_some()
-            {
-                return Err("Use a link without a dialog command in a Linux collection.".into());
+            let follows = matches!(
+                NodeType::from_wire(node.node_type),
+                Some(NodeType::Pressable | NodeType::Text)
+            );
+            if !follows || prop(PropId::Command).is_some() {
+                return Err("In a Linux collection, put `href` on a link or a text, and a dialog command on a button.".into());
             }
             if let Some(id) = exact_core_plan::direct(p.code(href.expr), exact_plan::Opcode::Str) {
                 let value = p.str(exact_plan::StrId(id));
