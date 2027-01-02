@@ -1,8 +1,5 @@
-import ExactAppModules
 import Foundation
 import Translation
-
-final class ExactTranslationModule: ExactModule {}
 
 struct LanguagePair: Sendable {
   let source: Locale.Language

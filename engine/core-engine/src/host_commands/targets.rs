@@ -158,7 +158,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// The one element in the open with this id, as the origin of a call that presents beside it.
     /// Without exactly one, an origin that no element has.
-    #[cfg(all(feature = "app-modules", exact_host_appkit))]
+    #[cfg(feature = "app-modules")]
     pub fn named_origin(&self, id: &str) -> exact_engine_api::ContentOwnerId {
         let found = self.command_target(id, &[]).and_then(|target| {
             let node = target.unique.then_some(target.node)?;

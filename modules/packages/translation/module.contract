@@ -3,3 +3,4 @@ module:
   async translationStatus(source: string, target: string) -> string
   present prepareTranslation(source: string, target: string) -> string
   async translate(source: string, target: string, text: string, id: string) -> TranslatedText
+  present presentTranslation(text: string, element: string?) -> bool

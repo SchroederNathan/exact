@@ -982,13 +982,22 @@ pub fn apple_provider(
     } else if matches!(target, Target::Ios | Target::Macos)
         && provider_interface(id) == translation::PACKAGE_ID
     {
-        let schema = linked_slice(
+        let mut schema = linked_slice(
             plan,
             id,
             translation::schema(),
             translation::CALLS,
             include_bytes!("../../../registry/declarations/translation.json"),
         )?;
+        if translation::panel_only(&schema) {
+            for support in &mut schema.providers[0].targets {
+                support.min_os = match support.target {
+                    Target::Ios => Some("17.4".into()),
+                    Target::Macos => Some("14.4".into()),
+                    _ => None,
+                };
+            }
+        }
         let folder = root.join("modules/packages/translation");
         let sources = schema
             .slices
@@ -1138,7 +1147,14 @@ pub fn apple_provider(
         .iter()
         .flat_map(|s| s.grants.iter().cloned())
         .collect();
-    if target == Target::Macos {
+    let panel = translation::panel_only(&schema);
+    if target == Target::Macos || (target == Target::Ios && panel) {
+        let host = target.as_str();
+        let (platform, default) = if target == Target::Macos {
+            ("macOS", "14.0")
+        } else {
+            ("iOS", "17.0")
+        };
         let version = |s: &str| {
             let mut parts = s.split('.').map(|n| n.parse::<u32>().unwrap_or_default());
             [(); 3].map(|_| parts.next().unwrap_or_default())
@@ -1149,9 +1165,10 @@ pub fn apple_provider(
             }
             if let Some(required) = &support.min_os {
                 let manifest = release::read_manifest(app)?;
-                if let Some(os) = manifest["host"]["macos"]["minimumOS"].as_str() {
+                let minimum = manifest["host"][host]["minimumOS"].as_str();
+                if let Some(os) = minimum.or(panel.then_some(default)) {
                     if version(os) < version(required) {
-                        return Err(format!("{} requires macOS {required} or later. Raise host.macos.minimumOS from {os} to {required} or remove the import.", schema.package_id).into());
+                        return Err(format!("{} requires {platform} {required} or later. Raise host.{host}.minimumOS from {os} to {required} or remove the import.", schema.package_id).into());
                     }
                 }
             }

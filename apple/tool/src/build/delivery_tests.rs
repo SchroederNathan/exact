@@ -201,10 +201,37 @@ component App:
     button "Check" press=check
 "#,
     ));
+    let panel = compile(&format!(
+        r#"use presentTranslation from "{PACKAGE_ID}"
+component App:
+  mutation shown as shape bool
+  action anchored:
+    send shown = presentTranslation(text="Bonjour", element="sentence")
+  action unanchored:
+    send shown = presentTranslation(text="Bonjour")
+  view:
+    column:
+      text "Bonjour" id="sentence"
+      button "Translate here" press=anchored
+      button "Translate" press=unanchored
+"#,
+    ));
     let full = compile(&fs::read_to_string(reader.join("app.contract")).unwrap());
     let candidate = check_signed_update(app, &status, &full);
     let subset =
         native_views::local::inspect(app, &status, exact_module_schema::Target::Ios).unwrap();
+    let inspect_panel =
+        || native_views::local::inspect(app, &panel, exact_module_schema::Target::Ios);
+    assert!(inspect_panel().is_err());
+    let manifest = app.join("app.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    json["host"]["ios"]["minimumOS"] = "17.4".into();
+    fs::write(manifest, json.to_string()).unwrap();
+    let panel = inspect_panel().unwrap();
+    assert_eq!(panel.surface.entries.len(), 1);
+    assert!(candidate.check(&panel).unwrap_err().contains(PACKAGE_ID));
+    assert!(panel.check(&subset).unwrap_err().contains(PACKAGE_ID));
     let entries = &subset.surface.entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries.first().unwrap().symbol_name, "translationStatus");

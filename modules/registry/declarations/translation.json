@@ -33,6 +33,37 @@
       "slice": "prepare"
     },
     {
+      "activation": true,
+      "answers": "bool",
+      "grants": [],
+      "name": "presentTranslation",
+      "options": {
+        "element": {
+          "optional": false,
+          "type": "option<string>",
+          "wire": {
+            "inner": {
+              "kind": "string",
+              "max_bytes": null
+            },
+            "kind": "option"
+          }
+        },
+        "text": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": null
+          }
+        }
+      },
+      "result": {
+        "kind": "bool"
+      },
+      "slice": "present"
+    },
+    {
       "answers": "TranslatedText",
       "grants": [],
       "name": "translate",
@@ -131,26 +162,44 @@
     "prepare": {
       "adapterSources": {
         "ios": [
-          "swift/Pair.swift",
-          "swift/Prepare.swift"
+          "swift/Module.swift",
+          "swift/Prepare.swift",
+          "swift/Pair.swift"
         ],
         "macos": [
-          "swift/Pair.swift",
-          "swift/Prepare.swift"
+          "swift/Module.swift",
+          "swift/Prepare.swift",
+          "swift/Pair.swift"
         ]
       },
       "grants": [],
       "linkUnit": "exact_pkg_translation_prepare"
     },
+    "present": {
+      "adapterSources": {
+        "ios": [
+          "swift/Module.swift",
+          "swift/Present.swift"
+        ],
+        "macos": [
+          "swift/Module.swift",
+          "swift/Present.swift"
+        ]
+      },
+      "grants": [],
+      "linkUnit": "exact_pkg_translation_present"
+    },
     "status": {
       "adapterSources": {
         "ios": [
-          "swift/Pair.swift",
-          "swift/Status.swift"
+          "swift/Module.swift",
+          "swift/Status.swift",
+          "swift/Pair.swift"
         ],
         "macos": [
-          "swift/Pair.swift",
-          "swift/Status.swift"
+          "swift/Module.swift",
+          "swift/Status.swift",
+          "swift/Pair.swift"
         ]
       },
       "grants": [],
@@ -159,12 +208,14 @@
     "translate": {
       "adapterSources": {
         "ios": [
-          "swift/Pair.swift",
-          "swift/Translate.swift"
+          "swift/Module.swift",
+          "swift/Translate.swift",
+          "swift/Pair.swift"
         ],
         "macos": [
-          "swift/Pair.swift",
-          "swift/Translate.swift"
+          "swift/Module.swift",
+          "swift/Translate.swift",
+          "swift/Pair.swift"
         ]
       },
       "grants": [],
@@ -173,11 +224,11 @@
   },
   "streams": {},
   "targetRefusals": {
-    "android": "Use @exact/translation on iOS or macOS 26 or later. On this host, show the original text.",
-    "linux": "Use @exact/translation on iOS or macOS 26 or later. On this host, show the original text.",
-    "tvos": "Use @exact/translation on iOS or macOS 26 or later. On this host, show the original text.",
-    "web": "Use @exact/translation on iOS or macOS 26 or later. On this host, show the original text.",
-    "windows": "Use @exact/translation on iOS or macOS 26 or later. On this host, show the original text."
+    "android": "Use @exact/translation on iOS or macOS. On this host, show the original text.",
+    "linux": "Use @exact/translation on iOS or macOS. On this host, show the original text.",
+    "tvos": "Use @exact/translation on iOS or macOS. On this host, show the original text.",
+    "web": "Use @exact/translation on iOS or macOS. On this host, show the original text.",
+    "windows": "Use @exact/translation on iOS or macOS. On this host, show the original text."
   },
   "version": "0.1.0",
   "views": {}

@@ -6,6 +6,13 @@ import enum ExactModules.ModuleCallError
 
 @MainActor final class SessionView: NSView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
+  struct Snapshot {
+    struct Node { let generation: UInt32 }
+    var generation: UInt32
+    func node(_ id: UInt32) -> Node? { id == 513 ? Node(generation: generation) : nil }
+  }
+  var snapshot: Snapshot?
+  let sentence = NSTextField(labelWithString: "Bonjour")
   var streamChecks = 0
   var replies: [(UInt64, Bool, Data)] = []
   var refusesSamples = false, timerRan = false, refused = 0, taken = 0
@@ -13,6 +20,10 @@ import enum ExactModules.ModuleCallError
     precondition(refusesSamples, "reply after retirement")
     taken += 1
   }
+}
+
+@MainActor func mountedMacView(_ host: SessionView, _ id: UInt32) -> NSView? {
+  id == 513 ? host.sentence : nil
 }
 
 @MainActor func macDefine(_ host: SessionView, _ term: String, _ node: UInt32, _ mount: UInt32)
@@ -30,6 +41,14 @@ func exact_app_modules_take(
   ) -> Void,
   _ cancel: (UnsafeMutableRawPointer?, UInt64) -> Void
 ) {
+  if activated {
+    let name: StaticString = "local/one.pick"
+    let args =
+      [UInt8(0xfd), 1, 2, 0, 0, 3, 4, 0, 0]
+      + Array(#"{"text":"Bonjour","element":"sentence"}"#.utf8)
+    issue(owner, 41, 1, 1, 1, true, 2, 1, name.utf8Start, name.utf8CodeUnitCount, args, args.count)
+    return
+  }
   let args: StaticString = #"{"default":"retired"}"#
   let calls: [(UInt64, StaticString)] = [(42, "local/one.read"), (43, "local/one.words")]
   for (id, name) in calls {
@@ -100,7 +119,32 @@ func exact_app_modules_issuer(
   AppModuleHost.detach(from: view)
 }
 
+@MainActor private func verifyNamedElement() {
+  let view = SessionView()
+  view.snapshot = .init(generation: 1027)
+  view.pumpAppModules(activated: true)
+  let host = AppModuleHost.attached(to: view)!
+  defer { AppModuleHost.detach(from: view) }
+  let call = CallContext(
+    sessionId: 1, generation: 1, owner: 1, requestId: 41,
+    origin: .userGesture, userActivation: true, foreground: false)
+  let module = ExactModuleContext()
+  let sdk = host.services as! ExactSDKHost
+  sdk.bind(module, call, grants: [])
+  let pressed = try! module.presentationElement(call)
+  precondition(pressed === view.sentence)
+  // A screen transition reused the node before the panel could open.
+  view.snapshot?.generation += 1
+  let stale = try! module.presentationElement(call)
+  precondition(stale == nil, "The press followed a replacement mount")
+}
+
 @MainActor func verifyRequestRetirement() async {
+  var arguments = Data([0xfd, 1, 2, 0, 0, 3, 4, 0, 0]) + Data("{}".utf8)
+  let anchor = NamedMount(taking: &arguments)
+  precondition(anchor?.node == 513 && anchor?.mount == 1027)
+  precondition(NamedMount(taking: &arguments) == nil && arguments == Data("{}".utf8))
+  verifyNamedElement()
   let view = SessionView()
   view.pumpAppModules()
   let host = AppModuleHost.attached(to: view)!
