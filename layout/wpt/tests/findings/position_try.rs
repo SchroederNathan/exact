@@ -309,6 +309,28 @@ fn position_try_resolves_and_fits_in_the_positioned_grid_area() {
 }
 
 #[test]
+fn position_try_checks_the_symmetric_space_of_a_centered_grid_item() {
+    for (track, align, height) in [
+        ("20", "center", 12),
+        ("20.015625", "center", 7),
+        ("20.015625", "safe center", 7),
+        ("20.015625", "start", 12),
+        ("20.03125", "center", 12),
+    ] {
+        let page = format!(
+            r#"<style>@position-try --move {{ inset:0; width:7px; height:7px }}</style>
+            <div style="display:grid;position:relative;grid-template-columns:{track}px;
+                grid-template-rows:30px">
+                <div id="t" style="position:absolute;grid-column:1/2;grid-row:1/2;top:0;
+                    justify-self:{align};width:{track}px;height:12px;position-try-fallbacks:--move"
+                    data-expected-height="{height}"></div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn position_try_keeps_unmeasured_grid_labels_out_of_the_checks() {
     let page = GRID.replace("<div></div>", "<div>label</div>");
     admit(&page, CHECK);

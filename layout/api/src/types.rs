@@ -383,7 +383,7 @@ impl OutOfFlow {
     /// largest space centred on it. The centre a containing block resolves
     /// is the rectangle's start, as `static_writing` reads it, plus half
     /// its size toward zero.
-    fn static_space(
+    pub fn static_space(
         self,
         axis: usize,
         origin: LayoutUnit,

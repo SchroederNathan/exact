@@ -97,7 +97,7 @@ fn static_high_edge(
 pub struct AnchorSizes<'a> {
     tree: &'a dyn LayoutTree,
     blocks: BTreeMap<NodeKey, Block>,
-    grid_areas: BTreeMap<NodeKey, LayoutRect>,
+    grid_areas: BTreeMap<NodeKey, OutOfFlow>,
 }
 
 impl<'a> AnchorSizes<'a> {
@@ -106,11 +106,12 @@ impl<'a> AnchorSizes<'a> {
     }
 
     /// A grid solver can supply positioned areas keyed by absolute child.
-    /// Each rectangle is relative to the grid's border box. Return `None`
+    /// Each static rectangle spans the area relative to the grid's border
+    /// box, with the alignment used for two automatic insets. Return `None`
     /// for a grid whose areas cannot be recovered from this layout.
     pub fn from_layout_with_grids<T: LayoutTree>(
         job: &'a LayoutJob<T>,
-        areas: impl Fn(&dyn LayoutTree, &Fragment) -> Option<BTreeMap<NodeKey, LayoutRect>>,
+        areas: impl Fn(&dyn LayoutTree, &Fragment) -> Option<BTreeMap<NodeKey, OutOfFlow>>,
     ) -> Result<Self, &'static str> {
         let root = job.accepted_root().ok_or("anchor layout root")?;
         let tree = job.tree();
@@ -238,11 +239,14 @@ impl<'a> AnchorSizes<'a> {
     ) -> Result<LayoutRect, &'static str> {
         let parent = self.tree.style(container);
         if parent.display == Display::Grid {
-            return self
-                .grid_areas
-                .get(&target)
-                .copied()
-                .ok_or("anchor grid area");
+            let entry = self.grid_areas.get(&target).ok_or("anchor grid area")?;
+            let size = entry.static_rect.ok_or("anchor grid area")?.size;
+            return Ok(LayoutRect {
+                x: entry.static_position.x,
+                y: entry.static_position.y,
+                width: size.width,
+                height: size.height,
+            });
         }
         Ok(PositionedBox::padding_box(
             parent.padding_edge_inset(),
@@ -284,24 +288,31 @@ impl<'a> AnchorSizes<'a> {
             return Err("position try margin");
         }
         for (axis, [lo, hi]) in [[3, 1], [0, 2]].into_iter().enumerate() {
-            let origin = cb.origin[axis].add_unit([rect.x, rect.y][axis]);
+            let offset = [rect.x, rect.y][axis];
+            let origin = cb.origin[axis].add_unit(offset);
             let extent = [child.size.width, child.size.height][axis];
             let low = child.origin[axis].sub_unit(margins[lo]);
             let high = child.origin[axis].add_unit(extent).add_unit(margins[hi]);
             let far = origin.add_unit(bounds[axis]);
-            let fits = if insets[lo].is_none()
-                && insets[hi].is_none()
-                && parent.display != Display::Grid
-            {
-                let exporter = self.tree.parent(target).ok_or("anchor containing block")?;
-                if static_high_edge(style, self.tree.style(exporter), axis)? {
-                    low >= origin
-                } else {
-                    high <= far
+            let fits = match (insets[lo], insets[hi]) {
+                (None, None) if parent.display == Display::Grid => {
+                    let (start, space) =
+                        self.grid_areas[&target].static_space(axis, offset, bounds[axis]);
+                    let edge = cb.origin[axis].add_unit(start);
+                    low >= edge && high <= edge.add_unit(space)
                 }
-            } else {
-                low >= origin.add_unit(insets[lo].unwrap_or_default())
-                    && high <= far.sub_unit(insets[hi].unwrap_or_default())
+                (None, None) => {
+                    let exporter = self.tree.parent(target).ok_or("anchor containing block")?;
+                    if static_high_edge(style, self.tree.style(exporter), axis)? {
+                        low >= origin
+                    } else {
+                        high <= far
+                    }
+                }
+                (start, end) => {
+                    low >= origin.add_unit(start.unwrap_or_default())
+                        && high <= far.sub_unit(end.unwrap_or_default())
+                }
             };
             if !fits {
                 return Ok(false);

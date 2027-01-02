@@ -31,7 +31,7 @@ fn fixed_positioned_areas_follow_the_box_children_used_for_grid_placement() {
             assert_eq!(areas, None);
         } else {
             assert_eq!(x, px(0));
-            assert_eq!(areas.unwrap()[&target].x, x);
+            assert_eq!(areas.unwrap()[&target].static_position.x, x);
         }
     }
 }
