@@ -39,11 +39,17 @@ struct Row {
 }
 
 /// The pairs that one face has shaped, by their first characters.
-pub(crate) struct Pairs([Option<Box<Row>>; MOST]);
+pub(crate) struct Pairs {
+    rows: [Option<Box<Row>>; MOST],
+    line_feed: Option<(u32, Step)>,
+}
 
 impl Default for Pairs {
     fn default() -> Self {
-        Self([const { None }; MOST])
+        Self {
+            rows: [const { None }; MOST],
+            line_feed: None,
+        }
     }
 }
 
@@ -58,20 +64,37 @@ impl Pairs {
         px: impl Fn(i32) -> f32,
         mut shape: impl FnMut(&str) -> (u32, Step),
     ) -> Option<ShapedRun> {
+        // Preserved line breaks each form a run. Only a line feed alone
+        // can use this step, so it needs no row of following characters.
+        if text == "\n" {
+            let (id, step) = *self.line_feed.get_or_insert_with(|| shape(text));
+            return Some(ShapedRun {
+                glyphs: Box::new([Glyph {
+                    id,
+                    advance: px(step.advance.into()),
+                    x_offset: 0.,
+                    y_offset: 0.,
+                    cluster: start as u32,
+                }]),
+                font,
+                unsafe_to_break: Some(vec![step.unsafe_to_break]),
+                unsafe_to_concat: Some(vec![step.unsafe_to_concat]),
+            });
+        }
+        let mut here = place(text.chars().next()?)?;
         let mut glyphs = Vec::with_capacity(text.len());
         // Layout may always cut before the first character, whatever its flags say.
         let mut breaks = Vec::with_capacity(text.len());
         let mut concats = Vec::with_capacity(text.len());
         let mut before = [false; 2];
         let mut chars = text.char_indices().peekable();
-        let mut here = place(text.chars().next()?)?;
         while let Some((at, ch)) = chars.next() {
             let next = chars.peek().map(|&(_, next)| next);
             let column = next.map_or(Some(MOST), place)?;
             if let (':', Some('0'..='9')) | ('0'..='9', Some(':')) = (ch, next) {
                 return None;
             }
-            let row = self.0[here].get_or_insert_with(|| {
+            let row = self.rows[here].get_or_insert_with(|| {
                 Box::new(Row {
                     glyph: 0,
                     steps: [None; MOST + 1],
@@ -104,5 +127,45 @@ impl Pairs {
             unsafe_to_break: Some(breaks),
             unsafe_to_concat: Some(concats),
         })
+    }
+}
+
+#[test]
+fn a_line_feed_alone_uses_one_step_at_any_offset() {
+    let mut pairs = Pairs::default();
+    let mut calls = 0;
+    for start in [3, 15] {
+        let run = pairs
+            .read(
+                start,
+                "\n",
+                FontId(1),
+                |v| v as f32,
+                |s| {
+                    assert_eq!(s, "\n");
+                    calls += 1;
+                    (
+                        9,
+                        Step {
+                            advance: 42,
+                            unsafe_to_break: false,
+                            unsafe_to_concat: true,
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(run.glyphs[0].cluster, start as u32);
+        assert_eq!(run.glyphs[0].id, 9);
+        assert_eq!(run.glyphs[0].advance, 42.);
+        assert_eq!(run.unsafe_to_concat.unwrap(), [true]);
+    }
+    assert_eq!(calls, 1);
+    for text in ["\nx", "x\n"] {
+        assert!(
+            pairs
+                .read(0, text, FontId(1), |_| 0., |_| unreachable!())
+                .is_none()
+        );
     }
 }
