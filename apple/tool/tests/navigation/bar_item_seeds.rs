@@ -572,3 +572,46 @@ pub(super) const SHEET_SEEDS: &[(&str, &str, &str)] = &[
         "a cancelled swipe kept the next sheet scheme",
     ),
 ];
+
+pub(super) const FIT_SEEDS: &[(&str, &str, &str)] = &[
+    (
+        "fitBarPriorities(nav.navigationBar)\n    if pending",
+        "if pending",
+        "projected Share crowded the title",
+    ),
+    (
+        "item.isHidden || projectedOverflow(owner.navigationItem)",
+        "projectedOverflow(owner.navigationItem)",
+        "hidden Share lost its anchor",
+    ),
+    (
+        "    resetBarPriorities(controller)\n",
+        "",
+        "a module saw the collapsed bar",
+    ),
+    (
+        "    fitShownBar(nav, page)\n",
+        "",
+        "pop lost priority",
+    ),
+    (
+        "    if let nav = controller.navigationController { fitBarPriorities(nav.navigationBar) }\n",
+        "",
+        "a button update crowded the title",
+    ),
+    (
+        "      overflow = collapse(reserving: 44)\n",
+        "",
+        "More crowded the trailing actions",
+    ),
+    (
+        "if button is ProjectedBarSpace { return 12 }",
+        "",
+        "group spaces hid an action",
+    ),
+    (
+        "min(bar.traitCollection.preferredContentSizeCategory, limit)",
+        "bar.traitCollection.preferredContentSizeCategory",
+        "text that UIKit caps hid Share",
+    ),
+];

@@ -1,5 +1,10 @@
 import UIKit
 
+// Attach ownership to the provider so a module can replace it independently.
+var placementKey: UnsafeRawPointer {
+  unsafeBitCast(ProjectedBarButton.self, to: UnsafeRawPointer.self)
+}
+
 @MainActor func overflowCommands(_ buttons: [UIBarButtonItem]) -> [UIMenuElement] {
   buttons.compactMap { button in
     let title = button.title ?? button.accessibilityLabel ?? ""
@@ -20,7 +25,7 @@ import UIKit
   -> UIPopoverPresentationControllerSourceItem
 {
   if let owner = (item as? ProjectedBarButton)?.owner,
-    projectedOverflow(owner.navigationItem).contains(item)
+    item.isHidden || projectedOverflow(owner.navigationItem).contains(item)
       || projectedTitleCommands(owner.navigationItem).contains(item),
     let nav = owner.navigationController
   {

@@ -505,7 +505,7 @@ extension FocusGroup {
         swift_sources! { out;
             self.back_display => [include_str!("../../../title/BackTitle.swift")]
                 else include_str!("../../../title/NoBackTitle.swift");
-            self.bar_groups || self.bar_placement => [include_str!("../../../panes/BarCommands.swift")];
+            self.bar_groups || self.bar_placement || self.bar_priority => [include_str!("../../../panes/BarCommands.swift")];
             self.bar_groups => [include_str!("../../../panes/BarGroups.swift")] else "";
             self.bar_placement => [include_str!("../../../panes/BarPlacement.swift")]
                 else "@inline(__always) var barPlacementMask: UInt32 { 0 }\n\

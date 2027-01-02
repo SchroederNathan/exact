@@ -16,6 +16,11 @@ let barMenuTap: UInt32 = 1 << 30
   _: some UIView, _: Snapshot, _: Set<UInt32>, _: Set<UInt32>, _: Set<UInt32>
 ) {}
 
+@MainActor @inline(__always) private func fitBarPriorities(_: some UINavigationBar) {}
+@MainActor @inline(__always) private func resetBarPriorities(_: some UIViewController) {}
+@MainActor @inline(__always) private func fitShownBar(
+  _: some UINavigationController, _: UIViewController
+) {}
 @MainActor func projectedOverflow(_: some UINavigationItem) -> [UIBarButtonItem] { [] }
 @MainActor func projectedTitleCommands(_: some UINavigationItem) -> [UIBarButtonItem] { [] }
 @MainActor private func installTitleCommands(
@@ -662,6 +667,7 @@ extension SessionView {
     _ nav: UINavigationController, _ page: UIViewController, stack: (UInt32, [ExactSceneEntry])?,
     animated: Bool = true
   ) {
+    fitShownBar(nav, page)
     showToolbar(nav, page, animated: animated)
     // Read the destination bar from the stack that still includes the departing page.
     guard let (outlet, entries) = stack,
@@ -784,6 +790,8 @@ extension SessionView {
     if applyChromeBarItems(controller, routeNode: route, chrome: chrome(route), in: s) {
       notifyNavigationObservers(controller, itemsOnly: true)
     }
+    // A segment or title button can change width while the bar items stay the same.
+    if let nav = controller.navigationController { fitBarPriorities(nav.navigationBar) }
   }
   private func barImage(_ symbol: String, _ id: UInt32, _ scene: Snapshot) -> UIImage? {
     guard !symbol.isEmpty else { return nil }
@@ -883,6 +891,7 @@ extension SessionView {
     guard cache.updateSignature(projecting ? sig : nil, for: controller) || title.changed else {
       return false
     }
+    resetBarPriorities(controller)
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem? {
       let (id, generation) = (item.id, item.generation)
       if let current = cache.itemsByNode[id] as? ProjectedBarButton, current.owner === controller {
@@ -1207,6 +1216,7 @@ extension SessionView {
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
       notifyNavigationObservers(c)
     }
+    fitBarPriorities(nav.navigationBar)
     if pending { return }
     if !hidden { setBarHidden(nav, false) }
     if layout { nav.view.layoutIfNeeded() }
@@ -1346,7 +1356,7 @@ func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UIn
 @MainActor private func projectTitleSegments(
   _: some UIView, _: UIViewController, _: [UInt32], in _: Snapshot
 ) {}
-@MainActor private func leadingTitleItem(_: some UINavigationItem)
+@MainActor func leadingTitleItem(_: some UINavigationItem)
   -> (button: UIBarButtonItem?, changed: Bool)
 { (nil, false) }
 @MainActor private func leadingSubtitle(_: some UINavigationItem, _: String?) -> Bool { false }

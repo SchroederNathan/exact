@@ -566,7 +566,7 @@ fn chrome_bar_sources() -> (String, String, Vec<PathBuf>) {
             "MenuWindow.didBecomeKey",
         );
     let chrome_src = format!(
-        "{}\n{}\n{}\nextension SessionView {{\n{}\n}}\n{join}\n{commands}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\nextension SessionView {{\n{}\n}}\n{join}\n{commands}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
         &search[start_place..end_place],
         include_str!("../../swift/ChromeProminence.swift"),
@@ -577,15 +577,16 @@ fn chrome_bar_sources() -> (String, String, Vec<PathBuf>) {
         include_str!("../../system-bars/BarScheme.swift"),
         include_str!("../../swift/BarInk.swift"),
         include_str!("../../toolbar/BottomAction.swift"),
+        include_str!("../../panes/BarCommands.swift"),
+        include_str!("../../panes/BarPriority.swift")
+            .replace("UIDeferredMenuElement.uncached", "BarProvider.record"),
     );
     let style = exact_core_plan::measured_button_style("bordered-prominent").unwrap();
     let harness =
         format!("let borderedProminentStyle: UInt32 = {style}\n{CHROME_BAR_ITEMS_HARNESS}");
     let support = [
-        "../panes/BarCommands.swift",
         "../panes/BarGroups.swift",
         "../panes/BarPlacement.swift",
-        "../panes/BarPriority.swift",
         "../panes/BarAxis.swift",
         "../panes/ArrangementBar.swift",
         "ChromeReadout.swift",
@@ -662,6 +663,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let mut seeds = bar_item_seeds::SEEDS.to_vec();
     if stdout.contains("CHROME_SHEET") {
         seeds.extend_from_slice(bar_item_seeds::SHEET_SEEDS);
+    }
+    if stdout.contains("CHROME_PRIORITY_FIT") {
+        seeds.extend_from_slice(bar_item_seeds::FIT_SEEDS);
     }
     if !stdout.contains("CHROME_PRIORITY") {
         seeds.retain(|(_, _, failure)| *failure != "stale bar priority");

@@ -60,8 +60,311 @@ final class BarEditor: UITextField {
   }
 }
 
+// UIKit exposes no way to open the deferred menu without an application.
+@MainActor enum BarProvider {
+  typealias Provider = (@escaping ([UIMenuElement]) -> Void) -> Void
+  private static let key = unsafeBitCast(BarProvider.self, to: UnsafeRawPointer.self)
+
+  static func record(_ provider: @escaping Provider) -> UIDeferredMenuElement {
+    let element = UIDeferredMenuElement.uncached(provider)
+    objc_setAssociatedObject(element, key, provider, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    return element
+  }
+
+  static func open(_ element: UIMenuElement?) -> [UIMenuElement] {
+    guard let element, let provider = objc_getAssociatedObject(element, key) as? Provider else {
+      return []
+    }
+    var rows: [UIMenuElement] = []
+    provider { rows = $0 }
+    return rows
+  }
+}
+
 extension ChromeBarItemsMain {
+  static func checkPriorityFit(_ session: SessionView, _ snap: Snapshot, _ bar: UINavigationItem) {
+    guard #available(iOS 17, *) else { return }
+    let controller = UIViewController()
+    let nav = UINavigationController(rootViewController: controller)
+    let item = controller.navigationItem
+    let segments = UISegmentedControl(items: ["Documents", "Favorites"])
+    item.titleView = segments
+    var presses = 0
+    let share = UIBarButtonItem(
+      image: UIImage(systemName: "square.and.arrow.up"),
+      primaryAction: UIAction(title: "Share") { _ in presses += 1 })
+    share.title = "Share"
+    let more = UIBarButtonItem(
+      image: UIImage(systemName: "ellipsis"),
+      menu: UIMenu(children: [UIAction(title: "Open") { _ in }]))
+    applyBarPriority(share, 1 << 21)
+    applyBarPriority(more, 2 << 21)
+    item.rightBarButtonItems = [more, share]
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+    window.rootViewController = nav
+    window.isHidden = false
+    defer { window.isHidden = true }
+    func resize(_ width: CGFloat) {
+      window.frame = CGRect(x: 0, y: 0, width: width, height: 500)
+      window.layoutIfNeeded()
+      nav.view.layoutIfNeeded()
+      nav.navigationBar.layoutIfNeeded()
+    }
+    resize(640)
+    if #available(iOS 27, *) {
+      check(share.visibilityPriority == .low && more.visibilityPriority == .high, "native priority")
+      return
+    }
+    fitBarPriorities(nav.navigationBar)
+    func command() -> UIAction? {
+      BarProvider.open(more.menu?.children.last).first as? UIAction
+    }
+    for direction: UISemanticContentAttribute in [.forceLeftToRight, .forceRightToLeft] {
+      nav.navigationBar.semanticContentAttribute = direction
+      resize(320)
+      check(share.isHidden && !more.isHidden, "low priority crowded the segments")
+      let action = command()
+      check(action?.title == "Share", "missing Share in More")
+      action?.performWithSender(nil, target: nil)
+      resize(640)
+      check(!share.isHidden && item.rightBarButtonItems == [more, share], "lost button order")
+      check(more.menu?.children.map(\.title) == ["Open"], "duplicate Share")
+    }
+    check(presses == 2, "overflow missed a press")
+    // A split can narrow the usable area without changing the bar's bounds.
+    nav.additionalSafeAreaInsets.left = 320
+    resize(640)
+    check(share.isHidden, "split margin crowded the segments")
+    nav.additionalSafeAreaInsets.left = 0
+    resize(640)
+    check(!share.isHidden, "split margin kept Share in More")
+    let standard = UIBarButtonItem(
+      image: UIImage(systemName: "star"), primaryAction: UIAction { _ in })
+    applyBarPriority(standard, 0)
+    item.rightBarButtonItems = [more, share, standard]
+    fitBarPriorities(nav.navigationBar)
+    resize(450)
+    check(share.isHidden && !standard.isHidden, "low priority outlasted standard")
+    resize(320)
+    check(share.isHidden && standard.isHidden && !more.isHidden, "standard outlasted high")
+    item.rightBarButtonItems = [more, share]
+    item.titleView = nil
+    item.title = "A"
+    resize(360)
+    fitBarPriorities(nav.navigationBar)
+    check(!share.isHidden, "short title hid Share")
+    item.title = "Documents"
+    fitBarPriorities(nav.navigationBar)
+    check(!share.isHidden, "regular text crowded Share")
+    nav.navigationBar.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+    resize(360)
+    check(!share.isHidden, "text that UIKit caps hid Share")
+    resize(330)
+    check(share.isHidden, "larger text crowded the title")
+    nav.navigationBar.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+    resize(330)
+    check(!share.isHidden, "smaller text failed to restore Share")
+    let scaled = UINavigationBarAppearance()
+    scaled.titleTextAttributes = [
+      .font: UIFont.preferredFont(
+        forTextStyle: .title3, compatibleWith: .init(preferredContentSizeCategory: .large))
+    ]
+    item.standardAppearance = scaled
+    resize(340)
+    fitBarPriorities(nav.navigationBar)
+    check(!share.isHidden, "the item's text style hid Share")
+    nav.navigationBar.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+    resize(340)
+    check(share.isHidden, "the item's text style kept its size")
+    nav.navigationBar.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+    item.standardAppearance = nil
+    resize(360)
+    share.isEnabled = false
+    item.title = "Recent documents"
+    fitBarPriorities(nav.navigationBar)
+    check(
+      share.isHidden
+        && command()?.attributes.contains(.disabled) == true,
+      "disabled Share lost its state")
+    share.isEnabled = true
+    share.title = "Send"
+    let sent = command()
+    check(sent?.title == "Send" && sent?.attributes.contains(.disabled) == false, "stale action")
+    more.menu = UIMenu(children: [UIAction(title: "Edit") { _ in }])
+    fitBarPriorities(nav.navigationBar)
+    check(
+      more.menu?.children.first?.title == "Edit" && command()?.title == "Send",
+      "replacement lost overflow")
+    more.menu = UIMenu(title: "Updated", children: more.menu!.children)
+    resize(700)
+    check(
+      more.menu?.title == "Updated" && more.menu?.children.map(\.title) == ["Edit"],
+      "removed authored command")
+    resize(360)
+    let existing = UIDeferredMenuElement.uncached { $0([]) }
+    item.additionalOverflowItems = existing
+    fitBarPriorities(nav.navigationBar)
+    check(share.isHidden && item.additionalOverflowItems !== existing, "lost overflow destination")
+    resize(700)
+    check(!share.isHidden && item.additionalOverflowItems === existing, "lost existing overflow")
+    item.additionalOverflowItems = nil
+    item.title = "Documents"
+    let appearance = UINavigationBarAppearance()
+    appearance.titleTextAttributes = [.font: UIFont.systemFont(ofSize: 40)]
+    item.standardAppearance = appearance
+    resize(360)
+    fitBarPriorities(nav.navigationBar)
+    check(share.isHidden, "missed item title font")
+    item.standardAppearance = nil
+    item.titleView = segments
+    resize(320)
+    fitBarPriorities(nav.navigationBar)
+    let child = UIViewController()
+    child.navigationItem.titleView = UISegmentedControl(items: ["Documents", "Favorites"])
+    let low = UIBarButtonItem(image: UIImage(systemName: "star"), primaryAction: UIAction { _ in })
+    applyBarPriority(low, 1 << 21)
+    child.navigationItem.leftItemsSupplementBackButton = true
+    child.navigationItem.leftBarButtonItem = low
+    nav.pushViewController(child, animated: false)
+    resize(400)
+    fitBarPriorities(nav.navigationBar)
+    check(low.isHidden && child.navigationItem.additionalOverflowItems != nil, "ignored Back")
+    child.navigationItem.hidesBackButton = true
+    fitBarPriorities(nav.navigationBar)
+    check(!low.isHidden, "reserved a hidden Back")
+    session.preparePopChrome(nav, controller, stack: nil, animated: false)
+    nav.popViewController(animated: false)
+    resize(320)
+    check(share.isHidden && !more.isHidden, "pop lost priority")
+    resize(700)
+    check(!share.isHidden, "pop lost restoration")
+    item.titleView = nil
+    item.title = "A very long document title for the editor"
+    resize(360)
+    for style: UINavigationItem.ItemStyle in [.editor, .browser] {
+      item.style = style
+      fitBarPriorities(nav.navigationBar)
+      check(!share.isHidden, "non-centered bar used centered title budget")
+    }
+    checkPushedPriority(session, window)
+    checkProjectedPriority(session, snap, bar)
+  }
+
+  static func checkPushedPriority(_ session: SessionView, _ window: UIWindow) {
+    let nav = UINavigationController(rootViewController: UIViewController())
+    window.rootViewController = nav
+    window.layoutIfNeeded()
+    let bar = nav.navigationBar
+    func low() -> UIBarButtonItem {
+      let button = UIBarButtonItem(
+        image: UIImage(systemName: "star"), primaryAction: UIAction { _ in })
+      applyBarPriority(button, 1 << 21)
+      return button
+    }
+    func title(leaving room: CGFloat) -> UIView {
+      let view = UIView()
+      view.translatesAutoresizingMaskIntoConstraints = false
+      let width = bar.layoutMarginsGuide.layoutFrame.width - 2 * (room + 8)
+      view.widthAnchor.constraint(equalToConstant: width).isActive = true
+      return view
+    }
+    let item = nav.topViewController!.navigationItem
+    item.titleView = title(leaving: 110)
+    item.leftBarButtonItems = [low(), low(), low()]
+    item.rightBarButtonItems = [low(), low()]
+    fitBarPriorities(bar)
+    check(
+      item.leftBarButtonItems?.map(\.isHidden) == [false, false, true]
+        && item.rightBarButtonItems?.map(\.isHidden) == [false, true],
+      "More crowded the trailing actions")
+    item.leftBarButtonItems = nil
+    item.titleView = title(leaving: 160)
+    func space() -> UIBarButtonItem {
+      ProjectedBarSpace(barButtonSystemItem: .fixedSpace, target: nil, action: nil)
+    }
+    item.rightBarButtonItems = [low(), space(), low(), space(), low()]
+    fitBarPriorities(bar)
+    check(
+      item.rightBarButtonItems?.contains(where: \.isHidden) == false, "group spaces hid an action")
+    let page = UIViewController()
+    page.navigationItem.titleView = title(leaving: 60)
+    page.navigationItem.leftItemsSupplementBackButton = true
+    page.navigationItem.leftBarButtonItem = low()
+    nav.pushViewController(page, animated: true)
+    session.preparePopChrome(nav, page, stack: nil)
+    check(page.navigationItem.leftBarButtonItem?.isHidden == true, "push ignored Back")
+  }
+
+  static func checkProjectedPriority(
+    _ session: SessionView, _ snap: Snapshot, _ bar: UINavigationItem
+  ) {
+    let nav = session.navigation[1]!
+    nav.view.frame.size.width = 320
+    nav.view.layoutIfNeeded()
+    snap.chromeItems[22]?.flags = 1
+    snap.chromeItems[25]?.flags = 1 | 1 << 21
+    snap.chromeItems[24]?.flags = 1 | 2 << 23
+    session.applyNavigationChrome(changed: true, coverage: [21])
+    let share = session.projectedBarItems[25]!
+    check(share.isHidden, "projected Share crowded the title")
+    check(barPopoverSource(share) === nav.navigationBar, "hidden Share lost its anchor")
+    check(projectedOverflow(bar).first?.title == "Archive", "lost placed action")
+    check(
+      BarProvider.open(bar.additionalOverflowItems).last?.title == "Share",
+      "lost collapsed action")
+    snap.chromeItems[24]?.flags = 1
+    session.applyNavigationChrome(changed: true, coverage: [21])
+    check(projectedOverflow(bar).isEmpty, "retired placement survived")
+    snap.chromes[20]?.title_mode = 2
+    session.applyNavigationChrome(changed: true, coverage: [21])
+    check(
+      !share.isHidden && leadingTitleItem(bar).button != nil, "leading title used centered budget")
+    snap.chromes[20]?.title_mode = 0
+    session.applyNavigationChrome(changed: true, coverage: [21])
+    check(share.isHidden, "centered title lost priority")
+    snap.chromeItems[25]?.flags = 1
+    session.applyNavigationChrome(changed: true, coverage: [21])
+    check(!share.isHidden && bar.additionalOverflowItems == nil, "retired Share stayed hidden")
+    func refresh() {
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    }
+    func hidden() -> Bool { session.projectedBarItems[25]!.isHidden }
+    snap.chromeItems[25]?.flags = 1 | 1 << 21
+    refresh()
+    check(hidden(), "a button update crowded the title")
+    snap.chromeItems[22]?.flags = 3
+    check(
+      session.applyChromeBarItems(
+        nav.topViewController!, routeNode: 20, chrome: session.chrome(20), in: snap)
+        && !hidden() && bar.additionalOverflowItems == nil,
+      "a module saw the collapsed bar")
+    snap.chromeItems[22]?.flags = 1
+    nav.view.frame.size.width = 834
+    nav.view.layoutIfNeeded()
+    let kids = snap.kids[21]
+    snap.kids[21]?.append(60)
+    snap.kids[60] = [61]
+    snap.chromeItems[61] = ExactSceneChromeItem(
+      node: 61, route: 20, header: 21, ordinal: 0, flags: 1 << 17, results: 60)
+    func rename(_ title: String) {
+      let key = UInt64(SceneTable.chromeitem.rawValue) << 32 | 61
+      snap.store.texts[key] = "\(title.utf8.count):\(title)0:0:"
+      refresh()
+    }
+    rename("Deck")
+    check(!hidden(), "a short segment hid Share")
+    rename(String(repeating: "Documents ", count: 6))
+    check(hidden(), "a longer segment crowded Share")
+    snap.kids[21] = kids
+    snap.kids[60] = nil
+    snap.chromeItems[61] = nil
+    snap.chromeItems[25]?.flags = 1
+    refresh()
+    print("CHROME_PRIORITY_FIT")
+  }
+
   static func checkCenter(_ session: SessionView, _ snap: Snapshot, _ bar: UINavigationItem) {
+    checkPriorityFit(session, snap, bar)
     snap.store.texts[(UInt64(SceneTable.chrome.rawValue) << 32) | 20] = "Draft"
     snap.chromeItems[22]?.flags = 1 | 3 << 23
     snap.chromeItems[23]?.flags = 3 | 3 << 23

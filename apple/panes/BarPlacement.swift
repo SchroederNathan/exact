@@ -2,11 +2,6 @@ import UIKit
 
 let barPlacementMask: UInt32 = (3 << 23) | (1 << 28)
 
-// Attach ownership to the provider so a module can replace it independently.
-private var placementKey: UnsafeRawPointer {
-  unsafeBitCast(ProjectedBarButton.self, to: UnsafeRawPointer.self)
-}
-
 @MainActor func projectedOverflow(_ bar: UINavigationItem) -> [UIBarButtonItem] {
   guard let provider = bar.additionalOverflowItems else { return [] }
   return objc_getAssociatedObject(provider, placementKey) as? [UIBarButtonItem] ?? []
