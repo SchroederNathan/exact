@@ -807,6 +807,41 @@ On Windows, you can also use `input type="radio"`. Give all choices in a group t
 
 On iOS, a source build sizes `input type="checkbox" bind=done aria-label="Done"` to the system button with a square symbol. Checking it leaves its size unchanged. Omit `width` and `height` to let it grow with Dynamic Type. Tapping the surrounding `label` or activating the checkbox with VoiceOver also runs its `press` handler once. The embedded UIKit session builder has no checkbox presenter. Use a standalone app for this control.
 
+To make the whole [list row](interactions.md#long-and-grouped-lists) toggle a setting on iOS, use a `label` as the row. Its `text` names the control. An `aria-label` alone gives the control a name but does not make adjacent text tappable. In a grouped list, iOS presents a checkbox inside a `label` as a switch. Add `role="checkbox"` to the `input` to keep the square checkbox.
+
+```contract
+type Task = { id: number, title: string, done: bool }
+
+component App:
+  state tasks: Task[12] = [Task(id=7, title="Read", done=true), Task(id=24, title="Write", done=false)]
+  state pending = false
+  state editing = false
+  derive visible = tasks.filter(t => !pending || !t.done)
+  action mark(id: number, value: bool):
+    tasks = tasks.map(t => t.id == id ? t with { done: value } : t)
+  action remove(id: number):
+    tasks = tasks.filter(t => t.id != id)
+  action edit:
+    editing = !editing
+  view:
+    column height="100%":
+      button (editing ? "Done" : "Edit") press=edit
+      label:
+        text "Pending only"
+        input type="checkbox" switch bind=pending
+      list listStyle="plain" flex=1:
+        section:
+          for task in visible key=task.id:
+            if editing:
+              button `Delete ${task.title}` press=remove(task.id) destructive=true
+            else:
+              label delete=remove(task.id) width="100%" min-height=52 display="flex" flex-direction="row" align-items="center":
+                input type="checkbox" checked=task.done change=mark(task.id)
+                text task.title.slice(0, 80) flex=1
+```
+
+The checkbox supplies the second argument to `mark`. Update the task by ID, not by its position in the filtered list. Use only `change` for the update. On iOS, macOS and Android, `delete` adds swipe to delete. Edit shows a [visible alternative](accessibility.md#actions-beyond-a-press) for anyone who cannot swipe.
+
 On iOS and macOS a switch takes the size that the system draws, which is wider than on the web: 63 by 28 on iOS 27 and 54 by 24 on macOS 27. Leave its `width` out, so the text beside it starts after it. On Android a switch is 52 by 32 and a checkbox 18 by 18, the sizes of Material 3, unless you give it a size of its own. When it is on, it is drawn in the nearest `accent-color`. A tap on the `label` around it, or in the 48 by 48 area around its middle, changes it as well. On Android 11 and later, TalkBack says its state in the same words as for a system control.
 
 On the web, Safari 17.5 and later draws its own switch. In other browsers, Exact draws one of 38 by 22 pixels in the nearest `accent-color`, or else in the browser's accent. It follows the writing direction, forced colours and reduced motion. On a touch screen, a tap in the 44 by 44 pixels around its middle also changes it. Your own styles, such as `width`, `height` and `background-color`, replace the defaults, but forced colours replace a `background-color`. To draw the whole control yourself, write `appearance="none"`.
