@@ -82,3 +82,37 @@ fn inline_em_and_metrics_caches_avoid_single_font_hashmap_and_spill_accurately()
     assert_eq!(shaper.metrics(FontId(22)), m1);
     assert_ne!(m0.ascent, m1.ascent);
 }
+
+#[test]
+fn delivered_glyphs_are_copied_in_one_poll_up_to_the_limit() {
+    for len in [1, GLYPHS_A_POLL, GLYPHS_A_POLL + 1] {
+        let input = ShapeInput {
+            paragraph: "x".repeat(len).into(),
+            target: 0..len,
+            context: 0..len,
+            font: FontId(1),
+            features: Default::default(),
+            level: BidiLevel(0),
+            script: Script(0),
+            lang: Lang::default(),
+            metric_revision: 0,
+        };
+        let mut run = DeterministicShaper::default().shape(&input.request());
+        run.glyphs[0].id += 1;
+        let mut shaper = BatchShaper::default();
+        shaper.know(
+            &TextStyle::default(),
+            input.clone(),
+            Ok(Rc::new(run.clone())),
+        );
+        for _ in 0..2 {
+            let mut reply = shaper.poll_shape(&input.request());
+            if len > GLYPHS_A_POLL {
+                assert!(reply.is_pending());
+                assert!(shaper.poll_shape(&input.request()).is_pending());
+                reply = shaper.poll_shape(&input.request());
+            }
+            assert_eq!(reply, Poll::Ready(run.clone()));
+        }
+    }
+}

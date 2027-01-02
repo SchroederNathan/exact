@@ -419,6 +419,7 @@ impl Shaper for BatchShaper {
                     self.copying = Some(Box::new(Copying::new(input, run.clone())));
                     return Poll::Pending;
                 }
+                return Poll::Ready((**run).clone());
             }
         }
         if let Some(copying) = &mut self.copying {
