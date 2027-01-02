@@ -644,3 +644,55 @@ fn an_item_of_a_given_width_is_not_asked_for_its_content_width() {
         }
     }
 }
+
+/// A text beside an icon, as in a button. With room, it is as wide as its words. Without, the
+/// general solver holds its flex base size to the row. The widths are Chromium's and Firefox's.
+#[test]
+fn a_text_as_wide_as_its_content_takes_the_fast_path_where_the_row_has_room() {
+    use SizeKeyword::{FitContent, MaxContent};
+    for keyword in [FitContent, MaxContent] {
+        for (width, grow, expected) in [(300., 0., 130.), (170., 0., 130.), (300., 1., 260.)] {
+            let (fast, reference, took_fast) = solve(|| {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(None, row(|s| s.size[0] = LengthValue::Px(width)));
+                tree.insert(Some(root), row(|s| s.size = [LengthValue::Px(40.); 2]));
+                text(&mut tree, root, 3, |s| {
+                    s.size[0] = LengthValue::Keyword(keyword);
+                    (s.flex_grow, s.flex_shrink, s.min_size[0]) = (grow, 1., LengthValue::Auto);
+                    (s.padding[1], s.padding[3]) = (LengthValue::Px(5.), LengthValue::Px(5.));
+                });
+                (tree, root)
+            });
+            let case = format!("{keyword:?} {width} {grow}");
+            assert_eq!(shapes(&fast), shapes(&reference), "{case}");
+            assert!(took_fast, "{case}");
+            let children = &fast.fragments[fast.root.0 as usize].children;
+            let text = children.iter().nth(1).unwrap().fragment;
+            let size = fast.fragments[text.0 as usize].size;
+            assert_eq!(size.width, px(expected), "{case}");
+        }
+    }
+}
+
+/// As above, in rows too narrow for the words: both solvers agree.
+#[test]
+fn a_text_as_wide_as_its_content_shrinks_in_a_narrow_row() {
+    for (width, shrink, expected) in [(120., 1., 80.), (120., 0., 120.), (60., 1., 50.)] {
+        let (fast, reference, _) = solve(|| {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, row(|s| s.size[0] = LengthValue::Px(width)));
+            tree.insert(Some(root), row(|s| s.size = [LengthValue::Px(40.); 2]));
+            text(&mut tree, root, 3, |s| {
+                s.size[0] = LengthValue::Keyword(SizeKeyword::FitContent);
+                (s.flex_shrink, s.min_size[0]) = (shrink, LengthValue::Auto);
+                (s.padding[1], s.padding[3]) = (LengthValue::Px(5.), LengthValue::Px(5.));
+            });
+            (tree, root)
+        });
+        assert_eq!(shapes(&fast), shapes(&reference), "{width} {shrink}");
+        let children = &fast.fragments[fast.root.0 as usize].children;
+        let text = children.iter().nth(1).unwrap().fragment;
+        let size = fast.fragments[text.0 as usize].size;
+        assert_eq!(size.width, px(expected), "{width} {shrink}");
+    }
+}

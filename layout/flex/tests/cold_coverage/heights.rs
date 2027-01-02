@@ -117,3 +117,46 @@ fn a_column_item_with_a_maximum_height_takes_the_fast_path_unless_its_line_shrin
         }
     }
 }
+
+/// In a column, a height that is a keyword is the height of the content, as `auto` is, and the item
+/// grows from it. In a row it does not stretch the item, as `auto` does. The heights are
+/// Chromium's and Firefox's.
+#[test]
+fn an_item_with_a_keyword_height_takes_the_fast_path() {
+    use SizeKeyword::{FitContent, MaxContent, MinContent};
+    let keywords = [FitContent, MaxContent, MinContent].map(LengthValue::Keyword);
+    for (height, in_a_row) in
+        (keywords.map(|height| (height, 16.)).into_iter()).chain([(LengthValue::Auto, 50.)])
+    {
+        for (direction, grow, expected) in [
+            (FlexDirection::Column, 1., 100.),
+            (FlexDirection::Column, 0., 16.),
+            (FlexDirection::Row, 1., in_a_row),
+        ] {
+            for display in [Display::Block, Display::Flex] {
+                let build = || {
+                    let mut page = column(|s| s.flex_direction = direction);
+                    page.size = [LengthValue::Px(300.), LengthValue::Px(150.)];
+                    if direction == FlexDirection::Row {
+                        page.size[1] = LengthValue::Auto;
+                    }
+                    let mut tree = SimpleTree::default();
+                    let root = tree.insert(None, page);
+                    let mut item = column(|_| ());
+                    (item.display, item.size[1], item.flex_grow) = (display, height, grow);
+                    let item = tree.insert(Some(root), item);
+                    text(&mut tree, item, 2, |_| ());
+                    tree.insert(Some(root), row(|s| s.size = [LengthValue::Px(50.); 2]));
+                    (tree, root)
+                };
+                let case = format!("{height:?} {direction:?} {grow} {display:?}");
+                let (fast, reference, took_fast) = solve(build);
+                assert_eq!(shapes(&fast), shapes(&reference), "{case}");
+                assert!(took_fast, "{case}");
+                let (tree, root) = build();
+                let item = size_of(&shapes(&fast), tree.children(root)[0]);
+                assert_eq!(item.height, px(expected), "{case}");
+            }
+        }
+    }
+}

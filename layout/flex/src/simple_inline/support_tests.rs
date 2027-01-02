@@ -1,3 +1,4 @@
+use super::super::children::validate_flex_children;
 use super::*;
 
 #[test]

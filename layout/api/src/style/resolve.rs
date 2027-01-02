@@ -218,13 +218,15 @@ impl BoxStyle {
             && !self.needs_general_sizing()
     }
 
-    /// Whether the cold flex path can place and size an in-flow item of this style in its place.
+    /// Whether the cold flex path can place and size an in-flow item of this style in its place. A
+    /// node mostly keeps the answer, so the loops over items ask out of line.
+    #[inline(never)]
     pub fn is_plain_item(&self) -> bool {
         self.order == 0 && self.is_plain_once_ordered()
     }
 
     /// [`Self::is_plain_item`], for an item that already stands where its `order` puts it.
-    #[inline]
+    #[inline(never)]
     pub fn is_plain_once_ordered(&self) -> bool {
         crate::in_flow(self)
             && self.float == FloatSide::None
@@ -233,7 +235,6 @@ impl BoxStyle {
             && self.flex_item_keywords == FlexItemKeywords::default()
             && !self.has_intrinsic_bounds(0)
             && (!self.size[0].is_intrinsic_keyword() || self.fits_content())
-            && !self.size[1].is_intrinsic_keyword()
             && !self.needs_general_sizing()
     }
 

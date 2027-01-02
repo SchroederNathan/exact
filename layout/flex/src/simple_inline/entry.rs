@@ -95,7 +95,7 @@ pub(super) fn solve_simple_flex(
     let a = usize::from(s.flex_direction.is_column());
     let b = 1 - a;
 
-    let allowed = support::allowed_solvers(cold);
+    let allowed = children::allowed_solvers(cold);
     let (in_order, reordered) = (OnceCell::new(), OnceCell::new());
     let (mut info, mut allowed, mut again) = (info, allowed, cold.recording_obs());
     let valid = loop {
