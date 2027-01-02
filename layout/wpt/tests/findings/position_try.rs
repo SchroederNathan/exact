@@ -284,7 +284,7 @@ fn position_try_resolves_and_fits_in_the_positioned_grid_area() {
         ("display:grid", "display:grid;justify-content:center"),
         ("<div></div>", "<div></div><div></div>"),
     ] {
-        refuse(&GRID.replace(from, to), CHECK, "anchor block flow");
+        refuse(&GRID.replace(from, to), CHECK, "anchor grid area");
     }
 }
 
@@ -329,7 +329,7 @@ fn a_position_option_can_read_the_height_of_a_stretched_label() {
     let implicit = page
         .replace("<div></div>", "<div></div><div></div>")
         .replace(r#"width="35""#, r#"width="18""#);
-    refuse(&implicit, CHECK, "anchor block flow");
+    refuse(&implicit, CHECK, "anchor grid area");
 }
 
 #[test]

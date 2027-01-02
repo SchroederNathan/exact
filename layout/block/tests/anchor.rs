@@ -97,7 +97,7 @@ fn position_try_uses_the_grid_lines_for_both_insets_and_fit() {
     run(&mut job, root, 320, 3);
     assert_eq!(
         AnchorSizes::from_layout(&job).err(),
-        Some("anchor block flow")
+        Some("anchor grid area")
     );
     let scope =
         AnchorSizes::from_layout_with_grids(&job, exact_layout_grid::fixed_positioned_areas)

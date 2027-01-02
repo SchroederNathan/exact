@@ -179,7 +179,7 @@ impl<'a> AnchorSizes<'a> {
                 return Err("fragmented anchor box");
             }
             if tree.style(fragment.node).display == Display::Grid {
-                grid_areas.extend(areas(tree, &fragment).ok_or("anchor block flow")?);
+                grid_areas.extend(areas(tree, &fragment).ok_or("anchor grid area")?);
             }
             block.geometry = Some(Geometry {
                 origin,
