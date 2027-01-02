@@ -158,7 +158,9 @@ fn transactional_fact(plan: &Plan) -> bool {
             .slots
             .iter()
             .enumerate()
-            .any(|(id, s)| s.owner.is_some() && plan.delayed_slot(id))
+            .filter(|(_, slot)| slot.owner.is_some())
+            // The resource script has one variable for a slot, not one for each row.
+            .any(|(id, _)| plan.delayed_slot(id) || !crate::bindings::only_starts(plan, id as u32))
         || plan.view_handlers().any(|h| {
             use exact_plan::EventKind::{Navigate, Reachend};
             matches!(h.event, Reachend | Navigate)

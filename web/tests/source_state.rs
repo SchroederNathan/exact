@@ -435,6 +435,37 @@ component Row(id: string, active: bool):
     assert_eq!(result["cancellations"], 1);
 }
 
+#[test]
+fn each_row_keeps_its_own_state_beside_a_resource() {
+    let source = r#"
+source load() -> string:
+  url "https://notes.example/note"
+
+component App:
+  resource note = load() as shape string
+  view:
+    column:
+      for id in [note, "b"] key=id:
+        Counter(id=id)
+
+component Counter(id: string):
+  state n = 0
+  action up:
+    n = n + 1
+  view:
+    button press=up testId=`up-${id}`:
+      text `${n}` testId=id
+"#;
+    let steps = json!([
+        {"press":"up-b"},
+        {"reply":0,"body":"a"},
+        {"press":"up-b"},
+        {"press":"up-a"}
+    ]);
+    let shown = compare_rows(source, &steps, &["a", "b"]);
+    assert_eq!(shown["frames"][4], json!({"a":"1","b":"2"}));
+}
+
 #[track_caller]
 fn compare_items(source: &str, steps: &Value) {
     compare_rows(source, steps, ITEM_IDS);
