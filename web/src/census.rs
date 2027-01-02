@@ -56,6 +56,8 @@ impl serde::Serialize for Classes {
 
 #[derive(Default)]
 pub(crate) struct Census {
+    /// The full plan of a check whose plan omits branches. The publisher checks it first.
+    pub(crate) omitted: Option<std::sync::Arc<crate::build_prepare::Compiled>>,
     /// Settings for the optional request renderer.
     pub(crate) prepare_requests: Option<Box<crate::request::Preparation>>,
     /// Optional session-owned compiler context (for overlays & Layer 1 incremental cache, `LLP 1243.003`).

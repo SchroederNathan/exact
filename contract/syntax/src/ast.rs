@@ -8,6 +8,7 @@ pub use crate::test_steps::{
 };
 use crate::{Nodes, Span};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub mod vnext;
 pub use vnext::*;
@@ -51,8 +52,9 @@ pub struct NameSpans {
     pub(crate) vnext: Option<Box<VNextSyntax>>,
 }
 
+/// The copies of a file share the ranges of a source.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct ExpressionRanges(pub(crate) HashMap<u32, Vec<(Span, Span)>>);
+pub(crate) struct ExpressionRanges(pub(crate) HashMap<u32, Arc<[(Span, Span)]>>);
 
 impl NameSpans {
     /// The complete authored extent, including operators and parentheses.

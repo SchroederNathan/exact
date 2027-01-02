@@ -5,9 +5,10 @@ pub(crate) mod clock;
 
 use crate::plan::Plan;
 use exact_diag::Diagnostic;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use crate::{
+    build_prepare::Compiled,
     diagnostic::{input_error, refusal, unsupported, STATIC},
     provenance,
 };
@@ -132,14 +133,19 @@ pub fn check_options(options: &crate::Build) -> Vec<Diagnostic> {
 
 /// Compile for one of the two checks. They compile differently, so neither can take the plan that
 /// the session keeps of the other, and in a large app it is as large as the one checked here.
+///
+/// The full plan of a program with omitted branches is returned apart, so that the publisher can
+/// let go of it before it prepares the selected one.
 fn compile_checked(
     session: &mut contract::CompileSession,
     entry: &Path,
     development: bool,
-) -> Result<crate::build_prepare::Compiled, Vec<contract::CompileError>> {
+) -> Result<(Compiled, Option<Arc<Compiled>>), Vec<contract::CompileError>> {
     let compiled = session.compile_path_mapped_with_omissions(entry, development);
     session.forget_plan();
-    compiled
+    let mut compiled = compiled?;
+    let full = compiled.1.take_unpruned();
+    Ok((compiled, full))
 }
 
 fn check_build(
@@ -154,7 +160,7 @@ fn check_build(
     let root = app.canonicalize().unwrap_or_else(|_| app.to_owned());
     let path = entry.file_name().map(|name| root.join(name));
     let entry = path.as_deref().unwrap_or(entry);
-    let compiled = match compile_checked(session, entry, development) {
+    let (compiled, omitted) = match compile_checked(session, entry, development) {
         Ok(compiled) => compiled,
         Err(errors) => {
             return errors
@@ -171,6 +177,7 @@ fn check_build(
     };
     let mut census = crate::census::Census::default();
     census.check_only = true;
+    census.omitted = omitted;
     // Reuse request preparation on the release publication, including editor overlays.
     if !development
         && compiled
@@ -920,20 +927,29 @@ fn a_large_check_releases_pages_before_preparing_each_plan() {
     let (_dir, options) = crate::regressions_tests::fixture(PRUNED_CARD);
     let entry = options.app.join("app.contract").canonicalize().unwrap();
     let mut session = contract::CompileSession::new();
-    let compiled = compile_checked(&mut session, &entry, options.development).unwrap();
-    assert!(compiled.1.unpruned().is_some());
     for large in [false, true] {
+        let (compiled, full) = compile_checked(&mut session, &entry, options.development).unwrap();
+        assert!(compiled.1.unpruned().is_none());
         let mut census = crate::census::Census::default();
+        let full = full.expect("the plan omits a branch");
+        let work = std::rc::Rc::get_mut(&mut census.publication_work).unwrap();
+        work.large_plan = large;
+        work.omitted = Arc::downgrade(&full);
+        census.omitted = Some(full);
         census.check_only = true;
-        std::rc::Rc::get_mut(&mut census.publication_work)
-            .unwrap()
-            .large_plan = large;
-        crate::prepare_checked(&options, &mut census, Some(&compiled)).unwrap();
+        let prepared = crate::prepare_checked(&options, &mut census, Some(&compiled)).unwrap();
+        assert!(prepared.plan.is_empty(), "a check keeps the encoded plan");
         let steps = census.publication_work.preparation.borrow();
         if large {
-            assert_eq!(*steps, ["release", "check", "release", "prepare"]);
+            let expected = [
+                ("release", true),
+                ("check", true),
+                ("release", false),
+                ("prepare", false),
+            ];
+            assert_eq!(*steps, expected);
         } else {
-            assert_eq!(*steps, ["check", "prepare"]);
+            assert_eq!(*steps, [("check", true), ("prepare", false)]);
         }
     }
 }
@@ -946,8 +962,8 @@ fn a_check_holds_no_plan_in_its_session() {
     let entry = options.app.join("app.contract").canonicalize().unwrap();
     for development in [false, true] {
         let mut session = contract::CompileSession::new();
-        let compiled = compile_checked(&mut session, &entry, development).unwrap();
-        assert!(compiled.1.unpruned().is_some());
+        let (_, full) = compile_checked(&mut session, &entry, development).unwrap();
+        assert!(full.is_some());
         assert_eq!(session.kept_plans(), 0);
         // A compile that keeps its plans is refused here.
         session

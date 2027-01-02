@@ -569,7 +569,7 @@ impl<'src> Parser<'src> {
                     file.deferred = deferred;
                     self.names.expressions.0.insert(
                         self.tokens[0].span.source_id,
-                        std::mem::take(&mut self.expression_ranges),
+                        std::mem::take(&mut self.expression_ranges).into(),
                     );
                     file.names = std::mem::take(&mut self.names);
                     self.store_names_taken(&mut file);

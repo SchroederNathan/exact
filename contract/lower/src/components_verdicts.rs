@@ -26,6 +26,50 @@ component Badge(gap: number)
     }
 }
 
+/// A later admission scans the view only for what the first one left open.
+#[test]
+fn an_admission_reads_the_verdicts_of_the_one_before() {
+    let source = r#"component App
+  view
+    column
+      Tag(gap=0)
+      Tag(gap=0)
+      Badge(gap=0)
+      Badge(gap=0)
+component Tag(gap: number)
+  view
+    text "Tag" margin-top=(gap + 1)
+component Badge(gap: number)
+  view
+    text "Badge" widows=gap margin-top=(gap + 2)
+"#;
+    let file = contract_syntax::parse(source).unwrap();
+    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+    let mut verdicts = Default::default();
+    let mut admit = || {
+        let mut work = AdmissionWork::default();
+        let prepared = prepare_with_expanded_tier(
+            &file,
+            &checked.types,
+            &checked.expanded,
+            true,
+            true,
+            None,
+            &mut Default::default(),
+            &Default::default(),
+            None,
+            Some(&mut verdicts),
+            &mut work,
+        );
+        let defs = prepared.unwrap().defs;
+        let names: Vec<_> = defs.into_keys().map(|(name, _)| name).collect();
+        (names, work.walks, work.style_checks > 0)
+    };
+    let kept = vec!["Tag".to_string()];
+    assert_eq!(admit(), (kept.clone(), 1, true));
+    assert_eq!(admit(), (kept, 0, false));
+}
+
 /// Each choice has a subject and two arms. Only the first read should prepare them.
 #[test]
 fn style_checks_prepare_a_shared_choice_once() {

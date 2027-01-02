@@ -1,3 +1,4 @@
+use crate::components_inputs::InputVerdicts;
 use crate::cx::{LowerCapture, LowerCx, LowerOptions};
 use crate::findings::Reading;
 use crate::{
@@ -536,6 +537,8 @@ struct Rewritten<'c, 'a> {
     /// What a view expanded later needs too.
     chrome: bool,
     a11y: bool,
+    /// What admission learned of this view.
+    inputs: InputVerdicts,
 }
 
 enum Held<'c, 'a> {
@@ -606,6 +609,7 @@ fn rewritten<'c, 'a>(program: Program<'c, 'a>) -> Result<Rewritten<'c, 'a>, Vec<
         fallbacks,
         chrome,
         a11y,
+        inputs: Default::default(),
     })
 }
 
@@ -637,6 +641,7 @@ fn lower_expanded<'a>(
         fallbacks: carried_fallbacks,
         chrome,
         a11y,
+        inputs,
     } = &mut *program;
     let (needs_chrome, needs_a11y) = (*chrome, *a11y);
     let checked = held.checked();
@@ -651,7 +656,8 @@ fn lower_expanded<'a>(
     let mut admit = |checked: &Checked<'_>,
                      expanded: &contract_syntax::Expanded,
                      census: Option<&mut crate::FramingCensus>,
-                     apart: &mut std::collections::BTreeSet<String>| {
+                     apart: &mut std::collections::BTreeSet<String>,
+                     inputs: Option<&mut InputVerdicts>| {
         let phase = progress::phase("admit", || [("components", checked.file.components.len())]);
         let prepared = crate::components::prepare_with_expanded_tier(
             checked.file,
@@ -663,6 +669,7 @@ fn lower_expanded<'a>(
             apart,
             &options,
             reuse.as_mut().and_then(|r| r.prepared.take()),
+            inputs,
             #[cfg(test)]
             &mut crate::components::AdmissionWork::default(),
         );
@@ -682,7 +689,13 @@ fn lower_expanded<'a>(
     let mut selective = if labelled {
         None
     } else if admits {
-        admit(checked, full_ex, census.as_mut(), &mut expands)
+        admit(
+            checked,
+            full_ex,
+            census.as_mut(),
+            &mut expands,
+            Some(&mut *inputs),
+        )
     } else {
         if let Some(c) = &mut census {
             c.reject_all_unset(if !compile_components {
@@ -706,7 +719,8 @@ fn lower_expanded<'a>(
     let shared = full_ex.shared_calls();
     let shares_fallback = carried_fallbacks.iter().any(|(at, _)| shared.stands(*at));
     let mut fallback = None;
-    let (checked, full_ex) = if used_fallback || places {
+    let other = used_fallback || places;
+    let (checked, full_ex) = if other {
         let inline = if let Some(whole) = whole {
             whole
         } else {
@@ -748,7 +762,9 @@ fn lower_expanded<'a>(
     };
     // This page has every component expanded, so its admission is that of any other page.
     if readmit {
-        selective = admit(checked, full_ex, census.as_mut(), &mut expands);
+        // The verdicts hold for the view of the program.
+        let inputs = (!other).then_some(inputs);
+        selective = admit(checked, full_ex, census.as_mut(), &mut expands, inputs);
     }
     if checked.file.excess().is_some() {
         return Err(Vec::new());
