@@ -51,6 +51,7 @@ struct PreemitItem {
     root_height: bool,
     local_insets: u32,
     sides: crate::projection::styles::Sides,
+    shadow_sides: std::collections::BTreeMap<usize, crate::projection::styles::Sides>,
     delta: crate::census::WorkerCensusDelta,
 }
 
@@ -149,7 +150,7 @@ pub(crate) fn parallel_preemit_defs(
     split: bool,
     emit_body: fn(&Plan, exact_plan::ArmsId, &mut Census, &Scope, bool) -> Result<String, String>,
 ) -> Result<(), String> {
-    let threads = census.projection_workers(plan.nodes.len());
+    let threads = census.projection_workers(plan.nodes.len()).count;
     if threads <= 1 {
         return Ok(());
     }
@@ -290,6 +291,7 @@ pub(crate) fn parallel_preemit_defs(
                             let root_height = std::mem::take(&mut local_census.root_height);
                             let local_insets = std::mem::take(&mut local_census.local_insets);
                             let sides = std::mem::take(&mut local_census.sides);
+                            let shadow_sides = std::mem::take(&mut local_census.shadow_sides);
                             let delta =
                                 local_census.take_worker_delta(initial_mixed, &base_control_paint);
                             let facts = local_plan.facts.take_view_worker_delta();
@@ -305,6 +307,7 @@ pub(crate) fn parallel_preemit_defs(
                                     root_height,
                                     local_insets,
                                     sides,
+                                    shadow_sides,
                                     delta,
                                 },
                             ));
@@ -337,6 +340,7 @@ pub(crate) fn parallel_preemit_defs(
         census.root_height |= item.root_height;
         census.local_insets |= item.local_insets;
         census.sides |= item.sides;
+        census.shadow_sides.extend(item.shadow_sides);
         census.merge_worker(item.delta, 0);
     }
     Ok(())

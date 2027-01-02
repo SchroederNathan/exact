@@ -40,8 +40,8 @@ use loader::*;
 use name_guards::*;
 pub(crate) use name_guards::{
     beside_documents, document_selections, every_page_lists, has_live_view, may_present, one_page,
-    own_view, route_candidates, route_selections, route_views, selection, skip_undrawn,
-    unmatched_name_guard, LiveViews, NameGuards,
+    own_view, prepare_name_guards, route_candidates, route_guard, route_selections, route_views,
+    selection, skip_undrawn, unmatched_name_guard, LiveViews, NameGuards,
 };
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -887,8 +887,8 @@ pub(crate) fn emitted_node(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn emitted_handlers<'a>(
     plan: &'a Plan<'_>,
 ) -> impl Iterator<Item = exact_plan::HandlersId> + 'a {
-    let nodes = plan.nodes.iter().filter(|n| emitted_node(plan, n));
-    nodes.flat_map(|n| n.handlers.iter())
+    let nodes = plan.own_nodes().filter(|(_, n)| emitted_node(plan, n));
+    nodes.flat_map(|(_, n)| n.handlers.iter())
 }
 
 /// The handlers that the script of this plan installs.
@@ -937,11 +937,8 @@ fn codes_for(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code
 
 fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
     let mut codes = Vec::new();
-    for n in plan
-        .nodes
-        .iter()
-        .filter(|n| included(plan, n.parent, n.arm))
-    {
+    let nodes = plan.own_nodes().map(|(_, n)| n);
+    for n in nodes.filter(|n| included(plan, n.parent, n.arm)) {
         codes.extend(crate::plan::bindings(plan, &n).map(|b| b.expr));
         for h in n
             .handlers

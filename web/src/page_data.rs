@@ -3,7 +3,7 @@
 //! A link between such documents loads the next one, so a page needs no source, action or
 //! runtime that only another page uses. Each document is projected from a plan that holds
 //! its own route's view, and the resources and mutations that this view reaches.
-use crate::plan::Plan;
+use crate::plan::{Plan, ViewIndex};
 use crate::regions;
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// The rows that the code of one page can reach, by their index in the app's plan.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Reads {
     resources: BTreeSet<u32>,
     mutations: BTreeSet<u32>,
@@ -28,11 +28,12 @@ pub(crate) fn reached_resource_ids(
     plan: &Plan,
     arms: Option<BTreeMap<u32, usize>>,
 ) -> BTreeSet<u32> {
-    let mut view = plan.selection();
-    if let Some(arms) = arms {
-        view.facts.route_arms = Some(arms).into();
-    }
-    Reads::of(&view).resources
+    let common = Common::of(plan);
+    let view = match arms {
+        Some(arms) => common.view(plan, &arms),
+        None => plan.selection(),
+    };
+    common.reads(&view).resources
 }
 
 /// The resource source names reached by a page under `arms` (or the whole plan when `None`).
@@ -48,7 +49,11 @@ pub(crate) fn reached_resource_sources(
 
 type Arms = BTreeMap<u32, usize>;
 
-pub(crate) struct Selected(Vec<Option<Selection>>);
+pub(crate) struct Selected {
+    common: Common,
+    /// What each route selects.
+    routes: Vec<Option<Selection>>,
+}
 
 enum Selection {
     Once(Arms),
@@ -58,7 +63,8 @@ enum Selection {
 pub(crate) struct Data {
     raw: exact_plan::Plan,
     sources: BTreeSet<String>,
-    view: Arc<crate::plan::ViewIndex>,
+    view: Arc<ViewIndex>,
+    nodes: Option<Arc<[u32]>>,
 }
 
 /// How one page is published.
@@ -100,6 +106,7 @@ impl Selected {
                 *counts.entry(arms).or_insert(0) += 1;
             }
         }
+        let common = Common::of(plan);
         let mut shared = HashMap::new();
         let mut select = |arms: &Arms| {
             if counts[arms] == 1 {
@@ -107,21 +114,20 @@ impl Selected {
             } else {
                 let data = shared
                     .entry(arms.clone())
-                    .or_insert_with(|| Rc::new(Data::new(plan, arms)));
+                    .or_insert_with(|| Rc::new(Data::new(plan, &common, arms)));
                 Selection::Shared(data.clone())
             }
         };
-        Self(
-            routes
-                .iter()
-                .map(|arms| arms.as_ref().map(&mut select))
-                .collect(),
-        )
+        let routes = routes.iter().map(|arms| arms.as_ref().map(&mut select));
+        Self {
+            routes: routes.collect(),
+            common,
+        }
     }
 
     pub(crate) fn single(&self, plan: &Plan, route: usize) -> Option<Data> {
-        match self.0[route].as_ref()? {
-            Selection::Once(arms) => Some(Data::new(plan, arms)),
+        match self.routes[route].as_ref()? {
+            Selection::Once(arms) => Some(Data::new(plan, &self.common, arms)),
             Selection::Shared(_) => None,
         }
     }
@@ -131,11 +137,18 @@ impl Selected {
         app: &Plan<'a>,
         shared: &crate::route_documents::Shared<'_>,
         census: &crate::census::Census,
-    ) -> Vec<Option<Box<Page<'a>>>> {
-        self.0
+    ) -> Vec<Option<Rc<Page<'a>>>> {
+        // Routes that select the same view have the same page.
+        let mut pages = HashMap::new();
+        self.routes
             .iter()
             .map(|selection| match selection {
-                Some(Selection::Shared(data)) => Some(Box::new(data.page(app, shared, census))),
+                Some(Selection::Shared(data)) => Some(
+                    pages
+                        .entry(Rc::as_ptr(data))
+                        .or_insert_with(|| Rc::new(data.page(app, shared, census)))
+                        .clone(),
+                ),
                 _ => None,
             })
             .collect()
@@ -143,14 +156,14 @@ impl Selected {
 }
 
 impl Data {
-    fn new(plan: &Plan, arms: &Arms) -> Self {
-        let mut view = plan.selection();
-        view.facts.route_arms = Some(arms.clone()).into();
-        let reads = Reads::of(&view);
+    fn new(plan: &Plan, common: &Common, arms: &Arms) -> Self {
+        let view = common.view(plan, arms);
+        let reads = common.reads(&view);
         Self {
             raw: reads.keep(&view),
             sources: reads.sources,
-            view: plan.facts.view.of_page(),
+            view: ViewIndex::of_page(plan),
+            nodes: view.facts.own_nodes.clone(),
         }
     }
 
@@ -160,6 +173,8 @@ impl Data {
         shared: &crate::route_documents::Shared<'_>,
         census: &crate::census::Census,
     ) -> Page<'a> {
+        #[cfg(test)]
+        crate::census::record_visit(&app.facts.publication_work.data_pages);
         let plan = reading(app, self);
         Page {
             live: shared.runtime.page_live(&plan, false),
@@ -183,38 +198,92 @@ fn row(op: &Instruction) -> Option<(&'static str, u32)> {
     }
 }
 
-impl Reads {
-    fn of(view: &Plan) -> Self {
-        let mut codes = regions::codes_with_timer_actions(view);
-        codes.extend(view.all_timer_codes());
+/// What every page can reach, whatever its view.
+struct Common {
+    reads: Reads,
+    /// The resources with a stream whose actions write a slot, by the slot.
+    streams: BTreeMap<u32, Vec<u32>>,
+    /// The nodes directly in each arm, and those in none.
+    nodes: HashMap<Option<exact_plan::ArmsId>, Vec<u32>>,
+}
+
+impl Common {
+    fn of(plan: &Plan) -> Self {
+        #[cfg(test)]
+        crate::census::record_visit(&plan.facts.publication_work.whole_walks);
+        let mut codes: Vec<_> = plan.all_timer_codes().collect();
+        codes.extend(plan.external_actions().map(|id| plan.action(id).body));
+        let returns = |t: &exact_plan::ToolsRow| [t.returns, t.fails, t.available];
+        let derives = plan.tools.iter().flat_map(returns).flatten();
+        codes.extend(derives.map(|id| plan.derive(id).body));
+
+        let mut reads = Reads::default();
+        // The actions of a stream change slots that a page may show without naming the stream. One
+        // that also runs a command or sends belongs to every page.
+        let mut streams = BTreeMap::<_, Vec<_>>::new();
+        for (id, row) in plan.resources.iter().enumerate() {
+            let actions = plan.facts.replies.stream_actions(row.name);
+            let bodies = actions.map(|id| plan.action(id).body).collect::<Vec<_>>();
+            let acts = |op: &Instruction| matches!(op.op, Opcode::Command | Opcode::Send);
+            if plan.any_instruction(bodies.clone(), acts) {
+                reads.resource(plan, id as u32, &mut codes);
+            }
+            for slot in crate::active::stores(plan, bodies, false) {
+                streams.entry(slot).or_default().push(id as u32);
+            }
+        }
+        reads.follow(plan, &streams, codes);
+        let mut nodes = HashMap::<_, Vec<_>>::new();
+        for (site, node) in (0..).zip(plan.nodes.iter()) {
+            nodes.entry(node.arm).or_default().push(site);
+        }
+        Self {
+            reads,
+            streams,
+            nodes,
+        }
+    }
+
+    /// The part of the app that a page under `arms` shows.
+    fn view<'a>(&self, plan: &Plan<'a>, arms: &Arms) -> Plan<'a> {
+        let mut view = plan.selection();
+        view.facts.route_arms = Some(arms.clone()).into();
+        let shown = (0..plan.arms.len() as u32).map(exact_plan::ArmsId);
+        let shown = shown.filter(|&arm| regions::included(&view, None, Some(arm)));
+        let mut own: Vec<_> = std::iter::once(None)
+            .chain(shown.map(Some))
+            .filter_map(|arm| self.nodes.get(&arm))
+            .flatten()
+            .copied()
+            .filter(|&site| regions::emitted_node(&view, &plan.node(exact_plan::NodesId(site))))
+            .collect();
+        own.sort_unstable();
+        view.facts.own_nodes = Some(own.into());
+        view
+    }
+
+    /// What the page that shows `view` can reach.
+    fn reads(&self, view: &Plan) -> Reads {
+        let mut codes = regions::codes(view);
         for (_, node) in view.view_nodes() {
             if regions::emitted_node(view, &node) {
                 codes.extend(crate::drawing::codes(view, &node));
             }
         }
-        codes.extend(view.external_actions().map(|id| view.action(id).body));
-        let returns = |t: &exact_plan::ToolsRow| [t.returns, t.fails, t.available];
-        let derives = view.tools.iter().flat_map(returns).flatten();
-        codes.extend(derives.map(|id| view.derive(id).body));
+        let mut reads = self.reads.clone();
+        reads.follow(view, &self.streams, codes);
+        reads
+    }
+}
 
-        let mut reads = Self::default();
-        // The actions of a stream change slots that a page may show without naming the stream. One
-        // that also runs a command or sends belongs to every page.
-        let mut streams = Vec::new();
-        for (id, row) in view.resources.iter().enumerate() {
-            let actions = view.facts.replies.stream_actions(row.name);
-            let bodies = actions.map(|id| view.action(id).body).collect::<Vec<_>>();
-            let acts = |op: &Instruction| matches!(op.op, Opcode::Command | Opcode::Send);
-            if view.any_instruction(bodies.clone(), acts) {
-                reads.resource(view, id as u32, &mut codes);
-            }
-            streams.push(crate::active::stores(view, bodies, false));
-        }
+impl Reads {
+    /// Adds what `codes` reach.
+    fn follow(&mut self, view: &Plan, streams: &BTreeMap<u32, Vec<u32>>, codes: Vec<Code>) {
         crate::active::visit(view, codes, |ops, pending| {
             for op in ops {
                 match row(op) {
-                    Some(("resources", id)) => reads.resource(view, id, pending),
-                    Some((_, id)) if reads.mutations.insert(id) => pending.extend(
+                    Some(("resources", id)) => self.resource(view, id, pending),
+                    Some((_, id)) if self.mutations.insert(id) => pending.extend(
                         view.mutation_arms(id as usize)
                             .map(|action| view.action(action).body),
                     ),
@@ -224,15 +293,13 @@ impl Reads {
                     Opcode::LoadSlot => {
                         let slot = op.args[0] as u32;
                         pending.push(view.slots[slot as usize].init);
-                        for (id, writes) in streams.iter().enumerate() {
-                            if writes.contains(&slot) {
-                                reads.resource(view, id as u32, pending);
-                            }
+                        for &id in streams.get(&slot).into_iter().flatten() {
+                            self.resource(view, id, pending);
                         }
                     }
                     Opcode::Send => {
                         let source = view.str(exact_plan::StrId(op.args[1] as u32));
-                        reads.sources.insert(source.to_owned());
+                        self.sources.insert(source.to_owned());
                         // A message goes out on the connection of the stream that it names.
                         let socket = (view.fetches.iter()).find(|row| {
                             view.str(row.method) == contract_syntax::SourceForm::Socket.word()
@@ -240,7 +307,7 @@ impl Reads {
                         });
                         for (id, row) in view.resources.iter().enumerate() {
                             if socket.is_some_and(|socket| socket.url == row.source) {
-                                reads.resource(view, id as u32, pending);
+                                self.resource(view, id as u32, pending);
                             }
                         }
                     }
@@ -248,7 +315,6 @@ impl Reads {
                 }
             }
         });
-        reads
     }
 
     fn resource(&mut self, plan: &Plan, id: u32, pending: &mut Vec<Code>) {
@@ -405,9 +471,26 @@ impl Reads {
 
 /// The same app over a page's own rows. What a scan of the app's rows found is found again.
 fn reading<'a>(app: &Plan<'a>, data: &'a Data) -> Plan<'a> {
-    let Data { raw, sources, view } = data;
+    let Data {
+        raw,
+        sources,
+        view,
+        nodes,
+    } = data;
     let mut facts = app.facts.worker()();
     facts.view = view.clone();
+    facts.own_nodes.clone_from(nodes);
+    // A guard on the name of a route reads no data, so a page has the guards of the app.
+    regions::prepare_name_guards(app);
+    facts.name_guards.clone_from(&app.facts.name_guards);
+    if !crate::expr::indexed(app) {
+        let _ = facts.indexed.set(false);
+    }
+    for (own, known) in facts.url_input.iter().zip([false, true]) {
+        if crate::url_inputs::first_read(app, known).is_none() {
+            let _ = own.set(None);
+        }
+    }
     let mut plan = Plan::with_facts(raw, facts);
     plan.event_fields = app.event_fields;
     plan.expansions = app.expansions;

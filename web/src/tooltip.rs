@@ -1,8 +1,13 @@
-use crate::{plan::Plan, projection::Page, routes::select_template};
+use crate::{
+    plan::Plan,
+    projection::{props, Page},
+    routes::select_template,
+};
 use exact_kernel_style::PropId;
 
 pub(crate) fn has_interest(plan: &Plan) -> bool {
-    crate::plan::has_prop(plan.view_bindings(), PropId::Interestfor)
+    let interest = |plan: &Plan, site, _: &_| props::has_prop(plan, site, PropId::Interestfor);
+    !plan.sites("interestfor", interest).is_empty()
 }
 
 pub(crate) fn publish(plan: &Plan, page: &mut Page) {

@@ -263,6 +263,7 @@ fn documents_that_read_the_same_view_select_its_data_once() {
     let mut census = crate::census::Census::default();
     let site = crate::prepare_recorded(&request, &mut census).unwrap();
     assert_eq!(census.publication_work.data_plans.get(), 2);
+    assert_eq!(census.publication_work.data_pages.get(), 2);
     for file in ["index.html", "about/index.html", "news/index.html"] {
         let page = String::from_utf8_lossy(&site.files[file]);
         assert_eq!(page.contains("api.example/posts"), file == "index.html");
@@ -286,4 +287,43 @@ fn documents_with_unique_views_build_plans_only_as_needed() {
         assert_eq!(plans.get(), index + 1);
         assert_eq!(data.raw.resources.len(), usize::from(url == "/"));
     }
+}
+
+/// A site whose pages each list a source of their own.
+fn lists(pages: usize) -> String {
+    let each = |line: fn(usize) -> String| (0..pages).map(line).collect::<String>();
+    format!(
+        "type Post = {{ id: number, title: string }}\n{}routes nav:\n{}component App:\n{}  view:\n    main:\n{}",
+        each(|i| format!("source posts{i}() -> Post[]:\n  url \"https://api.example/posts{i}\"\n")),
+        each(|i| format!("  p{i} \"/p{i}\" render=build\n")).replacen("/p0", "/", 1),
+        each(|i| format!("  resource latest{i} = posts{i}() as shape Post[] else empty()\n")),
+        each(|i| format!(
+            "      if top(nav).name == \"p{i}\":
+        column:
+          h1 \"Page {i}\"
+          for p in latest{i} key=p.id:
+            text p.title
+"
+        )),
+    )
+}
+
+/// The scans of the whole app in a build of `pages` lists, and the plans that it prepares.
+fn work(pages: usize, development: bool) -> [usize; 3] {
+    let (_temp, mut request) = fixture(&lists(pages));
+    request.development = development;
+    let mut census = crate::census::Census::default();
+    std::rc::Rc::get_mut(&mut census.publication_work)
+        .unwrap()
+        .available_threads = Some(1);
+    crate::prepare_recorded(&request, &mut census).unwrap();
+    let work = &census.publication_work;
+    [&work.whole_walks, &work.data_plans, &work.data_pages].map(std::cell::Cell::get)
+}
+
+#[test]
+fn a_page_with_its_own_list_scans_no_other_page() {
+    let [few, many] = [12, 36].map(|pages| work(pages, false));
+    assert!(many[0] <= few[0], "{} and {} scans", few[0], many[0]);
+    assert_eq!((&few[1..], &many[1..]), (&[12, 12][..], &[36, 36][..]));
 }

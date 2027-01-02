@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What a check tells while it runs. A later step can still clear every finding.
 pub enum Provisional<'a> {
@@ -29,6 +30,34 @@ pub(crate) struct Findings {
     again: Option<Again>,
     seen: Mutex<Seen>,
     projected: AtomicUsize,
+    running: Mutex<Running>,
+}
+
+/// How far the projection of the documents is, for its progress records.
+#[derive(Default)]
+struct Running {
+    finished: usize,
+    all: usize,
+    told: usize,
+    at: Option<Instant>,
+}
+
+/// A record follows at least each tenth of the documents, and a document that ends this long after
+/// the last record.
+const TELL_EVERY: Duration = Duration::from_secs(5);
+
+impl Running {
+    /// Counts a finished document, and whether to tell it. The end of the phase tells the last one.
+    fn finish(&mut self, now: Instant) -> Option<[usize; 2]> {
+        self.finished += 1;
+        let waited = self.at.is_some_and(|at| now - at >= TELL_EVERY);
+        let tenth = (self.finished - self.told) * 10 >= self.all;
+        if self.finished >= self.all || !(tenth || waited) {
+            return None;
+        }
+        (self.told, self.at) = (self.finished, Some(now));
+        Some([self.finished, self.all])
+    }
 }
 
 #[derive(Default)]
@@ -105,8 +134,14 @@ impl Findings {
         }
     }
 
-    pub(crate) fn again(files: Vec<String>, whole: bool, passed: Accounted) -> Self {
+    pub(crate) fn again(
+        progress: bool,
+        files: Vec<String>,
+        whole: bool,
+        passed: Accounted,
+    ) -> Self {
         Self {
+            progress,
             again: Some(Again {
                 files,
                 whole,
@@ -199,6 +234,29 @@ impl Findings {
             self.end_again(census, true)?;
         }
         Ok(())
+    }
+
+    /// Before the first of `all` documents.
+    pub(crate) fn start(&self, all: usize) {
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Running {
+            all,
+            at: Some(Instant::now()),
+            ..Running::default()
+        };
+    }
+
+    /// Account for a document that the worker is done with, whatever came of it.
+    pub(crate) fn finished(&self) {
+        if !(self.progress || contract_syntax::progress::asked()) {
+            return;
+        }
+        // Held while the record is written, so that the counts only go up.
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some([finished, all]) = running.finish(Instant::now()) {
+            contract_syntax::progress::write(&format!(
+                r#""running":"web_views","finished":{finished},"documents":{all}"#
+            ));
+        }
     }
 
     /// Account for a projected document.
@@ -369,6 +427,7 @@ component App:
             census.unpublished = true;
             if again {
                 census.findings = Arc::new(Findings::again(
+                    false,
                     vec!["index.html".into()],
                     false,
                     Accounted::default(),
@@ -391,6 +450,25 @@ component App:
         assert_eq!(check(true), full);
     }
 
+    #[test]
+    fn a_recheck_that_another_worker_ended_counts_no_page() {
+        let (_dir, options) = fixture("component App:\n  view:\n    text \"x\"\n");
+        let findings = Findings::again(true, Vec::new(), true, Accounted::default());
+        findings
+            .again
+            .as_ref()
+            .unwrap()
+            .refused
+            .store(true, Relaxed);
+        let mut census = Census::default();
+        census.check_only = true;
+        census.unpublished = true;
+        census.findings = Arc::new(findings);
+        _ = crate::prepare_recorded(&options, &mut census);
+        assert_eq!(census.findings.projected(), 0);
+        assert_eq!(census.findings.running.lock().unwrap().finished, 0);
+    }
+
     /// Workers share the scripts that cannot be printed. Only the one that tried knows why.
     #[test]
     fn a_recheck_ends_at_a_script_that_another_worker_refused() {
@@ -398,7 +476,7 @@ component App:
         let source = options.app.join("app.contract");
         let (raw, map) = contract::compile_path_mapped(&source).unwrap();
         let plan = Plan::new(&raw);
-        let findings = Findings::again(Vec::new(), true, Accounted::default());
+        let findings = Findings::again(false, Vec::new(), true, Accounted::default());
         let doc = ("/".into(), "index.html".into());
         let end = |census: &Census| findings.document(census, &plan, &map, &options.app, &doc);
         let mut census = Census::default();
@@ -418,7 +496,7 @@ component App:
         first.record("refused".into(), "script");
         let mut census = Census::default();
         census.record("shared".into(), "script");
-        let findings = Findings::again(Vec::new(), false, passed);
+        let findings = Findings::again(false, Vec::new(), false, passed);
         let mut sites = vec![false, true];
         findings.account(&mut census, &mut sites);
         assert_eq!(
@@ -473,6 +551,29 @@ component App:
         findings.failed(&d, &("/".into(), "index.html".into()));
         findings.complete(&[d.clone(), d]);
         assert_eq!(count.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn each_tenth_and_each_slow_document_is_told() {
+        let start = Instant::now();
+        let told = |all, slow: bool| {
+            let mut running = Running {
+                all,
+                at: Some(start),
+                ..Running::default()
+            };
+            let at = |n: usize| start + TELL_EVERY * if slow { n as u32 } else { 0 };
+            (1..=all)
+                .filter_map(|n| running.finish(at(n)))
+                .map(|[finished, _]| finished)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            told(544, false),
+            [55, 110, 165, 220, 275, 330, 385, 440, 495]
+        );
+        assert_eq!(told(30, true), (1..30).collect::<Vec<_>>());
+        assert_eq!(told(2, false), [1]);
     }
 
     #[test]

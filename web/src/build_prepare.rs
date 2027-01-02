@@ -277,7 +277,7 @@ pub(crate) fn prepare_for(
                         ("whole", usize::from(whole)),
                     ]
                 });
-            let again = Findings::again(documents, whole, passed);
+            let again = Findings::again(jobs.progress, documents, whole, passed);
             let cleared = check(&lifted, Some(again)).0.is_ok();
             rechecking.end(|| [("cleared", usize::from(cleared))]);
             if !cleared {

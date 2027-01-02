@@ -56,6 +56,11 @@ pub(crate) fn route_candidates(
 // guards absent from its rows. Explicit arm maps keep their ordinary meaning.
 pub(super) const SPARSE_NAME_GUARDS: u32 = u32::MAX;
 
+/// Reads the guards, for the plans that take them from this one.
+pub(crate) fn prepare_name_guards(plan: &Plan) {
+    name_guards(plan);
+}
+
 pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
     plan.facts.name_guards.get_or_init(|| {
         let mut guards = NameGuards::default();
@@ -166,6 +171,11 @@ pub(super) fn guarded_name<'a>(plan: &'a Plan<'_>, ops: &[(Opcode, u64)]) -> Opt
         _ => return None,
     };
     plan.strings.get(name)
+}
+
+/// The route name that the region compares with the current one, and nothing else.
+pub(crate) fn route_guard<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
+    name_guards(plan).names.get(&id).map(String::as_str)
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {

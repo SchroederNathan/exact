@@ -11,11 +11,15 @@
 
 use crate::census::{Census, Records};
 use crate::plan::{Facts, Plan};
-use crate::projection::{styles::LayoutDefaults, Page};
+use crate::projection::{
+    styles::{LayoutDefaults, Sides},
+    Page,
+};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 /// Complete key of every input `resource::script` reads across documents of one publication.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -30,7 +34,6 @@ pub(crate) struct ActivationInput {
     unreachable_destructive: BTreeSet<u32>,
     viewport_bake_keys: Vec<(u32, bool)>,
     tx_constant_derives_hash: [u8; 32],
-    mounted_shadows: BTreeSet<usize>,
     inline_ground: Option<u32>,
     flags: [bool; 24],
     /// What the page and earlier pages selected. The output holds the same flags after the
@@ -60,8 +63,8 @@ pub(crate) struct ActivationOutput {
     route_selectors: BTreeMap<(String, String), usize>,
     mode_css: BTreeMap<(String, usize), String>,
     emitted: Records,
-    document_handlers: Records,
     emitted_handlers: usize,
+    shadow_sides: BTreeMap<usize, Sides>,
     local_insets: u32,
     row_tables: BTreeSet<u32>,
     covered: BTreeSet<usize>,
@@ -126,10 +129,44 @@ fn script_flags(facts: &Facts) -> ScriptFlags<&Cell<bool>> {
 struct Bounded {
     /// The finished scripts from the oldest on.
     order: VecDeque<ActivationInput>,
-    /// The bytes of their text.
+    /// The bytes that the table keeps of them.
     bytes: usize,
     /// The bytes of the longest script so far, or none before the first one is finished.
     longest: Option<usize>,
+}
+
+/// What the workers spent on scripts, each counted for itself.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Spent {
+    pub(crate) printed: usize,
+    printing: Duration,
+    /// Waiting for a script that another worker printed.
+    waiting: Duration,
+    /// Waiting for the other workers of a check to finish theirs, so that all fit in `CHECK_BYTES`.
+    held: Duration,
+}
+
+impl Spent {
+    fn print(&mut self, began: Instant) {
+        self.printed += 1;
+        self.printing += began.elapsed();
+    }
+}
+
+impl Census {
+    /// For the end of the progress phase `web_views`: its workers and what they spent on scripts.
+    pub(crate) fn work(&self, workers: usize) -> [(&'static str, usize); 5] {
+        let cache = self.activation_cache.as_ref();
+        let spent = cache.map(|cache| cache.spent()).unwrap_or_default();
+        let ms = |spent: Duration| spent.as_millis() as usize;
+        [
+            ("workers", workers),
+            ("scripts", spent.printed),
+            ("script_ms", ms(spent.printing)),
+            ("script_wait_ms", ms(spent.waiting)),
+            ("script_memory_wait_ms", ms(spent.held)),
+        ]
+    }
 }
 
 #[derive(Default)]
@@ -140,6 +177,7 @@ pub(crate) struct ActivationCache {
     refused: HashSet<ActivationInput>,
     /// The limits of a check, which keeps no document that could hold the scripts as well.
     bounded: Option<Bounded>,
+    spent: Spent,
     #[cfg(test)]
     pub(crate) hits: usize,
     #[cfg(test)]
@@ -159,18 +197,22 @@ pub(crate) struct SharedActivationCache {
 struct Claim<'a> {
     cache: &'a SharedActivationCache,
     key: ActivationInput,
+    began: Instant,
     output: Option<ActivationOutput>,
+    /// The bytes of the script, which the output of a check does not hold.
+    printed: usize,
 }
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         let mut cache = self.cache.lock();
+        cache.spent.print(self.began);
         if let Some(output) = self.output.take() {
             #[cfg(test)]
             {
                 cache.misses += 1;
             }
-            cache.keep(&self.key, output);
+            cache.keep(&self.key, output, self.printed);
         } else {
             cache.entries.remove(&self.key);
         }
@@ -178,7 +220,7 @@ impl Drop for Claim<'_> {
     }
 }
 
-/// The most text that a check keeps for documents that can repeat a script. A document past it
+/// The most text that a check keeps of scripts whose pages still need it. A document past it
 /// prints its script again, with the same findings. Printing takes several times the memory of the
 /// script, so the workers of a check also print no more text than this at once, judged by the
 /// longest script so far.
@@ -202,6 +244,10 @@ impl SharedActivationCache {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn spent(&self) -> Spent {
+        self.lock().spent
+    }
+
     /// Release cached activation payloads once all route projections have completed,
     /// before `cache_session` / `tx_lazy` / `region_tx` allocate their own copies.
     pub(crate) fn clear_entries(&self) {
@@ -216,7 +262,7 @@ impl SharedActivationCache {
     fn output(&self, key: ActivationInput) -> Result<Arc<ActivationOutput>, Claim<'_>> {
         let mut cache = self.lock();
         loop {
-            match cache.entries.get(&key) {
+            let printed_now = match cache.entries.get(&key) {
                 Some(Some(output)) => {
                     let output = Arc::clone(output);
                     #[cfg(test)]
@@ -226,22 +272,45 @@ impl SharedActivationCache {
                     return Ok(output);
                 }
                 None if cache.can_print() => break,
-                _ => {}
-            }
+                entry => entry.is_some(),
+            };
             #[cfg(test)]
             {
                 cache.waiting += 1;
             }
+            let began = Instant::now();
             let woken = self.ready.wait(cache);
             cache = woken.unwrap_or_else(PoisonError::into_inner);
+            if printed_now {
+                cache.spent.waiting += began.elapsed();
+            } else {
+                cache.spent.held += began.elapsed();
+            }
         }
         cache.entries.insert(key.clone(), None);
         Err(Claim {
             cache: self,
             key,
+            began: Instant::now(),
             output: None,
+            printed: 0,
         })
     }
+}
+
+/// Whether a check is done with the script of a page once it is printed. A page of a data split
+/// without a module of its own can still wait for input.
+pub(crate) fn drops_script(page: &Page, census: &Census) -> bool {
+    page.activation_module || !census.data_regions
+}
+
+/// What the pages of a check have in place of their script: as short a text that differs where the
+/// scripts do. Each page adds its own code to it, and would copy the whole script for that.
+fn stand_in(page: &Page) -> String {
+    if page.activation.is_empty() {
+        return String::new();
+    }
+    crate::expr::SCRIPT_START.to_owned() + &crate::chunk_api::digest(page.activation.as_bytes())
 }
 
 impl ActivationCache {
@@ -255,7 +324,7 @@ impl ActivationCache {
         printing == 0 || (printing + 1) * longest <= CHECK_BYTES
     }
 
-    fn keep(&mut self, key: &ActivationInput, output: ActivationOutput) {
+    fn keep(&mut self, key: &ActivationInput, output: ActivationOutput, printed: usize) {
         if let Some(Bounded {
             order,
             bytes,
@@ -264,7 +333,7 @@ impl ActivationCache {
         {
             order.push_back(key.clone());
             *bytes += output.activation.len();
-            *longest = (*longest).max(Some(output.activation.len()));
+            *longest = (*longest).max(Some(printed));
             while *bytes > CHECK_BYTES && order.len() > 1 {
                 let oldest = order.pop_front().expect("more than one script");
                 if let Some(Some(old)) = self.entries.remove(&oldest) {
@@ -301,7 +370,6 @@ impl ActivationCache {
                 .map(|(&k, (_, b))| (k, *b))
                 .collect(),
             tx_constant_derives_hash: plan.facts.tx_constant_derives.hash(),
-            mounted_shadows: census.mounted_shadows.clone(),
             inline_ground: census.inline_ground.map(|site| site.0),
             script_flags: script_flags(&plan.facts).map(Cell::get),
             selections: selections(page, census).map(|flag| *flag),
@@ -338,10 +406,17 @@ impl ActivationCache {
     pub(crate) fn run(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
         census.press_rules.clear();
         let cache = census.activation_cache.clone();
-        let Some(cache) = cache.filter(|_| Self::eligible(plan, census)) else {
+        let eligible = Self::eligible(plan, census);
+        let Some(cache) = cache.as_ref().filter(|_| eligible) else {
             census.taken_scripts.last = Weak::new();
-            return crate::resource::script(plan, page, census);
+            let began = Instant::now();
+            let printed = crate::resource::script(plan, page, census);
+            if let Some(cache) = cache {
+                cache.lock().spent.print(began);
+            }
+            return printed;
         };
+        let bounded = cache.lock().bounded.is_some();
         let key = Self::key(plan, page, census);
         if cache.lock().refused.contains(&key) {
             census.taken_scripts.last = Weak::new();
@@ -376,6 +451,10 @@ impl ActivationCache {
             cache.lock().refused.insert(claim.key.clone());
         }
         printed?;
+        claim.printed = page.activation.len();
+        if bounded && drops_script(page, census) {
+            page.activation = stand_in(page).into();
+        }
         if census.refused == refused {
             claim.output = Some(ActivationOutput {
                 activation: Arc::clone(&page.activation),
@@ -395,7 +474,7 @@ impl ActivationCache {
                 route_selectors: census.route_selectors.clone(),
                 mode_css: census.mode_css.clone(),
                 emitted: own,
-                document_handlers: census.document_handlers.clone(),
+                shadow_sides: census.shadow_sides.clone(),
                 emitted_handlers: census
                     .emitted_handlers
                     .saturating_sub(prev_emitted_handlers),
@@ -503,7 +582,7 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Arc<Act
             census.mode_css.insert(k.clone(), v.clone());
         }
     }
-    include(&mut census.document_handlers, &out.document_handlers);
+    census.shadow_sides.extend(&out.shadow_sides);
     census.emitted_handlers += out.emitted_handlers;
     census.local_insets |= out.local_insets;
     census.row_tables.extend(out.row_tables.iter().copied());

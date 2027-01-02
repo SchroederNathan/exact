@@ -13,7 +13,12 @@ use std::collections::BTreeSet;
 
 /// Each possible focus request and whether its binding can change.
 fn requests<'a>(plan: &'a Plan) -> impl Iterator<Item = (usize, NodesRow, bool)> + 'a {
-    plan.view_nodes().filter_map(|(site, node)| {
+    let sites = plan.sites("autofocus", |plan, site, _| {
+        props::has_prop(plan, site, PropId::Autofocus)
+    });
+    (0..sites.len()).filter_map(move |at| {
+        let site = sites[at] as usize;
+        let node = plan.node(exact_plan::NodesId(site as u32));
         let binding = props::binding(plan, site, PropId::Autofocus)?;
         let value = crate::expr::constant(plan, binding.expr, &Default::default())
             .and_then(|value| value.as_bool());

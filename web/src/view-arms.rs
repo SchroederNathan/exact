@@ -662,8 +662,9 @@ pub(super) fn regions(
     rows: &mut super::Rows,
 ) -> super::Checked<Option<String>> {
     let (plan, split) = (view.plan, view.split);
+    let mut guards = None;
     for id in regions_of(view, census) {
-        let region = match enter(view, census, lazy_window, id, rows)? {
+        let region = match enter(view, census, lazy_window, id, rows, &mut guards)? {
             Entered::Skipped => continue,
             Entered::Whole(body) => return Ok(Some(body)),
             Entered::Region(region) => region,
@@ -707,6 +708,51 @@ fn regions_of(view: super::View<'_>, census: &Census) -> Vec<usize> {
         .unwrap_or_else(|| plan.regions_at(parent, arm).map(|(id, _)| id).collect())
 }
 
+/// The condition `top(nav).name == "home"` as the script says it, without the name: the text before
+/// and after it, and whether the name comes first in the source.
+struct Guard {
+    parts: [String; 2],
+    name_first: bool,
+}
+
+/// The condition of a region. A view can have a guard for each route of the app, and those beside
+/// each other differ only in the name, so the first one is lowered for all. A name of `NAMED_TEXT`
+/// bytes is lowered for itself, since the script can refer to its text.
+fn condition(
+    view: super::View<'_>,
+    census: &mut Census,
+    id: usize,
+    guards: &mut Option<Guard>,
+) -> String {
+    let super::View { plan, scope, .. } = view;
+    let subject = plan.regions[id].subject;
+    let mut lower = || census.expression(plan, subject, scope, &format!("region:{id}"));
+    let Some(name) = crate::regions::route_guard(plan, id as u32) else {
+        return lower();
+    };
+    let quoted = crate::resource::quote(name);
+    if quoted.len() >= crate::expr::fns::NAMED_TEXT {
+        return lower();
+    }
+    let first = crate::plan::guard_ops(plan, subject);
+    let name_first = first.is_some_and(|ops| ops[0].0 == exact_plan::Opcode::Str);
+    if let Some(Guard { parts, .. }) = guards.as_ref().filter(|g| g.name_first == name_first) {
+        let condition = parts.join(&quoted);
+        #[cfg(test)]
+        assert_eq!(condition, lower());
+        return condition;
+    }
+    let condition = lower();
+    let around = condition.split_once(&quoted);
+    if let Some((before, after)) = around.filter(|(_, after)| !after.contains(&quoted)) {
+        *guards = Some(Guard {
+            parts: [before, after].map(str::to_owned),
+            name_first,
+        });
+    }
+    condition
+}
+
 /// Lowers what a region reads before its arms.
 #[inline(never)]
 fn enter(
@@ -715,6 +761,7 @@ fn enter(
     lazy_window: Option<crate::list_window::Window>,
     id: usize,
     rows: &mut super::Rows,
+    guards: &mut Option<Guard>,
 ) -> super::Checked<Entered> {
     use super::range_rows;
     let super::View {
@@ -762,7 +809,7 @@ fn enter(
                 }
                 (branch == 0).to_string()
             }
-            None => census.expression(plan, region.subject, scope, &format!("region:{id}")),
+            None => condition(view, census, id, guards),
         }
     };
     let joined = scope.uses_route_frames(plan);

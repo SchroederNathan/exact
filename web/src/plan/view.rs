@@ -24,15 +24,23 @@ impl Analysis {
 }
 
 impl ViewIndex {
-    /// The index of a page's own plan (`page_data`).
-    pub(crate) fn of_page(&self) -> Arc<Self> {
-        Arc::new(Self {
+    /// The index of a page's own plan (`page_data`). A page has a part of the app's code, so it does
+    /// nothing that no code of the app does.
+    pub(crate) fn of_page(app: &Plan) -> Arc<Self> {
+        let page = Self {
             analysis: Arc::new(Analysis {
-                places: self.analysis.places.clone(),
+                places: app.facts.view.analysis.places.clone(),
                 ..Analysis::default()
             }),
             ..Self::default()
-        })
+        };
+        if !crate::active::changing_regions(app) {
+            let _ = page.changing_regions.set(false);
+        }
+        if crate::resource::sources::failures(app).is_empty() {
+            let _ = page.failures.set(Default::default());
+        }
+        Arc::new(page)
     }
 }
 
@@ -51,6 +59,8 @@ pub(crate) struct ViewIndex {
     pub(crate) native_route: OnceLock<crate::native_route::Invariants>,
     pub(crate) failures: OnceLock<crate::resource::sources::Failures>,
     pub(crate) changing_regions: OnceLock<bool>,
+    /// See `sources::tracks_inputs`.
+    pub(crate) input_gates: OnceLock<bool>,
     pub(crate) constant_guards: OnceLock<Vec<(u32, usize)>>,
     pub(crate) fns: OnceLock<crate::expr::fns::Bodies>,
     pub(crate) every_page_lists: OnceLock<bool>,
@@ -77,6 +87,19 @@ pub(crate) struct ViewIndex {
 }
 
 impl Plan<'_> {
+    /// The nodes of the page that this plan is for, or all nodes.
+    pub(crate) fn own_nodes(&self) -> impl Iterator<Item = (usize, NodesRow)> + '_ {
+        let own = self.facts.own_nodes.as_deref();
+        #[cfg(test)]
+        if own.is_none() {
+            crate::census::record_visit(&self.facts.publication_work.whole_walks);
+        }
+        let all = own.is_none().then(|| self.nodes.iter().enumerate());
+        let own = own.into_iter().flatten();
+        let own = own.map(|&site| (site as usize, self.node(NodesId(site))));
+        all.into_iter().flatten().chain(own)
+    }
+
     /// Counts the nodes, action bodies or records read for what the pages share.
     pub(crate) fn count_shared_visits(&self, _count: usize) {
         #[cfg(test)]

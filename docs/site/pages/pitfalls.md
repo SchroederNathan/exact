@@ -781,6 +781,32 @@ grep '"web_views"' progress.txt
 
 The first pair of `web_views` lines measures the release projection. If it passes, the check also tries the development build. Compare `views` and `ms` on the ending lines. For memory, compare `rss_mib` at entry and exit. If `peak_rss_mib` is already high at entry, look earlier in the log for the first phase that reached that peak.
 
+On a large site `web_views` can take minutes. A `running` line tells how many pages are finished after each tenth of them, and more often when pages are slow:
+
+```text
+{"running":"web_views","finished":52,"documents":520,…}
+```
+
+The publisher projects pages on several threads, called workers. To see how many, and why not more, run this on a build or a check.
+
+```sh
+exact check web --progress 2>&1 >/dev/null | grep -E '"limited_by"|"ended":"web_views"'
+```
+
+```text
+EXACT_FRAMING_PROGRESS {"provisional":true,"workers":8,"limited_by":"maximum","document_mib":42,"free_mib":148383,"rss_mib":120}
+EXACT_FRAMING_PROGRESS {"provisional":true,"ended":"web_views","ms":795,"views":56,"activations":0,"bytes":9772683,"workers":8,"scripts":2,"script_ms":541,"script_wait_ms":1906,"script_memory_wait_ms":0,"rss_mib":208}
+```
+
+`limited_by` names what kept `workers` from being higher:
+
+- `processors`, `maximum` and `jobs`: the processors of the machine, the publisher's limit of eight and your `--jobs`.
+- `pages`: a site with fewer than 16 pages uses one worker, and a larger one at most one for every four pages.
+- `memory`: the plan has more than 16,384 nodes. A release is published by two workers. A check or a development build adds to these two the workers that together need at most a quarter of the free memory. `free_mib` is that memory and `document_mib` what it counts for each worker. A development build measures its first page for it. To use less memory, pass `--jobs` to `exact check web`.
+- Any other word names a feature whose pages must be projected one after another, such as `drawings`, `data_regions` or `snapshot`.
+
+Pages with the same script share it. `scripts` counts the scripts that were made and `script_ms` the time to make them. `script_wait_ms` is the time workers waited for a script that another worker was making. In the example, more workers would mostly wait longer. `script_memory_wait_ms` is the time a check held workers back to limit the memory of scripts made at once. Each time is a sum over all workers, so it can exceed `ms`.
+
 Each `finding` gives the error ID and message. Look for `file` and `line` when the error has a source location. A page error also names the first `page` that reported it. A width the publisher cannot compute can appear before it checks any page. The `exact dev web` command above writes the same records when you set `EXACT_FRAMING_CENSUS=progress`.
 
 One run names the mistakes of every page, whatever `--jobs` is, and every missing image. Each page is checked even if an earlier one has an error. An error that stops a page hides the later errors of that page until you fix it.

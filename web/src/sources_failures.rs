@@ -16,6 +16,19 @@ pub(crate) struct Failures {
     pub(super) tail: BTreeSet<usize>,
 }
 
+impl Failures {
+    pub(crate) fn is_empty(&self) -> bool {
+        let Self {
+            payload,
+            message,
+            head,
+            current,
+            tail,
+        } = self;
+        !payload && !message && [head, current, tail].into_iter().all(BTreeSet::is_empty)
+    }
+}
+
 // A status check observes a failure without requesting its payload.
 // Initial requests and later pages have independent observers.
 pub(crate) fn failures<'a>(plan: &'a Plan) -> &'a Failures {

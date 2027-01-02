@@ -601,9 +601,11 @@ impl Site<'_> {
                 css.text.push_str(crate::tint::AGAIN);
             }
             census.root_height |= document_root && css.root_height;
-            if !shadow_binding(b) || census.mounted_shadows.contains(&node_site) {
-                census.sides |= css.sides;
-            }
+            // The pages that share this script do not all show the shadow.
+            *match shadow_binding(b) {
+                true => census.shadow_sides.entry(node_site).or_default(),
+                false => &mut census.sides,
+            } |= css.sides;
             if themed {
                 tokens.insert(style.name(), value.text().to_string());
             }

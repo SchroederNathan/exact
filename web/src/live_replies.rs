@@ -95,6 +95,14 @@ fn sends(plan: &Plan) -> bool {
 }
 
 impl Replies {
+    /// Publishes the readers that the documents share.
+    pub(crate) fn publish(&self, files: &mut BTreeMap<String, Vec<u8>>) {
+        if let Some(readers) = &self.files {
+            let readers = readers.lock().unwrap();
+            files.extend((readers.iter()).map(|(path, wasm)| (path.clone(), wasm.to_vec())));
+        }
+    }
+
     fn handles(&self) -> bool {
         !self.handle_sites.is_empty()
     }

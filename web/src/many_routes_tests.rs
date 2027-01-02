@@ -293,20 +293,94 @@ fn omitted_branches_of_a_client_shell_report_their_own_places() {
 }
 
 #[test]
-fn large_plans_use_two_workers_for_checks_and_publication() {
-    let (_temp, mut request) = fixture(&site(32, false));
-    request.development = true;
-    let workers = [(true, true), (true, false), (false, true)].map(|(check_only, large)| {
+fn large_plans_use_the_workers_that_fit_in_free_memory() {
+    let (_temp, mut request) = fixture(&site(34, false));
+    let mut workers = |development, check_only, large, free| {
+        request.development = development;
         let mut census = crate::census::Census::default();
         census.check_only = check_only;
         let work = std::rc::Rc::get_mut(&mut census.publication_work).unwrap();
         work.available_threads = Some(8);
         work.large_plan = large;
-        crate::prepare_recorded(&request, &mut census).unwrap();
+        work.free_memory = Some(free);
+        let site = crate::prepare_recorded(&request, &mut census).unwrap();
         let threads = census.publication_work.projection_threads.borrow();
-        threads.len()
-    });
-    assert_eq!(workers, [2, 8, 2]);
+        (threads.len(), site.files)
+    };
+    let (ample, none) = (1 << 50, 0);
+    for (development, check_only) in [(false, false), (false, true), (true, false), (true, true)] {
+        let few = workers(development, check_only, true, none);
+        let many = workers(development, check_only, true, ample);
+        let kind = format!("development: {development}, check_only: {check_only}");
+        // What a release publishes does not depend on the free memory.
+        let most = if development || check_only { 8 } else { 2 };
+        assert_eq!((few.0, many.0), (2, most), "{kind}");
+        assert!(
+            few.1 == many.1,
+            "the number of workers changed a file, {kind}"
+        );
+        assert_eq!(workers(development, check_only, false, none).0, 8, "{kind}");
+    }
+}
+
+/// Two of the pages have buttons and are projected again. That is fewer than a worker takes.
+#[test]
+fn a_check_of_a_large_plan_projects_its_few_early_pages_again() {
+    let mut routes = String::from("  p0 \"/\" render=build\n");
+    let mut view = String::from("      text top(nav).name\n");
+    for page in 1..20 {
+        routes += &format!("  p{page} \"/p{page}\" render=build\n");
+    }
+    for page in [3, 4] {
+        view += &format!(
+            "      if top(nav).name == \"p{page}\":\n        button `Add ${{n}}` press=add\n"
+        );
+    }
+    let source = format!("routes nav:\n{routes}component App:\n  state n = 0\n  action add:\n    n = n + 1\n  view:\n    main:\n{view}");
+    let (_temp, mut request) = fixture(&source);
+    request.development = false;
+    for threads in [1, 8] {
+        let mut census = crate::census::Census::default();
+        census.check_only = true;
+        let work = std::rc::Rc::get_mut(&mut census.publication_work).unwrap();
+        work.available_threads = Some(threads);
+        work.large_plan = true;
+        work.free_memory = Some(1 << 50);
+        crate::prepare_recorded(&request, &mut census).unwrap();
+        assert_eq!(census.findings.projected(), 22, "{threads} threads");
+    }
+}
+
+/// A script keeps a long text once and names it where it is used.
+#[test]
+fn guards_with_a_long_route_name_share_its_text() {
+    let long = "account_notification_preferences";
+    let guard = format!("      if top(nav).name == \"{long}\":\n        text `${{n}}`\n").repeat(7);
+    let source = format!(
+        r#"source posts() -> string[]:
+  url "https://api.example/posts"
+routes nav:
+  home "/" render=build
+  {long} "/preferences" render=build
+component App:
+  resource latest = posts() as shape string[] else empty()
+  state n = 0
+  action add:
+    n = n + 1
+  view:
+    main:
+      button `${{n}}` press=add
+      if top(nav).name == "home":
+        for p in latest key=p:
+          text p
+{guard}"#
+    );
+    let (_temp, mut request) = fixture(&source);
+    request.development = false;
+    let mut census = crate::census::Census::default();
+    let site = crate::prepare_recorded(&request, &mut census).unwrap();
+    let page = String::from_utf8_lossy(&site.files["index.html"]);
+    assert_eq!(page.matches(long).count(), 1, "{page}");
 }
 
 /// The page of `Item` is projected again to keep its early presses. The refusal that this finds

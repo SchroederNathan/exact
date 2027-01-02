@@ -29,6 +29,27 @@ pub(crate) fn record_visit(counter: &std::cell::Cell<usize>) {
     counter.set(counter.get() + 1);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RouteResults {
+    #[default]
+    InOrder,
+    /// The last worker reports first.
+    Reversed,
+    /// The last worker reports nothing.
+    LastLost,
+}
+
+impl RouteResults {
+    pub(crate) fn of<T>(self, mut results: Vec<T>) -> Vec<T> {
+        match self {
+            Self::InOrder => {}
+            Self::Reversed => results.reverse(),
+            Self::LastLost => _ = results.pop(),
+        }
+        results
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PublicationWork {
     pub(crate) asset_indexes: std::cell::Cell<usize>,
@@ -85,6 +106,10 @@ pub(crate) struct PublicationWork {
     pub(crate) row_label_scans: std::cell::Cell<usize>,
     pub(crate) timer_guard_reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,
     pub(crate) data_plans: std::cell::Cell<usize>,
+    /// The plans prepared for pages that select data of their own.
+    pub(crate) data_pages: std::cell::Cell<usize>,
+    /// Scans that read the nodes, or the code, of all pages.
+    pub(crate) whole_walks: std::cell::Cell<usize>,
     pub(crate) press_sorts: std::cell::Cell<usize>,
     pub(crate) route_modules: std::cell::Cell<usize>,
     pub(crate) activation_bytes: std::cell::Cell<usize>,
@@ -106,8 +131,12 @@ pub(crate) struct PublicationWork {
     /// Seed: disable ActivationCache to verify byte-identical cached vs uncached parity.
     pub(crate) disable_activation_cache: bool,
     pub(crate) available_threads: Option<usize>,
+    /// Seed: what becomes of the results of the route workers.
+    pub(crate) route_results: RouteResults,
     /// Apply the worker and memory limits of a plan over `LARGE_PLAN` nodes.
     pub(crate) large_plan: bool,
+    /// The free memory of the machine, in bytes.
+    pub(crate) free_memory: Option<u64>,
     pub(crate) preparation: std::cell::RefCell<Vec<&'static str>>,
     pub(crate) projection_threads:
         std::cell::RefCell<std::collections::HashSet<std::thread::ThreadId>>,

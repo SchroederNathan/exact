@@ -1137,6 +1137,8 @@ pub(crate) fn changing_regions(plan: &Plan) -> bool {
 }
 
 fn changes_regions(plan: &Plan) -> bool {
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.whole_walks);
     // The resource runtime already observes its gates and arguments. Only local
     // reads in the region itself or a derive require the transaction runtime.
     let roots = plan

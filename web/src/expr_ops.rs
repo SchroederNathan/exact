@@ -411,7 +411,10 @@ pub(super) fn lower_ops(
                         if let Some(test) = scope.credential_alternatives {
                             value.credential.literal = test(text);
                         }
-                        if value.js.len() >= 28 && fns::shares(scope) && !scope.timer_gate {
+                        if value.js.len() >= fns::NAMED_TEXT
+                            && fns::shares(scope)
+                            && !scope.timer_gate
+                        {
                             value.js = fns::intern_const_table(plan, &value.js);
                         }
                         value
